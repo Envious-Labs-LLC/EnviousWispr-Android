@@ -262,7 +262,19 @@ internal class InsertionAttempt(
                 } else {
                     payloadFor(baseline, target.selection)
                 }
-                writeCommit(target, baseline, plan.text, window, placeholder)
+                val atDocumentEnd = AccessibilityInsertionRules.isCompleteDocumentEndCommitWindow(
+                    beforeText = baseline,
+                    selection = target.selection,
+                    beforeWindow = window,
+                )
+                writeCommit(
+                    located = target,
+                    baseline = baseline,
+                    payload = plan.text,
+                    window = window,
+                    placeholder = placeholder,
+                    allowsTrimmedTrailingSpace = plan.appendedTrailingSpace && atDocumentEnd,
+                )
             }
             InsertionRoute.PASTE -> writePaste(target, baseline, payloadFor(baseline, target.selection))
         }
@@ -274,6 +286,7 @@ internal class InsertionAttempt(
         payload: String,
         window: SurroundingWindow?,
         placeholder: String?,
+        allowsTrimmedTrailingSpace: Boolean = false,
     ): Tick {
         val record = Verification(
             action = AccessibilityInsertionRules.Action.COMMIT,
@@ -283,6 +296,7 @@ internal class InsertionAttempt(
             insertedText = payload,
             beforeWindow = window,
             placeholderText = placeholder,
+            allowsTrimmedTrailingSpace = allowsTrimmedTrailingSpace,
         )
         if (expired()) return Tick.Expired(false)
         verification = record

@@ -60,7 +60,7 @@ internal class ScriptedServer(
                         connection.use {
                             val now = inFlight.incrementAndGet()
                             maxInFlight.accumulateAndGet(now, ::maxOf)
-                            try {
+                            val (status, response) = try {
                                 val reader = BufferedReader(InputStreamReader(it.getInputStream(), StandardCharsets.ISO_8859_1))
                                 val requestLine = reader.readLine() ?: return@use
                                 val parts = requestLine.split(' ', limit = 3)
@@ -83,16 +83,17 @@ internal class ScriptedServer(
                                 val request = TestRequest(parts[0], parts.getOrElse(1) { "" }, headers, String(body, 0, read))
                                 requests += request
                                 if (holdMs > 0) Thread.sleep(holdMs)
-                                val (status, response) = respond(request)
-                                val bytes = response.toByteArray(StandardCharsets.UTF_8)
-                                val writer = PrintWriter(OutputStreamWriter(it.getOutputStream(), StandardCharsets.ISO_8859_1))
-                                writer.print("HTTP/1.1 $status Test\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n")
-                                writer.flush()
-                                it.getOutputStream().write(bytes)
-                                it.getOutputStream().flush()
+                                respond(request)
                             } finally {
+                                // Once a response is visible, the client may already be starting its next probe.
                                 inFlight.decrementAndGet()
                             }
+                            val bytes = response.toByteArray(StandardCharsets.UTF_8)
+                            val writer = PrintWriter(OutputStreamWriter(it.getOutputStream(), StandardCharsets.ISO_8859_1))
+                            writer.print("HTTP/1.1 $status Test\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n")
+                            writer.flush()
+                            it.getOutputStream().write(bytes)
+                            it.getOutputStream().flush()
                         }
                     } catch (_: Exception) {
                         // A cancelled probe closes its socket mid-write; that is the shape under test.

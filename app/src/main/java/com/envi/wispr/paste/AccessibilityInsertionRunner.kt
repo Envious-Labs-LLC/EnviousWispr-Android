@@ -329,6 +329,8 @@ internal class AccessibilityInsertionRunner(
      * place. Throws are allowed to escape: the attempt classifies them by when they happened.
      */
     private inner class ServiceEditor(private val pending: PendingInsertion) : EditorWrites {
+        override val requiresVerifiedCommit = tracker.notesConnection != null
+
         override fun locateTarget(): TargetState? =
             tracker.withPinnedNode(requireWindowFocus = pending.recoveryTranscriptId != null) { node ->
                 val hint = node.isShowingHintText
@@ -373,6 +375,10 @@ internal class AccessibilityInsertionRunner(
 
         /** Null when eligible (and the session is captured); otherwise the SHAPE of the refusal. */
         private fun commitIneligibleReason(): String? {
+            if (requiresVerifiedCommit) {
+                pending.commitSession = tracker.notesConnection
+                return if (liveCommitSession() == null) "original Notes session changed" else null
+            }
             val expectedPackage = tracker.pinnedPackage ?: return "no pin"
             val expectedWindowId = tracker.pinnedWindowId ?: return "no pin"
             val session = inputSession() ?: return "no input method"
@@ -418,6 +424,7 @@ internal class AccessibilityInsertionRunner(
                 return CommitOutcome.SESSION_CHANGED
             }
             val captured = liveCommitSession() ?: return CommitOutcome.SESSION_CHANGED
+            if (requiresVerifiedCommit && !tracker.beginNotesCommit(captured)) return CommitOutcome.SESSION_CHANGED
             captured.connection.commitText(payload, 1, null)
             return CommitOutcome.SENT
         }
@@ -425,6 +432,8 @@ internal class AccessibilityInsertionRunner(
         /** The captured session, only while it is still the pipe's current one. */
         private fun liveCommitSession(): EditorInputSession.Captured? {
             val captured = pending.commitSession ?: return null
+            if (requiresVerifiedCommit && (captured !== tracker.notesConnection ||
+                    tracker.withPinnedNode { true } != true)) return null
             val session = inputSession() ?: return null
             return captured.takeIf { session.isLive(it) }
         }

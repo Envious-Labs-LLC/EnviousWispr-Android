@@ -73,6 +73,8 @@ internal class EditorTargetTracker(
         val className: String,
         val viewId: String?,
         val capturedAtMs: Long,
+        val notesHost: AccessibilityNodeInfo? = null,
+        val continuity: NotesPin? = null,
     )
 
     private data class TargetToken(
@@ -81,7 +83,17 @@ internal class EditorTargetTracker(
         val windowId: Int,
         val className: String,
         val viewId: String?,
+        val notes: NotesPin?,
     )
+
+    private data class NotesPin(
+        val host: AccessibilityNodeInfo,
+        val session: EditorInputSession,
+        val captured: EditorInputSession.Captured,
+    ) {
+        @Volatile var departed = false
+        var dispatched = false
+    }
 
     private data class FieldKey(val windowId: Int, val node: Int)
 
@@ -95,7 +107,12 @@ internal class EditorTargetTracker(
             field = value
             targetEpoch++
         }
+    // A delegated body is a live offer only. History can still recover the last ordinary editor.
+    private var notesOffer: TargetSnapshot? = null
+    private val offeredTarget: TargetSnapshot? get() = notesOffer ?: lastTarget
     private var pinnedTarget: TargetToken? = null
+
+    val notesConnection: EditorInputSession.Captured? get() = pinnedTarget?.notes?.captured
 
     /** The pinned editor's package, or null when nothing is pinned. */
     val pinnedPackage: String? get() = pinnedTarget?.packageName
@@ -113,6 +130,8 @@ internal class EditorTargetTracker(
 
         val source = event.source ?: return false
         try {
+            // A raw Notes body click has no proof that the body owns this keyboard session.
+            if (eventPackage == SamsungNotesBody.PACKAGE && !source.isFocused) return false
             val shouldTrack = source.isEditable &&
                 OwnFieldAdmission.accepts(service.packageName, eventPackage, source.viewIdResourceName) &&
                 (source.isFocused ||
@@ -158,7 +177,7 @@ internal class EditorTargetTracker(
     fun pinTarget(insertionPending: Boolean): DictationTargetPin {
         if (insertionPending) return DictationTargetPin.INSERTION_BUSY
         pinnedTarget?.let { existing ->
-            if (existing.node.refresh() && isSafeFocusedEditor(existing.node) && isInFocusedWindow(existing.windowId)) {
+            if (existing.notes == null && existing.node.refresh() && isSafeFocusedEditor(existing.node) && isInFocusedWindow(existing.windowId)) {
                 return DictationTargetPin.PINNED
             }
             clearPinnedTarget()
@@ -168,10 +187,23 @@ internal class EditorTargetTracker(
         // just left keeps its own focus flag, so node focus alone would pin the departed field and the
         // words would land there. Only reuse a target whose window still owns input focus; otherwise
         // rediscover the one that does (Codex review, BUG 1, 2026-09-13).
+        notesOffer?.let { offer ->
+            val result = pinResolvedTarget(offer, "original")
+            if (result == DictationTargetPin.PINNED || isInFocusedWindow(offer.windowId)) return result
+        }
         var target = lastTarget
         if (target == null || !target.node.refresh() || !isSafeFocusedEditor(target.node) || !isInFocusedWindow(target.windowId)) {
+            // A shortcut can start before the bubble worker publishes its first offer. The existing
+            // focused-window lookup can recognize Notes with bounded direct-child reads.
+            var searchedNotes = false
+            target = findFocusedEditableTarget({ service.windows }, ::isInFocusedWindow) { root ->
+                if (root.packageName == SamsungNotesBody.PACKAGE) searchedNotes = true
+            }
+            if (target?.notesHost != null) return pinResolvedTarget(target, "original")
+            if (target == null && searchedNotes) {
+                return DictationTargetPin.NO_TARGET
+            }
             clearTarget()
-            target = findFocusedEditableTarget()
             lastTarget = target
             notifyObservedField()
         }
@@ -209,12 +241,25 @@ internal class EditorTargetTracker(
     }
 
     private fun pinResolvedTarget(target: TargetSnapshot, role: String): DictationTargetPin {
+        val notes = target.notesHost?.let { host ->
+            val session = service.inputMethod as? EditorInputSession ?: return DictationTargetPin.NO_TARGET
+            val captured = session.capture() ?: return DictationTargetPin.NO_TARGET
+            if (captured.packageName != SamsungNotesBody.PACKAGE || !notesTextMode(session) ||
+                currentNotesBody(target) == null || !session.isLive(captured) ||
+                target.continuity?.let { !notesSessionLive(it) } == true
+            ) return DictationTargetPin.NO_TARGET
+            NotesPin(AccessibilityNodeInfo.obtain(host), session, captured).also {
+                notesOffer = target.copy(continuity = it)
+                targetEpoch++
+            }
+        }
         pinnedTarget = TargetToken(
             node = AccessibilityNodeInfo.obtain(target.node),
             packageName = target.packageName,
             windowId = target.windowId,
             className = target.className,
             viewId = target.viewId,
+            notes = notes,
         )
         DebugLogger.log(TAG, "Pinned $role editor package=${target.packageName} window=${target.windowId}")
         return DictationTargetPin.PINNED
@@ -224,14 +269,14 @@ internal class EditorTargetTracker(
      * The remembered editor's key for the bubble's hide-until-the-next-field, or null when nothing is
      * remembered.
      */
-    fun rememberedFieldKey(): Any? = lastTarget?.let(::fieldKey)
+    fun rememberedFieldKey(): Any? = offeredTarget?.let(::fieldKey)
 
     /**
      * What the bubble's visibility decision needs to know about the remembered editor (#523): its app and
      * whether it is a password box. Read right after the field was remembered or refreshed. A node that can
      * no longer be read counts as not a password box, so the bubble fails toward showing.
      */
-    fun rememberedFieldTraits(): FieldTraits? = lastTarget?.let { target ->
+    fun rememberedFieldTraits(): FieldTraits? = offeredTarget?.let { target ->
         FieldTraits(
             packageName = target.packageName,
             passwordField = runCatching { PasswordFieldRule.isPasswordField(target.node) }.getOrDefault(false),
@@ -255,14 +300,17 @@ internal class EditorTargetTracker(
      */
     fun fieldProbe(): FieldProbe {
         val epoch = targetEpoch
-        val remembered = lastTarget?.let { it.copy(node = AccessibilityNodeInfo.obtain(it.node)) }
+        val remembered = offeredTarget?.let {
+            it.copy(node = AccessibilityNodeInfo.obtain(it.node), notesHost = it.notesHost?.let(AccessibilityNodeInfo::obtain))
+        }
         return FieldProbe { discover, windows ->
             val inSnapshotFocus = { windowId: Int -> windows.any { it.id == windowId && it.isFocused } }
             val stillFocused = remembered != null &&
                 runCatching {
                     inSnapshotFocus(remembered.windowId) &&
-                        remembered.node.refresh() &&
-                        isSafeFocusedEditor(remembered.node) &&
+                        (if (remembered.notesHost != null) {
+                            currentNotesBody(remembered) != null
+                        } else remembered.node.refresh() && isSafeFocusedEditor(remembered.node)) &&
                         isInFocusedWindow(remembered.windowId)
                 }.getOrDefault(false)
             // Still focused: the refreshed copy goes to main to replace the remembered node, so the traits read
@@ -290,7 +338,10 @@ internal class EditorTargetTracker(
     }
 
     private fun adoptFieldProbe(epoch: Int, candidate: TargetSnapshot?): FieldProbeOutcome {
-        val admitted = candidate?.let { OwnFieldAdmission.accepts(service.packageName, it.packageName, it.viewId) }
+        val admitted = candidate?.let {
+            OwnFieldAdmission.accepts(service.packageName, it.packageName, it.viewId) &&
+                (it.continuity == null || notesSessionLive(it.continuity))
+        }
         return when (fieldAdoptionStep(epochCurrent = epoch == targetEpoch, candidateAdmitted = admitted)) {
             FieldAdoptionStep.STALE -> {
                 candidate?.node?.recycle()
@@ -299,12 +350,22 @@ internal class EditorTargetTracker(
             FieldAdoptionStep.NO_FIELD -> {
                 // A failed discovery, or a candidate withdrawn meanwhile, keeps the remembered editor.
                 candidate?.node?.recycle()
+                if (notesOffer != null) {
+                    notesOffer = null
+                    targetEpoch++
+                    onFieldObserved(null)
+                }
                 FieldProbeOutcome.Current(null)
             }
             FieldAdoptionStep.ADOPT -> {
                 val adopted = checkNotNull(candidate)
-                clearTarget()
-                lastTarget = adopted
+                if (adopted.notesHost != null) {
+                    notesOffer = adopted
+                    targetEpoch++
+                } else {
+                    clearTarget()
+                    lastTarget = adopted
+                }
                 notifyObservedField()
                 FieldProbeOutcome.Current(fieldKey(adopted))
             }
@@ -321,6 +382,15 @@ internal class EditorTargetTracker(
      */
     fun <T> withPinnedNode(requireWindowFocus: Boolean = false, block: (AccessibilityNodeInfo) -> T): T? {
         val expected = pinnedTarget ?: return null
+        expected.notes?.let { proof ->
+            val body = runCatching {
+                if (!notesPinLive() || !proof.host.refresh()) null
+                else SamsungNotesBody.find(proof.host, pinned = expected.node)?.takeIf { notesPinLive() }
+            }.getOrNull()
+            // Notes repaints its virtual children after a commit. An inconclusive read may be
+            // retried against the exact same node. Session/window departure is latched separately.
+            return body?.let(block)
+        }
         if (requireWindowFocus && !isInFocusedWindow(expected.windowId)) return null
         val pinnedWindowRoot = findPinnedWindowRoot(expected) ?: return null
         var reacquiredNode: AccessibilityNodeInfo? = null
@@ -365,6 +435,7 @@ internal class EditorTargetTracker(
      */
     fun refocusPinnedNode(): RefocusResult {
         val expected = pinnedTarget ?: return RefocusResult.DECLINED
+        if (expected.notes != null) return RefocusResult.DECLINED
         val pinnedNode = expected.node
         var windowRoot: AccessibilityNodeInfo? = null
         var sibling: AccessibilityNodeInfo? = null
@@ -401,7 +472,76 @@ internal class EditorTargetTracker(
         }
     }
 
+    private fun currentNotesBody(offer: TargetSnapshot): AccessibilityNodeInfo? {
+        val host = offer.notesHost ?: return null
+        if (!host.refresh() || !isInFocusedWindow(offer.windowId)) return null
+        offer.continuity?.let { proof ->
+            if (proof.departed || proof.session.generation != proof.captured.generation || !notesKeyboardPresent()) return null
+            return SamsungNotesBody.find(host, pinned = offer.node)
+        }
+        if (!keyboardVisible()) return null
+        return SamsungNotesBody.find(host)?.takeIf { it == offer.node }
+    }
+
+    private fun notesTextMode(session: EditorInputSession): Boolean {
+        val info = session.currentInputEditorInfo ?: return false
+        return info.packageName == SamsungNotesBody.PACKAGE &&
+            info.inputType and android.text.InputType.TYPE_MASK_CLASS == android.text.InputType.TYPE_CLASS_TEXT
+    }
+
+    private fun notesSessionLive(pin: NotesPin): Boolean = !pin.departed &&
+        service.inputMethod === pin.session && pin.session.isLive(pin.captured) && notesTextMode(pin.session)
+
+    /** The last check before dispatch. Once a take loses its Notes destination it cannot be rearmed. */
+    fun notesPinLive(): Boolean {
+        val target = pinnedTarget ?: return false
+        val pin = target.notes ?: return true
+        if (!pin.departed && (!notesSessionLive(pin) || !isInFocusedWindow(target.windowId))) pin.departed = true
+        // After dispatch the keyboard can replace its window as the note repaints. We only
+        // read the original note then; an IME window is required to authorize each new write.
+        if (!pin.dispatched && !notesKeyboardPresent()) return false
+        return !pin.departed
+    }
+
+    fun beginNotesCommit(captured: EditorInputSession.Captured): Boolean {
+        val pin = pinnedTarget?.notes ?: return false
+        if (pin.dispatched || pin.captured !== captured || !notesPinLive()) return false
+        pin.dispatched = true
+        return true
+    }
+
+    fun observeNotesDeparture(event: AccessibilityEvent) {
+        pinnedTarget?.let { target -> target.notes?.let { observeDeparture(event, it, target.node) } }
+        notesOffer?.let { offer ->
+            offer.continuity?.takeUnless { it === pinnedTarget?.notes }?.let { observeDeparture(event, it, offer.node) }
+        }
+    }
+
+    private fun observeDeparture(event: AccessibilityEvent, pin: NotesPin, body: AccessibilityNodeInfo) {
+        if (pin.departed) return
+        when (event.eventType) {
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
+                // Window-state events also describe a repaint in the same note after a text edit.
+                if (!isInFocusedWindow(body.windowId) || !notesSessionLive(pin)) pin.departed = true
+            }
+            AccessibilityEvent.TYPE_WINDOWS_CHANGED -> {
+                val changes = event.windowChanges
+                if (changes and AccessibilityEvent.WINDOWS_CHANGE_REMOVED != 0 &&
+                    (event.windowId == body.windowId || !pin.dispatched && !notesKeyboardPresent()) ||
+                    changes and AccessibilityEvent.WINDOWS_CHANGE_FOCUSED != 0 && !isInFocusedWindow(body.windowId)
+                ) pin.departed = true
+            }
+            AccessibilityEvent.TYPE_VIEW_FOCUSED -> {
+                val source = event.source
+                if (event.windowId == body.windowId && source?.isFocused == true && source != pin.host && source != body) {
+                    pin.departed = true
+                }
+            }
+        }
+    }
+
     fun clearTarget() {
+        notesOffer = null
         lastTarget?.node?.recycle()
         lastTarget = null
     }
@@ -423,7 +563,7 @@ internal class EditorTargetTracker(
     }
 
     /** The pin's search: the live window list and a live focus read for each question, as before #561. */
-    private fun findFocusedEditableTarget(): TargetSnapshot? = findFocusedEditableTarget({ service.windows }, ::isInFocusedWindow)
+    private fun findFocusedEditableTarget(): TargetSnapshot? = findFocusedEditableTarget({ service.windows }, ::isInFocusedWindow, allowNotesBody = false)
 
     /**
      * The search for the editor focused in the window that holds input focus. [windows] and [inFocusedWindow]
@@ -433,6 +573,8 @@ internal class EditorTargetTracker(
     private fun findFocusedEditableTarget(
         windows: () -> List<AccessibilityWindowInfo>,
         inFocusedWindow: (Int) -> Boolean,
+        allowNotesBody: Boolean = true,
+        onFocusedRoot: (AccessibilityNodeInfo) -> Unit = {},
     ): TargetSnapshot? {
         // Only the window that currently holds input focus may supply the pin. An editor in a background
         // window keeps its own focus flag, so an unfiltered search could rediscover a stale editor in an
@@ -441,7 +583,8 @@ internal class EditorTargetTracker(
         // in the focused window is never overlooked because an unfocused one answered first.
         val activeRoot = service.rootInActiveWindow
         activeRoot?.takeIf { inFocusedWindow(it.windowId) }?.let { root ->
-            findFocusedEditableTarget(root)?.let { target ->
+            onFocusedRoot(root)
+            findFocusedEditableTarget(root, allowNotesBody)?.let { target ->
                 activeRoot.recycle()
                 return target
             }
@@ -453,39 +596,50 @@ internal class EditorTargetTracker(
             if (!window.isFocused) continue
             if (window.id == activeWindowId) continue
             val root = window.root ?: continue
-            val target = findFocusedEditableTarget(root)
+            onFocusedRoot(root)
+            val target = findFocusedEditableTarget(root, allowNotesBody)
             root.recycle()
             if (target != null) return target
         }
         return null
     }
 
-    private fun findFocusedEditableTarget(root: AccessibilityNodeInfo?): TargetSnapshot? {
+    private fun findFocusedEditableTarget(root: AccessibilityNodeInfo?, allowNotesBody: Boolean): TargetSnapshot? {
         root ?: return null
         val rootPackage = root.packageName?.toString().orEmpty()
         if (!OwnFieldAdmission.searches(service.packageName, rootPackage)) return null
         val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return null
         return try {
             val focusedPackage = focused.packageName?.toString().orEmpty()
-            if (!isSafeFocusedEditor(focused) ||
-                focusedPackage != rootPackage ||
-                focused.windowId != root.windowId
-            ) {
-                null
-            } else {
-                TargetSnapshot(
-                    node = AccessibilityNodeInfo.obtain(focused),
-                    packageName = focusedPackage,
-                    windowId = focused.windowId,
-                    className = focused.className?.toString().orEmpty(),
-                    viewId = focused.viewIdResourceName,
-                    capturedAtMs = SystemClock.elapsedRealtime(),
-                )
+            if (focusedPackage != rootPackage || focused.windowId != root.windowId) return null
+            val node = when {
+                isSafeFocusedEditor(focused) -> focused
+                allowNotesBody && focusedPackage == SamsungNotesBody.PACKAGE && keyboardVisible() -> SamsungNotesBody.find(focused) ?: return null
+                else -> return null
             }
+            TargetSnapshot(
+                node = AccessibilityNodeInfo.obtain(node),
+                packageName = focusedPackage,
+                windowId = node.windowId,
+                className = node.className?.toString().orEmpty(),
+                viewId = node.viewIdResourceName,
+                capturedAtMs = SystemClock.elapsedRealtime(),
+                notesHost = if (node === focused) null else AccessibilityNodeInfo.obtain(focused),
+            )
         } finally {
             focused.recycle()
         }
     }
+
+    // A Galaxy can publish Samsung Keyboard as an application window while the recorder is up.
+    // Only use that observation to retain an already qualified Notes field.
+    private fun notesKeyboardPresent(): Boolean = service.windows.any {
+        it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD ||
+            (it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.root?.packageName == "com.samsung.android.honeyboard")
+    }
+
+    private fun keyboardVisible(): Boolean =
+        service.windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
 
     private fun isSafeFocusedEditor(node: AccessibilityNodeInfo): Boolean =
         node.isEditable && node.isFocused && node.isVisibleToUser &&

@@ -54,6 +54,9 @@ internal enum class CommitOutcome {
  * by what it was.
  */
 internal interface EditorWrites {
+    /** A delegated Notes editor must use its original connection and positively verify the change. */
+    val requiresVerifiedCommit: Boolean get() = false
+
     fun locateTarget(): TargetState?
 
     /**
@@ -222,6 +225,7 @@ internal class InsertionAttempt(
         val baseline = AccessibilityInsertionRules.baseline(target.read)
         // After a focus action the COMMIT route is off (see [refocusTried]); PASTE needs no input session.
         val chosen = InsertionRoutePolicy.select(!refocusTried && commitEligible())
+        if (editor.requiresVerifiedCommit && chosen != InsertionRoute.COMMIT) return Tick.Expired(false)
         route = chosen
         return when (chosen) {
             InsertionRoute.COMMIT -> {
@@ -360,7 +364,7 @@ internal class InsertionAttempt(
         } catch (error: Exception) {
             null
         }
-        val judgement = if (read == null) Judgement.UNREADABLE else AccessibilityInsertionRules.judge(record, read)
+        val judgement = if (read == null) Judgement.UNREADABLE else AccessibilityInsertionRules.judge(nodeRecord(record, read), read)
         lastJudgement = judgement
         if (judgement == Judgement.MISS) sawMiss = true
         if (judgement == Judgement.UNREADABLE && unreadableSinceMs < 0) unreadableSinceMs = editor.now()
@@ -393,11 +397,22 @@ internal class InsertionAttempt(
         } catch (error: Exception) {
             null
         } ?: return null
-        if (AccessibilityInsertionRules.judge(record, read) != Judgement.VERIFIED) return null
+        if (AccessibilityInsertionRules.judge(nodeRecord(record, read), read) != Judgement.VERIFIED) return null
         lastJudgement = Judgement.VERIFIED
         evidence = Evidence.NODE
         lastMissShape = null
         return verdict(Judgement.VERIFIED)
+    }
+
+    // Samsung Notes creates a paragraph when the first keyboard commit fills an empty note.
+    // Accept only a full original-body read containing the entire dictated payload and that one LF.
+    private fun nodeRecord(record: Verification, read: EditorRead): Verification {
+        if (!editor.requiresVerifiedCommit || record.beforeText != "" || record.beforeWasHint || read.isShowingHintText ||
+            text.lastOrNull()?.isWhitespace() != false) return record
+        val start = record.beforeWindow ?: return record
+        if (!start.atDocumentStart || start.before.isNotEmpty() || start.selected.isNotEmpty() || start.after.isNotEmpty()) return record
+        val paragraph = record.insertedText.removeSuffix(" ") + "\n"
+        return if (read.text == paragraph) record.copy(insertedText = paragraph) else record
     }
 
     private fun verdict(judgement: Judgement): Tick = when {
@@ -440,7 +455,7 @@ internal class InsertionAttempt(
      * trusted.
      */
     private fun commitLandedButUnreadable(): Boolean =
-        route == InsertionRoute.COMMIT &&
+        !editor.requiresVerifiedCommit && route == InsertionRoute.COMMIT &&
             returned == Returned.VOID &&
             written &&
             !sawMiss &&

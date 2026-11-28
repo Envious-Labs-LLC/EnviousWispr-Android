@@ -56,6 +56,9 @@ internal enum class CommitOutcome {
  * by what it was.
  */
 internal interface EditorWrites {
+    /** A delegated Notes editor must use its original connection and positively verify the change. */
+    val requiresVerifiedCommit: Boolean get() = false
+
     fun locateTarget(): TargetState?
 
     /**
@@ -227,6 +230,7 @@ internal class InsertionAttempt(
         val baseline = AccessibilityInsertionRules.baseline(target.read)
         // After a focus action the COMMIT route is off (see [refocusTried]); PASTE needs no input session.
         val chosen = InsertionRoutePolicy.select(!refocusTried && commitEligible())
+        if (editor.requiresVerifiedCommit && chosen != InsertionRoute.COMMIT) return Tick.Expired(false)
         route = chosen
         return when (chosen) {
             InsertionRoute.COMMIT -> {
@@ -452,7 +456,7 @@ internal class InsertionAttempt(
      * trusted.
      */
     private fun commitLandedButUnreadable(): Boolean =
-        route == InsertionRoute.COMMIT &&
+        !editor.requiresVerifiedCommit && route == InsertionRoute.COMMIT &&
             returned == Returned.VOID &&
             written &&
             !sawMiss &&

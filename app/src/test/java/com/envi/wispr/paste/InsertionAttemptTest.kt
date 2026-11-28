@@ -55,6 +55,7 @@ class InsertionAttemptTest {
         /** The captured input session is still the pipe's live one; false models focus leaving the field. */
         var commitSessionLive: Boolean = true,
         var readCostMs: Long = 0L,
+        override val requiresVerifiedCommit: Boolean = false,
     ) : EditorWrites {
         var clock: Long = 0L
         var pastes = 0
@@ -174,6 +175,27 @@ class InsertionAttemptTest {
         InsertionAttempt(editor, text, smartInsertion = false, deadlineMs = deadline)
 
     // ---- #201: a sibling field in the same window holds input focus when the take stops ----------------
+
+    @Test fun anUnreadableNotesCommitIsNeverTrustedOrRepeated() {
+        val editor = FakeEditor(commitEligible = true, surroundingAvailable = false, readThrowsAfterWrite = true,
+            requiresVerifiedCommit = true)
+        val attempt = attempt(editor, deadline = 300L)
+        assertEquals(InsertionAttempt.Tick.Waiting, attempt.tick())
+        editor.clock = 250L
+        assertEquals(InsertionAttempt.Tick.Waiting, attempt.tick())
+        editor.clock = 300L
+        assertEquals(InsertionAttempt.Tick.Expired(true), attempt.tick())
+        assertEquals(1, editor.commits)
+        assertEquals(0, editor.stagings)
+    }
+
+    @Test fun missingOriginalNotesConnectionCannotFallThroughToPaste() {
+        val editor = FakeEditor(commitEligible = false, requiresVerifiedCommit = true)
+        val result = InsertionAttempt(editor, "new words", true, 2500L).tick()
+        assertEquals(InsertionAttempt.Tick.Expired(false), result)
+        assertEquals(0, editor.commits)
+        assertEquals(0, editor.stagings)
+    }
 
     @Test
     fun aSiblingFocusedFieldIsRefocusedOnceThenTheWordsArePastedNeverCommitted() {

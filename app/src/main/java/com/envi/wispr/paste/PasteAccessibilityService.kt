@@ -403,6 +403,7 @@ class PasteAccessibilityService : AccessibilityService() {
             dictionaryWatch?.onTextChanged(event)
             return
         }
+        tracker.observeNotesDeparture(event)
         val remembered = tracker.rememberEditableTarget(event)
         bubble.updateBubbleFromEvent(event, remembered)
         runner.onAccessibilityEvent(event.packageName?.toString())

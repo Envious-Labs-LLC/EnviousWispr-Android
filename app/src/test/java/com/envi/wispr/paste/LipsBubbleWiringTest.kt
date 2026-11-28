@@ -101,7 +101,8 @@ class LipsBubbleWiringTest {
         // An unremembered focus discovers WITH retry (the return to an app whose editor is already focused
         // emits no fresh focus event for the editor, and the editor can be exposed ~2 s late); a click just
         // re-checks without a traversal, to stay cheap (BUG 1 + phone-pass lag, 2026-09-13).
-        assertTrue(branch.contains("event.eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED) {"))
+        assertTrue(branch.contains("event.eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED ||"))
+        assertTrue(branch.contains("SamsungNotesBody.isDiscoveryClick(event.packageName, event.className)"))
         assertTrue(branch.contains("discoverFieldWithRetry()"))
         // The click on a non-editor re-checks without a traversal, and supersedes a running check's reads.
         assertTrue(branch.contains("requestCheck(BubbleFieldCheck(revalidate = true), supersedes = true)"))
@@ -317,7 +318,7 @@ class LipsBubbleWiringTest {
         // 2026-09-13). The filter is applied during the search: the active-root shortcut is gated on
         // window focus, and the windows loop skips unfocused windows.
         // Since #561 the search takes its window list and focus question: live reads for the pin.
-        assertTrue(tracker.contains("private fun findFocusedEditableTarget(): TargetSnapshot? = findFocusedEditableTarget({ service.windows }, ::isInFocusedWindow)"))
+        assertTrue(tracker.contains("private fun findFocusedEditableTarget(): TargetSnapshot? = findFocusedEditableTarget({ service.windows }, ::isInFocusedWindow, allowNotesBody = false)"))
         val body = PasteSources.slice(tracker, "private fun findFocusedEditableTarget(\n        windows:", "\n    }\n")
         assertTrue(body.contains("activeRoot?.takeIf { inFocusedWindow(it.windowId) }"))
         assertTrue(body.contains("if (!window.isFocused) continue"))

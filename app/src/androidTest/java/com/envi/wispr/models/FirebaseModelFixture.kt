@@ -14,8 +14,10 @@ internal object FirebaseModelFixture {
     fun stageS1IfRequested(context: Context) {
         val option = InstrumentationRegistry.getArguments().getString("firebaseS1Fixture") ?: return
         require(option == "true") { "firebaseS1Fixture must be true when supplied" }
-        stageModel(context, ModelManifest.s1, "firebase-s1-")
+        stageS1(context)
     }
+
+    fun stageS1(context: Context) = stageModel(context, ModelManifest.s1, "firebase-s1-")
 
     fun stageEg1IfRequested(context: Context) {
         val option = InstrumentationRegistry.getArguments().getString("firebaseEg1Fixture") ?: return

@@ -83,6 +83,9 @@ internal class DictionaryActions(
     val onDelete: (CustomTermRecord) -> Unit,
     val onBulkDelete: (Set<Long>) -> Unit,
     val onImport: (String) -> Unit,
+    val onSetLearningEnabled: (Boolean) -> Unit = {},
+    val onRemoveLearned: (String) -> Unit = {},
+    val onForgetDismissed: () -> Unit = {},
     val onPreviewContacts: suspend () -> ContactsImportPlan = { ContactsImportPlan.EMPTY },
     val onApplyContacts: (ContactsImportPlan) -> Unit = {},
 ) {

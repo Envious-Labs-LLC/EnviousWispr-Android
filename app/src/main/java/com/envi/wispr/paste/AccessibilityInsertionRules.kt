@@ -1,5 +1,8 @@
 package com.envi.wispr.paste
 
+import com.envi.wispr.dictionary.FinishedEditCandidate
+import com.envi.wispr.dictionary.ObservedInsertion
+
 /**
  * Pure safety rules shared by the accessibility insertion path and its tests.
  *
@@ -229,6 +232,45 @@ internal object AccessibilityInsertionRules {
             else -> return null
         }
         return Judgement.VERIFIED
+    }
+
+    /**
+     * Text observation is stricter than delivery. A full read must identify one unique actual splice.
+     * A trusted selection can disambiguate repeats. A collapsed or missing selection cannot.
+     */
+    fun observation(verification: Verification, after: EditorRead): ObservedInsertion? {
+        val before = verification.beforeText ?: return null
+        val actual = after.text?.takeUnless { after.isShowingHintText } ?: return null
+        if (before.length > FinishedEditCandidate.MAX_FIELD_CHARS || actual.length > FinishedEditCandidate.MAX_FIELD_CHARS) return null
+        val inserted = foldSpaces(verification.insertedText)
+        if (inserted.isEmpty()) return null
+        val foldedBefore = foldSpaces(before)
+        val foldedActual = foldSpaces(actual)
+        if (foldedBefore == foldedActual) return null
+        val selection = verification.selection
+        if (selection != null && selection.start != selection.end) {
+            if (!isSingleInsertion(foldedBefore, selection, inserted, foldedActual)) return null
+            return ObservedInsertion(actual, selection.start, selection.start + inserted.length)
+        }
+        if (foldedActual.length != foldedBefore.length + inserted.length) return null
+        val prefix = foldedBefore.commonPrefixWith(foldedActual).length
+        val suffix = foldedBefore.commonSuffixWith(foldedActual).length
+        val low = foldedBefore.length - suffix
+        val high = prefix
+        if (low > high) return null
+        val limit = high + inserted.length
+        val first = firstOccurrence(foldedActual, inserted, low, limit)
+        if (first < 0 || firstOccurrence(foldedActual, inserted, first + 1, limit) >= 0) return null
+        return ObservedInsertion(actual, first, first + inserted.length)
+    }
+
+    /** Reuse the commit proof only when the read includes the entire known field. */
+    fun windowObservation(verification: Verification, after: SurroundingWindow): ObservedInsertion? {
+        val before = verification.beforeWindow ?: return null
+        val baseline = verification.beforeText ?: return null
+        if (!before.atDocumentStart || !after.atDocumentStart || !before.coversDocumentEnd(baseline.length)) return null
+        if (after.before.length + after.after.length > FinishedEditCandidate.MAX_FIELD_CHARS) return null
+        return observation(verification, EditorRead(after.before + after.after, isShowingHintText = false))
     }
 
     /**

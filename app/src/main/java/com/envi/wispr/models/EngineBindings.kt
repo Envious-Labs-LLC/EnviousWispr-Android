@@ -19,6 +19,7 @@ internal object EngineBindings {
     enum class Engine(val service: Class<*>, val processSuffix: String) {
         SPEECH(AsrService::class.java, ":asr"),
         POLISH(PolishService::class.java, ":polish"),
+        DICTIONARY(com.envi.wispr.dictionary.DictionaryEngineService::class.java, ":dictionary"),
     }
 
     private class Held(val context: Context, val wrapper: ServiceConnection, val onRevoked: () -> Unit) {

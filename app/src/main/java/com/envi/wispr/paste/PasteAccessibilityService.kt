@@ -1,5 +1,11 @@
 package com.envi.wispr.paste
 
+import com.envi.wispr.BuildConfig
+import com.envi.wispr.dictionary.DictionaryConsent
+import com.envi.wispr.dictionary.FinishedEditCandidate
+import com.envi.wispr.dictionary.ObservedInsertion
+import com.envi.wispr.dictionary.judgeDictionaryEdit
+import com.envi.wispr.vocabulary.CustomTermRepository
 import com.envi.wispr.history.HistoryRow
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
@@ -219,6 +225,22 @@ class PasteAccessibilityService : AccessibilityService() {
          * carry WHY nothing was pinned all the way to the announcement. See
          * [InsertionJudgement.handoffToJudge].
          */
+        /** On the take owner's main thread, before any new pin or capture. */
+        internal fun stopDictionaryObservation() {
+            val service = instance ?: return
+            service.dictionaryTakeId = null
+            service.dictionaryWatch?.cancel()
+            service.dictionaryNotice?.close()
+        }
+
+        internal fun noteDictionaryTake(takeId: String) {
+            if (!BuildConfig.DICTIONARY_QUALIFICATION) return
+            val service = instance ?: return
+            service.dictionaryTakeId = takeId.takeIf { DictionaryConsent.allowed }
+            service.dictionaryWatch?.cancel()
+            service.dictionaryNotice?.close()
+        }
+
         internal fun pinTargetForDictation(): DictationTargetPin {
             val service = instance ?: return DictationTargetPin.SERVICE_NOT_RUNNING
             return service.callOnMain(DictationTargetPin.SERVICE_DID_NOT_ANSWER) {
@@ -273,12 +295,21 @@ class PasteAccessibilityService : AccessibilityService() {
     private val tracker = EditorTargetTracker(this) { traits ->
         if (instance === this) observedFieldState.value = traits
     }
+    private var dictionaryTakeId: String? = null
+    private var insertionContentEvents = false
+    private var dictionaryEditEvents = false
+    private val dictionaryWatch = if (BuildConfig.DICTIONARY_QUALIFICATION) {
+        DictionaryEditWatch(mainHandler, historyScope, ::setDictionaryEvents, ::learnDictionaryEdit)
+    } else null
+    private val dictionaryNotice = if (BuildConfig.DICTIONARY_QUALIFICATION) DictionaryUndoNotice(this, mainHandler) else null
+
     private val runner = AccessibilityInsertionRunner(
         this,
         mainHandler,
         tracker,
         setContentChanges = ::configureEventMode,
         inputSession = { editorInputSession },
+        onObservedInsertion = if (BuildConfig.DICTIONARY_QUALIFICATION) ::armDictionaryWatch else null,
     )
     private val bubble = AccessibilityBubbleHost(this, mainHandler, tracker, historyScope)
 
@@ -299,13 +330,56 @@ class PasteAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun configureEventMode(includeContentChanges: Boolean) {
-        serviceInfo = AccessibilityServiceInfo().apply {
-            eventTypes = BASE_EVENT_TYPES or if (includeContentChanges) {
-                AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
-            } else {
-                0
+    private fun learnDictionaryEdit(candidate: FinishedEditCandidate, claim: () -> Boolean) =
+        historyScope.launch(Dispatchers.Main.immediate) {
+            val owner = dictionaryTakeId
+            DebugLogger.log("DictionaryEdit", "Finished candidate originalChars=${candidate.original.length} replacementChars=${candidate.replacement.length}")
+            val canSend = {
+                DictionaryConsent.allowed && owner != null && owner == dictionaryTakeId &&
+                    instance === this@PasteAccessibilityService
             }
+            if (judgeDictionaryEdit(this@PasteAccessibilityService, candidate, canSend) != true || !canSend() || !claim()) {
+                return@launch
+            }
+            val repository = CustomTermRepository(applicationContext)
+            val learned = runCatching { repository.saveLearned(candidate.original, candidate.replacement) }.getOrNull() ?: return@launch
+            DebugLogger.log("DictionaryEdit", "Learned one pair")
+            if (!DictionaryConsent.allowed || owner == null || owner != dictionaryTakeId ||
+                instance !== this@PasteAccessibilityService
+            ) return@launch
+            dictionaryNotice?.show(candidate.replacement) {
+                historyScope.launch {
+                    if (runCatching { repository.dismissLearned(learned.revision) }.getOrDefault(false)) {
+                        DebugLogger.log("DictionaryEdit", "Undid one pair")
+                    }
+                }
+            }
+        }
+
+    private fun setDictionaryEvents(watching: Boolean) {
+        dictionaryEditEvents = watching
+        configureEventMode(insertionContentEvents)
+    }
+
+    private fun armDictionaryWatch(
+        takeId: String,
+        evidence: ObservedInsertion,
+        captured: EditorInputSession.Captured,
+    ) {
+        if (!DictionaryConsent.allowed || dictionaryTakeId != takeId) return
+        val target = tracker.pinnedObservationTarget() ?: return
+        val packageName = target.packageName?.toString() ?: return
+        if (packageName == this.packageName) return
+        val generation = editorInputSession?.observationGeneration(packageName, captured) ?: return
+        dictionaryWatch?.arm(evidence, target, generation)
+    }
+
+    private fun configureEventMode(includeContentChanges: Boolean) {
+        insertionContentEvents = includeContentChanges
+        serviceInfo = AccessibilityServiceInfo().apply {
+            eventTypes = BASE_EVENT_TYPES
+            if (includeContentChanges) eventTypes = eventTypes or AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+            if (dictionaryEditEvents) eventTypes = eventTypes or AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED
             feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC
             // This is the only writer of serviceInfo, and it replaces the whole object on every
             // call, so the input method flag lives here or it is wiped at the first request (#141).
@@ -318,13 +392,17 @@ class PasteAccessibilityService : AccessibilityService() {
     }
 
     /** The keyboard pipe: the framework asks for it once the input method flag is set. */
-    override fun onCreateInputMethod(): InputMethod = EditorInputSession(this)
+    override fun onCreateInputMethod(): InputMethod = EditorInputSession(this).withDictionaryWatch(dictionaryWatch)
 
     private val editorInputSession: EditorInputSession?
         get() = inputMethod as? EditorInputSession
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
+        if (event.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED) {
+            dictionaryWatch?.onTextChanged(event)
+            return
+        }
         val remembered = tracker.rememberEditableTarget(event)
         bubble.updateBubbleFromEvent(event, remembered)
         runner.onAccessibilityEvent(event.packageName?.toString())
@@ -350,6 +428,8 @@ class PasteAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
+        dictionaryWatch?.cancel()
+        dictionaryNotice?.close()
         DebugLogger.warn(TAG, "Accessibility insertion service interrupted")
         // The surface goes; the session owner's phase does NOT. It alone publishes to the bus, so a
         // reconnect renders whatever it retained and a hidden pill never reads as IDLE (#135, R1).
@@ -367,6 +447,8 @@ class PasteAccessibilityService : AccessibilityService() {
      * outgoing instance kill a replacement Android had already connected.
      */
     override fun onUnbind(intent: Intent?): Boolean {
+        dictionaryWatch?.cancel()
+        dictionaryNotice?.close()
         if (instance === this) publishBinding(null)
         markStopWasClean()
         bubble.onServiceUnbound()
@@ -374,6 +456,8 @@ class PasteAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        dictionaryWatch?.cancel()
+        dictionaryNotice?.close()
         // Retract the publication FIRST, so no reader sees a healthy binding on a dying service.
         if (instance === this) publishBinding(null)
         bubble.close()

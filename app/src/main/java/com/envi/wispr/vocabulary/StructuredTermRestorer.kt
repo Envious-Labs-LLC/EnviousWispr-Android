@@ -97,13 +97,34 @@ internal object StructuredTermRestorer {
                 return marker
             }
 
-            var result = replaceCompounds(text, ::markerFor)
-            result = replaceMulti(result, ::markerFor, fuzzy = false)
-            result = replaceMulti(result, ::markerFor, fuzzy = true)
-            result = replaceSingleExact(result, ::markerFor)
-            result = replaceSingleFuzzy(result, ::markerFor)
+            var result = restoreClaims(text, ::markerFor)
             protected.asReversed().forEach { (marker, replacement) -> result = result.replace(marker, replacement) }
             return result
+        }
+
+        /** Qualification conservatively skips the whole sentence if any manual or built-in claim exists. */
+        internal fun hasClaim(text: String): Boolean {
+            if (terms.isEmpty() || text.isBlank()) return false
+            return try {
+                restoreClaims(text, { _, _ -> throw VocabularyClaimFound }, { throw VocabularyClaimFound })
+                false
+            } catch (_: VocabularyClaimFound) {
+                true
+            }
+        }
+
+        private object VocabularyClaimFound : RuntimeException()
+
+        private fun restoreClaims(
+            text: String,
+            markerFor: (String, String) -> String,
+            onCanonicalCompound: () -> Unit = {},
+        ): String {
+            var result = replaceCompounds(text, markerFor, onCanonicalCompound)
+            result = replaceMulti(result, markerFor, fuzzy = false)
+            result = replaceMulti(result, markerFor, fuzzy = true)
+            result = replaceSingleExact(result, markerFor)
+            return replaceSingleFuzzy(result, markerFor)
         }
 
         private fun addAlias(surface: Surface) {
@@ -121,7 +142,11 @@ internal object StructuredTermRestorer {
             else exactJoined.getOrPut(key) { mutableListOf() }.add(surface)
         }
 
-        private fun replaceCompounds(text: String, markerFor: (String, String) -> String): String {
+        private fun replaceCompounds(
+            text: String,
+            markerFor: (String, String) -> String,
+            onCanonicalCompound: () -> Unit,
+        ): String {
             var current = text
             var tokens = tokenRegex.findAll(current).toList()
             var start = 0
@@ -137,7 +162,10 @@ internal object StructuredTermRestorer {
                     val canonicalJoined = owner.term.spelling.replace(" ", "")
                     // Pass 0 owns the key but deliberately declines an already-correct
                     // canonical, allowing the ordinary alias passes to decide it.
-                    if (joined == canonicalJoined) break
+                    if (joined == canonicalJoined) {
+                        onCanonicalCompound()
+                        break
+                    }
                     current = current.replaceRange(
                         window.first().range.first..window.last().range.last,
                         markerFor(owner.term.spelling, current),

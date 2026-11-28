@@ -1,5 +1,6 @@
 package com.envi.wispr.debug
 
+import com.envi.wispr.BuildConfig
 import com.envi.wispr.history.HistoryRow
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -23,8 +24,10 @@ import com.envi.wispr.paste.PasteAccessibilityService
 class DebugInsertReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val text = intent.getStringExtra("text") ?: "EnviousWispr debug insert"
+        val dictionaryTake = if (BuildConfig.DICTIONARY_QUALIFICATION) java.util.UUID.randomUUID().toString() else null
+        dictionaryTake?.let(PasteAccessibilityService::noteDictionaryTake)
         val pin = PasteAccessibilityService.pinTargetForDictation()
-        val handoff = PasteAccessibilityService.pasteWhenTargetReturns(HistoryRow.None, text)
+        val handoff = PasteAccessibilityService.pasteWhenTargetReturns(HistoryRow.None, text, takeId = dictionaryTake)
         DebugLogger.log("DebugInsert", "pin=$pin handoff=$handoff textChars=${text.length}")
     }
 }

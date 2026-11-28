@@ -1,5 +1,8 @@
 package com.envi.wispr.paste
 
+import com.envi.wispr.dictionary.DictionaryConsent
+import com.envi.wispr.dictionary.ObservedInsertion
+
 import com.envi.wispr.history.HistoryRow
 import android.accessibilityservice.AccessibilityService
 import android.content.ClipData
@@ -42,6 +45,7 @@ internal class AccessibilityInsertionRunner(
      * Android attaches the context, and the recorder reads it only when an ending is recorded (review round 1).
      */
     private val outcomes: InsertionOutcomeRecorder = InsertionOutcomeRecorder.forProcess(service),
+    private val onObservedInsertion: ((String, ObservedInsertion, EditorInputSession.Captured) -> Unit)? = null,
 ) {
     internal companion object {
         const val TAG = "PasteService"
@@ -167,6 +171,7 @@ internal class AccessibilityInsertionRunner(
             text = text,
             smartInsertion = policy.smartInsertion,
             deadlineMs = pending.deadlineMs,
+            captureObservation = onObservedInsertion != null && DictionaryConsent.allowed && takeId != null && recoveryTranscriptId == null,
         )
         pendingInsertion = pending
         setContentChanges(true)
@@ -233,6 +238,12 @@ internal class AccessibilityInsertionRunner(
                 // Mark recovered BEFORE `finish` clears `pendingInsertion`, so a rapid second tap
                 // cannot re-enter before Room emits the updated row (#17).
                 pending.recoveryTranscriptId?.let { com.envi.wispr.ui.HistoryInsertionRecovery.markSessionRecovered(it) }
+                val observed = attempt.observation
+                val owner = pending.takeId
+                val verifiedSession = pending.commitSession?.takeIf { tick.route == InsertionRoute.COMMIT }
+                if (observed != null && owner != null && verifiedSession != null) {
+                    runCatching { onObservedInsertion?.invoke(owner, observed, verifiedSession) }
+                }
                 finish(pending, InsertionOutcomeLine.Outcome.VERIFIED)
                 if (pending.policy.restoreClipboardAfterPaste) {
                     restorePreviousClipboardIfSafe(pending)

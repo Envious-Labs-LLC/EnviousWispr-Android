@@ -106,6 +106,14 @@ internal class EditorTargetTracker(
     /** The accessibility view id of the pinned editor, or null when nothing is pinned or it has none. */
     val pinnedViewId: String? get() = pinnedTarget?.viewId
 
+    /** Copy only the already pinned identity. The edit observer must not refresh the node here. */
+    fun pinnedObservationTarget(): AccessibilityNodeInfo? {
+        val node = pinnedTarget?.node ?: return null
+        if (PasswordFieldRule.isPasswordField(node)) return null
+        if (android.os.Build.VERSION.SDK_INT >= 34 && node.isAccessibilityDataSensitive) return null
+        return AccessibilityNodeInfo.obtain(node)
+    }
+
     /** True when the event named a new editable target and it was remembered. */
     fun rememberEditableTarget(event: AccessibilityEvent): Boolean {
         val eventPackage = event.packageName?.toString().orEmpty()

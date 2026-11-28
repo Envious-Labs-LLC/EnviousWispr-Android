@@ -174,6 +174,8 @@ internal class DictationSessionRig {
         compileMatcher: (List<CustomTerm>) -> com.envi.wispr.vocabulary.StructuredTermRestorer.Matcher = com.envi.wispr.vocabulary.StructuredTermRestorer::compile,
         /** Production's bound by default; teardown-during-awaitRescue rows widen it to avoid CI wall-clock flake. */
         rescueWaitBoundMs: Long = RescuedWords.RESCUE_WRITE_BOUND_MS,
+        loadLearnedInventory: (suspend () -> com.envi.wispr.vocabulary.LearnedUseInventory?)? = null,
+        checkLearnedUse: (suspend (com.envi.wispr.vocabulary.LearnedUse, String, Long, () -> Boolean) -> Boolean?)? = null,
     ): DictationSessionCoordinator = DictationSessionCoordinator(
         host = host,
         surface = surface,
@@ -181,6 +183,8 @@ internal class DictationSessionRig {
         insertion = insertion,
         log = log,
         preferences = preferences,
+        loadLearnedInventory = loadLearnedInventory,
+        checkLearnedUse = checkLearnedUse,
         historyWrites = historyWrites,
         historySaves = HistorySaveObserver(
             scope = historySaveScope,
@@ -374,7 +378,8 @@ internal class DictationSessionRig {
             events += "clipboard:$text"
             return clipboardWorks
         }
-        override fun autoPasteAvailability(): AutoPasteAvailability = autoPaste
+        @Volatile var onAutoPasteRead: (() -> Unit)? = null
+        override fun autoPasteAvailability(): AutoPasteAvailability = autoPaste.also { onAutoPasteRead?.invoke() }
         override fun removeForegroundAndDismiss() { events += "foreground-removed" }
         /** #37 calls, in order, kept apart from [events] so existing event-order assertions are unchanged. */
         val speechHold = mutableListOf<String>()

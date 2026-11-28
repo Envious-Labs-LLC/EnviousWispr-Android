@@ -32,15 +32,36 @@ internal class EditorInputSession(service: AccessibilityService) : InputMethod(s
     var generation: Long = 0L
         private set
 
+    private var dictionaryWatch: DictionaryEditWatch? = null
+
+    fun withDictionaryWatch(watch: DictionaryEditWatch?) = apply { dictionaryWatch = watch }
+
+    fun observationGeneration(packageName: String, captured: Captured): Long? {
+        val info = currentInputEditorInfo ?: return null
+        if (!isLive(captured) || captured.packageName != packageName || info.packageName != packageName ||
+            info.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING != 0
+        ) return null
+        return captured.generation
+    }
+
+    override fun onUpdateSelection(
+        oldSelStart: Int, oldSelEnd: Int, newSelStart: Int, newSelEnd: Int, candidatesStart: Int, candidatesEnd: Int,
+    ) {
+        super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        dictionaryWatch?.onSelection(generation, oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+    }
+
     override fun onStartInput(attribute: EditorInfo, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
         generation += 1
+        dictionaryWatch?.inputSessionChanged()
         DebugLogger.debug(TAG, "Input started on the pipe: package=${attribute.packageName} restarting=$restarting generation=$generation")
     }
 
     override fun onFinishInput() {
         super.onFinishInput()
         generation += 1
+        dictionaryWatch?.inputSessionChanged()
         DebugLogger.debug(TAG, "Input finished on the pipe: generation=$generation")
     }
 

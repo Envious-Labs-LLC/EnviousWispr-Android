@@ -78,7 +78,10 @@ internal interface DownloadControl {
 internal data class TransportResponse(val stream: InputStream, val resumed: Boolean)
 internal fun interface ModelTransport { fun open(url: String, offset: Long): TransportResponse }
 
-internal class ModelDeliveryStore(private val root: File) {
+internal class ModelDeliveryStore(
+    private val root: File,
+    private val onInstalledFilesChanging: (ModelDescriptor) -> Unit = {},
+) {
     // Mutations of the same canonical model directory serialize across store instances.
     // Control records have a separate short lock so Pause can interrupt a blocked transfer.
     private fun lock(model: ModelDescriptor): Any = MODEL_OPERATION_LOCKS.computeIfAbsent(
@@ -189,6 +192,7 @@ internal class ModelDeliveryStore(private val root: File) {
         val finished = if (!admitFinished) null else listOf(File(root, ".${model.id}.download"), File(root, ".${model.id}.adopt"))
             .firstOrNull { verifies(it, model) }
         if (finished != null) {
+            onInstalledFilesChanging(model)
             // The verified copy is the one kept; whatever sits at final (broken, or nothing) makes way for it.
             if (finalPresent && !ModelTree.delete(final)) return false
             if (!finished.renameTo(final)) return false
@@ -198,7 +202,9 @@ internal class ModelDeliveryStore(private val root: File) {
         if (finalPresent) return false
         // Outside the gate on purpose: final is missing, so no engine can hold it open, and every reader verifies what
         // appears there; a download in this state keeps the previous model dictating even if its transfer fails (#492).
-        return Files.isDirectory(old.toPath(), LinkOption.NOFOLLOW_LINKS) && old.renameTo(final)
+        if (!Files.isDirectory(old.toPath(), LinkOption.NOFOLLOW_LINKS)) return false
+        onInstalledFilesChanging(model)
+        return old.renameTo(final)
     }
 
     /** Cheap installation identity for reusing an already verified native instance. Not first-load verification. */
@@ -372,6 +378,7 @@ internal class ModelDeliveryStore(private val root: File) {
     private fun admitStaged(model: ModelDescriptor, staging: File, admission: (mutation: () -> Boolean) -> Boolean?): DownloadStatus {
         val total = model.files.sumOf { it.expectedBytes }
         val admitted = admission {
+            onInstalledFilesChanging(model)
             val final = finalDirectory(model)
             val old = File(root, ".${model.id}.old")
             ModelTree.delete(old)
@@ -387,7 +394,9 @@ internal class ModelDeliveryStore(private val root: File) {
     }
 
     fun remove(model: ModelDescriptor): Boolean = synchronized(lock(model)) {
-        val removedFinal = ModelTree.delete(finalDirectory(model))
+        val final = finalDirectory(model)
+        if (Files.exists(final.toPath(), LinkOption.NOFOLLOW_LINKS)) onInstalledFilesChanging(model)
+        val removedFinal = ModelTree.delete(final)
         removedFinal && cleanupArtifacts(model)
     }
     /** Cleanup is committed once per WorkManager request, before it can write any fresh download bytes. */

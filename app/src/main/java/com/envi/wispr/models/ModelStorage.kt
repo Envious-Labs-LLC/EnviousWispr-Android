@@ -6,6 +6,12 @@ import java.io.File
 /** Shared app-private model paths for the main process and isolated model processes. */
 internal object ModelStorage {
     fun root(context: Context): File = File(context.applicationContext.noBackupFilesDir, "models")
+    /** Final-folder writers share this notification; readers do not need to subscribe. */
+    fun deliveryStore(context: Context): ModelDeliveryStore = ModelDeliveryStore(root(context)) { model ->
+        if (model.id == ModelManifest.s1.id) {
+            com.envi.wispr.dictionary.DictionaryConsent.sharedModelChanged(context)
+        }
+    }
     fun directory(context: Context, model: ModelDescriptor): File = File(root(context), model.id)
     /** The CURRENT revision is installed and verified: the question for cards, downloads and updates. */
     fun isReady(context: Context, model: ModelDescriptor): Boolean = ModelDeliveryStore(root(context)).isVerified(model)

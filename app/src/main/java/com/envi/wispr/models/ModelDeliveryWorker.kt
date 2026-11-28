@@ -28,7 +28,7 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val model = ModelManifest.all.firstOrNull { it.id == inputData.getString(KEY_MODEL_ID) }
             ?: return@withContext failure("unknown model")
-        val store = ModelDeliveryStore(ModelStorage.root(applicationContext))
+        val store = ModelStorage.deliveryStore(applicationContext)
         val root = ModelStorage.root(applicationContext)
         val controls = ModelDeliveryControlStore(root)
         if (!ModelStorage.ensureDirectory(root)) {

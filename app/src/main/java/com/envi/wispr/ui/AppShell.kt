@@ -243,6 +243,12 @@ internal fun EnviousWisprApp(
                             onDelete = actions.dictionary.onDelete,
                             onBulkDelete = actions.dictionary.onBulkDelete,
                             onImport = actions.dictionary.onImport,
+                            learned = state.dictionary.learned,
+                            learningState = state.dictionary.learningState,
+                            learningAutoPasteReady = state.readiness.autoPaste == com.envi.wispr.paste.AutoPasteAvailability.LIVE,
+                            onSetLearningEnabled = actions.dictionary.onSetLearningEnabled,
+                            onRemoveLearned = actions.dictionary.onRemoveLearned,
+                            onForgetDismissed = actions.dictionary.onForgetDismissed,
                             onPreviewContacts = actions.dictionary.onPreviewContacts,
                             onApplyContacts = actions.dictionary.onApplyContacts,
                         )

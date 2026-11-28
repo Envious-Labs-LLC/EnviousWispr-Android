@@ -13,6 +13,8 @@ object S1Native {
     /** Loads the best CPU variant for this processor; returns "<variant> | <system info>" or "ERROR: ...". */
     external fun initialize(nativeLibraryDir: String): String
     external fun loadModel(modelPath: String, contextSize: Int, threadCount: Int): String
+    external fun loadDictionaryBase(modelPath: String): String
+    external fun dictionaryUseScore(adapterPath: String, prompt: String, prefixPath: String?): Double
     external fun warmPrefix(systemPrompt: String): Boolean
     external fun generate(systemPrompt: String, userPrompt: String, maxTokens: Int): String
 

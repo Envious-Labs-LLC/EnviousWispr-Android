@@ -188,16 +188,20 @@ class ModelBootstrapApplication : Application() {
         val app = this
         // #108: the swap gate opens once no admission is left half done (a cheap check for `.old`, no hashing), so
         // no engine binds while recovery could still move a model folder. The common start opens it right here.
-        val interrupted = runCatching { ModelManifest.all.any { ModelDeliveryStore(ModelStorage.root(app)).interruptedAdmission(it) } }.getOrDefault(true)
+        val modelStore = ModelStorage.deliveryStore(app)
+        val interrupted = runCatching { ModelManifest.all.any(modelStore::interruptedAdmission) }.getOrDefault(true)
         if (!interrupted) ModelSwapGate.main.recovered()
         speechUpgradeScope.launch {
             // #492: an admission a process death interrupted is finished or undone before anything decides the
             // model is missing. Never throws; serialized with the worker by the store's per-model lock.
-            ModelManifest.all.forEach { model ->
-                runCatching { ModelDeliveryStore(ModelStorage.root(app)).reconcile(model) }
-                    .onSuccess { if (it) com.envi.wispr.debug.DebugLogger.log("ModelDelivery", "Recovered an interrupted model admission (${model.id})") }
+            if (interrupted) {
+                ModelManifest.all.forEach { model ->
+                    runCatching { modelStore.reconcile(model) }
+                        .onSuccess { if (it) com.envi.wispr.debug.DebugLogger.log("ModelDelivery", "Recovered an interrupted model admission (${model.id})") }
+                }
+                ModelSwapGate.main.recovered()
             }
-            ModelSwapGate.main.recovered()
+            com.envi.wispr.dictionary.DictionaryConsent.restore(app)
             runCatching { ModelDeliveryWorker.reapplyNetwork(app, onlyLegacyWifi = true) }
                 .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
             SpeechModelUpgrade.run(app)

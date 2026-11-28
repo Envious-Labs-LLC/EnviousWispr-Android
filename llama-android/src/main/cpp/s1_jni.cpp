@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
+#include <numeric>
 #include <cstring>
 #include <mutex>
 #include <sstream>
@@ -530,18 +532,21 @@ Java_com_envi_wispr_llama_S1Native_initialize(
     return to_jstring(env, g_cpu_variant + " | " + llama_print_system_info());
 }
 
-extern "C" JNIEXPORT jstring JNICALL
-Java_com_envi_wispr_llama_S1Native_loadModel(
-    JNIEnv * env, jobject, jstring model_path, jint context_size, jint thread_count) {
+static jstring load_model(
+    JNIEnv * env, jstring model_path, jint context_size, jint thread_count, bool single_decision) {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!g_backend_initialized) return to_jstring(env, "ERROR: Runtime is not initialized");
 
     free_model();
     g_context_size = std::clamp(static_cast<int>(context_size), 512, 4096);
-    const int available_threads = std::max(2L, sysconf(_SC_NPROCESSORS_ONLN) - 2);
+    // The checker decodes once after preparation and remains subject to its own deadline.
+    // Ordinary polish keeps the two-core reserve used for its longer multi-token runs.
+    const int reserved_cores = single_decision ? 0 : 2;
+    const int available_threads = std::max(2L, sysconf(_SC_NPROCESSORS_ONLN) - reserved_cores);
     const int threads = std::clamp(static_cast<int>(thread_count), 2, available_threads);
 
     llama_model_params model_params = llama_model_default_params();
+    model_params.use_extra_bufts = !single_decision;
     const std::string path = from_jstring(env, model_path);
     g_model = llama_model_load_from_file(path.c_str(), model_params);
     if (g_model == nullptr) return to_jstring(env, "ERROR: Unable to load S1-mini model");
@@ -561,10 +566,12 @@ Java_com_envi_wispr_llama_S1Native_loadModel(
     }
 
     g_batch = llama_batch_init(BATCH_SIZE, 0, 1);
-    g_templates = common_chat_templates_init(g_model, "");
-    if (!g_templates) {
-        free_model();
-        return to_jstring(env, "ERROR: S1-mini chat template is unavailable");
+    if (!single_decision) {
+        g_templates = common_chat_templates_init(g_model, "");
+        if (!g_templates) {
+            free_model();
+            return to_jstring(env, "ERROR: S1-mini chat template is unavailable");
+        }
     }
 
     char description[256];
@@ -574,6 +581,73 @@ Java_com_envi_wispr_llama_S1Native_loadModel(
            << " | copy-ahead " << copy_ahead_limit();
     log_info(status.str());
     return to_jstring(env, status.str());
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_envi_wispr_llama_S1Native_loadModel(
+    JNIEnv * env, jobject, jstring model_path, jint context_size, jint thread_count) {
+    return load_model(env, model_path, context_size, thread_count, false);
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_envi_wispr_llama_S1Native_loadDictionaryBase(JNIEnv * env, jobject, jstring model_path) {
+    // One short decision cannot amortize repacking the shared model weights.
+    return load_model(env, model_path, 512, 4, true);
+}
+
+// Runs once on a fresh S1 context in the dictionary worker. Unload frees the adapter with the model.
+extern "C" JNIEXPORT jdouble JNICALL
+Java_com_envi_wispr_llama_S1Native_dictionaryUseScore(
+    JNIEnv * env, jobject, jstring adapter_path, jstring prompt, jstring prefix_path) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (g_model == nullptr || g_context == nullptr) return -1.0;
+    const auto tokens = common_tokenize(g_context, from_jstring(env, prompt), true, true);
+    if (tokens.empty() || tokens.size() > BATCH_SIZE) return -1.0;
+    const auto path = from_jstring(env, adapter_path);
+    auto * adapter = llama_adapter_lora_init(g_model, path.c_str());
+    if (adapter == nullptr) return -1.0;
+    float scale = 1.0f;
+    if (llama_set_adapters_lora(g_context, &adapter, 1, &scale) != 0) return -1.0;
+    const auto memory = llama_get_memory(g_context);
+    llama_memory_clear(memory, false);
+
+    size_t cached = 0;
+    if (prefix_path != nullptr) {
+        const auto saved_path = from_jstring(env, prefix_path);
+        llama_tokens prefix(tokens.size());
+        const size_t restored = llama_state_seq_load_file(g_context, saved_path.c_str(), 0,
+            prefix.data(), prefix.size(), &cached);
+        if (restored == 0 || cached == 0 || cached >= tokens.size() ||
+            !std::equal(prefix.begin(), prefix.begin() + cached, tokens.begin()) ||
+            llama_memory_seq_pos_max(memory, 0) != static_cast<llama_pos>(cached) - 1) {
+            llama_memory_clear(memory, false);
+            cached = 0;
+        }
+    }
+    if (decode_tokens(tokens, cached) != 0) return -1.0;
+    const float * logits = llama_get_logits_ith(g_context, -1);
+    const auto * vocab = llama_model_get_vocab(g_model);
+    const int count = llama_vocab_n_tokens(vocab);
+    constexpr int top_count = 20;
+    if (logits == nullptr || count < top_count) return -1.0;
+    std::vector<llama_token> ranked(count);
+    std::iota(ranked.begin(), ranked.end(), 0);
+    std::partial_sort(ranked.begin(), ranked.begin() + top_count, ranked.end(),
+        [logits](llama_token a, llama_token b) {
+            if (!std::isfinite(logits[a])) return false;
+            if (!std::isfinite(logits[b])) return true;
+            return logits[a] == logits[b] ? a < b : logits[a] > logits[b];
+        });
+    double a = 0;
+    double b = 0;
+    for (int i = 0; i < top_count && std::isfinite(logits[ranked[i]]); ++i) {
+        char piece[4];
+        if (llama_token_to_piece(vocab, ranked[i], piece, sizeof(piece), 0, false) != 1) continue;
+        const auto weight = std::exp(static_cast<double>(logits[ranked[i]]) - logits[ranked[0]]);
+        if (piece[0] == 'A') a += weight;
+        if (piece[0] == 'B') b += weight;
+    }
+    return a + b > 0 ? b / (a + b) : -1.0;
 }
 
 extern "C" JNIEXPORT jboolean JNICALL

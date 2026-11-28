@@ -422,7 +422,22 @@ internal class AppPreferences internal constructor(
         dataStore.edit { preferences -> preferences[Keys.SILENCE_PAUSE_SECONDS] = safe }
     }
 
+    /** Deliberate per-install opt-in, kept out of the shared settings telemetry snapshot. */
+    val dictionaryConsent: Flow<Boolean> = dataStore.data.map {
+        it[Keys.DICTIONARY_REQUESTED] == true &&
+            it[Keys.DICTIONARY_NOTICE_VERSION] == com.envi.wispr.dictionary.DictionaryConsent.NOTICE_VERSION
+    }.catch { failure -> if (failure is IOException) emit(false) else throw failure }
+
+    suspend fun setDictionaryConsent(enabled: Boolean, noticeVersion: Int) {
+        dataStore.edit {
+            it[Keys.DICTIONARY_REQUESTED] = enabled
+            if (enabled) it[Keys.DICTIONARY_NOTICE_VERSION] = noticeVersion
+        }
+    }
+
     private object Keys {
+        val DICTIONARY_REQUESTED = booleanPreferencesKey("dictionary_requested")
+        val DICTIONARY_NOTICE_VERSION = intPreferencesKey("dictionary_notice_version")
         val BUBBLE_HIDDEN_APPS = stringSetPreferencesKey("bubble_hidden_apps")
         val BUBBLE_SHOW_ON_PASSWORDS = booleanPreferencesKey("bubble_show_on_passwords")
         val RECORDING_SOUNDS = booleanPreferencesKey("recording_sounds_enabled")

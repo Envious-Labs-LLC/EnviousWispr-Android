@@ -1,5 +1,8 @@
 package com.envi.wispr.ui
 
+import com.envi.wispr.BuildConfig
+import com.envi.wispr.dictionary.DictionaryConsent
+import com.envi.wispr.dictionary.checkDictionaryUse
 import android.app.Notification
 import android.app.Service
 import android.content.ClipData
@@ -261,6 +264,11 @@ class DictationSessionService : Service() {
             insertion = AccessibilityInsertionGateway,
             log = DebugSessionLog,
             preferences = preferences,
+            dictionaryReady = { DictionaryConsent.allowed },
+            loadLearnedInventory = if (BuildConfig.DICTIONARY_QUALIFICATION) customTermRepository::learnedUseInventory else null,
+            checkLearnedUse = { proposal, original, deadline, canSend ->
+                checkDictionaryUse(applicationContext, proposal.spelling, original, proposal.text, deadline, canSend)
+            },
             historyWrites = ModelBootstrapApplication.historyWrites(applicationContext),
             historySaves = ModelBootstrapApplication.historySaves(applicationContext),
             rescuedWords = ModelBootstrapApplication.rescuedWords(applicationContext),

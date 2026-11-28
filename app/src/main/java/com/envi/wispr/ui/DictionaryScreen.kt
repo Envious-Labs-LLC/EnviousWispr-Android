@@ -1,5 +1,11 @@
 package com.envi.wispr.ui
 
+import com.envi.wispr.BuildConfig
+import com.envi.wispr.dictionary.DictionaryConsent
+import com.envi.wispr.R
+import com.envi.wispr.vocabulary.LearnedDictionaryPair
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.res.stringResource
 import android.Manifest
 import android.app.Activity
 import android.content.Intent
@@ -303,6 +309,56 @@ private fun DictionaryTermRow(
 }
 
 @Composable
+private fun DictionaryLearningControls(
+    state: DictionaryConsent.State,
+    autoPasteReady: Boolean,
+    setEnabled: (Boolean) -> Unit,
+) {
+    var showConsent by rememberSaveable { mutableStateOf(false) }
+    val status = when (state) {
+        DictionaryConsent.State.OFF -> R.string.dictionary_learning_off
+        DictionaryConsent.State.PREPARING -> R.string.dictionary_learning_preparing
+        DictionaryConsent.State.READY ->
+            if (autoPasteReady) R.string.dictionary_learning_ready else R.string.dictionary_learning_needs_paste
+        DictionaryConsent.State.MODELS_MISSING -> R.string.dictionary_learning_missing
+        DictionaryConsent.State.STOPPING -> R.string.dictionary_learning_stopping
+        DictionaryConsent.State.SAVE_ON_FAILED, DictionaryConsent.State.SAVE_OFF_FAILED -> R.string.dictionary_setting_failed
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(stringResource(R.string.dictionary_learning_title), style = MaterialTheme.typography.titleMedium)
+            Text(stringResource(status), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        when (state) {
+            DictionaryConsent.State.OFF, DictionaryConsent.State.SAVE_ON_FAILED ->
+                TextButton(onClick = { showConsent = true }) { Text(stringResource(R.string.dictionary_learning_enable)) }
+            DictionaryConsent.State.STOPPING -> Unit
+            else -> TextButton(onClick = { setEnabled(false) }) {
+                Text(stringResource(R.string.dictionary_learning_disable))
+            }
+        }
+    }
+    if (showConsent) {
+        AlertDialog(
+            onDismissRequest = { showConsent = false },
+            title = { Text(stringResource(R.string.dictionary_learning_title)) },
+            text = { Text(stringResource(R.string.dictionary_learning_consent)) },
+            dismissButton = {
+                TextButton(onClick = { showConsent = false }) { Text(stringResource(R.string.dictionary_learning_decline)) }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    showConsent = false
+                    setEnabled(true)
+                }) {
+                    Text(stringResource(R.string.dictionary_learning_enable))
+                }
+            },
+        )
+    }
+}
+
+@Composable
 internal fun DictionaryScreen(
     terms: List<CustomTermRecord>,
     allTerms: List<CustomTermRecord>,
@@ -315,6 +371,12 @@ internal fun DictionaryScreen(
     onDelete: (CustomTermRecord) -> Unit,
     onBulkDelete: (Set<Long>) -> Unit,
     onImport: (String) -> Unit,
+    learned: List<LearnedDictionaryPair> = emptyList(),
+    learningState: DictionaryConsent.State = DictionaryConsent.State.OFF,
+    learningAutoPasteReady: Boolean = false,
+    onSetLearningEnabled: (Boolean) -> Unit = {},
+    onRemoveLearned: (String) -> Unit = {},
+    onForgetDismissed: () -> Unit = {},
     onPreviewContacts: suspend () -> ContactsImportPlan = { ContactsImportPlan.EMPTY },
     onApplyContacts: (ContactsImportPlan) -> Unit = {},
 ) {
@@ -526,6 +588,29 @@ internal fun DictionaryScreen(
         }
         error?.let {
             Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+        }
+        if (BuildConfig.DICTIONARY_QUALIFICATION) {
+            DictionaryLearningControls(learningState, learningAutoPasteReady, onSetLearningEnabled)
+            Text(stringResource(R.string.dictionary_auto_learned), style = MaterialTheme.typography.titleMedium)
+            learned.forEach { pair ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(pair.replacement.orEmpty(), style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            stringResource(R.string.dictionary_learned_from, pair.heard.orEmpty()),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    TextButton(onClick = { onRemoveLearned(pair.revision) }) {
+                        Text(stringResource(R.string.dictionary_remove_learned))
+                    }
+                }
+            }
+            if (search.isBlank()) {
+                TextButton(onClick = onForgetDismissed) {
+                    Text(stringResource(R.string.dictionary_forget_dismissed))
+                }
+            }
         }
         if (terms.isEmpty()) {
             Card(

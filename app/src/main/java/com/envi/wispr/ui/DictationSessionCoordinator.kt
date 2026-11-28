@@ -6,11 +6,14 @@ import com.envi.wispr.audio.CaptureEnding
 import com.envi.wispr.audio.RecordingLimits
 import com.envi.wispr.audio.SpeechEvidence
 import com.envi.wispr.cleanup.LanguageDetector
+import com.envi.wispr.dictionary.DICTIONARY_USE_BUDGET_MS
 import com.envi.wispr.history.HistoryRecoveryCoordinator
 import com.envi.wispr.history.HistoryWriteQueue
 import com.envi.wispr.history.TranscriptEntity
 import com.envi.wispr.history.TranscriptRepository
+import com.envi.wispr.paste.AutoPasteAvailability
 import com.envi.wispr.paste.DictationTargetPin
+import com.envi.wispr.paste.PasteAccessibilityService
 import com.envi.wispr.polish.PolishContext
 import com.envi.wispr.polish.PolishEngineLabels
 import com.envi.wispr.polish.PolishPolicy
@@ -30,13 +33,18 @@ import com.envi.wispr.telemetry.recordTakeEnding
 import com.envi.wispr.telemetry.Telemetry
 import com.envi.wispr.telemetry.TelemetryChannels
 import com.envi.wispr.vocabulary.CustomTerm
+import com.envi.wispr.vocabulary.DictionaryVocabularyRevision
+import com.envi.wispr.vocabulary.LearnedUse
+import com.envi.wispr.vocabulary.LearnedUseInventory
 import com.envi.wispr.vocabulary.StructuredTermRestorer
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.withContext
@@ -112,6 +120,9 @@ internal class DictationSessionCoordinator(
     private val swapGate: com.envi.wispr.models.ModelSwapGate = com.envi.wispr.models.ModelSwapGate.main,
     private val recordingProtection: RecordingProtectionOwner? = null,
     private val rescueWaitBoundMs: Long = RescuedWords.RESCUE_WRITE_BOUND_MS,
+    private val dictionaryReady: () -> Boolean = { true },
+    private val loadLearnedInventory: (suspend () -> LearnedUseInventory?)? = null,
+    private val checkLearnedUse: (suspend (LearnedUse, original: String, deadline: Long, canSend: () -> Boolean) -> Boolean?)? = null,
 ) : PipelineController.Listener {
     companion object {
         /**
@@ -148,6 +159,7 @@ internal class DictationSessionCoordinator(
      * everything. Published once, in `beginSession`.
      */
     @Volatile private var take: TakeContext = TakeContext.NONE
+    private var learnedInventory: Deferred<LearnedUseInventory?>? = null
     @Volatile private var captureClosedSafely = true
     private var endingFailureLine: String? = null
 
@@ -393,6 +405,21 @@ internal class DictationSessionCoordinator(
         val acceptedAtMs = host.elapsedRealtimeMs()
         historyRecovery.recordAdmitted()
         val takeId = UUID.randomUUID().toString().lowercase()
+        PasteAccessibilityService.noteDictionaryTake(takeId)
+        learnedInventory?.cancel()
+        val dictionaryRevision = DictionaryVocabularyRevision.readable()
+            .takeIf { loadLearnedInventory != null && dictionaryReady() }
+        learnedInventory = loadLearnedInventory?.takeIf { dictionaryRevision != null }?.let { load ->
+            scope.async {
+                try {
+                    load()?.takeIf { it.revision == dictionaryRevision }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
+            }
+        }
         runCatching { host.beginRecordingFeedback(takeId) }
         // The take's own log (#378), before any of its lines: it carries the id to the local log file and starts
         // this process's timing of the take.
@@ -1052,12 +1079,55 @@ internal class DictationSessionCoordinator(
         checkNotNull(polish).prepare(rawText, sessionPreferences)
     }
 
-    /** The controller's text, published: the engine's answer, or the deterministic fallback under its label. */
-    private fun publishPrepared(prepared: PreparedText) = when (prepared) {
+    private data class ApprovedLearnedUse(val use: LearnedUse, val deadline: Long)
+
+    /** The optional check gets one chance above the existing publication reservation. */
+    private fun publishPrepared(prepared: PreparedText) {
+        val inventory = learnedInventory
+        val check = checkLearnedUse
+        if (inventory == null || !inventory.isCompleted || check == null) {
+            publishPreparedText(prepared)
+            return
+        }
+        val deadline = host.elapsedRealtimeMs() + DICTIONARY_USE_BUDGET_MS
+        if (host.autoPasteAvailability() != AutoPasteAvailability.LIVE) {
+            publishPreparedText(prepared)
+            return
+        }
+        val current = take
+        scope.launch(mainDispatcher, start = CoroutineStart.UNDISPATCHED) {
+            val decision = scope.async {
+                try {
+                    val proposal = inventory.takeUnless { it.isCancelled }?.await()?.propose(prepared.text)
+                        ?: return@async null
+                    val canSend = {
+                        !destroyed.get() && current === take && current.arbiter.isOpen && dictionaryReady() &&
+                            DictionaryVocabularyRevision.readable() == proposal.revision &&
+                            host.autoPasteAvailability() == AutoPasteAvailability.LIVE && host.elapsedRealtimeMs() < deadline
+                    }
+                    proposal.takeIf { canSend() && check(it, prepared.text, deadline, canSend) == true }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
+            }
+            val approved = try {
+                withTimeoutOrNull(deadline - host.elapsedRealtimeMs()) { decision.await() }
+            } finally {
+                decision.cancel()
+            }
+            if (!destroyed.get() && current === take && current.arbiter.isOpen) {
+                publishPreparedText(prepared, approved?.let { ApprovedLearnedUse(it, deadline) })
+            }
+        }
+    }
+
+    private fun publishPreparedText(prepared: PreparedText, application: ApprovedLearnedUse? = null) = when (prepared) {
         is PreparedText.Polished ->
-            publishResult(prepared.text, prepared.engine, prepared.latencyMs, prepared.reason, prepared.statusCode, prepared.context, prepared.processing, prepared.requestId, prepared.diagnostics, prepared.waitMs)
+            publishResult(prepared.text, prepared.engine, prepared.latencyMs, prepared.reason, prepared.statusCode, prepared.context, prepared.processing, prepared.requestId, prepared.diagnostics, prepared.waitMs, application)
         is PreparedText.Fallback ->
-            publishResult(prepared.text, PolishEngineLabels.DETERMINISTIC, 0, prepared.reason, 0, prepared.context, polishWaitMs = prepared.waitMs)
+            publishResult(prepared.text, PolishEngineLabels.DETERMINISTIC, 0, prepared.reason, 0, prepared.context, polishWaitMs = prepared.waitMs, application = application)
     }
 
     /**
@@ -1079,6 +1149,7 @@ internal class DictationSessionCoordinator(
         requestId: Long = 0,
         diagnostics: com.envi.wispr.polish.LocalPolishDiagnostics? = null,
         polishWaitMs: Long? = null,
+        application: ApprovedLearnedUse? = null,
     ) {
         // The polish facts, written before the reservation so an ending committed by anyone after this
         // point carries them; the reason arrives once per take through the ledger, so the defect it may
@@ -1090,8 +1161,8 @@ internal class DictationSessionCoordinator(
             if (polishContext == PolishContext.Local) com.envi.wispr.device.DeviceTier.current else null,
         )
         // The immutable payload FIRST, so the reservation and its write can be one operation below.
-        val payload = Publication(
-            finalText = text.ifBlank { rawTranscript },
+        fun payloadFor(selectedText: String) = Publication(
+            finalText = selectedText.ifBlank { rawTranscript },
             engine = if (text.isBlank() && rawTranscript.isNotBlank()) PolishEngineLabels.RAW_FALLBACK else engine,
             originalText = rawTranscript,
             latencyMs = latencyMs,
@@ -1103,25 +1174,34 @@ internal class DictationSessionCoordinator(
             asrMs = current.facts.asrMs,
             acceptedAtMs = current.acceptedAtMs,
         )
-        val finalText = payload.finalText
         // RESERVE, then commit and deliver without waiting for the History save (#277): a cancel that already
         // owns the take, or a second final callback, loses the reservation and does nothing. Under publishLock,
         // and the write is ENQUEUED in the same operation (#115): destroy takes the same lock before enqueueing
         // `interrupted`, so a reserved finalization is always queued ahead of it and `interrupted` is the last
         // word on the row.
         val saved = SaveSlot()
-        val publication = synchronized(publishLock) {
-            val reserved = current.arbiter.reserve(Claimants.PUBLICATION) ?: return@synchronized null
-            if (finalText.isNotBlank()) {
-                finalizer.enqueueSave(current.history, payload, saved, takeId)
-                current.protection?.observeWords(saved, current.history.rescue)
+        val reserve = { revision: Long? ->
+            synchronized(publishLock) {
+                val reserved = current.arbiter.reserve(Claimants.PUBLICATION) ?: return@synchronized null
+                val applied = application?.takeIf {
+                    it.use.revision == revision && host.autoPasteAvailability() == AutoPasteAvailability.LIVE &&
+                        host.elapsedRealtimeMs() < it.deadline
+                }
+                val payload = payloadFor(applied?.use?.text ?: text)
+                if (payload.finalText.isNotBlank()) {
+                    finalizer.enqueueSave(current.history, payload, saved, takeId)
+                    current.protection?.observeWords(saved, current.history.rescue)
+                }
+                reserved to payload
             }
-            reserved
         }
-        if (publication == null) {
+        val reservation = if (application == null) reserve(null) else DictionaryVocabularyRevision.withCurrent(reserve)
+        if (reservation == null) {
             current.log.warn("Ignoring a final transcript that arrived after the take was claimed")
             return
         }
+        val (publication, payload) = reservation
+        val finalText = payload.finalText
         current.log.log("Polish result received (${payload.engine}, ${latencyMs}ms, chars=${finalText.length})")
         current.log.words("final") { finalText }
         if (finalText.isBlank()) {

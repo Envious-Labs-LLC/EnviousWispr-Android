@@ -18,6 +18,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
+import com.envi.wispr.BuildConfig
+import com.envi.wispr.dictionary.DictionaryConsent
+import com.envi.wispr.vocabulary.LearnedDictionaryPair
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -27,6 +31,8 @@ internal data class DictionaryUiState(
     /** False only in the initial value; every value built from a real emission sets it, an empty list included. */
     val loaded: Boolean = false,
     val allTerms: List<CustomTermRecord> = emptyList(),
+    val learned: List<LearnedDictionaryPair> = emptyList(),
+    val learningState: DictionaryConsent.State = DictionaryConsent.State.OFF,
     val terms: List<CustomTermRecord> = emptyList(),
     val totalCount: Int = 0,
     val search: String = "",
@@ -48,10 +54,15 @@ internal class DictionaryViewModel(
         customTermSearch,
         customTermMessage,
         customTermError,
-    ) { terms, termSearch, termMessage, termError ->
+        if (BuildConfig.DICTIONARY_QUALIFICATION) customTermRepository.observeLearned() else flowOf(emptyList()),
+    ) { terms, termSearch, termMessage, termError, learned ->
         DictionaryUiState(
             loaded = true,
             allTerms = terms,
+            learned = learned.filter {
+                termSearch.isBlank() || it.replacement?.contains(termSearch, ignoreCase = true) == true ||
+                    it.heard?.contains(termSearch, ignoreCase = true) == true
+            },
             terms = terms.filter { record ->
                 termSearch.isBlank() ||
                     record.term.spelling.contains(termSearch, ignoreCase = true) ||
@@ -63,6 +74,8 @@ internal class DictionaryViewModel(
             message = termMessage,
             error = termError,
         )
+    }.combine(DictionaryConsent.state) { common, learning ->
+        common.copy(learningState = learning)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
@@ -78,6 +91,21 @@ internal class DictionaryViewModel(
                 .onFailure { failure ->
                     customTermError.value = failure.message ?: "Could not migrate existing custom terms"
                 }
+        }
+    }
+
+    fun setLearningEnabled(enabled: Boolean) = DictionaryConsent.setRequested(appContext, enabled)
+
+    fun removeLearned(revision: String) {
+        updateCustomTerms {
+            if (customTermRepository.dismissLearned(revision)) "Removed learned word" else "Already removed"
+        }
+    }
+
+    fun forgetDismissed() {
+        updateCustomTerms {
+            customTermRepository.forgetLearnedDismissals()
+            "Forgot dismissed corrections"
         }
     }
 

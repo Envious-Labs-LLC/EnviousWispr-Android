@@ -15,6 +15,14 @@ import org.junit.Test
 class BubbleFieldCheckTest {
 
     @Test
+    fun aNotesBodyOrItsFocusHolderCanRequestDiscoveryWithoutAnOrdinaryFocusedEditor() {
+        assertTrue(SamsungNotesBody.isDiscoveryClick("com.samsung.android.app.notes", "android.widget.EditText"))
+        assertTrue(SamsungNotesBody.isDiscoveryClick("com.samsung.android.app.notes", "android.widget.ScrollView"))
+        assertFalse(SamsungNotesBody.isDiscoveryClick("com.samsung.android.app.notes", "android.widget.Button"))
+        assertFalse(SamsungNotesBody.isDiscoveryClick("com.other.editor", "android.widget.ScrollView"))
+    }
+
+    @Test
     fun aMergedBurstAsksForEverythingAnyOfItsChecksAskedFor() {
         val transition = BubbleFieldCheck(transition = true, transitionUptime = 1_000L)
         val click = BubbleFieldCheck(revalidate = true)

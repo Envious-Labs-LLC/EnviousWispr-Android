@@ -55,6 +55,7 @@ class InsertionAttemptTest {
         /** The captured input session is still the pipe's live one; false models focus leaving the field. */
         var commitSessionLive: Boolean = true,
         var readCostMs: Long = 0L,
+        override val requiresVerifiedCommit: Boolean = false,
     ) : EditorWrites {
         var clock: Long = 0L
         var pastes = 0
@@ -174,6 +175,71 @@ class InsertionAttemptTest {
         InsertionAttempt(editor, text, smartInsertion = false, deadlineMs = deadline)
 
     // ---- #201: a sibling field in the same window holds input focus when the take stops ----------------
+
+    @Test fun firstNotesParagraphMustContainExactlyTheInsertedWordsOnce() {
+        for ((readback, verified) in listOf("First.\n" to true, "First.\n\n" to false, "Firs\n" to false, "First.First.\n" to false)) {
+            val editor = FakeEditor(field = "", selection = EditorSelection(0, 0), commitEligible = true,
+                requiresVerifiedCommit = true, commitAppliesLate = true, frozenSurrounding = "")
+            val attempt = InsertionAttempt(editor, "First.", smartInsertion = true, deadlineMs = 2500L)
+            assertEquals(InsertionAttempt.Tick.Waiting, attempt.tick())
+            editor.field = readback
+            assertEquals(verified, attempt.tick() is InsertionAttempt.Tick.Verified)
+            assertEquals(1, editor.commits)
+        }
+    }
+
+    @Test fun secondNotesDictationVerifiesOnlyTheExactAppendWithOneParagraphEnding() {
+        val before = "Meet me at gate two. "
+        val words = "The purple lantern is beside the quiet garden."
+        for ((after, verified) in listOf(
+            before + words + "\n" to true,
+            before to false,
+            before + words + words + "\n" to false,
+            before + words + "\n\n" to false,
+            before + words.dropLast(1) + "\n" to false,
+            before.trimEnd() + words + "\n" to false,
+        )) {
+            val editor = FakeEditor(field = before, commitEligible = true, requiresVerifiedCommit = true,
+                commitAppliesLate = true)
+            val attempt = InsertionAttempt(editor, words, smartInsertion = true, deadlineMs = 2500L)
+            assertEquals(InsertionAttempt.Tick.Waiting, attempt.tick())
+            editor.field = after
+            assertEquals(after, verified, attempt.tick() is InsertionAttempt.Tick.Verified)
+            assertEquals(1, editor.commits)
+        }
+    }
+
+    @Test fun paragraphBreakAloneCannotVerifyAnEmptyNotesCommit() {
+        val editor = FakeEditor(field = "gate", requiresVerifiedCommit = true, commitEligible = true,
+            commitAppliesLate = true)
+        val attempt = InsertionAttempt(editor, "gate", smartInsertion = true, deadlineMs = 2500L)
+        assertEquals(InsertionAttempt.Tick.Waiting, attempt.tick())
+        assertTrue(attempt.verification!!.insertedText.isBlank())
+        editor.field = "gate\n"
+        assertEquals(InsertionAttempt.Tick.Waiting, attempt.tick())
+        assertEquals(1, editor.commits)
+    }
+
+    @Test fun anUnreadableNotesCommitIsNeverTrustedOrRepeated() {
+        val editor = FakeEditor(commitEligible = true, surroundingAvailable = false, readThrowsAfterWrite = true,
+            requiresVerifiedCommit = true)
+        val attempt = attempt(editor, deadline = 300L)
+        assertEquals(InsertionAttempt.Tick.Waiting, attempt.tick())
+        editor.clock = 250L
+        assertEquals(InsertionAttempt.Tick.Waiting, attempt.tick())
+        editor.clock = 300L
+        assertEquals(InsertionAttempt.Tick.Expired(true), attempt.tick())
+        assertEquals(1, editor.commits)
+        assertEquals(0, editor.stagings)
+    }
+
+    @Test fun missingOriginalNotesConnectionCannotFallThroughToPaste() {
+        val editor = FakeEditor(commitEligible = false, requiresVerifiedCommit = true)
+        val result = InsertionAttempt(editor, "new words", true, 2500L).tick()
+        assertEquals(InsertionAttempt.Tick.Expired(false), result)
+        assertEquals(0, editor.commits)
+        assertEquals(0, editor.stagings)
+    }
 
     @Test
     fun aSiblingFocusedFieldIsRefocusedOnceThenTheWordsArePastedNeverCommitted() {

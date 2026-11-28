@@ -54,6 +54,9 @@ internal enum class CommitOutcome {
  * by what it was.
  */
 internal interface EditorWrites {
+    /** A delegated Notes editor must use its original connection and positively verify the change. */
+    val requiresVerifiedCommit: Boolean get() = false
+
     fun locateTarget(): TargetState?
 
     /**
@@ -222,6 +225,7 @@ internal class InsertionAttempt(
         val baseline = AccessibilityInsertionRules.baseline(target.read)
         // After a focus action the COMMIT route is off (see [refocusTried]); PASTE needs no input session.
         val chosen = InsertionRoutePolicy.select(!refocusTried && commitEligible())
+        if (editor.requiresVerifiedCommit && chosen != InsertionRoute.COMMIT) return Tick.Expired(false)
         route = chosen
         return when (chosen) {
             InsertionRoute.COMMIT -> {
@@ -360,7 +364,7 @@ internal class InsertionAttempt(
         } catch (error: Exception) {
             null
         }
-        val judgement = if (read == null) Judgement.UNREADABLE else AccessibilityInsertionRules.judge(record, read)
+        val judgement = if (read == null) Judgement.UNREADABLE else AccessibilityInsertionRules.judge(nodeRecord(record, read), read)
         lastJudgement = judgement
         if (judgement == Judgement.MISS) sawMiss = true
         if (judgement == Judgement.UNREADABLE && unreadableSinceMs < 0) unreadableSinceMs = editor.now()
@@ -393,11 +397,27 @@ internal class InsertionAttempt(
         } catch (error: Exception) {
             null
         } ?: return null
-        if (AccessibilityInsertionRules.judge(record, read) != Judgement.VERIFIED) return null
+        if (AccessibilityInsertionRules.judge(nodeRecord(record, read), read) != Judgement.VERIFIED) return null
         lastJudgement = Judgement.VERIFIED
         evidence = Evidence.NODE
         lastMissShape = null
         return verdict(Judgement.VERIFIED)
+    }
+
+    // Samsung Notes can end an appended dictation with a paragraph break instead of our seam space.
+    // Both reads must describe the same append, preserving the entire old body and the dictated words.
+    private fun nodeRecord(record: Verification, read: EditorRead): Verification {
+        if (!editor.requiresVerifiedCommit || record.beforeWasHint || read.isShowingHintText ||
+            text.lastOrNull()?.isWhitespace() != false || record.insertedText.isBlank()) return record
+        val before = record.beforeText ?: return record
+        val start = record.beforeWindow ?: return record
+        if (!start.composable || start.selected.isNotEmpty() || start.after.isNotEmpty() || !start.coversDocumentEnd(before.length) ||
+            !before.endsWith(start.before)) return record
+        val paragraph = record.insertedText.removeSuffix(" ") + "\n"
+        val actual = read.text ?: return record
+        return if (actual.length == before.length + paragraph.length && actual.startsWith(before) && actual.endsWith(paragraph)) {
+            record.copy(insertedText = paragraph)
+        } else record
     }
 
     private fun verdict(judgement: Judgement): Tick = when {
@@ -440,7 +460,7 @@ internal class InsertionAttempt(
      * trusted.
      */
     private fun commitLandedButUnreadable(): Boolean =
-        route == InsertionRoute.COMMIT &&
+        !editor.requiresVerifiedCommit && route == InsertionRoute.COMMIT &&
             returned == Returned.VOID &&
             written &&
             !sawMiss &&

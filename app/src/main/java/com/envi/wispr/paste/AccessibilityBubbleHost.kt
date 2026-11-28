@@ -252,7 +252,9 @@ internal class AccessibilityBubbleHost(
                     checkRevision++
                     cancelDiscoveryRetries()
                     tracker.rememberedFieldKey()?.let { activateField(overlay, it) }
-                } else if (event.eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED) {
+                } else if (event.eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED ||
+                    SamsungNotesBody.isDiscoveryClick(event.packageName, event.className)
+                ) {
                     // A focus that lands unremembered can be the return to an app whose editor is already
                     // focused (no fresh focus event for the editor itself): discover, and retry until it is
                     // accessible. A click stays cheap (Codex review, BUG 1, 2026-09-13).

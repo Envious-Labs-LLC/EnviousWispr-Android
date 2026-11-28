@@ -235,7 +235,6 @@ class PolishSettingsViewModelTest {
 
         // Delayed S1 processing observation while EG-1 Micro is active must not stamp failure badges onto EG-1.
         val repository = ProviderConfigurationRepository(settingsPrefs, secrets) { _, _ -> ProviderKeyCheck.Accepted }
-        val obsJob = viewModel.viewModelScope.launch { viewModel.observeProcessingUpdates() }
         val s1Failure = com.envi.wispr.processing.ProcessingUsage(
             com.envi.wispr.processing.ProcessingBackend.CPU,
             s1Ctx,
@@ -248,9 +247,15 @@ class PolishSettingsViewModelTest {
         repository.recordProcessing(
             com.envi.wispr.processing.ProcessingObservation("delayed-s1", 3, 300, "local", com.envi.wispr.polish.PolishReason.LOCAL_FAILED, customOrder, s1Failure, 3),
         )
-        val observed = awaitSettings { it.latestProcessingResult?.takeId == "delayed-s1" }
-        assertTrue("delayed S1 observation must not populate EG-1 checks", observed.processingChecks.isEmpty())
-        obsJob.cancel()
+        // This store has no change notifications. Observe the saved result through the initial snapshot.
+        val obsJob = viewModel.viewModelScope.launch { viewModel.observeProcessingUpdates() }
+        try {
+            val observed = awaitSettings { it.latestProcessingResult?.takeId == "delayed-s1" }
+            assertTrue("delayed S1 observation must not populate EG-1 checks", observed.processingChecks.isEmpty())
+        } finally {
+            obsJob.cancel()
+            awaitDone(obsJob)
+        }
 
         // Switching back to S1-mini restores the intact custom preference untouched.
         val (backSeq, backJob) = tap { viewModel.setLocalPolishModel(com.envi.wispr.polish.LocalPolishModel.S1_MINI) }

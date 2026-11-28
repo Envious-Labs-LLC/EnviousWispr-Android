@@ -330,7 +330,7 @@ class PasteAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun learnDictionaryEdit(candidate: FinishedEditCandidate, claim: () -> Boolean) =
+    private fun learnDictionaryEdit(candidate: FinishedEditCandidate, claim: suspend () -> Boolean) =
         historyScope.launch(Dispatchers.Main.immediate) {
             val owner = dictionaryTakeId
             DebugLogger.log("DictionaryEdit", "Finished candidate originalChars=${candidate.original.length} replacementChars=${candidate.replacement.length}")
@@ -368,7 +368,7 @@ class PasteAccessibilityService : AccessibilityService() {
     ) {
         if (!DictionaryConsent.allowed || dictionaryTakeId != takeId) return
         val target = tracker.pinnedObservationTarget() ?: return
-        val packageName = target.packageName?.toString() ?: return
+        val packageName = target.node.packageName?.toString() ?: return
         if (packageName == this.packageName) return
         val generation = editorInputSession?.observationGeneration(packageName, captured) ?: return
         dictionaryWatch?.arm(evidence, target, generation)

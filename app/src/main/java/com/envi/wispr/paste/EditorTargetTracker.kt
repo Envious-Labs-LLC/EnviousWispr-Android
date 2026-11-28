@@ -90,7 +90,10 @@ internal class EditorTargetTracker(
         val host: AccessibilityNodeInfo,
         val session: EditorInputSession,
         val captured: EditorInputSession.Captured,
-    ) { @Volatile var departed: Boolean = false }
+    ) {
+        @Volatile var departed = false
+        var dispatched = false
+    }
 
     private data class FieldKey(val windowId: Int, val node: Int)
 
@@ -121,11 +124,32 @@ internal class EditorTargetTracker(
     val pinnedViewId: String? get() = pinnedTarget?.viewId
 
     /** Copy only the already pinned identity. The edit observer must not refresh the node here. */
-    fun pinnedObservationTarget(): AccessibilityNodeInfo? {
+    fun pinnedObservationTarget(): DictionaryEditTarget? {
         val node = pinnedTarget?.node ?: return null
-        if (PasswordFieldRule.isPasswordField(node)) return null
-        if (android.os.Build.VERSION.SDK_INT >= 34 && node.isAccessibilityDataSensitive) return null
-        return AccessibilityNodeInfo.obtain(node)
+        if (node.isLearningProtected()) return null
+        val copy = AccessibilityNodeInfo.obtain(node)
+        val proof = pinnedTarget?.notes ?: return DictionaryEditTarget(copy, { true }, { source, _ -> source.isFocused })
+        val host = AccessibilityNodeInfo.obtain(proof.host)
+        fun bodyStillCurrent(authorized: () -> Boolean): Boolean =
+            !proof.departed && authorized() && host.refresh() && !host.isLearningProtected() && host.isFocused && authorized() && copy.refresh() && authorized() && copy.getParent(0) == host &&
+                copy.isEditable && !copy.isLearningProtected() && authorized() && host.window?.isFocused == true
+        val evidenceBody = AccessibilityNodeInfo.obtain(copy)
+        val evidenceHost = AccessibilityNodeInfo.obtain(host)
+        return DictionaryEditTarget(copy,
+            { notesSessionLive(proof) },
+            { source, authorized ->
+                // Notes emits keyboard edits from the focus holder. Only its original editable
+                // body supplies the corroborating text, after both identities are checked.
+                !proof.departed && proof.session.generation == proof.captured.generation &&
+                    (source == evidenceBody || source == evidenceHost) && authorized() && evidenceHost.refresh() &&
+                    !evidenceHost.isLearningProtected() && evidenceHost.isFocused && authorized() && evidenceHost.window?.isFocused == true &&
+                    authorized() && evidenceBody.refresh() && evidenceBody.isEditable && !evidenceBody.isLearningProtected() &&
+                    authorized() && evidenceBody.getParent(0) == evidenceHost
+            },
+            eventHost = evidenceHost,
+            verifyForSave = ::bodyStillCurrent,
+            matchesBodyText = { after -> evidenceBody.text?.toString() == after },
+        )
     }
 
     /** True when the event named a new editable target and it was remembered. */
@@ -392,11 +416,9 @@ internal class EditorTargetTracker(
                 if (!notesPinLive() || !proof.host.refresh()) null
                 else SamsungNotesBody.find(proof.host, pinned = expected.node)?.takeIf { notesPinLive() }
             }.getOrNull()
-            if (body == null) {
-                proof.departed = true
-                return null
-            }
-            return block(body)
+            // Notes repaints its virtual children after a commit. An inconclusive read may be
+            // retried against the exact same node. Session/window departure is latched separately.
+            return body?.let(block)
         }
         if (requireWindowFocus && !isInFocusedWindow(expected.windowId)) return null
         val pinnedWindowRoot = findPinnedWindowRoot(expected) ?: return null
@@ -503,8 +525,18 @@ internal class EditorTargetTracker(
     fun notesPinLive(): Boolean {
         val target = pinnedTarget ?: return false
         val pin = target.notes ?: return true
-        if (!pin.departed && (!notesSessionLive(pin) || !isInFocusedWindow(target.windowId) || !notesKeyboardPresent())) pin.departed = true
+        if (!pin.departed && (!notesSessionLive(pin) || !isInFocusedWindow(target.windowId))) pin.departed = true
+        // After dispatch the keyboard can replace its window as the note repaints. We only
+        // read the original note then; an IME window is required to authorize each new write.
+        if (!pin.dispatched && !notesKeyboardPresent()) return false
         return !pin.departed
+    }
+
+    fun beginNotesCommit(captured: EditorInputSession.Captured): Boolean {
+        val pin = pinnedTarget?.notes ?: return false
+        if (pin.dispatched || pin.captured !== captured || !notesPinLive()) return false
+        pin.dispatched = true
+        return true
     }
 
     fun observeNotesDeparture(event: AccessibilityEvent) {
@@ -518,18 +550,21 @@ internal class EditorTargetTracker(
         if (pin.departed) return
         when (event.eventType) {
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
-                if (event.packageName == SamsungNotesBody.PACKAGE || !isInFocusedWindow(body.windowId)) pin.departed = true
+                // Window-state events also describe a repaint in the same note after a text edit.
+                if (!isInFocusedWindow(body.windowId) || !notesSessionLive(pin)) pin.departed = true
             }
             AccessibilityEvent.TYPE_WINDOWS_CHANGED -> {
                 val changes = event.windowChanges
                 if (changes and AccessibilityEvent.WINDOWS_CHANGE_REMOVED != 0 &&
-                    (event.windowId == body.windowId || !notesKeyboardPresent()) ||
+                    (event.windowId == body.windowId || !pin.dispatched && !notesKeyboardPresent()) ||
                     changes and AccessibilityEvent.WINDOWS_CHANGE_FOCUSED != 0 && !isInFocusedWindow(body.windowId)
                 ) pin.departed = true
             }
             AccessibilityEvent.TYPE_VIEW_FOCUSED -> {
                 val source = event.source
-                if (event.windowId == body.windowId && source != pin.host && source != body) pin.departed = true
+                if (event.windowId == body.windowId && source?.isFocused == true && source != pin.host && source != body) {
+                    pin.departed = true
+                }
             }
         }
     }

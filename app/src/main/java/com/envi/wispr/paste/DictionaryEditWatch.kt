@@ -4,23 +4,36 @@ import android.os.Handler
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import com.envi.wispr.dictionary.DictionaryConsent
 import com.envi.wispr.dictionary.FinishedEditCandidate
 import com.envi.wispr.dictionary.ObservedInsertion
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
+
+/** Owned by a single verified insertion. Only this field may provide before/after edit evidence. */
+internal class DictionaryEditTarget(
+    val node: AccessibilityNodeInfo,
+    val isCurrent: () -> Boolean,
+    val acceptsSource: (AccessibilityNodeInfo, () -> Boolean) -> Boolean,
+    val eventHost: AccessibilityNodeInfo? = null,
+    val verifyForSave: ((() -> Boolean) -> Boolean)? = null,
+    val matchesBodyText: (String) -> Boolean = { true },
+)
 
 /** Main-thread ownership of one post-insertion observation. Source resolution alone runs off main. */
 internal class DictionaryEditWatch(
     private val main: Handler,
     private val sourceScope: CoroutineScope,
     private val setListening: (Boolean) -> Unit,
-    private val onFinished: (FinishedEditCandidate, () -> Boolean) -> Job,
+    private val onFinished: (FinishedEditCandidate, suspend () -> Boolean) -> Job,
 ) {
     private class Observation(
         val insertion: ObservedInsertion,
-        val target: AccessibilityNodeInfo,
+        val target: DictionaryEditTarget,
         val inputGeneration: Long,
         val armedAt: Long,
         val deadline: Long,
@@ -36,11 +49,11 @@ internal class DictionaryEditWatch(
         var job: Job? = null
     }
 
-    private var watch: Observation? = null
+    @Volatile private var watch: Observation? = null
     private val expire = Runnable { cancel() }
     private var sourceReadInFlight = false
 
-    fun arm(insertion: ObservedInsertion, target: AccessibilityNodeInfo, inputGeneration: Long) {
+    fun arm(insertion: ObservedInsertion, target: DictionaryEditTarget, inputGeneration: Long) {
         cancel()
         if (sourceSlot.get()) return
         val now = SystemClock.uptimeMillis()
@@ -61,8 +74,8 @@ internal class DictionaryEditWatch(
 
     fun onTextChanged(event: AccessibilityEvent) {
         val current = watch ?: return
-        if (event.eventTime < current.armedAt || event.windowId != current.target.windowId ||
-            event.packageName?.toString() != current.target.packageName?.toString()
+        if (event.eventTime < current.armedAt || event.windowId != current.target.node.windowId ||
+            event.packageName?.toString() != current.target.node.packageName?.toString()
         ) return
         if (current.deciding) {
             cancel()
@@ -78,12 +91,24 @@ internal class DictionaryEditWatch(
         val snapshot = AccessibilityEvent(event)
         sourceScope.launch {
             try {
+                fun authorized() = watch === current && DictionaryConsent.allowed && SystemClock.uptimeMillis() < current.deadline
+                if (!authorized()) { main.post { sourceReadInFlight = false }; return@launch }
                 val source = runCatching { snapshot.getSource(0) }.getOrNull()
-                val isTarget = source?.isFocused == true && source == current.target
-                val read = if (isTarget) {
+                // Another known field provides no edit evidence. A lost original source cannot
+                // continue a previous candidate chain in a delegated Notes editor.
+                val sameNode = source != null && (source == current.target.node || source == current.target.eventHost)
+                val eventProtected = snapshot.isPassword ||
+                    (android.os.Build.VERSION.SDK_INT >= 34 && snapshot.isAccessibilityDataSensitive)
+                val protected = sameNode && (eventProtected || checkNotNull(source).isLearningProtected())
+                val isTarget = sameNode && !protected && authorized() && current.target.acceptsSource(checkNotNull(source), ::authorized)
+                if (protected || current.target.eventHost != null && (source == null || sameNode && !isTarget)) {
+                    main.post { sourceReadInFlight = false; if (watch === current) cancel() }
+                    return@launch
+                }
+                val read = if (isTarget && authorized()) {
                     val before = snapshot.beforeText?.toString()
                     val after = snapshot.text.singleOrNull()?.toString()
-                    if (before != null && after != null) before to after else null
+                    if (before != null && after != null && authorized() && current.target.matchesBodyText(after)) before to after else null
                 } else null
                 main.post { accept(current, revision, isTarget, snapshot.eventTime, read) }
             } catch (_: Exception) {
@@ -95,6 +120,7 @@ internal class DictionaryEditWatch(
     private fun accept(current: Observation, revision: Int, isTarget: Boolean, eventTime: Long, read: Pair<String, String>?) {
         sourceReadInFlight = false
         if (watch !== current || revision != current.eventRevision) return
+        if (!current.target.isCurrent()) { cancel(); return }
         if (!isTarget) return
         if (SystemClock.uptimeMillis() >= current.deadline || read == null || read.first != current.text ||
             read.second.length > FinishedEditCandidate.MAX_FIELD_CHARS
@@ -111,7 +137,7 @@ internal class DictionaryEditWatch(
 
     fun onSelection(generation: Long, oldStart: Int, oldEnd: Int, start: Int, end: Int, composingStart: Int, composingEnd: Int) {
         val current = watch ?: return
-        if (generation != current.inputGeneration || SystemClock.uptimeMillis() >= current.deadline) {
+        if (generation != current.inputGeneration || !current.target.isCurrent() || SystemClock.uptimeMillis() >= current.deadline) {
             cancel()
             return
         }
@@ -139,7 +165,12 @@ internal class DictionaryEditWatch(
         }
         current.deciding = true
         current.job = onFinished(candidate) {
-            if (watch !== current || SystemClock.uptimeMillis() >= current.deadline) {
+            fun eligible() = watch === current && DictionaryConsent.allowed &&
+                current.target.isCurrent() && SystemClock.uptimeMillis() < current.deadline
+            val verify = current.target.verifyForSave
+            if (!eligible() || (verify != null && !withContext(Dispatchers.IO) {
+                    runCatching { verify { watch === current && DictionaryConsent.allowed && SystemClock.uptimeMillis() < current.deadline } }.getOrDefault(false)
+                }) || !eligible()) {
                 false
             } else {
                 current.claimed = true
@@ -154,3 +185,7 @@ internal class DictionaryEditWatch(
         val sourceSlot = AtomicBoolean(false)
     }
 }
+
+
+internal fun AccessibilityNodeInfo.isLearningProtected(): Boolean =
+    PasswordFieldRule.isPasswordField(this) || (android.os.Build.VERSION.SDK_INT >= 34 && isAccessibilityDataSensitive)

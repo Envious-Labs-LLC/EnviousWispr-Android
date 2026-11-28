@@ -435,6 +435,7 @@ internal class AccessibilityInsertionRunner(
                 return CommitOutcome.SESSION_CHANGED
             }
             val captured = liveCommitSession() ?: return CommitOutcome.SESSION_CHANGED
+            if (requiresVerifiedCommit && !tracker.beginNotesCommit(captured)) return CommitOutcome.SESSION_CHANGED
             captured.connection.commitText(payload, 1, null)
             return CommitOutcome.SENT
         }

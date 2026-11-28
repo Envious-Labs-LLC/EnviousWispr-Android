@@ -372,13 +372,13 @@ internal class InsertionAttempt(
         } catch (error: Exception) {
             null
         }
-        val judgement = if (read == null) Judgement.UNREADABLE else AccessibilityInsertionRules.judge(record, read)
+        val judgement = if (read == null) Judgement.UNREADABLE else AccessibilityInsertionRules.judge(nodeRecord(record, read), read)
         lastJudgement = judgement
         if (judgement == Judgement.MISS) sawMiss = true
         if (judgement == Judgement.UNREADABLE && unreadableSinceMs < 0) unreadableSinceMs = editor.now()
         evidence = if (judgement == Judgement.UNREADABLE) Evidence.UNREADABLE else Evidence.NODE
         if (captureObservation && judgement == Judgement.VERIFIED && read != null) {
-            observation = AccessibilityInsertionRules.observation(record, read)
+            observation = nodeObservation(record, read)
         }
         lastMissShape = when (judgement) {
             Judgement.VERIFIED -> null
@@ -408,12 +408,30 @@ internal class InsertionAttempt(
         } catch (error: Exception) {
             null
         } ?: return null
-        if (AccessibilityInsertionRules.judge(record, read) != Judgement.VERIFIED) return null
+        if (AccessibilityInsertionRules.judge(nodeRecord(record, read), read) != Judgement.VERIFIED) return null
         lastJudgement = Judgement.VERIFIED
         evidence = Evidence.NODE
-        if (captureObservation) observation = AccessibilityInsertionRules.observation(record, read)
+        if (captureObservation) observation = nodeObservation(record, read)
         lastMissShape = null
         return verdict(Judgement.VERIFIED)
+    }
+
+    // Samsung Notes creates a paragraph when the first keyboard commit fills an empty note.
+    // Accept only a full original-body read containing the entire dictated payload and that one LF.
+    private fun nodeRecord(record: Verification, read: EditorRead): Verification {
+        if (!editor.requiresVerifiedCommit || record.beforeText != "" || record.beforeWasHint || read.isShowingHintText ||
+            text.lastOrNull()?.isWhitespace() != false) return record
+        val start = record.beforeWindow ?: return record
+        if (!start.atDocumentStart || start.before.isNotEmpty() || start.selected.isNotEmpty() || start.after.isNotEmpty()) return record
+        val paragraph = record.insertedText.removeSuffix(" ") + "\n"
+        return if (read.text == paragraph) record.copy(insertedText = paragraph) else record
+    }
+
+    private fun nodeObservation(record: Verification, read: EditorRead): ObservedInsertion? {
+        val effective = nodeRecord(record, read)
+        val observed = AccessibilityInsertionRules.observation(effective, read) ?: return null
+        // The native paragraph ending belongs to Notes. Only the words are eligible for a lesson.
+        return if (effective === record) observed else ObservedInsertion(observed.text, 0, observed.end - 1)
     }
 
     private fun verdict(judgement: Judgement): Tick = when {

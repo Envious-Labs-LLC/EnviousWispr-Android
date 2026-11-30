@@ -1,0 +1,157 @@
+package com.envi.wispr.dictionary
+
+import android.content.Context
+import android.os.Debug
+import android.os.SystemClock
+import android.util.Log
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.envi.wispr.llama.S1Native
+import com.envi.wispr.models.FirebaseModelFixture
+import java.io.File
+import java.security.MessageDigest
+import kotlin.math.exp
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/**
+ * #574 Phase A accuracy bench (A1). Scores staged rows through the shipped Android scorers and writes one result line
+ * per row. Inputs and outputs live in files/dictionary-bench/ (staged and pulled with adb + run-as).
+ * Instrumentation args: benchRows=<file>, benchOut=<file>. Runs only when benchRows is given.
+ * Test Lab: benchFromTmp=true copies the S1 model, checker assets and benchRows from /data/local/tmp (uploaded with
+ * --other-files) into app storage first; benchOutExternal=true writes results to the app's external files folder
+ * (/sdcard/Android/data/com.envi.wispr/files/dictionary-bench) so --directories-to-pull can collect them.
+ *
+ * Judge 2 row: {"id", "word", "a", "b"}; result adds status, top_b (shipped), full_b, masses, tokens, ms.
+ * Judge 1 row: {"id", "original", "replacement", "context"}; result adds logits and p_learn (shipped formula).
+ * A row that throws is written with status "failed"; the runner never drops a row.
+ */
+@RunWith(AndroidJUnit4::class)
+class DictionaryQualityBench {
+    private val context: Context get() = InstrumentationRegistry.getInstrumentation().targetContext
+    private val args get() = InstrumentationRegistry.getArguments()
+    private val benchDir get() = File(context.filesDir, "dictionary-bench")
+    private val outDir get() = if (args.getString("benchOutExternal") == "true") {
+        File(checkNotNull(context.getExternalFilesDir(null)), "dictionary-bench")
+    } else benchDir
+    private val assets get() = File(context.filesDir, "dictionary-qualification")
+
+    @Test
+    fun judge2S1() {
+        val (rows, out) = io("judge2")
+        val base = checkNotNull(DictionaryUseJudge.baseFile(context)) { "S1 base missing or not the trained weights" }
+        assertTrue("Checker assets must verify", QualificationDictionaryAsset.entries.all { it.matches(assets) })
+        val adapter = File(assets, QualificationDictionaryAsset.USE_ADAPTER.filename).path
+        val prefix = File(assets, QualificationDictionaryAsset.USE_PREFIX.filename).path
+        check(!S1Native.initialize(context.applicationInfo.nativeLibraryDir).startsWith("ERROR:"))
+        S1Native.resetAbort()
+        val load = S1Native.loadDictionaryBase(base.path)
+        check(!load.startsWith("ERROR:")) { load }
+        try {
+            run(rows, out) { row ->
+                val prompt = DictionaryUseJudge.usePrompt(row.getString("word"), row.getString("a"), row.getString("b"))
+                val v = S1Native.dictionaryBenchScore(adapter, prompt, prefix)
+                check(v.size == 8)
+                JSONObject()
+                    .put("status", when (v[0].toInt()) { 0 -> "scored"; 1 -> "abstained"; else -> "failed" })
+                    .put("top_b", v[1]).put("full_b", v[2]).put("full_mass_a", v[3]).put("full_mass_b", v[4])
+                    .put("tokens", v[5].toInt()).put("cached", v[6].toInt()).put("ms", v[7])
+                    .put("prompt_sha256", sha256(prompt))
+            }
+        } finally {
+            S1Native.unload()
+        }
+    }
+
+    /** Control: the shipped one-shot entry (fresh base, adapter and unload per call) agrees with the bench entry. */
+    @Test
+    fun judge2ShippedEntryParity() {
+        val (rows, out) = io("judge2Parity")
+        run(rows.take(PARITY_ROWS), out) { row ->
+            val word = row.getString("word")
+            val a = row.getString("a")
+            val b = row.getString("b")
+            val started = SystemClock.elapsedRealtime()
+            val decision = DictionaryUseJudge.decide(context, assets, word, a, b)
+            JSONObject().put("status", if (decision == null) "abstained_or_failed" else "scored")
+                .put("approved", decision ?: JSONObject.NULL)
+                .put("ms", SystemClock.elapsedRealtime() - started)
+        }
+    }
+
+    @Test
+    fun judge1() {
+        val (rows, out) = io("judge1")
+        DictionaryTokenizer(File(assets, QualificationDictionaryAsset.TOKENIZER.filename)).use { tokenizer ->
+            DictionaryEditJudge(File(assets, QualificationDictionaryAsset.EDIT_MODEL.filename)).open().use { session ->
+                run(rows, out) { row ->
+                    val packet = tokenizer.encode(row.getString("original"), row.getString("replacement"), row.getString("context"))
+                    val started = SystemClock.elapsedRealtimeNanos()
+                    val logits = session.logits(packet)
+                    val ms = (SystemClock.elapsedRealtimeNanos() - started) / 1e6
+                    JSONObject().put("status", "scored")
+                        .put("logit0", logits[0].toDouble()).put("logit1", logits[1].toDouble())
+                        .put("p_learn", 1.0 / (1.0 + exp(logits[0].toDouble() - logits[1].toDouble())))
+                        .put("packet_sha256", sha256(packet.joinToString(",")))
+                        .put("ms", ms)
+                }
+            }
+        }
+    }
+
+    private fun io(arm: String): Pair<List<JSONObject>, File> {
+        val rowsName = args.getString("benchRows")
+        assumeTrue("benchRows not given", rowsName != null)
+        assumeTrue("benchArm selects another arm", args.getString("benchArm") in listOf(null, arm))
+        if (args.getString("benchFromTmp") == "true") stageFromTmp(rowsName!!)
+        val input = File(benchDir, rowsName!!)
+        val lines = input.readLines().filter { it.isNotBlank() }
+        val rows = lines.map(::JSONObject)
+        val ids = rows.map { it.getString("id") }
+        assertEquals("Duplicate row ids in $rowsName", ids.size, ids.toSet().size)
+        check(outDir.isDirectory || outDir.mkdirs())
+        val out = File(outDir, args.getString("benchOut") ?: "$arm-${input.nameWithoutExtension}.out.jsonl")
+        Log.i(TAG, "arm=$arm rows=${rows.size} input_sha256=${sha256(input.readBytes())} out=${out.name}")
+        return rows to out
+    }
+
+    private fun stageFromTmp(rowsName: String) {
+        check(benchDir.isDirectory || benchDir.mkdirs())
+        check(assets.isDirectory || assets.mkdirs())
+        FirebaseModelFixture.stageS1(context)
+        QualificationDictionaryAsset.entries.forEach { FirebaseModelFixture.copyFromTmp(it.filename, assets) }
+        FirebaseModelFixture.copyFromTmp(rowsName, benchDir)
+    }
+
+    /** Resumable: rows already in [out] are skipped, so a killed run continues where it stopped. */
+    private fun run(rows: List<JSONObject>, out: File, score: (JSONObject) -> JSONObject) {
+        val done = if (out.exists()) out.readLines().filter { it.isNotBlank() }.map { JSONObject(it).getString("id") }.toSet() else emptySet()
+        var failed = 0
+        rows.filter { it.getString("id") !in done }.forEachIndexed { index, row ->
+            val result = try {
+                score(row)
+            } catch (error: Throwable) {
+                failed++
+                JSONObject().put("status", "failed").put("error", error.toString().take(300))
+            }
+            result.put("id", row.getString("id")).put("pss_kb", Debug.getPss())
+            out.appendText(result.toString() + "\n")
+            if (index % 200 == 0) Log.i(TAG, "${out.name} ${done.size + index + 1}/${rows.size} failed=$failed")
+        }
+        Log.i(TAG, "${out.name} complete rows=${rows.size} failed_this_pass=$failed")
+    }
+
+    private fun sha256(text: String) = sha256(text.toByteArray())
+
+    private fun sha256(bytes: ByteArray) =
+        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+    private companion object {
+        const val TAG = "DictionaryQualityBench"
+        const val PARITY_ROWS = 40
+    }
+}

@@ -33,7 +33,7 @@ internal object DictionaryUseJudge {
         return score.takeIf { it in 0.0..1.0 }?.let { it >= APPLY_THRESHOLD }
     }
 
-    private fun usePrompt(word: String, original: String, rewritten: String): String =
+    internal fun usePrompt(word: String, original: String, rewritten: String): String =
         "<|im_start|>system\n" +
             "[Task: check] A word from the user's dictionary may have been misheard in a dictated sentence. " +
             "A is the sentence as transcribed. B writes the dictionary word at one spot. Answer B only if " +
@@ -41,5 +41,5 @@ internal object DictionaryUseJudge {
             "<|im_end|>\n<|im_start|>user\nDictionary word: $word\n" +
             "A: $original\nB: $rewritten<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
 
-    private const val APPLY_THRESHOLD = 0.858
+    internal const val APPLY_THRESHOLD = 0.858
 }

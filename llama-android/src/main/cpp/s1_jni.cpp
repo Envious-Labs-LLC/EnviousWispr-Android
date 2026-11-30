@@ -52,6 +52,12 @@ std::vector<uint8_t> g_cached_prefix_state;
 // Set by S1Native.abort from the deadline thread WITHOUT g_mutex (generation holds it); cleared by resetAbort
 // before the deadline is armed. Checked between steps and, through the llama abort callback, inside a decode.
 std::atomic<bool> g_abort{false};
+#ifdef EW_DICTIONARY_BENCH
+// Lab bench only (#574 Phase A, -PdictionaryQualification=true debug libraries): one adapter for many rows.
+// Owned by g_model; free_model forgets it.
+llama_adapter_lora * g_bench_adapter = nullptr;
+std::string g_bench_adapter_path;
+#endif
 int g_last_end[4] = {END_NONE, 0, 0, 0};
 
 void log_info(const std::string & message) {
@@ -124,6 +130,10 @@ struct SamplerGuard {
 
 void free_model() {
     clear_prefix_cache();
+#ifdef EW_DICTIONARY_BENCH
+    g_bench_adapter = nullptr;
+    g_bench_adapter_path.clear();
+#endif
     g_templates.reset();
     if (g_batch.token != nullptr) {
         llama_batch_free(g_batch);
@@ -595,27 +605,36 @@ Java_com_envi_wispr_llama_S1Native_loadDictionaryBase(JNIEnv * env, jobject, jst
     return load_model(env, model_path, 512, 4, true);
 }
 
-// Runs once on a fresh S1 context in the dictionary worker. Unload frees the adapter with the model.
-extern "C" JNIEXPORT jdouble JNICALL
-Java_com_envi_wispr_llama_S1Native_dictionaryUseScore(
-    JNIEnv * env, jobject, jstring adapter_path, jstring prompt, jstring prefix_path) {
-    std::lock_guard<std::mutex> lock(g_mutex);
-    if (g_model == nullptr || g_context == nullptr) return -1.0;
-    const auto tokens = common_tokenize(g_context, from_jstring(env, prompt), true, true);
-    if (tokens.empty() || tokens.size() > BATCH_SIZE) return -1.0;
-    const auto path = from_jstring(env, adapter_path);
-    auto * adapter = llama_adapter_lora_init(g_model, path.c_str());
-    if (adapter == nullptr) return -1.0;
+// Scoring core shared by the shipped later-use check and the lab bench (#574 Phase A), so the bench measures the
+// shipped scorer. Caller holds g_mutex and has a loaded base. status: 0 scored, 1 valid abstention (neither letter
+// in the top 20), 2 failed. top_b: the shipped P(B) = b / (a + b) over exact one-byte "A"/"B" pieces in the top 20.
+// full_*: the same pieces over the whole vocabulary (full-logit candidate; reported, never used by the shipped path).
+struct DictionaryScore {
+    int status = 2;
+    double top_b = -1.0;
+    double full_b = -1.0;
+    double full_mass_a = 0.0;
+    double full_mass_b = 0.0;
+    int tokens = 0;
+    int cached = 0;
+};
+
+DictionaryScore dictionary_score_with_adapter(llama_adapter_lora * adapter, const std::string & prompt,
+                                              const std::string * prefix_path) {
+    DictionaryScore out;
+    if (g_model == nullptr || g_context == nullptr || adapter == nullptr) return out;
+    const auto tokens = common_tokenize(g_context, prompt, true, true);
+    out.tokens = static_cast<int>(tokens.size());
+    if (tokens.empty() || tokens.size() > BATCH_SIZE) return out;
     float scale = 1.0f;
-    if (llama_set_adapters_lora(g_context, &adapter, 1, &scale) != 0) return -1.0;
+    if (llama_set_adapters_lora(g_context, &adapter, 1, &scale) != 0) return out;
     const auto memory = llama_get_memory(g_context);
     llama_memory_clear(memory, false);
 
     size_t cached = 0;
     if (prefix_path != nullptr) {
-        const auto saved_path = from_jstring(env, prefix_path);
         llama_tokens prefix(tokens.size());
-        const size_t restored = llama_state_seq_load_file(g_context, saved_path.c_str(), 0,
+        const size_t restored = llama_state_seq_load_file(g_context, prefix_path->c_str(), 0,
             prefix.data(), prefix.size(), &cached);
         if (restored == 0 || cached == 0 || cached >= tokens.size() ||
             !std::equal(prefix.begin(), prefix.begin() + cached, tokens.begin()) ||
@@ -624,12 +643,13 @@ Java_com_envi_wispr_llama_S1Native_dictionaryUseScore(
             cached = 0;
         }
     }
-    if (decode_tokens(tokens, cached) != 0) return -1.0;
+    out.cached = static_cast<int>(cached);
+    if (decode_tokens(tokens, cached) != 0) return out;
     const float * logits = llama_get_logits_ith(g_context, -1);
     const auto * vocab = llama_model_get_vocab(g_model);
     const int count = llama_vocab_n_tokens(vocab);
     constexpr int top_count = 20;
-    if (logits == nullptr || count < top_count) return -1.0;
+    if (logits == nullptr || count < top_count) return out;
     std::vector<llama_token> ranked(count);
     std::iota(ranked.begin(), ranked.end(), 0);
     std::partial_sort(ranked.begin(), ranked.begin() + top_count, ranked.end(),
@@ -647,8 +667,80 @@ Java_com_envi_wispr_llama_S1Native_dictionaryUseScore(
         if (piece[0] == 'A') a += weight;
         if (piece[0] == 'B') b += weight;
     }
-    return a + b > 0 ? b / (a + b) : -1.0;
+    out.top_b = a + b > 0 ? b / (a + b) : -1.0;
+    out.status = a + b > 0 ? 0 : 1;
+#ifdef EW_DICTIONARY_BENCH
+    // Full-vocabulary masses, normalised by the whole softmax (max-shifted). Bench libraries only.
+    const double top = logits[ranked[0]];
+    double total = 0;
+    double full_a = 0;
+    double full_b = 0;
+    for (llama_token t = 0; t < count; ++t) {
+        if (!std::isfinite(logits[t])) continue;
+        const double w = std::exp(static_cast<double>(logits[t]) - top);
+        total += w;
+        char piece[4];
+        if (llama_token_to_piece(vocab, t, piece, sizeof(piece), 0, false) != 1) continue;
+        if (piece[0] == 'A') full_a += w;
+        if (piece[0] == 'B') full_b += w;
+    }
+    if (total > 0) {
+        out.full_mass_a = full_a / total;
+        out.full_mass_b = full_b / total;
+        out.full_b = full_a + full_b > 0 ? full_b / (full_a + full_b) : -1.0;
+    }
+#endif
+    return out;
 }
+
+// Runs once on a fresh S1 context in the dictionary worker. Unload frees the adapter with the model.
+extern "C" JNIEXPORT jdouble JNICALL
+Java_com_envi_wispr_llama_S1Native_dictionaryUseScore(
+    JNIEnv * env, jobject, jstring adapter_path, jstring prompt, jstring prefix_path) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (g_model == nullptr || g_context == nullptr) return -1.0;
+    const auto text = from_jstring(env, prompt);
+    {
+        const auto tokens = common_tokenize(g_context, text, true, true);
+        if (tokens.empty() || tokens.size() > BATCH_SIZE) return -1.0;
+    }
+    const auto path = from_jstring(env, adapter_path);
+    auto * adapter = llama_adapter_lora_init(g_model, path.c_str());
+    if (adapter == nullptr) return -1.0;
+    std::string saved_path;
+    if (prefix_path != nullptr) saved_path = from_jstring(env, prefix_path);
+    const auto score = dictionary_score_with_adapter(adapter, text, prefix_path != nullptr ? &saved_path : nullptr);
+    return score.status == 0 ? score.top_b : -1.0;
+}
+
+#ifdef EW_DICTIONARY_BENCH
+// Returns [status, top_b, full_b, full_mass_a, full_mass_b, tokens, cached, decode_ms]; status 2 on failure.
+extern "C" JNIEXPORT jdoubleArray JNICALL
+Java_com_envi_wispr_llama_S1Native_dictionaryBenchScore(
+    JNIEnv * env, jobject, jstring adapter_path, jstring prompt, jstring prefix_path) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    DictionaryScore score;
+    double elapsed_ms = 0;
+    if (g_model != nullptr && g_context != nullptr) {
+        const auto path = from_jstring(env, adapter_path);
+        if (g_bench_adapter == nullptr || g_bench_adapter_path != path) {
+            g_bench_adapter = llama_adapter_lora_init(g_model, path.c_str());
+            g_bench_adapter_path = g_bench_adapter != nullptr ? path : std::string();
+        }
+        std::string saved_path;
+        if (prefix_path != nullptr) saved_path = from_jstring(env, prefix_path);
+        const auto begin = ggml_time_us();
+        score = dictionary_score_with_adapter(g_bench_adapter, from_jstring(env, prompt),
+            prefix_path != nullptr ? &saved_path : nullptr);
+        elapsed_ms = (ggml_time_us() - begin) / 1000.0;
+    }
+    const jdouble values[8] = {static_cast<double>(score.status), score.top_b, score.full_b, score.full_mass_a,
+        score.full_mass_b, static_cast<double>(score.tokens), static_cast<double>(score.cached), elapsed_ms};
+    jdoubleArray result = env->NewDoubleArray(8);
+    if (result != nullptr) env->SetDoubleArrayRegion(result, 0, 8, values);
+    return result;
+}
+#endif
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_envi_wispr_llama_S1Native_warmPrefix(

@@ -15,6 +15,13 @@ object S1Native {
     external fun loadModel(modelPath: String, contextSize: Int, threadCount: Int): String
     external fun loadDictionaryBase(modelPath: String): String
     external fun dictionaryUseScore(adapterPath: String, prompt: String, prefixPath: String?): Double
+
+    /**
+     * Lab bench only (#574 Phase A; present in debug libraries built with -PdictionaryQualification=true): the shipped
+     * later-use scorer with one cached adapter. Returns [status (0 scored, 1 abstained, 2 failed), shipped top-20 P(B),
+     * full-vocabulary P(B), full mass A, full mass B, prompt tokens, restored prefix tokens, scoring ms].
+     */
+    external fun dictionaryBenchScore(adapterPath: String, prompt: String, prefixPath: String?): DoubleArray
     external fun warmPrefix(systemPrompt: String): Boolean
     external fun generate(systemPrompt: String, userPrompt: String, maxTokens: Int): String
 

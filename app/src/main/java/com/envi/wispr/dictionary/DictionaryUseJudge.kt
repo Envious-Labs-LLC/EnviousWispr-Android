@@ -1,6 +1,7 @@
 package com.envi.wispr.dictionary
 
 import android.content.Context
+import com.envi.wispr.BuildConfig
 import com.envi.wispr.llama.S1Native
 import com.envi.wispr.models.ModelManifest
 import com.envi.wispr.models.ModelStorage
@@ -17,18 +18,48 @@ internal object DictionaryUseJudge {
         return File(ModelStorage.directory(context, model), entry.name)
     }
 
+    // #574 Phase A lab arm only (warmUse): the base loaded ahead of the next decision, released by that decision.
+    @Volatile private var warmedBase: String? = null
+
+    /** Lab timing arm: load the base now; the next [decide] reuses it and still unloads afterwards. */
+    fun warm(context: Context): Boolean {
+        val base = baseFile(context) ?: return false
+        if (warmedBase == base.path) return true
+        DictionaryStageClock.mark("warm_begin")
+        if (S1Native.initialize(context.applicationInfo.nativeLibraryDir).startsWith("ERROR:")) return false
+        val loaded = !S1Native.loadDictionaryBase(base.path).startsWith("ERROR:")
+        warmedBase = base.path.takeIf { loaded }
+        DictionaryStageClock.mark("warm_end", "loaded=$loaded")
+        return loaded
+    }
+
     fun decide(context: Context, assets: File, word: String, original: String, rewritten: String): Boolean? {
         val base = baseFile(context) ?: return null
         val prefix = QualificationDictionaryAsset.USE_PREFIX
             .takeIf { it.matches(assets) }?.let { File(assets, it.filename) }
+        DictionaryStageClock.mark("use_verified")
         val score = try {
-            if (S1Native.initialize(context.applicationInfo.nativeLibraryDir).startsWith("ERROR:")) return null
-            S1Native.resetAbort()
-            if (S1Native.loadDictionaryBase(base.path).startsWith("ERROR:")) return null
+            if (warmedBase != base.path) {
+                if (S1Native.initialize(context.applicationInfo.nativeLibraryDir).startsWith("ERROR:")) return null
+                DictionaryStageClock.mark("use_library_ready")
+                S1Native.resetAbort()
+                if (S1Native.loadDictionaryBase(base.path).startsWith("ERROR:")) return null
+                DictionaryStageClock.mark("use_base_loaded")
+            } else {
+                S1Native.resetAbort()
+                DictionaryStageClock.mark("use_base_warm")
+            }
             val adapter = File(assets, QualificationDictionaryAsset.USE_ADAPTER.filename)
             S1Native.dictionaryUseScore(adapter.path, usePrompt(word, original, rewritten), prefix?.path)
         } finally {
+            if (BuildConfig.DICTIONARY_QUALIFICATION) {
+                val stages = runCatching { S1Native.dictionaryLastUseStages() }.getOrNull()
+                DictionaryStageClock.mark("use_scored", stages?.let {
+                    "adapter_ms=${it[0]} restore_ms=${it[1]} decode_ms=${it[2]} cached=${it[3].toInt()}"
+                } ?: "stages=unavailable")
+            }
             S1Native.unload()
+            warmedBase = null
         }
         return score.takeIf { it in 0.0..1.0 }?.let { it >= APPLY_THRESHOLD }
     }

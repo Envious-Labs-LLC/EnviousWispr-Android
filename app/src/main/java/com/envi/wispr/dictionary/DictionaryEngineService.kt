@@ -68,8 +68,23 @@ class DictionaryEngineService : Service() {
                 publish(callback, null)
                 return
             }
+            DictionaryStageClock.mark("use_received")
             runDecision(deadlineElapsedMs, DICTIONARY_USE_BUDGET_MS, callback) { files ->
                 DictionaryUseJudge.decide(this@DictionaryEngineService, files, word, original, rewritten)
+            }
+        }
+
+        // #574 Phase A lab timing arm only. Runs on the same single worker, so a later checkUse waits for it.
+        override fun warmUse(callback: IDictionaryEditResult?) {
+            if (callback == null) return
+            if (!BuildConfig.DICTIONARY_QUALIFICATION || !inEngineProcess()) {
+                publish(callback, null)
+                return
+            }
+            try {
+                worker.execute { publish(callback, runCatching { DictionaryUseJudge.warm(this@DictionaryEngineService) }.getOrDefault(false)) }
+            } catch (_: RejectedExecutionException) {
+                publish(callback, null)
             }
         }
     }
@@ -99,6 +114,11 @@ class DictionaryEngineService : Service() {
         } catch (_: RejectedExecutionException) {
             finish(null)
         }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        DictionaryStageClock.mark("worker_created")
     }
 
     override fun onBind(intent: Intent?): IBinder? =

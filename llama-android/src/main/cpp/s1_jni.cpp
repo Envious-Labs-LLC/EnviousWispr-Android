@@ -57,6 +57,8 @@ std::atomic<bool> g_abort{false};
 // Owned by g_model; free_model forgets it.
 llama_adapter_lora * g_bench_adapter = nullptr;
 std::string g_bench_adapter_path;
+// Last shipped later-use call: adapter init ms, prefix restore ms, decode ms, restored prefix tokens.
+double g_last_use_stages[4] = {0, 0, 0, 0};
 #endif
 int g_last_end[4] = {END_NONE, 0, 0, 0};
 
@@ -617,6 +619,8 @@ struct DictionaryScore {
     double full_mass_b = 0.0;
     int tokens = 0;
     int cached = 0;
+    double restore_ms = 0;
+    double decode_ms = 0;
 };
 
 DictionaryScore dictionary_score_with_adapter(llama_adapter_lora * adapter, const std::string & prompt,
@@ -632,6 +636,7 @@ DictionaryScore dictionary_score_with_adapter(llama_adapter_lora * adapter, cons
     llama_memory_clear(memory, false);
 
     size_t cached = 0;
+    const auto restore_begin = ggml_time_us();
     if (prefix_path != nullptr) {
         llama_tokens prefix(tokens.size());
         const size_t restored = llama_state_seq_load_file(g_context, prefix_path->c_str(), 0,
@@ -644,7 +649,10 @@ DictionaryScore dictionary_score_with_adapter(llama_adapter_lora * adapter, cons
         }
     }
     out.cached = static_cast<int>(cached);
+    const auto decode_begin = ggml_time_us();
+    out.restore_ms = (decode_begin - restore_begin) / 1000.0;
     if (decode_tokens(tokens, cached) != 0) return out;
+    out.decode_ms = (ggml_time_us() - decode_begin) / 1000.0;
     const float * logits = llama_get_logits_ith(g_context, -1);
     const auto * vocab = llama_model_get_vocab(g_model);
     const int count = llama_vocab_n_tokens(vocab);
@@ -705,15 +713,33 @@ Java_com_envi_wispr_llama_S1Native_dictionaryUseScore(
         if (tokens.empty() || tokens.size() > BATCH_SIZE) return -1.0;
     }
     const auto path = from_jstring(env, adapter_path);
+    const auto adapter_begin = ggml_time_us();
     auto * adapter = llama_adapter_lora_init(g_model, path.c_str());
     if (adapter == nullptr) return -1.0;
+    const double adapter_ms = (ggml_time_us() - adapter_begin) / 1000.0;
     std::string saved_path;
     if (prefix_path != nullptr) saved_path = from_jstring(env, prefix_path);
     const auto score = dictionary_score_with_adapter(adapter, text, prefix_path != nullptr ? &saved_path : nullptr);
+#ifdef EW_DICTIONARY_BENCH
+    g_last_use_stages[0] = adapter_ms;
+    g_last_use_stages[1] = score.restore_ms;
+    g_last_use_stages[2] = score.decode_ms;
+    g_last_use_stages[3] = score.cached;
+#else
+    (void) adapter_ms;
+#endif
     return score.status == 0 ? score.top_b : -1.0;
 }
 
 #ifdef EW_DICTIONARY_BENCH
+extern "C" JNIEXPORT jdoubleArray JNICALL
+Java_com_envi_wispr_llama_S1Native_dictionaryLastUseStages(JNIEnv * env, jobject) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    jdoubleArray result = env->NewDoubleArray(4);
+    if (result != nullptr) env->SetDoubleArrayRegion(result, 0, 4, g_last_use_stages);
+    return result;
+}
+
 // Returns [status, top_b, full_b, full_mass_a, full_mass_b, tokens, cached, decode_ms]; status 2 on failure.
 extern "C" JNIEXPORT jdoubleArray JNICALL
 Java_com_envi_wispr_llama_S1Native_dictionaryBenchScore(

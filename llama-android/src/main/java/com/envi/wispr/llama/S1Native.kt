@@ -22,6 +22,9 @@ object S1Native {
      * full-vocabulary P(B), full mass A, full mass B, prompt tokens, restored prefix tokens, scoring ms].
      */
     external fun dictionaryBenchScore(adapterPath: String, prompt: String, prefixPath: String?): DoubleArray
+
+    /** Lab bench only: the last [dictionaryUseScore] call's [adapter init ms, prefix restore ms, decode ms, restored tokens]. */
+    external fun dictionaryLastUseStages(): DoubleArray
     external fun warmPrefix(systemPrompt: String): Boolean
     external fun generate(systemPrompt: String, userPrompt: String, maxTokens: Int): String
 

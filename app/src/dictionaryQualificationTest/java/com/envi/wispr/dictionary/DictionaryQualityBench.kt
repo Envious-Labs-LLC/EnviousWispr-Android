@@ -8,6 +8,9 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.envi.wispr.llama.S1Native
 import com.envi.wispr.models.FirebaseModelFixture
+import com.envi.wispr.models.ModelManifest
+import com.envi.wispr.models.ModelStorage
+import com.envi.wispr.mnn.MnnNative
 import java.io.File
 import java.security.MessageDigest
 import kotlin.math.exp
@@ -64,6 +67,39 @@ class DictionaryQualityBench {
             }
         } finally {
             S1Native.unload()
+        }
+    }
+
+    /**
+     * EG-1 Micro checker (A4): shipped EG-1 Micro base + the exported split-LoRA child (files/dictionary-qualification/
+     * eg1-micro-checker-lora.mnn), Mac HelperWordCheck prompt form, full-softmax pB/(pA+pB). benchMicroBase=true scores
+     * the base alone (control). The add-on is lab-staged; it is not a shipped asset yet.
+     */
+    @Test
+    fun judge2Micro() {
+        val (rows, out) = io("judge2Micro")
+        val useBase = args.getString("benchMicroBase") == "true"
+        val model = File(ModelStorage.directory(context, ModelManifest.eg1Micro), "config.json")
+        check(model.isFile) { "EG-1 Micro base not staged" }
+        val lora = File(assets, MICRO_LORA)
+        check(useBase || lora.isFile) { "checker add-on not staged" }
+        val cache = File(context.cacheDir, "mnn-bench").apply { check(isDirectory || mkdirs()) }
+        val load = MnnNative.loadModel(model.path, "cpu", 4, cache.path, "")
+        check(load.isEmpty()) { load }
+        try {
+            // MNN joins llm_model to the base folder (llmconfig.hpp llm_model()), so the child gets a relative path.
+            val relative = model.parentFile!!.toPath().relativize(lora.toPath()).toString()
+            if (!useBase) MnnNative.checkerLoad(relative).let { check(it.isEmpty()) { "$it ($relative)" } }
+            run(rows, out) { row ->
+                val prompt = microPrompt(row.getString("word"), row.getString("a"), row.getString("b"))
+                val v = MnnNative.checkerScore(prompt, useBase)
+                check(v.size == 6)
+                JSONObject().put("status", if (v[0].toInt() == 0) "scored" else "failed")
+                    .put("score", v[1]).put("p_a", v[2]).put("p_b", v[3]).put("tokens", v[4].toInt()).put("ms", v[5])
+                    .put("arm", if (useBase) "base_only" else "checker")
+            }
+        } finally {
+            MnnNative.unload()
         }
     }
 
@@ -145,6 +181,10 @@ class DictionaryQualityBench {
         Log.i(TAG, "${out.name} complete rows=${rows.size} failed_this_pass=$failed")
     }
 
+    private fun microPrompt(word: String, a: String, b: String) =
+        "<|im_start|>system\n$MICRO_SYSTEM<|im_end|>\n<|im_start|>user\nDictionary word: $word\nA: $a\nB: $b<|im_end|>\n" +
+            "<|im_start|>assistant\n"
+
     private fun sha256(text: String) = sha256(text.toByteArray())
 
     private fun sha256(bytes: ByteArray) =
@@ -153,5 +193,10 @@ class DictionaryQualityBench {
     private companion object {
         const val TAG = "DictionaryQualityBench"
         const val PARITY_ROWS = 40
+        const val MICRO_LORA = "eg1-micro-checker-lora.mnn"
+        // Mac HelperWordCheck system text (same task text as the S1 checker; no think block for EG-1).
+        const val MICRO_SYSTEM = "[Task: check] A word from the user's dictionary may have been misheard in a dictated sentence. " +
+            "A is the sentence as transcribed. B writes the dictionary word at one spot. Answer B only if the speaker meant " +
+            "the dictionary word there; otherwise answer A. Answer with one letter."
     }
 }

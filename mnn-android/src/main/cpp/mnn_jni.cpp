@@ -6,6 +6,7 @@
 #include <jni.h>
 
 #include <algorithm>
+#include <cmath>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -29,6 +30,16 @@ using MNN::Transformer::LlmStatus;
 namespace {
 
 std::unique_ptr<Llm> g_llm;
+#ifdef EW_DICTIONARY_BENCH
+// #574 Phase A lab bench: the EG-1 Micro checker as an MNN split-LoRA child of g_llm. Destroyed before g_llm.
+Llm* g_checker = nullptr;
+void freeChecker() {
+    if (g_checker != nullptr) Llm::destroy(g_checker);
+    g_checker = nullptr;
+}
+#else
+void freeChecker() {}
+#endif
 std::atomic<bool> g_abort{false};
 // Prefix reuse (#531 plan §3.6): on when the model was loaded with a prefix folder.
 std::string g_prefixDir;
@@ -300,6 +311,7 @@ JNIEXPORT jstring JNICALL Java_com_envi_wispr_mnn_MnnNative_loadModel(JNIEnv* en
     if (!endsWith(configPath, "/config.json")) return toJava(env, "ERROR: not an MNN config.json");
     if (backend != "cpu" && backend != "opencl") return toJava(env, "ERROR: unknown backend");
     if (cacheDir.empty()) return toJava(env, "ERROR: no cache folder");
+    freeChecker();
     g_llm.reset();
     g_prefixDir.clear();
     g_engineTag.clear();
@@ -406,10 +418,65 @@ JNIEXPORT void JNICALL Java_com_envi_wispr_mnn_MnnNative_resetAbort(JNIEnv*, job
 JNIEXPORT void JNICALL Java_com_envi_wispr_mnn_MnnNative_abort(JNIEnv*, jobject) { g_abort.store(true); }
 
 JNIEXPORT void JNICALL Java_com_envi_wispr_mnn_MnnNative_unload(JNIEnv*, jobject) {
+    freeChecker();
     g_llm.reset();
     g_prefixDir.clear();
     g_engineTag.clear();
 }
+
+#ifdef EW_DICTIONARY_BENCH
+// Lab bench only: load the checker add-on (MNN --lora_split lora.mnn) as a child of the loaded base. "" or "ERROR: ...".
+JNIEXPORT jstring JNICALL Java_com_envi_wispr_mnn_MnnNative_checkerLoad(JNIEnv* env, jobject, jstring jLoraPath) {
+    if (!g_llm) return toJava(env, "ERROR: no base");
+    freeChecker();
+    g_checker = g_llm->create_lora(fromJava(env, jLoraPath));
+    return toJava(env, g_checker != nullptr ? "" : "ERROR: create_lora failed");
+}
+
+// Lab bench only: [status (0 scored, 2 failed), pB/(pA+pB), pA, pB, prompt tokens, ms]; full softmax of the last
+// prompt token (Mac EnviousDecodeWordCheck rule). The prompt is the complete chat text ending at the assistant turn.
+JNIEXPORT jdoubleArray JNICALL Java_com_envi_wispr_mnn_MnnNative_checkerScore(JNIEnv* env, jobject, jstring jPrompt,
+                                                                              jboolean useBase) {
+    double out[6] = {2, -1, 0, 0, 0, 0};
+    Llm* model = useBase ? g_llm.get() : g_checker;
+    if (model != nullptr) {
+        const auto begin = std::chrono::steady_clock::now();
+        const auto ids = model->tokenizer_encode(fromJava(env, jPrompt));
+        const auto a = model->tokenizer_encode("A");
+        const auto b = model->tokenizer_encode("B");
+        out[4] = static_cast<double>(ids.size());
+        if (!ids.empty() && a.size() == 1 && b.size() == 1) {
+            model->reset();
+            auto logits = model->forward(ids);
+            if (logits.get() != nullptr) {
+                const auto* info = logits->getInfo();
+                const float* p = logits->readMap<float>();
+                const int vocab = info != nullptr && !info->dim.empty() ? info->dim.back() : 0;
+                if (p != nullptr && vocab > std::max(a[0], b[0]) && info->size >= vocab) {
+                    const float* last = p + (info->size - vocab);
+                    double top = -1e300;
+                    bool finite = true;
+                    for (int i = 0; i < vocab; ++i) {
+                        if (!std::isfinite(last[i])) finite = false; else top = std::max(top, static_cast<double>(last[i]));
+                    }
+                    double z = 0;
+                    for (int i = 0; i < vocab; ++i) if (std::isfinite(last[i])) z += std::exp(last[i] - top);
+                    if (finite && z > 0) {
+                        out[2] = std::exp(last[a[0]] - top) / z;
+                        out[3] = std::exp(last[b[0]] - top) / z;
+                        out[1] = out[2] + out[3] > 0 ? out[3] / (out[2] + out[3]) : -1;
+                        out[0] = out[1] >= 0 ? 0 : 2;
+                    }
+                }
+            }
+        }
+        out[5] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count();
+    }
+    jdoubleArray result = env->NewDoubleArray(6);
+    if (result != nullptr) env->SetDoubleArrayRegion(result, 0, 6, out);
+    return result;
+}
+#endif
 
 #ifdef EW_MNN_TEST_SWITCHES
 // Debug libraries only: the bridge's own text conversion, Java -> UTF-8 -> Java, for the encoding test.

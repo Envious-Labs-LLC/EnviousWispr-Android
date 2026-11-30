@@ -31,6 +31,8 @@ android {
                 cmake {
                     // Reference generation for the step-loop equivalence test (#531 chunk 1): debug libraries only.
                     cppFlags += "-DEW_MNN_TEST_SWITCHES"
+                    // #574 Phase A lab bench: checker child entry points, debug libraries with the qualification flag only.
+                    if (providers.gradleProperty("dictionaryQualification").orNull == "true") cppFlags += "-DEW_DICTIONARY_BENCH"
                 }
             }
         }

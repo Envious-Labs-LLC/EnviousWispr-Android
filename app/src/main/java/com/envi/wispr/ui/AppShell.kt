@@ -245,6 +245,7 @@ internal fun EnviousWisprApp(
                             onImport = actions.dictionary.onImport,
                             learned = state.dictionary.learned,
                             learningState = state.dictionary.learningState,
+                            learningUseReady = state.dictionary.learningUseReady,
                             learningAutoPasteReady = state.readiness.autoPaste == com.envi.wispr.paste.AutoPasteAvailability.LIVE,
                             onSetLearningEnabled = actions.dictionary.onSetLearningEnabled,
                             onRemoveLearned = actions.dictionary.onRemoveLearned,

@@ -311,6 +311,7 @@ private fun DictionaryTermRow(
 @Composable
 private fun DictionaryLearningControls(
     state: DictionaryConsent.State,
+    useReady: Boolean,
     autoPasteReady: Boolean,
     setEnabled: (Boolean) -> Unit,
 ) {
@@ -318,8 +319,11 @@ private fun DictionaryLearningControls(
     val status = when (state) {
         DictionaryConsent.State.OFF -> R.string.dictionary_learning_off
         DictionaryConsent.State.PREPARING -> R.string.dictionary_learning_preparing
-        DictionaryConsent.State.READY ->
-            if (autoPasteReady) R.string.dictionary_learning_ready else R.string.dictionary_learning_needs_paste
+        DictionaryConsent.State.READY -> when {
+            !autoPasteReady -> R.string.dictionary_learning_needs_paste
+            !useReady -> R.string.dictionary_learning_ready_use_pending
+            else -> R.string.dictionary_learning_ready
+        }
         DictionaryConsent.State.MODELS_MISSING -> R.string.dictionary_learning_missing
         DictionaryConsent.State.STOPPING -> R.string.dictionary_learning_stopping
         DictionaryConsent.State.SAVE_ON_FAILED, DictionaryConsent.State.SAVE_OFF_FAILED -> R.string.dictionary_setting_failed
@@ -333,6 +337,10 @@ private fun DictionaryLearningControls(
             DictionaryConsent.State.OFF, DictionaryConsent.State.SAVE_ON_FAILED ->
                 TextButton(onClick = { showConsent = true }) { Text(stringResource(R.string.dictionary_learning_enable)) }
             DictionaryConsent.State.STOPPING -> Unit
+            DictionaryConsent.State.MODELS_MISSING -> Row {
+                TextButton(onClick = { setEnabled(true) }) { Text(stringResource(R.string.dictionary_learning_retry)) }
+                TextButton(onClick = { setEnabled(false) }) { Text(stringResource(R.string.dictionary_learning_disable)) }
+            }
             else -> TextButton(onClick = { setEnabled(false) }) {
                 Text(stringResource(R.string.dictionary_learning_disable))
             }
@@ -373,6 +381,7 @@ internal fun DictionaryScreen(
     onImport: (String) -> Unit,
     learned: List<LearnedDictionaryPair> = emptyList(),
     learningState: DictionaryConsent.State = DictionaryConsent.State.OFF,
+    learningUseReady: Boolean = false,
     learningAutoPasteReady: Boolean = false,
     onSetLearningEnabled: (Boolean) -> Unit = {},
     onRemoveLearned: (String) -> Unit = {},
@@ -590,7 +599,7 @@ internal fun DictionaryScreen(
             Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
         }
         if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) {
-            DictionaryLearningControls(learningState, learningAutoPasteReady, onSetLearningEnabled)
+            DictionaryLearningControls(learningState, learningUseReady, learningAutoPasteReady, onSetLearningEnabled)
             Text(stringResource(R.string.dictionary_auto_learned), style = MaterialTheme.typography.titleMedium)
             learned.forEach { pair ->
                 Row(verticalAlignment = Alignment.CenterVertically) {

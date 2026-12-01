@@ -89,6 +89,10 @@ class DictionaryPipelineBench {
         val out = File(outDir, "pipeline-$route-$arm-take$takeMs" + (if (gapMs > 0) "-gap$gapMs" else "") +
             (if (checker == "micro") "-microcheck" else "") + ".jsonl")
         if (checker == "micro") {
+            // Lab override for the Micro checker's MNN threads (absent: the shipped polish rule decides).
+            val threadsFile = File(context.filesDir, "dictionary-bench/micro-threads")
+            check(threadsFile.parentFile!!.isDirectory || threadsFile.parentFile!!.mkdirs())
+            args.getString("pipeMicroThreads")?.let { threadsFile.writeText(it) } ?: threadsFile.delete()
             val begin = SystemClock.elapsedRealtime()
             val prepared = prepareDictionaryUse(context, ROUTE_MICRO, 180_000L)
             out.appendText(JSONObject().put("status", "prepare").put("ready", prepared ?: JSONObject.NULL)

@@ -31,6 +31,17 @@ internal object DictionaryMicroJudge {
 
     private fun cache(context: Context): File = File(root(context), "${ModelManifest.eg1Micro.pinnedRevision}-$MNN_VERSION")
 
+    /** The MNN thread count for this process (the polish rule), or a lab override (`dictionary-bench/micro-threads`). */
+    private fun threads(context: Context): Int {
+        if (com.envi.wispr.BuildConfig.DICTIONARY_LAB) {
+            File(context.filesDir, "dictionary-bench/micro-threads").takeIf { it.isFile }
+                ?.readText()?.trim()?.toIntOrNull()?.takeIf { it in 1..8 }?.let { return it }
+        }
+        val decision = MnnCpuThreads.forThisProcess()
+        DictionaryStageClock.mark("micro_threads", decision.logLine())
+        return decision.threads
+    }
+
     private fun config(context: Context): File? =
         S1ModelSelector.resolve(context, ModelManifest.eg1Micro)?.file?.takeIf { it.name == EgOneMnnRuntime.CONFIG_FILE && it.isFile }
 
@@ -54,7 +65,7 @@ internal object DictionaryMicroJudge {
         }
         unload()
         val built = try {
-            MnnNative.loadModel(config.path, "cpu", MnnCpuThreads.forThisProcess().threads, staging.path, "").isEmpty()
+            MnnNative.loadModel(config.path, "cpu", threads(context), staging.path, "").isEmpty()
         } finally {
             MnnNative.unload()
         }
@@ -83,7 +94,9 @@ internal object DictionaryMicroJudge {
         if (loadedKey != base) {
             unload()
             DictionaryStageClock.mark("micro_load_begin")
-            val status = MnnNative.loadModel(config.path, "cpu", MnnCpuThreads.forThisProcess().threads, cache(context).path, "")
+            val threads = threads(context)
+            DictionaryStageClock.mark("micro_threads_used", "threads=$threads")
+            val status = MnnNative.loadModel(config.path, "cpu", threads, cache(context).path, "")
             if (status.isNotEmpty()) { unload(); return false }
             // MNN joins llm_model to the base folder (llmconfig.hpp llm_model()), so the child gets a relative path.
             val relative = config.parentFile!!.toPath().relativize(adapter.toPath()).toString()

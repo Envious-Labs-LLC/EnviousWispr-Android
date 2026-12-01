@@ -8,14 +8,16 @@
     <string name="dictionary_undo">Undo</string>
     <string name="dictionary_learning_title">Self-Learning Dictionary</string>
     <string name="dictionary_learning_off">Fix a misheard word after dictation and EnviousWispr can remember it.</string>
-    <string name="dictionary_learning_preparing">Checking the learning models…</string>
+    <string name="dictionary_learning_preparing">Getting learning ready…</string>
     <string name="dictionary_learning_ready">Ready</string>
     <string name="dictionary_learning_needs_paste">Needs Auto-paste</string>
     <string name="dictionary_learning_stopping">Turning off learning…</string>
-    <string name="dictionary_learning_missing">Learning models need setup</string>
+    <string name="dictionary_learning_missing">Downloading the learning files over Wi-Fi. This can take a few minutes.</string>
+    <string name="dictionary_learning_retry">Retry</string>
+    <string name="dictionary_learning_ready_use_pending">Learning from your fixes. Getting ready to apply them to new dictation.</string>
     <string name="dictionary_learning_enable">Turn on</string>
     <string name="dictionary_learning_disable">Turn off</string>
     <string name="dictionary_learning_decline">Not now</string>
-    <string name="dictionary_learning_consent">After you dictate, EnviousWispr may briefly read text in that same field to recognize a correction. It saves the learned spelling on this phone and checks later dictation here before using it. Field text and learned words stay out of usage reports.</string>
+    <string name="dictionary_learning_consent">After you dictate, EnviousWispr may briefly read text in that same field to recognize a correction. It saves the learned spelling on this phone and checks later dictation here before using it. Field text and learned words stay out of usage reports. Turning this on downloads about 360 to 410 MB over Wi-Fi; with EG-1 Micro it also prepares about 700 MB on this phone.</string>
     <string name="dictionary_setting_failed">Could not save your learning setting. Try again.</string>
 </resources>

@@ -33,6 +33,8 @@ internal data class DictionaryUiState(
     val allTerms: List<CustomTermRecord> = emptyList(),
     val learned: List<LearnedDictionaryPair> = emptyList(),
     val learningState: DictionaryConsent.State = DictionaryConsent.State.OFF,
+    /** Learned words can be applied to new dictation (the take route's checker verified). */
+    val learningUseReady: Boolean = false,
     val terms: List<CustomTermRecord> = emptyList(),
     val totalCount: Int = 0,
     val search: String = "",
@@ -76,6 +78,8 @@ internal class DictionaryViewModel(
         )
     }.combine(DictionaryConsent.state) { common, learning ->
         common.copy(learningState = learning)
+    }.combine(DictionaryConsent.useReady) { common, route ->
+        common.copy(learningUseReady = route != null)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),

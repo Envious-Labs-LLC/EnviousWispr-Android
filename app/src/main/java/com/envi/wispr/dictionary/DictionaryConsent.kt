@@ -24,7 +24,8 @@ import kotlinx.coroutines.withContext
 
 /** Default-process authority for the opt-in lab build. Every state except Ready withholds access. */
 internal object DictionaryConsent {
-    const val NOTICE_VERSION = 1
+    // 2: the Play pilot (#574) downloads its files and reads the field after dictation; lab opt-ins confirm again.
+    const val NOTICE_VERSION = 2
     private const val MICRO_PREPARE_WAIT_MS = 180_000L
 
     enum class State { OFF, PREPARING, READY, MODELS_MISSING, STOPPING, SAVE_ON_FAILED, SAVE_OFF_FAILED }
@@ -37,7 +38,12 @@ internal object DictionaryConsent {
     val allowed: Boolean get() = current.value == State.READY &&
         verifiedRevision == sharedModelRevision.get() && ModelSwapGate.main.open
     // The checker route whose files (and, for EG-1 Micro, private cache) verified with the last READY; null when none.
-    @Volatile private var useRoute: String? = null
+    private val useRouteState = MutableStateFlow<String?>(null)
+    private var useRoute: String?
+        get() = useRouteState.value
+        set(value) { useRouteState.value = value }
+    /** The verified later-use route, for the Dictionary screen (null while that route's files download or prepare). */
+    val useReady = useRouteState.asStateFlow()
 
     /** Later use on [route]: learning allowed and that route's checker verified under the same model revision. */
     fun useAllowed(route: String): Boolean = allowed && useRoute == route

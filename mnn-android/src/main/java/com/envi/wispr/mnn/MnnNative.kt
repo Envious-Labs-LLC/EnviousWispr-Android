@@ -37,8 +37,27 @@ object MnnNative {
     external fun abort()
     external fun unload()
 
-    /** Lab bench only (#574 Phase A, debug libraries built with -PdictionaryQualification=true): load lora.mnn as a child. */
+    /**
+     * #574 later-use checker: creates the checker child from [loraPath], a `--lora_split` add-on exported against the loaded
+     * base. Native code frees the child before every base reset. Returns "" or an error.
+     */
     external fun checkerLoad(loraPath: String): String
+
+    external fun checkerLoaded(): Boolean
+    external fun checkerUnload()
+
+    /** Tokens after the instructions (the first [headChars] chars of [prompt]) as [checkerScorePrimed] splits it; -1 if none. */
+    external fun checkerRestTokens(prompt: String, headChars: Int): Int
+
+    /** Reads the instruction tokens of [prompt] into the child, dropping any earlier primed state; honours [abort]. */
+    external fun checkerPrime(prompt: String, headChars: Int): Boolean
+
+    /**
+     * Scores [prompt] on the primed child (one tokenization; the primed tokens must be its prefix; rest ≤ [maxRest]).
+     * Returns [status, pB/(pA+pB), rest tokens]; status 0 scored, 1 aborted, 2 engine failure, 3 not primed for this
+     * prompt, 4 rest too long. Always spends the primed state.
+     */
+    external fun checkerScorePrimed(prompt: String, maxRest: Int): DoubleArray
 
     /** Lab bench only (#574 B6 speed sweep): extra set_config keys, a JSON object body without braces, for the next load. */
     external fun benchExtraConfig(extra: String)

@@ -30,21 +30,26 @@ using MNN::Transformer::LlmStatus;
 namespace {
 
 std::unique_ptr<Llm> g_llm;
-#ifdef EW_DICTIONARY_BENCH
-// #574 Phase A lab bench: the EG-1 Micro checker as an MNN split-LoRA child of g_llm. Destroyed before g_llm.
+// #574 later-use checker (EG-1 Micro): an MNN split-LoRA child of g_llm. Freed before every reset of g_llm, so it can
+// never outlive its base. It reads its add-on fully into memory at creation (create_lora turns mmap off) and never
+// touches the base's disk prefix sessions.
 Llm* g_checker = nullptr;
+// Instruction tokens the child has read since its last score; empty when nothing is primed.
+std::vector<int> g_primed;
+#ifdef EW_DICTIONARY_BENCH
 // Instruction tokens whose KV the checker child holds between rows (resident-prefix arm); empty when none.
 std::vector<int> g_residentPrefix;
 // Extra set_config keys for the next loadModel (speed sweep, e.g. "power" and "dynamic_option"); empty for none.
 std::string g_benchExtraConfig;
+#endif
 void freeChecker() {
     if (g_checker != nullptr) Llm::destroy(g_checker);
     g_checker = nullptr;
+    g_primed.clear();
+#ifdef EW_DICTIONARY_BENCH
     g_residentPrefix.clear();
-}
-#else
-void freeChecker() {}
 #endif
+}
 std::atomic<bool> g_abort{false};
 // Prefix reuse (#531 plan §3.6): on when the model was loaded with a prefix folder.
 std::string g_prefixDir;
@@ -432,40 +437,12 @@ JNIEXPORT void JNICALL Java_com_envi_wispr_mnn_MnnNative_unload(JNIEnv*, jobject
     g_engineTag.clear();
 }
 
+static void scoreLastLogits(MNN::Express::VARP logits, int a, int b, double* out);
+
 #ifdef EW_DICTIONARY_BENCH
 // Lab bench only: extra set_config keys (a JSON object body without braces) applied by the next loadModel.
 JNIEXPORT void JNICALL Java_com_envi_wispr_mnn_MnnNative_benchExtraConfig(JNIEnv* env, jobject, jstring jExtra) {
     g_benchExtraConfig = fromJava(env, jExtra);
-}
-
-// Lab bench only: load the checker add-on (MNN --lora_split lora.mnn) as a child of the loaded base. "" or "ERROR: ...".
-JNIEXPORT jstring JNICALL Java_com_envi_wispr_mnn_MnnNative_checkerLoad(JNIEnv* env, jobject, jstring jLoraPath) {
-    if (!g_llm) return toJava(env, "ERROR: no base");
-    freeChecker();
-    g_checker = g_llm->create_lora(fromJava(env, jLoraPath));
-    return toJava(env, g_checker != nullptr ? "" : "ERROR: create_lora failed");
-}
-
-// Full softmax of the last position's logits: fills out[1..3] (pB/(pA+pB), pA, pB) and out[0] = 0, or leaves out[0] = 2.
-static void scoreLastLogits(MNN::Express::VARP logits, int a, int b, double* out) {
-    if (logits.get() == nullptr) return;
-    const auto* info = logits->getInfo();
-    const float* p = logits->readMap<float>();
-    const int vocab = info != nullptr && !info->dim.empty() ? info->dim.back() : 0;
-    if (p == nullptr || vocab <= std::max(a, b) || info->size < vocab) return;
-    const float* last = p + (info->size - vocab);
-    double top = -1e300;
-    bool finite = true;
-    for (int i = 0; i < vocab; ++i) {
-        if (!std::isfinite(last[i])) finite = false; else top = std::max(top, static_cast<double>(last[i]));
-    }
-    double z = 0;
-    for (int i = 0; i < vocab; ++i) if (std::isfinite(last[i])) z += std::exp(last[i] - top);
-    if (!finite || z <= 0) return;
-    out[2] = std::exp(last[a] - top) / z;
-    out[3] = std::exp(last[b] - top) / z;
-    out[1] = out[2] + out[3] > 0 ? out[3] / (out[2] + out[3]) : -1;
-    out[0] = out[1] >= 0 ? 0 : 2;
 }
 
 // Lab bench only (#574 B6 timing): the checker child reads the instruction tokens (timed as prime ms), then only the
@@ -571,6 +548,122 @@ JNIEXPORT jdoubleArray JNICALL Java_com_envi_wispr_mnn_MnnNative_checkerScore(JN
     return result;
 }
 #endif
+
+// #574 later-use checker, product entries; all run on PolishService's single worker, like every other call here.
+// Full softmax of the last position's logits: fills out[1..3] (pB/(pA+pB), pA, pB) and out[0] = 0, or leaves out[0] = 2.
+static void scoreLastLogits(MNN::Express::VARP logits, int a, int b, double* out) {
+    if (logits.get() == nullptr) return;
+    const auto* info = logits->getInfo();
+    const float* p = logits->readMap<float>();
+    const int vocab = info != nullptr && !info->dim.empty() ? info->dim.back() : 0;
+    if (p == nullptr || vocab <= std::max(a, b) || info->size < vocab) return;
+    const float* last = p + (info->size - vocab);
+    double top = -1e300;
+    bool finite = true;
+    for (int i = 0; i < vocab; ++i) {
+        if (!std::isfinite(last[i])) finite = false; else top = std::max(top, static_cast<double>(last[i]));
+    }
+    double z = 0;
+    for (int i = 0; i < vocab; ++i) if (std::isfinite(last[i])) z += std::exp(last[i] - top);
+    if (!finite || z <= 0) return;
+    out[2] = std::exp(last[a] - top) / z;
+    out[3] = std::exp(last[b] - top) / z;
+    out[1] = out[2] + out[3] > 0 ? out[3] / (out[2] + out[3]) : -1;
+    out[0] = out[1] >= 0 ? 0 : 2;
+}
+
+
+// Instruction tokens of [prompt] as the full prompt tokenizes them: the tokens [prompt] and its first [headChars] chars
+// share, minus the last shared one (the boundary token may merge with what follows). Empty when none.
+static std::vector<int> sharedHead(Llm* model, const std::vector<int>& ids, const std::string& prompt, int headChars) {
+    if (headChars <= 0 || static_cast<size_t>(headChars) >= prompt.size()) return {};
+    const auto head = model->tokenizer_encode(prompt.substr(0, static_cast<size_t>(headChars)));
+    size_t n = 0;
+    while (n < head.size() && n < ids.size() && head[n] == ids[n]) ++n;
+    if (n == 0) return {};
+    return std::vector<int>(ids.begin(), ids.begin() + (n - 1));
+}
+
+// Creates the checker child from [loraPath] (an MNN --lora_split lora.mnn exported against the loaded base). "" or error.
+JNIEXPORT jstring JNICALL Java_com_envi_wispr_mnn_MnnNative_checkerLoad(JNIEnv* env, jobject, jstring jLoraPath) {
+    if (!g_llm) return toJava(env, "ERROR: no base");
+    freeChecker();
+    g_checker = g_llm->create_lora(fromJava(env, jLoraPath));
+    return toJava(env, g_checker != nullptr ? "" : "ERROR: create_lora failed");
+}
+
+JNIEXPORT jboolean JNICALL Java_com_envi_wispr_mnn_MnnNative_checkerLoaded(JNIEnv*, jobject) {
+    return g_checker != nullptr ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL Java_com_envi_wispr_mnn_MnnNative_checkerUnload(JNIEnv*, jobject) { freeChecker(); }
+
+// Tokens after the instructions in [jPrompt], counted the way checkerScore will split it; -1 when it cannot be split.
+JNIEXPORT jint JNICALL Java_com_envi_wispr_mnn_MnnNative_checkerRestTokens(JNIEnv* env, jobject, jstring jPrompt,
+                                                                           jint headChars) {
+    Llm* model = g_checker != nullptr ? g_checker : g_llm.get();
+    if (model == nullptr) return -1;
+    const std::string prompt = fromJava(env, jPrompt);
+    const auto ids = model->tokenizer_encode(prompt);
+    const auto head = sharedHead(model, ids, prompt, headChars);
+    if (head.empty() || head.size() >= ids.size()) return -1;
+    return static_cast<jint>(ids.size() - head.size());
+}
+
+// Reads the instruction tokens of [jPrompt] (its first [headChars] chars) into the child, off the take's deadline. Any
+// earlier primed state is dropped first. True when the child now holds exactly those tokens.
+JNIEXPORT jboolean JNICALL Java_com_envi_wispr_mnn_MnnNative_checkerPrime(JNIEnv* env, jobject, jstring jPrompt,
+                                                                          jint headChars) {
+    g_primed.clear();
+    if (g_checker == nullptr || g_abort.load()) return JNI_FALSE;
+    const std::string prompt = fromJava(env, jPrompt);
+    const auto ids = g_checker->tokenizer_encode(prompt);
+    auto head = sharedHead(g_checker, ids, prompt, headChars);
+    if (head.empty() || head.size() >= ids.size()) return JNI_FALSE;
+    g_checker->generate_init(nullptr, nullptr);
+    g_checker->generate(g_checker->embedding(head), 0);
+    if (g_checker->getContext()->status == LlmStatus::INTERNAL_ERROR || g_abort.load()) return JNI_FALSE;
+    g_primed = std::move(head);
+    return JNI_TRUE;
+}
+
+// Scores [jPrompt] (the full checker prompt ending at the assistant turn) on the primed child: one tokenization, the
+// primed tokens must be its exact prefix, the rest at most [maxRest] tokens, "A" and "B" single tokens. Returns
+// [status, pB/(pA+pB), rest tokens]: status 0 scored, 1 aborted, 2 engine failure, 3 not primed for this prompt,
+// 4 rest too long. The primed state is always spent.
+JNIEXPORT jdoubleArray JNICALL Java_com_envi_wispr_mnn_MnnNative_checkerScorePrimed(JNIEnv* env, jobject,
+                                                                                    jstring jPrompt, jint maxRest) {
+    double out[4] = {2, -1, 0, 0};
+    double result3[3] = {3, -1, 0};
+    const std::vector<int> primed = std::move(g_primed);
+    g_primed.clear();
+    if (g_checker != nullptr && !primed.empty()) {
+        const auto ids = g_checker->tokenizer_encode(fromJava(env, jPrompt));
+        const auto a = g_checker->tokenizer_encode("A");
+        const auto b = g_checker->tokenizer_encode("B");
+        const bool prefix = ids.size() > primed.size() && std::equal(primed.begin(), primed.end(), ids.begin());
+        if (prefix && a.size() == 1 && b.size() == 1) {
+            const std::vector<int> rest(ids.begin() + static_cast<long>(primed.size()), ids.end());
+            result3[2] = static_cast<double>(rest.size());
+            if (static_cast<int>(rest.size()) > maxRest) {
+                result3[0] = 4;
+            } else if (g_abort.load()) {
+                result3[0] = 1;
+            } else {
+                g_checker->generate(g_checker->embedding(rest), 0);
+                const auto outputs = g_checker->getOutputs();
+                if (g_checker->getContext()->status != LlmStatus::INTERNAL_ERROR && !outputs.empty()) {
+                    scoreLastLogits(outputs[0], a[0], b[0], out);
+                }
+                result3[0] = g_abort.load() ? 1 : out[0];
+                result3[1] = out[0] == 0 ? out[1] : -1;
+            }
+        }
+    }
+    jdoubleArray result = env->NewDoubleArray(3);
+    if (result != nullptr) env->SetDoubleArrayRegion(result, 0, 3, result3);
+    return result;
+}
 
 #ifdef EW_MNN_TEST_SWITCHES
 // Debug libraries only: the bridge's own text conversion, Java -> UTF-8 -> Java, for the encoding test.

@@ -124,7 +124,33 @@ def read_api(session, method, url, attempts=3, **kwargs):
             time.sleep(5 * (attempt + 1))
 
 
-def require_bundle(source, version):
+DICTIONARY_LIBRARY = 'base/lib/arm64-v8a/libwispr_dictionary_tokenizer.so'
+DICTIONARY_EXPORTS = tuple(f'Java_com_envi_wispr_dictionary_DictionaryTokenizer_{name}Native' for name in ('open', 'encode', 'close'))
+DICTIONARY_SERVICE = 'com.envi.wispr.dictionary.DictionaryEngineService'
+
+
+def require_dictionary_library(source):
+    """#574 Play route E6: the word reader is in the bundle with its three JNI entry points (runs without bundletool)."""
+    with zipfile.ZipFile(source) as bundle:
+        if DICTIONARY_LIBRARY not in bundle.namelist():
+            raise RuntimeError('The dictionary word reader is missing from the bundle')
+        data = bundle.read(DICTIONARY_LIBRARY)
+    missing = [name for name in DICTIONARY_EXPORTS if name.encode() + b'\0' not in data]
+    if missing:
+        raise RuntimeError('The dictionary word reader lacks ' + ', '.join(missing))
+
+
+def require_dictionary_service(root, learning):
+    """The packaged :dictionary service is enabled exactly when the build receipt says learning is on."""
+    android = '{http://schemas.android.com/apk/res/android}'
+    services = [s for s in root.iter('service') if s.get(android + 'name') == DICTIONARY_SERVICE]
+    if len(services) != 1:
+        raise RuntimeError('The bundle must declare the dictionary service once')
+    if services[0].get(android + 'enabled', 'true') != ('true' if learning else 'false'):
+        raise RuntimeError('The dictionary service state does not match the build receipt')
+
+
+def require_bundle(source, version, dictionary_learning):
     tool = str(Path(os.environ['RUNNER_TEMP']) / 'bundletool.jar')
     command(['java', '-jar', tool, 'validate', '--bundle=' + str(source)])
     root = ET.fromstring(command(['java', '-jar', tool, 'dump', 'manifest', '--bundle=' + str(source), '--module=base']))
@@ -135,6 +161,8 @@ def require_bundle(source, version):
         raise RuntimeError('Bundle identity does not match the pushed build')
     if app is None or app.get(android + 'debuggable', 'false') != 'false':
         raise RuntimeError('A debug bundle cannot be published')
+    require_dictionary_service(root, dictionary_learning)
+    require_dictionary_library(source)
     hosts = 0
     with zipfile.ZipFile(source) as bundle:
         for name in bundle.namelist():
@@ -193,7 +221,9 @@ def main():
         raise RuntimeError('Artifact does not belong to this workflow run')
     if hashlib.sha256(source.read_bytes()).hexdigest() != receipt['sha256']:
         raise RuntimeError('Unsigned artifact changed')
-    version_name = require_bundle(source, version)
+    if not isinstance(receipt.get('dictionary_learning'), bool):
+        raise RuntimeError('The build receipt must record dictionaryLearning')
+    version_name = require_bundle(source, version, receipt['dictionary_learning'])
     notes = compiled_release_notes(version_name, receipt)
     credentials, _ = google.auth.default(scopes=['https://www.googleapis.com/auth/cloud-platform', 'https://www.googleapis.com/auth/androidpublisher'])
     session = AuthorizedSession(credentials)

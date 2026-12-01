@@ -144,6 +144,8 @@ class DictionaryPipelineBench {
                 pairs = listOf(LearnedDictionaryPair("heard", "replacement", "fixture", "basil", "Bazel")),
                 manualMatcher = StructuredTermRestorer.compile(emptyList()),
             )
+            // B3: every app process's PSS with the checker warm (before the check), next to the after-decision snapshot.
+            val warmPss = JSONObject(processMemoryKb() as Map<*, *>)
             val proposal = inventory.propose(prepared)
             val decision = proposal?.let {
                 checkDictionaryUse(context, it.spelling, prepared, it.text, use, preparedAt + DICTIONARY_USE_BUDGET_MS)
@@ -157,6 +159,7 @@ class DictionaryPipelineBench {
                 .put("check_ms", checkMs).put("stop_to_prepared_ms", preparedAt - stop)
                 .put("warmup_started", warmup != null).put("checker", checkerRoute)
                 .put("process_pss_kb", JSONObject(processMemoryKb() as Map<*, *>))
+                .put("process_pss_kb_warm", warmPss)
         } finally {
             warmup?.close()
             instrumentation.runOnMainSync { runCatching { context.unbindService(polish.first) } }

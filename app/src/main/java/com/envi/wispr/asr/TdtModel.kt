@@ -174,6 +174,11 @@ internal class TdtModel private constructor(
         const val DECODER_JOINT = "decoder_joint-model.int8.onnx"
         const val VOCAB = "vocab.txt"
 
+        private fun qualificationSpinMarker(modelDirectory: File): Boolean {
+            val models = generateSequence(modelDirectory.absoluteFile) { it.parentFile }.firstOrNull { it.name == "models" }
+            return models?.parentFile?.let { File(it, "qualification-asr-spin").isFile } == true
+        }
+
         /** Opens the three sessions, or throws after closing any it opened. [preprocessor] is the asset's bytes. */
         fun open(modelDirectory: File, preprocessor: ByteArray, threads: Int): TdtModel {
             val environment = OrtEnvironment.getEnvironment()
@@ -185,7 +190,8 @@ internal class TdtModel private constructor(
                     options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
                     // #574 Phase B experiment (qualification builds only): idle speech threads must not keep spinning on
                     // the cores the later-use checker needs right after transcription. Measured before any shipped change.
-                    if (com.envi.wispr.BuildConfig.DICTIONARY_QUALIFICATION) {
+                    // A `qualification-asr-spin` marker beside the models folder restores spinning for the paired run.
+                    if (com.envi.wispr.BuildConfig.DICTIONARY_QUALIFICATION && !qualificationSpinMarker(modelDirectory)) {
                         options.addConfigEntry("session.intra_op.allow_spinning", "0")
                     }
                     opened += environment.createSession(preprocessor, options)

@@ -183,6 +183,11 @@ internal class TdtModel private constructor(
                 options.useAsrNative {
                     options.setIntraOpNumThreads(threads)
                     options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+                    // #574 Phase B experiment (qualification builds only): idle speech threads must not keep spinning on
+                    // the cores the later-use checker needs right after transcription. Measured before any shipped change.
+                    if (com.envi.wispr.BuildConfig.DICTIONARY_QUALIFICATION) {
+                        options.addConfigEntry("session.intra_op.allow_spinning", "0")
+                    }
                     opened += environment.createSession(preprocessor, options)
                     opened += environment.createSession(File(modelDirectory, ENCODER).path, options)
                     opened += environment.createSession(File(modelDirectory, DECODER_JOINT).path, options)

@@ -54,6 +54,7 @@ class DictionaryPipelineBench {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val context: Context get() = instrumentation.targetContext
     private val args get() = InstrumentationRegistry.getArguments()
+    private var gapMs = 0L
 
     @Test
     fun replayedTakes() = runBlocking {
@@ -62,6 +63,8 @@ class DictionaryPipelineBench {
         val arm = args.getString("pipeArm") ?: "warm"
         val trials = args.getString("pipeTrials")?.toInt() ?: 10
         val takeMs = args.getString("pipeTakeMs")?.toLong() ?: 3_000L
+        // Diagnostic only: wait this long after prepared text before the check (contention right after speech).
+        gapMs = args.getString("pipeGapMs")?.toLong() ?: 0L
         val assets = File(context.filesDir, "dictionary-qualification")
         if (args.getString("benchFromTmp") == "true") {
             check(assets.isDirectory || assets.mkdirs())
@@ -78,7 +81,7 @@ class DictionaryPipelineBench {
             File(checkNotNull(context.getExternalFilesDir(null)), "dictionary-bench")
         } else File(context.filesDir, "dictionary-bench")
         check(outDir.isDirectory || outDir.mkdirs())
-        val out = File(outDir, "pipeline-$route-$arm-take$takeMs.jsonl")
+        val out = File(outDir, "pipeline-$route-$arm-take$takeMs" + (if (gapMs > 0) "-gap$gapMs" else "") + ".jsonl")
         val policy = when (route) {
             "s1" -> PolishPolicy.LocalS1(S1ControlSettings.DEFAULT)
             "eg1" -> PolishPolicy.LocalS1(S1ControlSettings.DEFAULT, ProcessingPreference.DEFAULT, ProcessingQualification.NONE, LocalPolishModel.EG1_MICRO)
@@ -115,7 +118,8 @@ class DictionaryPipelineBench {
             val stop = SystemClock.elapsedRealtime()
             val raw = transcribe(asr, speech)
             val prepared = if (policy is PolishPolicy.Off) raw else polishText(polish.second, raw, policy)
-            DictionaryStageClock.mark("prepared_text", "route=$route arm=$arm")
+            if (gapMs > 0) delay(gapMs)
+            DictionaryStageClock.mark("prepared_text", "route=$route arm=$arm gap_ms=$gapMs")
             val preparedAt = SystemClock.elapsedRealtime()
             val inventory = LearnedUseInventory(
                 revision = 0,

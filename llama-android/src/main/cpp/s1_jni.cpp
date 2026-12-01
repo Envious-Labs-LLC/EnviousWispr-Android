@@ -624,7 +624,7 @@ struct DictionaryScore {
 };
 
 DictionaryScore dictionary_score_with_adapter(llama_adapter_lora * adapter, const llama_tokens & tokens,
-                                              const std::string * prefix_path) {
+                                              const std::string * prefix_path, bool full_vocabulary = false) {
     DictionaryScore out;
     if (g_model == nullptr || g_context == nullptr || adapter == nullptr) return out;
     out.tokens = static_cast<int>(tokens.size());
@@ -682,8 +682,11 @@ DictionaryScore dictionary_score_with_adapter(llama_adapter_lora * adapter, cons
     }
     out.top_b = a + b > 0 ? b / (a + b) : -1.0;
     out.status = a + b > 0 ? 0 : 1;
+    (void) full_vocabulary;
 #ifdef EW_DICTIONARY_BENCH
-    // Full-vocabulary masses, normalised by the whole softmax (max-shifted). Bench libraries only.
+    // Full-vocabulary masses, normalised by the whole softmax (max-shifted). Bench accuracy entry only, so the shipped
+    // one-shot call times the same work in lab and release libraries.
+    if (!full_vocabulary) return out;
     const double top = logits[ranked[0]];
     double total = 0;
     double full_a = 0;
@@ -762,7 +765,7 @@ Java_com_envi_wispr_llama_S1Native_dictionaryBenchScore(
         const auto begin = ggml_time_us();
         const auto tokens = common_tokenize(g_context, from_jstring(env, prompt), true, true);
         if (!tokens.empty() && tokens.size() <= BATCH_SIZE) {
-            score = dictionary_score_with_adapter(g_bench_adapter, tokens, prefix_path != nullptr ? &saved_path : nullptr);
+            score = dictionary_score_with_adapter(g_bench_adapter, tokens, prefix_path != nullptr ? &saved_path : nullptr, true);
         } else {
             score.tokens = static_cast<int>(tokens.size());
         }

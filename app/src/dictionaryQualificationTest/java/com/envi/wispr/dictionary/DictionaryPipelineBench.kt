@@ -124,7 +124,9 @@ class DictionaryPipelineBench {
             speech.isFile && QualificationDictionaryAsset.entries.all { it.matches(assets) })
         val outDir = File(checkNotNull(context.getExternalFilesDir(null)), "dictionary-bench")
         check(outDir.isDirectory || outDir.mkdirs())
-        val out = File(outDir, "speech-spin-pairs.jsonl")
+        // pipeSpinBlock=N keeps one speech process for N takes per arm (the long-lived case); default 1 restarts per take.
+        val block = args.getString("pipeSpinBlock")?.toInt() ?: 1
+        val out = File(outDir, if (block > 1) "speech-spin-blocks$block.jsonl" else "speech-spin-pairs.jsonl")
         val marker = File(context.noBackupFilesDir, "qualification-asr-spin")
         try {
             repeat(pairs) { pair ->
@@ -133,16 +135,18 @@ class DictionaryPipelineBench {
                     if (spin) marker.writeText("1") else marker.delete()
                     killProcess(":asr")
                     val asr = bindAsr()
-                    val row = try {
+                    try {
                         runCatching { transcribe(asr.second, speech) }
-                        runCatching { trial("off", "warm", takeMs, PolishPolicy.Off, asr.second, speech) }
-                            .getOrElse { JSONObject().put("status", "failed").put("error", it.toString().take(300)) }
+                        repeat(block) { take ->
+                            val row = runCatching { trial("off", "warm", takeMs, PolishPolicy.Off, asr.second, speech) }
+                                .getOrElse { JSONObject().put("status", "failed").put("error", it.toString().take(300)) }
+                            row.put("pair", pair).put("spin", spin).put("block_take", take).put("take_ms", takeMs)
+                            out.appendText(row.toString() + "\n")
+                            Log.i(TAG, row.toString())
+                        }
                     } finally {
                         EngineBindings.unbind(asr.first)
                     }
-                    row.put("pair", pair).put("spin", spin).put("take_ms", takeMs)
-                    out.appendText(row.toString() + "\n")
-                    Log.i(TAG, row.toString())
                 }
             }
         } finally {

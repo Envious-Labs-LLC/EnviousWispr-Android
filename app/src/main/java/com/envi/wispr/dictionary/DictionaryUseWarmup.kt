@@ -12,10 +12,11 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * #574 B1: one take's warm-up of the later-use checker. Opened at take start (no text is sent), it holds a binding to
- * the `:dictionary` worker and asks it to load the S1 base and checker adapter. [close] retires any warm state the take
+ * the `:dictionary` worker and asks it to load the take's checker (S1 base and adapter, or the EG-1 Micro base, add-on
+ * and primed instructions). [close] retires any warm state the take
  * did not use and drops the binding. Every call is idempotent; close may come from any thread.
  */
-internal class DictionaryUseWarmup private constructor(private val context: Context) : Closeable {
+internal class DictionaryUseWarmup private constructor(private val context: Context, private val use: LearnedUseRoute) : Closeable {
     private val main = Handler(Looper.getMainLooper())
     private val closed = AtomicBoolean(false)
     @Volatile private var engine: IDictionaryEngine? = null
@@ -31,7 +32,7 @@ internal class DictionaryUseWarmup private constructor(private val context: Cont
             if (closed.get()) return
             val bound = IDictionaryEngine.Stub.asInterface(binder)
             engine = bound
-            runCatching { bound.warmUse(callback) }
+            runCatching { bound.warmUseFor(use.route, use.key, callback) }
         }
 
         override fun onServiceDisconnected(name: ComponentName) {
@@ -49,7 +50,7 @@ internal class DictionaryUseWarmup private constructor(private val context: Cont
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         main.post {
-            engine?.let { runCatching { it.retireWarm() } }
+            engine?.let { runCatching { it.retireWarmFor(use.route, use.key) } }
             engine = null
             EngineBindings.unbind(connection)
             DictionaryStageClock.mark("warmup_closed")
@@ -58,8 +59,8 @@ internal class DictionaryUseWarmup private constructor(private val context: Cont
 
     companion object {
         /** Starts a warm-up on the main thread; null when the worker cannot be bound. */
-        fun start(context: Context): Closeable? {
-            val warmup = DictionaryUseWarmup(context.applicationContext)
+        fun start(context: Context, use: LearnedUseRoute): Closeable? {
+            val warmup = DictionaryUseWarmup(context.applicationContext, use)
             return warmup.takeIf { it.open() } ?: run {
                 warmup.close()
                 null

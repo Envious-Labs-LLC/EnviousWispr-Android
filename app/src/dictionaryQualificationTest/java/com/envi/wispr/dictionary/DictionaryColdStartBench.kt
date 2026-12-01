@@ -87,7 +87,7 @@ class DictionaryColdStartBench {
             if (arm == "warm_at_start") warmed = withTimeoutOrNull(1L) { holder.warmed.await() }
             DictionaryStageClock.mark("prepared_text", "arm=$arm")
             val prepared = SystemClock.elapsedRealtime()
-            val decision = checkDictionaryUse(context, "Bazel", "Run basil on the build target.", "Run Bazel on the build target.")
+            val decision = checkDictionaryUse(context, "Bazel", "Run basil on the build target.", "Run Bazel on the build target.", S1_USE)
             val elapsed = SystemClock.elapsedRealtime() - prepared
             val memory = processMemoryKb()
             DictionaryStageClock.mark("decision", "arm=$arm approved=$decision elapsed_ms=$elapsed")

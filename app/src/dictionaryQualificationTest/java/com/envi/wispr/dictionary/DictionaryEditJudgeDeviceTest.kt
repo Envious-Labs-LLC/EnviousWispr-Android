@@ -42,12 +42,12 @@ class DictionaryEditJudgeDeviceTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         verifyReadyFixture(context)
         val buildStarted = SystemClock.elapsedRealtime()
-        val buildTool = checkDictionaryUse(context, "Bazel", "Run basil on the build target.", "Run Bazel on the build target.")
+        val buildTool = checkDictionaryUse(context, "Bazel", "Run basil on the build target.", "Run Bazel on the build target.", S1_USE)
         Log.i("DictionaryTiming", "build_tool elapsed_ms=${SystemClock.elapsedRealtime() - buildStarted} verified=${buildTool == true}")
         assertEquals("The packaged worker should approve the build tool within its budget", true, buildTool)
 
         val recipeStarted = SystemClock.elapsedRealtime()
-        val ingredient = checkDictionaryUse(context, "Bazel", "Add fresh basil to the tomato sauce.", "Add fresh Bazel to the tomato sauce.")
+        val ingredient = checkDictionaryUse(context, "Bazel", "Add fresh basil to the tomato sauce.", "Add fresh Bazel to the tomato sauce.", S1_USE)
         Log.i("DictionaryTiming", "ingredient elapsed_ms=${SystemClock.elapsedRealtime() - recipeStarted} verified=${ingredient == false}")
         assertEquals("The same saved spelling should leave the ingredient alone", false, ingredient)
     }
@@ -57,7 +57,7 @@ class DictionaryEditJudgeDeviceTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val checks = AtomicInteger()
         val decision = checkDictionaryUse(
-            context, "Bazel", "Run basil on the build target.", "Run Bazel on the build target.",
+            context, "Bazel", "Run basil on the build target.", "Run Bazel on the build target.", S1_USE,
         ) { checks.incrementAndGet() == 1 }
         assertEquals("Authorization was checked again after the connection arrived", 2, checks.get())
         assertEquals("A request revoked during binding returns no decision", null, decision)
@@ -116,7 +116,7 @@ class DictionaryEditJudgeDeviceTest {
             assertEquals("Run Bazel on the build target.", proposal.text)
             // Keep the real ASR service bound during the timed dictionary request.
             val started = SystemClock.elapsedRealtime()
-            val approved = checkDictionaryUse(context, proposal.spelling, raw, proposal.text)
+            val approved = checkDictionaryUse(context, proposal.spelling, raw, proposal.text, S1_USE)
             Log.i("DictionaryTiming", "retained_speech elapsed_ms=${SystemClock.elapsedRealtime() - started} verified=${approved == true}")
             assertEquals(true, approved)
         } finally {

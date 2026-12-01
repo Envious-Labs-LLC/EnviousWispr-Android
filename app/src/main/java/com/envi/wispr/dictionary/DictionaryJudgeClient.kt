@@ -26,11 +26,18 @@ internal suspend fun checkDictionaryUse(
     word: String,
     original: String,
     rewritten: String,
+    use: LearnedUseRoute,
     endAt: Long = SystemClock.elapsedRealtime() + DICTIONARY_USE_BUDGET_MS,
     canSend: () -> Boolean = { true },
 ): Boolean? =
     dictionaryDecision(context, endAt, canSend) { engine, deadline, callback ->
-        engine.checkUse(word, original, rewritten, deadline, callback)
+        engine.checkUseFor(use.route, use.key, word, original, rewritten, deadline, callback)
+    }
+
+/** Asks `:dictionary` to build the route's private engine cache (EG-1 Micro), outside dictation. True when ready. */
+internal suspend fun prepareDictionaryUse(context: Context, route: String, timeoutMs: Long): Boolean? =
+    dictionaryDecision(context, SystemClock.elapsedRealtime() + timeoutMs, { true }) { engine, _, callback ->
+        engine.prepareUse(route, callback)
     }
 
 /** The caller waits for one bounded outcome while the installed worker owns native work. */

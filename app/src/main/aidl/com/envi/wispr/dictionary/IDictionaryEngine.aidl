@@ -9,4 +9,12 @@ oneway interface IDictionaryEngine {
     void warmUse(IDictionaryEditResult callback);
     // Releases a warm state that no checkUse consumed.
     void retireWarm();
+
+    // #574 B6-R9, appended. The take's checker route ("s1" or "eg1-micro") and its key (take and authorization generation).
+    // prepareUse builds the route's private engine cache outside dictation (EG-1 Micro only; S1 answers true at once).
+    void prepareUse(String route, IDictionaryEditResult callback);
+    void warmUseFor(String route, String key, IDictionaryEditResult callback);
+    void checkUseFor(String route, String key, String word, String original, String rewritten, long deadlineElapsedMs, IDictionaryEditResult callback);
+    // Releases the warm state primed for [key]; a no-op for any other key.
+    void retireWarmFor(String route, String key);
 }

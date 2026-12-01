@@ -47,7 +47,9 @@ import org.junit.runner.RunWith
  * Not covered: live capture and the editor paste (constant and short); both stay for the end-to-end drill.
  * Args: pipeline=true, pipeRoute=s1|eg1|off, pipeArm=warm|cold, pipeTrials (default 10), pipeTakeMs (default 3000),
  * benchFromTmp=true (stage Parakeet, S1, EG-1 when used, checker assets and reference-speech.pcm from Test Lab uploads),
- * benchOutExternal=true.
+ * benchOutExternal=true. pipeChecker=s1|micro (default s1): the later-use checker; micro stages the EG-1 Micro add-on
+ * (eg1-micro-checker-lora.mnn), builds its private engine cache once before the first take (prepareUse) and warms and
+ * checks on the EG-1 Micro route in `:dictionary` (#574 B6-R9).
  */
 @RunWith(AndroidJUnit4::class)
 class DictionaryPipelineBench {
@@ -55,6 +57,7 @@ class DictionaryPipelineBench {
     private val context: Context get() = instrumentation.targetContext
     private val args get() = InstrumentationRegistry.getArguments()
     private var gapMs = 0L
+    private var checkerRoute = ROUTE_S1
 
     @Test
     fun replayedTakes() = runBlocking {
@@ -62,6 +65,8 @@ class DictionaryPipelineBench {
         val route = args.getString("pipeRoute") ?: "s1"
         val arm = args.getString("pipeArm") ?: "warm"
         val trials = args.getString("pipeTrials")?.toInt() ?: 10
+        val checker = args.getString("pipeChecker") ?: "s1"
+        checkerRoute = if (checker == "micro") ROUTE_MICRO else ROUTE_S1
         val takeMs = args.getString("pipeTakeMs")?.toLong() ?: 3_000L
         // Diagnostic only: wait this long after prepared text before the check (contention right after speech).
         gapMs = args.getString("pipeGapMs")?.toLong() ?: 0L
@@ -70,7 +75,8 @@ class DictionaryPipelineBench {
             check(assets.isDirectory || assets.mkdirs())
             FirebaseModelFixture.stageParakeet(context)
             FirebaseModelFixture.stageS1(context)
-            if (route == "eg1") FirebaseModelFixture.stageEg1IfRequested(context)
+            if (route == "eg1" || checker == "micro") FirebaseModelFixture.stageEg1IfRequested(context)
+            if (checker == "micro") FirebaseModelFixture.copyFromTmp(MICRO_ADAPTER, assets)
             QualificationDictionaryAsset.entries.forEach { FirebaseModelFixture.copyFromTmp(it.filename, assets) }
             FirebaseModelFixture.copyFromTmp("reference-speech.pcm", assets)
         }
@@ -81,7 +87,15 @@ class DictionaryPipelineBench {
             File(checkNotNull(context.getExternalFilesDir(null)), "dictionary-bench")
         } else File(context.filesDir, "dictionary-bench")
         check(outDir.isDirectory || outDir.mkdirs())
-        val out = File(outDir, "pipeline-$route-$arm-take$takeMs" + (if (gapMs > 0) "-gap$gapMs" else "") + ".jsonl")
+        val out = File(outDir, "pipeline-$route-$arm-take$takeMs" + (if (gapMs > 0) "-gap$gapMs" else "") +
+            (if (checker == "micro") "-microcheck" else "") + ".jsonl")
+        if (checker == "micro") {
+            val begin = SystemClock.elapsedRealtime()
+            val prepared = prepareDictionaryUse(context, ROUTE_MICRO, 180_000L)
+            out.appendText(JSONObject().put("status", "prepare").put("ready", prepared ?: JSONObject.NULL)
+                .put("ms", SystemClock.elapsedRealtime() - begin).toString() + "\n")
+            assertTrue("EG-1 Micro checker cache must be prepared", prepared == true)
+        }
         val policy = when (route) {
             "s1" -> PolishPolicy.LocalS1(S1ControlSettings.DEFAULT)
             "eg1" -> PolishPolicy.LocalS1(S1ControlSettings.DEFAULT, ProcessingPreference.DEFAULT, ProcessingQualification.NONE, LocalPolishModel.EG1_MICRO)
@@ -105,13 +119,14 @@ class DictionaryPipelineBench {
         route: String, arm: String, takeMs: Long, policy: PolishPolicy, asr: IAsrService, speech: File,
     ): JSONObject {
         killWorker()
-        DictionaryStageClock.mark("take_start", "route=$route arm=$arm")
+        val use = LearnedUseRoute(checkerRoute, java.util.UUID.randomUUID().toString())
+        DictionaryStageClock.mark("take_start", "route=$route arm=$arm checker=$checkerRoute")
         val polish = bindPolish()
         var warmup: Closeable? = null
         try {
             runCatching { polish.second.warmUpWithPolicy(policy) }
             if (arm == "warm" && DictionaryMemoryAdmission.allowsWarmup(context)) {
-                instrumentation.runOnMainSync { warmup = DictionaryUseWarmup.start(context) }
+                instrumentation.runOnMainSync { warmup = DictionaryUseWarmup.start(context, use) }
             }
             delay(takeMs)
             DictionaryStageClock.mark("stop", "route=$route arm=$arm")
@@ -128,7 +143,7 @@ class DictionaryPipelineBench {
             )
             val proposal = inventory.propose(prepared)
             val decision = proposal?.let {
-                checkDictionaryUse(context, it.spelling, prepared, it.text, preparedAt + DICTIONARY_USE_BUDGET_MS)
+                checkDictionaryUse(context, it.spelling, prepared, it.text, use, preparedAt + DICTIONARY_USE_BUDGET_MS)
             }
             val checkMs = SystemClock.elapsedRealtime() - preparedAt
             DictionaryStageClock.mark("decision", "route=$route arm=$arm approved=$decision elapsed_ms=$checkMs")
@@ -137,7 +152,7 @@ class DictionaryPipelineBench {
                 .put("decision", decision ?: JSONObject.NULL)
                 .put("success", decision == true && proposal?.text == "Run Bazel on the build target." && checkMs <= DICTIONARY_USE_BUDGET_MS)
                 .put("check_ms", checkMs).put("stop_to_prepared_ms", preparedAt - stop)
-                .put("warmup_started", warmup != null)
+                .put("warmup_started", warmup != null).put("checker", checkerRoute)
                 .put("process_pss_kb", JSONObject(processMemoryKb() as Map<*, *>))
         } finally {
             warmup?.close()

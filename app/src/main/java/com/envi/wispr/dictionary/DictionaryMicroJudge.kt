@@ -186,8 +186,8 @@ internal object DictionaryMicroJudge {
     }
 
     /**
-     * Cutoff for pB/(pA+pB), frozen on tune (score_bar j2 rule, tune cap 2%) for the capped-prompt add-on
-     * `ce912a44…fc4fcb`. Host value until the phone tune run replaces it (quality plan B6-R9 gate 1).
+     * Cutoff for pB/(pA+pB), frozen on phone-scored tune (score_bar j2 rule, tune cap 2%) for the capped-prompt add-on
+     * `ce912a44…fc4fcb` (quality plan B6-R9 gate 1, Pixel 8, run `a1/bar/phone-micro-c48`; D-4 recorded in §3P).
      */
-    internal const val APPLY_THRESHOLD = 0.8856
+    internal const val APPLY_THRESHOLD = 0.8840
 }

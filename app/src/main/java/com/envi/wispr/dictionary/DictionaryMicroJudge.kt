@@ -27,6 +27,7 @@ internal object DictionaryMicroJudge {
     // Warm state: the take key it was primed for, or null. Cleared by every decision and by [retire].
     @Volatile private var primedKey: String? = null
     @Volatile private var loadedKey: String? = null
+    @Volatile private var loadedThreads = 0
     /** The cache generation the last warm could not load; [retireFailedGeneration] removes exactly that one. */
     @Volatile private var failedGeneration: String? = null
 
@@ -36,15 +37,32 @@ internal object DictionaryMicroJudge {
 
     private fun cache(context: Context): File = File(root(context), "${ModelManifest.eg1Micro.pinnedRevision}-$MNN_VERSION")
 
-    /** The MNN thread count for this process (the polish rule), or a lab override (`dictionary-bench/micro-threads`). */
-    private fun threads(context: Context): Int {
+    /** The polish rule's thread count for this process, used for the cache build and as a new phone's first guess. */
+    private fun ruleThreads(): Int {
+        val decision = MnnCpuThreads.forThisProcess()
+        DictionaryStageClock.mark("micro_threads", decision.logLine())
+        return decision.threads
+    }
+
+    private fun threads(context: Context): Int = ruleThreads()
+
+    private fun choiceFile(context: Context) = File(root(context).parentFile, "eg1-micro-threads.txt")
+
+    /** A take's thread count: a lab override (`dictionary-bench/micro-threads`), else [MicroThreadChoice]. */
+    private fun takeThreads(context: Context): Int {
         if (com.envi.wispr.BuildConfig.DICTIONARY_LAB) {
             File(context.filesDir, "dictionary-bench/micro-threads").takeIf { it.isFile }
                 ?.readText()?.trim()?.toIntOrNull()?.takeIf { it in 1..8 }?.let { return it }
         }
-        val decision = MnnCpuThreads.forThisProcess()
-        DictionaryStageClock.mark("micro_threads", decision.logLine())
-        return decision.threads
+        val state = MicroThreadChoice.decode(runCatching { choiceFile(context).readText() }.getOrNull())
+        return MicroThreadChoice.choose(state, ruleThreads())
+    }
+
+    private fun recordPrime(context: Context, threads: Int, primeMs: Double) = runCatching {
+        val file = choiceFile(context)
+        val state = MicroThreadChoice.record(MicroThreadChoice.decode(runCatching { file.readText() }.getOrNull()), threads, primeMs)
+        file.parentFile?.mkdirs()
+        file.writeText(MicroThreadChoice.encode(state))
     }
 
     private fun config(context: Context): File? =
@@ -141,7 +159,8 @@ internal object DictionaryMicroJudge {
         if (loadedKey != base) {
             unload()
             DictionaryStageClock.mark("micro_load_begin")
-            val threads = threads(context)
+            val threads = takeThreads(context)
+            loadedThreads = threads
             DictionaryStageClock.mark("micro_threads_used", "threads=$threads")
             val status = MnnNative.loadModel(config.path, "cpu", threads, cache(context).path, "")
             // A committed generation that still fails to load is retired by the caller after it drops its lease (r6 #1).
@@ -152,8 +171,12 @@ internal object DictionaryMicroJudge {
             loadedKey = base
             DictionaryStageClock.mark("micro_loaded")
         }
+        val primeStart = android.os.SystemClock.elapsedRealtimeNanos()
         val primed = MnnNative.checkerPrime(MicroCheckPrompt.full("x", "x", "y"), MicroCheckPrompt.HEAD.length)
-        if (primed) primedKey = key
+        if (primed) {
+            primedKey = key
+            recordPrime(context, loadedThreads, (android.os.SystemClock.elapsedRealtimeNanos() - primeStart) / 1e6)
+        }
         DictionaryStageClock.mark("micro_primed", "primed=$primed")
         return primed
     }

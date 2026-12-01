@@ -99,12 +99,13 @@ class DictionaryQualityBench {
                 run(rows, out) { row ->
                     val prompt = microPrompt(row.getString("word"), row.getString("a"), row.getString("b"))
                     val v = MnnNative.checkerScoreResident(prompt, prefixChars)
-                    check(v.size == 11)
+                    check(v.size == 15)
                     val result = JSONObject().put("status", if (v[0].toInt() == 0) "scored" else "failed")
                         .put("score", v[1]).put("p_a", v[2]).put("p_b", v[3]).put("tokens", v[4].toInt())
                         .put("resident_tokens", v[5].toInt()).put("rest_tokens", v[6].toInt()).put("rest_ms", v[7])
                         .put("primed", v[8].toInt()).put("prime_ms", v[9]).put("tokenize_ms", v[10])
                         .put("arm", "checker_resident")
+                        .put("diag", "status_before=${v[11].toInt()} history=${v[12].toInt()} status_after=${v[13].toInt()} outputs=${v[14].toInt()}")
                     if (index++ % 10 == 0) {
                         val full = MnnNative.checkerScore(prompt, false)
                         result.put("full_score", full[1]).put("full_ms", full[5])

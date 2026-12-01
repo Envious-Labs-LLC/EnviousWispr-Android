@@ -458,13 +458,13 @@ static void scoreLastLogits(MNN::Express::VARP logits, int a, int b, double* out
     out[0] = out[1] >= 0 ? 0 : 2;
 }
 
-// Lab bench only (#574 B6 timing): the checker child keeps the instruction tokens' KV between rows and reads only the
-// rest of each prompt, then erases it. [prefixChars] marks the instruction text in [jPrompt]. Returns [status, pB/(pA+pB),
+// Lab bench only (#574 B6 timing): the checker child reads the instruction tokens (timed as prime ms), then only the
+// rest of the prompt (rest ms, the part a take waits for). [prefixChars] marks the instruction text in [jPrompt]. Returns [status, pB/(pA+pB),
 // pA, pB, prompt tokens, resident tokens, rest tokens, rest ms, primed (1 when the instructions were read this call),
 // prime ms, tokenize ms].
 JNIEXPORT jdoubleArray JNICALL Java_com_envi_wispr_mnn_MnnNative_checkerScoreResident(JNIEnv* env, jobject,
                                                                                       jstring jPrompt, jint prefixChars) {
-    double out[11] = {2, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    double out[15] = {2, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, -9, -9, -9, -9};
     if (g_checker != nullptr) {
         using clock = std::chrono::steady_clock;
         auto ms = [](clock::time_point from) { return std::chrono::duration<double, std::milli>(clock::now() - from).count(); };
@@ -495,17 +495,24 @@ JNIEXPORT jdoubleArray JNICALL Java_com_envi_wispr_mnn_MnnNative_checkerScoreRes
             if (g_residentPrefix != prefix) n = ids.size();  // priming failed: report failure below
             out[6] = static_cast<double>(rest.size());
             const auto tr = clock::now();
+            out[11] = static_cast<double>(g_checker->getContext()->status);
+            out[12] = static_cast<double>(g_checker->getCurrentHistory());
             if (n < ids.size()) g_checker->generate(g_checker->embedding(rest), 0);
             const auto outputs = g_checker->getOutputs();
+            out[13] = static_cast<double>(g_checker->getContext()->status);
+            out[14] = static_cast<double>(outputs.size());
             if (g_checker->getContext()->status != LlmStatus::INTERNAL_ERROR && !outputs.empty()) {
                 scoreLastLogits(outputs[0], a[0], b[0], out);
             }
             out[7] = ms(tr);
-            if (n < ids.size()) g_checker->eraseHistory(n, 0);
+            // Rolling the rest back (eraseHistory or a direct KV removal) leaves this LoRA child in an error state on
+            // the next prefill (emulator, 2026-12-01), so each check primes the instructions afresh: in the product the
+            // priming runs at take start and again after the check, off the prepared-text deadline.
+            g_residentPrefix.clear();
         }
     }
-    jdoubleArray result = env->NewDoubleArray(11);
-    if (result != nullptr) env->SetDoubleArrayRegion(result, 0, 11, out);
+    jdoubleArray result = env->NewDoubleArray(15);
+    if (result != nullptr) env->SetDoubleArrayRegion(result, 0, 15, out);
     return result;
 }
 

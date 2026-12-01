@@ -21,6 +21,7 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -61,6 +62,10 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
             // finished download by reading this.
             return@withContext if (removed) Result.success(Data.Builder().putBoolean(KEY_REMOVED, true).build()) else failure("model removal failed")
         }
+        // #574 play-route F1/E1: self-learning files download only while learning is available and switched on. Checked
+        // at entry and again just before the transfer; off ends the work as finished, with no retry and no swap. A swap
+        // already underway may still land the files, which never turns learning on by itself.
+        if (model in ModelManifest.DICTIONARY && !dictionaryDownloadAllowed()) return@withContext Result.success()
         // #449 chunk 2: a blocked phone downloads, adopts and repairs nothing; removal above still runs.
         if (com.envi.wispr.device.DeviceTier.current == com.envi.wispr.device.DeviceTier.BLOCKED) {
             return@withContext failure(UNSUPPORTED_PHONE)
@@ -140,6 +145,7 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
                 return@withContext Result.retry()
             }
         } else network
+        if (model in ModelManifest.DICTIONARY && !dictionaryDownloadAllowed()) return@withContext Result.success()
         val transport = HttpsRangeTransport(transferNetwork)
         // A finished download is applied with dictation paused and the engines stopped (#108). While a take runs it
         // ends STAGED, the complete revision waits in staging, and the next idle moment applies it without a refetch.
@@ -216,6 +222,10 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
                 failure(result.state.name, result.state, reportedBytes, totalBytes)
         }
     }
+
+    private suspend fun dictionaryDownloadAllowed(): Boolean =
+        com.envi.wispr.BuildConfig.DICTIONARY_QUALIFICATION &&
+            runCatching { com.envi.wispr.settings.AppPreferences(applicationContext).dictionaryConsent.first() }.getOrDefault(false)
 
     /** The final-folder renames, with dictation paused; never for work WorkManager stopped or the user paused or cancelled. */
     private fun gatedAdmission(model: ModelDescriptor, controls: ModelDeliveryControlStore, mutation: () -> Boolean): Boolean? =

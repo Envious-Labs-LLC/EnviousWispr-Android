@@ -30,7 +30,8 @@ internal object ModelUpdates {
     suspend fun run(context: Context) {
         if (com.envi.wispr.device.DeviceTier.current == com.envi.wispr.device.DeviceTier.BLOCKED) return
         val root = ModelStorage.root(context)
-        ModelManifest.all.forEach { model ->
+        // Self-learning files update only from the Dictionary screen in the pilot (#574 play-route D3).
+        (ModelManifest.all - ModelManifest.DICTIONARY.toSet()).forEach { model ->
             try {
                 if (owed(root, model)) {
                     ModelDeliveryWorker.enqueueOwedUpdate(context, model)

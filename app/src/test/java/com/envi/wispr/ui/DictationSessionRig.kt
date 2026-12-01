@@ -175,7 +175,7 @@ internal class DictationSessionRig {
         /** Production's bound by default; teardown-during-awaitRescue rows widen it to avoid CI wall-clock flake. */
         rescueWaitBoundMs: Long = RescuedWords.RESCUE_WRITE_BOUND_MS,
         loadLearnedInventory: (suspend () -> com.envi.wispr.vocabulary.LearnedUseInventory?)? = null,
-        checkLearnedUse: (suspend (com.envi.wispr.vocabulary.LearnedUse, String, Long, () -> Boolean) -> Boolean?)? = null,
+        checkLearnedUse: (suspend (com.envi.wispr.vocabulary.LearnedUse, String, Long, () -> Boolean, com.envi.wispr.dictionary.LearnedUseRoute) -> Boolean?)? = null,
     ): DictationSessionCoordinator = DictationSessionCoordinator(
         host = host,
         surface = surface,
@@ -185,6 +185,7 @@ internal class DictationSessionRig {
         preferences = preferences,
         loadLearnedInventory = loadLearnedInventory,
         checkLearnedUse = checkLearnedUse,
+        chooseLearnedUse = checkLearnedUse?.let { { com.envi.wispr.dictionary.LearnedUseRoute(com.envi.wispr.dictionary.ROUTE_S1, "rig") } },
         historyWrites = historyWrites,
         historySaves = HistorySaveObserver(
             scope = historySaveScope,

@@ -1228,7 +1228,7 @@ class DictationSessionCoordinatorTest {
         )
         val coordinator = rig.coordinator(
             loadLearnedInventory = { inventory.also { captured.countDown() } },
-            checkLearnedUse = { proposal, original, _, _ ->
+            checkLearnedUse = { proposal, original, _, _, _ ->
                 assertEquals("Run basil on the build target.", original)
                 assertEquals("Run Bazel on the build target.", proposal.text)
                 true
@@ -1257,7 +1257,7 @@ class DictationSessionCoordinatorTest {
         )
         val coordinator = rig.coordinator(
             loadLearnedInventory = { inventory.also { captured.countDown() } },
-            checkLearnedUse = { _, _, deadline, _ ->
+            checkLearnedUse = { _, _, deadline, _, _ ->
                 assertEquals(1_800L, deadline)
                 rig.host.autoPaste = AutoPasteAvailability.NOT_PERMITTED
                 rig.host.onAutoPasteRead = { finalRead.countDown() }

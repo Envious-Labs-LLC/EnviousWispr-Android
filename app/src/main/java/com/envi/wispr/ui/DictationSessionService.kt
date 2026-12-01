@@ -102,8 +102,6 @@ class DictationSessionService : Service() {
      * model is loaded on the first detection and released in `onDestroy`, which is what keeps this
      * long-running process free of a resident model between dictations.
      */
-    // The current take's later-use checker route and key (#574 B6-R9), set at take start by the warm-up hook.
-    @Volatile private var learnedUseRoute: LearnedUseRoute? = null
     private lateinit var languageDetector: MlKitLanguageDetector
     private lateinit var preferences: SessionPreferencesSource
     private lateinit var bindings: PipelineBindings
@@ -271,18 +269,14 @@ class DictationSessionService : Service() {
             preferences = preferences,
             dictionaryReady = { DictionaryConsent.allowed },
             loadLearnedInventory = if (BuildConfig.DICTIONARY_QUALIFICATION) customTermRepository::learnedUseInventory else null,
-            checkLearnedUse = { proposal, original, deadline, canSend ->
-                // The route and key the take's warm-up chose (#574 B6-R9); no take-start choice means no check.
-                learnedUseRoute?.let { use ->
-                    checkDictionaryUse(applicationContext, proposal.spelling, original, proposal.text, use, deadline, canSend)
-                }
+            checkLearnedUse = { proposal, original, deadline, canSend, use ->
+                checkDictionaryUse(applicationContext, proposal.spelling, original, proposal.text, use, deadline, canSend)
             },
+            chooseLearnedUse = if (BuildConfig.DICTIONARY_QUALIFICATION) {
+                { LearnedUseRoute.forTake(providerConfiguration.loadLocalPolishModel()) }
+            } else null,
             prewarmLearnedUse = if (BuildConfig.DICTIONARY_QUALIFICATION) {
-                {
-                    val use = LearnedUseRoute.forTake(providerConfiguration.loadLocalPolishModel())
-                    learnedUseRoute = use
-                    if (DictionaryMemoryAdmission.allowsWarmup(applicationContext)) DictionaryUseWarmup.start(applicationContext, use) else null
-                }
+                { use -> if (DictionaryMemoryAdmission.allowsWarmup(applicationContext)) DictionaryUseWarmup.start(applicationContext, use) else null }
             } else null,
             historyWrites = ModelBootstrapApplication.historyWrites(applicationContext),
             historySaves = ModelBootstrapApplication.historySaves(applicationContext),

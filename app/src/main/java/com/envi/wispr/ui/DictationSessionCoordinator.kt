@@ -7,6 +7,7 @@ import com.envi.wispr.audio.RecordingLimits
 import com.envi.wispr.audio.SpeechEvidence
 import com.envi.wispr.cleanup.LanguageDetector
 import com.envi.wispr.dictionary.DICTIONARY_USE_BUDGET_MS
+import com.envi.wispr.dictionary.LearnedUseRoute
 import com.envi.wispr.history.HistoryRecoveryCoordinator
 import com.envi.wispr.history.HistoryWriteQueue
 import com.envi.wispr.history.TranscriptEntity
@@ -122,9 +123,11 @@ internal class DictationSessionCoordinator(
     private val rescueWaitBoundMs: Long = RescuedWords.RESCUE_WRITE_BOUND_MS,
     private val dictionaryReady: () -> Boolean = { true },
     private val loadLearnedInventory: (suspend () -> LearnedUseInventory?)? = null,
-    private val checkLearnedUse: (suspend (LearnedUse, original: String, deadline: Long, canSend: () -> Boolean) -> Boolean?)? = null,
+    private val checkLearnedUse: (suspend (LearnedUse, original: String, deadline: Long, canSend: () -> Boolean, route: LearnedUseRoute) -> Boolean?)? = null,
     /** #574 B1: starts a text-free warm-up of the later-use checker for one take; closed when the take finishes. */
-    private val prewarmLearnedUse: (() -> java.io.Closeable?)? = null,
+    // #574 B6-R9: the take's later-use checker route, chosen once at take start; the warm-up and the check both use it.
+    private val chooseLearnedUse: (() -> LearnedUseRoute)? = null,
+    private val prewarmLearnedUse: ((LearnedUseRoute) -> java.io.Closeable?)? = null,
 ) : PipelineController.Listener {
     companion object {
         /**
@@ -163,6 +166,7 @@ internal class DictationSessionCoordinator(
     @Volatile private var take: TakeContext = TakeContext.NONE
     private var learnedInventory: Deferred<LearnedUseInventory?>? = null
     private var learnedWarmup: java.io.Closeable? = null
+    private var learnedUseRoute: LearnedUseRoute? = null
     @Volatile private var captureClosedSafely = true
     private var endingFailureLine: String? = null
 
@@ -424,7 +428,8 @@ internal class DictationSessionCoordinator(
             }
         }
         learnedWarmup?.close()
-        learnedWarmup = if (learnedInventory != null) runCatching { prewarmLearnedUse?.invoke() }.getOrNull() else null
+        learnedUseRoute = if (learnedInventory != null) runCatching { chooseLearnedUse?.invoke() }.getOrNull() else null
+        learnedWarmup = learnedUseRoute?.let { use -> runCatching { prewarmLearnedUse?.invoke(use) }.getOrNull() }
         runCatching { host.beginRecordingFeedback(takeId) }
         // The take's own log (#378), before any of its lines: it carries the id to the local log file and starts
         // this process's timing of the take.
@@ -1090,7 +1095,8 @@ internal class DictationSessionCoordinator(
     private fun publishPrepared(prepared: PreparedText) {
         val inventory = learnedInventory
         val check = checkLearnedUse
-        if (inventory == null || !inventory.isCompleted || check == null) {
+        val route = learnedUseRoute
+        if (inventory == null || !inventory.isCompleted || check == null || route == null) {
             publishPreparedText(prepared)
             return
         }
@@ -1110,7 +1116,7 @@ internal class DictationSessionCoordinator(
                             DictionaryVocabularyRevision.readable() == proposal.revision &&
                             host.autoPasteAvailability() == AutoPasteAvailability.LIVE && host.elapsedRealtimeMs() < deadline
                     }
-                    proposal.takeIf { canSend() && check(it, prepared.text, deadline, canSend) == true }
+                    proposal.takeIf { canSend() && check(it, prepared.text, deadline, canSend, route) == true }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {

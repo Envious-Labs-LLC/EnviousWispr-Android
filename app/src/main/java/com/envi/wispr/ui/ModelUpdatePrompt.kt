@@ -56,7 +56,7 @@ internal fun ModelUpdatePrompt() {
                 val state = preferences.authoritativeState.first()
                 val onWifi = ModelDownloadPolicy.onWifi(context)
                 val root = ModelStorage.root(context)
-                ModelManifest.all.firstOrNull { model ->
+                (ModelManifest.all - ModelManifest.DICTIONARY.toSet()).firstOrNull { model ->
                     ModelDownloadPolicy.promptOwed(
                         updatePending = ModelUpdates.owed(root, model),
                         onWifi = onWifi,

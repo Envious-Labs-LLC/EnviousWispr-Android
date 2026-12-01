@@ -38,6 +38,7 @@ import com.envi.wispr.vocabulary.DictionaryVocabularyRevision
 import com.envi.wispr.vocabulary.LearnedUse
 import com.envi.wispr.vocabulary.LearnedUseInventory
 import com.envi.wispr.vocabulary.StructuredTermRestorer
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -166,6 +167,7 @@ internal class DictationSessionCoordinator(
     @Volatile private var take: TakeContext = TakeContext.NONE
     private var learnedInventory: Deferred<LearnedUseInventory?>? = null
     private var learnedWarmup: java.io.Closeable? = null
+    private var learnedWarmupJob: kotlinx.coroutines.Job? = null
     private var learnedUseRoute: LearnedUseRoute? = null
     @Volatile private var captureClosedSafely = true
     private var endingFailureLine: String? = null
@@ -427,9 +429,23 @@ internal class DictationSessionCoordinator(
                 }
             }
         }
+        learnedWarmupJob?.cancel()
         learnedWarmup?.close()
+        learnedWarmup = null
         learnedUseRoute = if (learnedInventory != null) runCatching { chooseLearnedUse?.invoke() }.getOrNull() else null
-        learnedWarmup = learnedUseRoute?.let { use -> runCatching { prewarmLearnedUse?.invoke(use) }.getOrNull() }
+        // B6-R9: warm only once the inventory has loaded and holds a learned pair, off the recording path.
+        val inventory = learnedInventory
+        val use = learnedUseRoute
+        learnedWarmupJob = if (inventory != null && use != null && prewarmLearnedUse != null) {
+            scope.launch(mainDispatcher) {
+                val loaded = runCatching { inventory.await() }.getOrNull()
+                if (loaded != null && loaded.pairs.any { it.heard != null && it.replacement != null } &&
+                    learnedInventory === inventory && learnedUseRoute === use
+                ) {
+                    learnedWarmup = runCatching { prewarmLearnedUse.invoke(use) }.getOrNull()
+                }
+            }
+        } else null
         runCatching { host.beginRecordingFeedback(takeId) }
         // The take's own log (#378), before any of its lines: it carries the id to the local log file and starts
         // this process's timing of the take.
@@ -1118,13 +1134,19 @@ internal class DictationSessionCoordinator(
                     }
                     proposal.takeIf { canSend() && check(it, prepared.text, deadline, canSend, route) == true }
                 } catch (cancelled: CancellationException) {
-                    throw cancelled
+                    // Only this coroutine's own cancellation propagates; a checker-side one is an abstention.
+                    if (!isActive) throw cancelled
+                    null
                 } catch (_: Exception) {
                     null
                 }
             }
             val approved = try {
                 withTimeoutOrNull(deadline - host.elapsedRealtimeMs()) { decision.await() }
+            } catch (cancelled: CancellationException) {
+                // The take's own cancellation still propagates; a cancelled check publishes the prepared text.
+                if (!isActive) throw cancelled
+                null
             } finally {
                 decision.cancel()
             }
@@ -1456,6 +1478,8 @@ internal class DictationSessionCoordinator(
 
     private fun finishSession() {
         closeSpeechWait()
+        learnedWarmupJob?.cancel()
+        learnedWarmupJob = null
         learnedWarmup?.close()
         learnedWarmup = null
         if (state.getAndSet(SessionState.FINISHING) == SessionState.FINISHING) return
@@ -1532,6 +1556,8 @@ internal class DictationSessionCoordinator(
         soundCue.abandon()
         runCatching { host.finishRecordingFeedback(take.takeId) }
         destroyed.set(true)
+        learnedWarmupJob?.cancel()
+        learnedWarmupJob = null
         learnedWarmup?.close()
         learnedWarmup = null
         // Invalidate a live wait or a running take BEFORE any cleanup, under the same lock the live

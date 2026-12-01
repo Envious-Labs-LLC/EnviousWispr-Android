@@ -1245,6 +1245,30 @@ class DictationSessionCoordinatorTest {
         assertEquals("Run Bazel on the build target.", theOnlyRow().finalText)
     }
 
+    /** #574 B6-R9 r1 #7: a checker-side cancellation is an abstention; the prepared text still lands exactly once. */
+    @Test
+    fun aCancelledCheckPublishesThePreparedTextOnce() {
+        val captured = CountDownLatch(1)
+        val inventory = LearnedUseInventory(
+            checkNotNull(DictionaryVocabularyRevision.readable()),
+            listOf(LearnedDictionaryPair("heard", "spelling", "lesson", "basil", "Bazel")),
+            StructuredTermRestorer.compile(emptyList()),
+        )
+        val coordinator = rig.coordinator(
+            loadLearnedInventory = { inventory.also { captured.countDown() } },
+            checkLearnedUse = { _, _, _, _, _ -> throw kotlinx.coroutines.CancellationException("checker binding cancelled") },
+        )
+        startAndGoLive(coordinator)
+        assertTrue("The take captured the learned inventory", captured.await(5, TimeUnit.SECONDS))
+        val polish = stopAndTranscribe(coordinator, "run basil on the build target")
+        polish.listener!!.onOutcome(polish.outcome("Run basil on the build target."))
+
+        assertEquals(TerminalReason.COMPLETED, rig.endings.awaitOne())
+        rig.host.awaitStopped()
+        assertEquals(listOf(1L to "Run basil on the build target."), rig.insertion.pastes.toList())
+        assertEquals("Run basil on the build target.", theOnlyRow().finalText)
+    }
+
     @Test
     fun autoPasteOffDuringTheCheckPreservesThePreparedText() {
         val captured = CountDownLatch(1)

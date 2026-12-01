@@ -143,7 +143,7 @@ class DictionaryQualityBench {
         val rowsName = args.getString("benchRows")
         assumeTrue("benchRows not given", rowsName != null)
         assumeTrue("benchArm selects another arm", args.getString("benchArm") in listOf(null, arm))
-        if (args.getString("benchFromTmp") == "true") stageFromTmp(rowsName!!)
+        if (args.getString("benchFromTmp") == "true") stageFromTmp(rowsName!!, micro = arm == "judge2Micro")
         val input = File(benchDir, rowsName!!)
         val lines = input.readLines().filter { it.isNotBlank() }
         val rows = lines.map(::JSONObject)
@@ -155,11 +155,17 @@ class DictionaryQualityBench {
         return rows to out
     }
 
-    private fun stageFromTmp(rowsName: String) {
+    private fun stageFromTmp(rowsName: String, micro: Boolean) {
         check(benchDir.isDirectory || benchDir.mkdirs())
         check(assets.isDirectory || assets.mkdirs())
-        FirebaseModelFixture.stageS1(context)
-        QualificationDictionaryAsset.entries.forEach { FirebaseModelFixture.copyFromTmp(it.filename, assets) }
+        if (micro) {
+            // Admits the five pinned EG-1 Micro files through the production adoption checks (firebaseEg1Fixture=true).
+            FirebaseModelFixture.stageEg1IfRequested(context)
+            FirebaseModelFixture.copyFromTmp(MICRO_LORA, assets)
+        } else {
+            FirebaseModelFixture.stageS1(context)
+            QualificationDictionaryAsset.entries.forEach { FirebaseModelFixture.copyFromTmp(it.filename, assets) }
+        }
         FirebaseModelFixture.copyFromTmp(rowsName, benchDir)
     }
 

@@ -46,6 +46,11 @@ class DictionaryColdStartBench {
     fun laterUseColdStart() = runBlocking {
         assumeTrue("coldStart not requested", args.getString("coldStart") == "true")
         val assets = File(context.filesDir, "dictionary-qualification")
+        if (args.getString("benchFromTmp") == "true") {
+            check(assets.isDirectory || assets.mkdirs())
+            com.envi.wispr.models.FirebaseModelFixture.stageS1(context)
+            QualificationDictionaryAsset.entries.forEach { com.envi.wispr.models.FirebaseModelFixture.copyFromTmp(it.filename, assets) }
+        }
         assertTrue("Checker inputs must verify before timing",
             DictionaryUseJudge.baseFile(context)?.isFile == true && QualificationDictionaryAsset.entries.all { it.matches(assets) })
         val trials = args.getString("coldTrials")?.toInt() ?: 6
@@ -84,16 +89,25 @@ class DictionaryColdStartBench {
             val prepared = SystemClock.elapsedRealtime()
             val decision = checkDictionaryUse(context, "Bazel", "Run basil on the build target.", "Run Bazel on the build target.")
             val elapsed = SystemClock.elapsedRealtime() - prepared
+            val memory = processMemoryKb()
             DictionaryStageClock.mark("decision", "arm=$arm approved=$decision elapsed_ms=$elapsed")
             return JSONObject().put("arm", arm).put("take_ms", takeMs).put("prepared_ms", preparedMs)
                 .put("decision", decision ?: JSONObject.NULL).put("check_ms", elapsed)
                 .put("met_800", decision == true && elapsed <= DICTIONARY_USE_BUDGET_MS)
                 .put("warm_done_before_prepared", warmed ?: JSONObject.NULL)
                 .put("worker_killed_before", killed).put("stop_to_decision_ms", SystemClock.elapsedRealtime() - takeStart - takeMs)
-                .put("test_pss_kb", Debug.getPss())
+                .put("test_pss_kb", Debug.getPss()).put("process_pss_kb", JSONObject(memory as Map<*, *>))
         } finally {
             holder.release()
         }
+    }
+
+    /** A5: PSS of each of this app's processes right after the decision (same uid, so the system reports them). */
+    private fun processMemoryKb(): Map<String, Int> {
+        val manager = context.getSystemService(ActivityManager::class.java)
+        val processes = manager.runningAppProcesses.orEmpty().filter { it.processName.startsWith(context.packageName) }
+        val info = manager.getProcessMemoryInfo(processes.map { it.pid }.toIntArray())
+        return processes.zip(info).associate { (process, memory) -> process.processName.removePrefix(context.packageName).ifEmpty { "main" } to memory.totalPss }
     }
 
     /** Kills this app's :dictionary process if running (same uid), and waits until it is gone. */

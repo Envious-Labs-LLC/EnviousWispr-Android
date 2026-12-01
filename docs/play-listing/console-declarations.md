@@ -19,6 +19,12 @@ dictation, target-app/outcome/timing reports to PostHog/Sentry and the random in
 Agree opens native Settings; Not now returns. Field contents are not sent to Envious Labs.
 Source: app/src/main/java/com/envi/wispr/ui/AccessibilityGuideActivity.kt.
 
+#574 self-learning pilot (2026-12-01): the disclosure gained one sentence: with Self-Learning Dictionary on, the app
+reads the same field shortly after a dictation to notice a corrected word and saves the spelling on the phone. The
+read stays on the phone, so the declared usage (App functionality) and data types are unchanged and no Console edit
+was made for the internal track. Before any production promotion with `dictionaryLearning=true`, re-record the
+disclosure video with the new sentence and have Saurabh approve the Console update.
+
 ## Foreground service permissions
 
 | Type | Tasks selected |

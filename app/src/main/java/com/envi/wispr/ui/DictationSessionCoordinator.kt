@@ -123,6 +123,8 @@ internal class DictationSessionCoordinator(
     private val dictionaryReady: () -> Boolean = { true },
     private val loadLearnedInventory: (suspend () -> LearnedUseInventory?)? = null,
     private val checkLearnedUse: (suspend (LearnedUse, original: String, deadline: Long, canSend: () -> Boolean) -> Boolean?)? = null,
+    /** #574 B1: starts a text-free warm-up of the later-use checker for one take; closed when the take finishes. */
+    private val prewarmLearnedUse: (() -> java.io.Closeable?)? = null,
 ) : PipelineController.Listener {
     companion object {
         /**
@@ -160,6 +162,7 @@ internal class DictationSessionCoordinator(
      */
     @Volatile private var take: TakeContext = TakeContext.NONE
     private var learnedInventory: Deferred<LearnedUseInventory?>? = null
+    private var learnedWarmup: java.io.Closeable? = null
     @Volatile private var captureClosedSafely = true
     private var endingFailureLine: String? = null
 
@@ -420,6 +423,8 @@ internal class DictationSessionCoordinator(
                 }
             }
         }
+        learnedWarmup?.close()
+        learnedWarmup = if (learnedInventory != null) runCatching { prewarmLearnedUse?.invoke() }.getOrNull() else null
         runCatching { host.beginRecordingFeedback(takeId) }
         // The take's own log (#378), before any of its lines: it carries the id to the local log file and starts
         // this process's timing of the take.
@@ -1445,6 +1450,8 @@ internal class DictationSessionCoordinator(
 
     private fun finishSession() {
         closeSpeechWait()
+        learnedWarmup?.close()
+        learnedWarmup = null
         if (state.getAndSet(SessionState.FINISHING) == SessionState.FINISHING) return
         polish?.cancelOpen()
         surface.showProcessing()
@@ -1519,6 +1526,8 @@ internal class DictationSessionCoordinator(
         soundCue.abandon()
         runCatching { host.finishRecordingFeedback(take.takeId) }
         destroyed.set(true)
+        learnedWarmup?.close()
+        learnedWarmup = null
         // Invalidate a live wait or a running take BEFORE any cleanup, under the same lock the live
         // transition publishes under: after this, no pill can appear for a take being torn down.
         val destroyedState = synchronized(publishLock) {

@@ -1,0 +1,69 @@
+package com.envi.wispr.dictionary
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.ServiceConnection
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import com.envi.wispr.models.EngineBindings
+import java.io.Closeable
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * #574 B1: one take's warm-up of the later-use checker. Opened at take start (no text is sent), it holds a binding to
+ * the `:dictionary` worker and asks it to load the S1 base and checker adapter. [close] retires any warm state the take
+ * did not use and drops the binding. Every call is idempotent; close may come from any thread.
+ */
+internal class DictionaryUseWarmup private constructor(private val context: Context) : Closeable {
+    private val main = Handler(Looper.getMainLooper())
+    private val closed = AtomicBoolean(false)
+    @Volatile private var engine: IDictionaryEngine? = null
+
+    private val callback = object : IDictionaryEditResult.Stub() {
+        override fun finished(decided: Boolean, approved: Boolean) {
+            DictionaryStageClock.mark("warmup_answered", "loaded=${decided && approved}")
+        }
+    }
+
+    private val connection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName, binder: IBinder) {
+            if (closed.get()) return
+            val bound = IDictionaryEngine.Stub.asInterface(binder)
+            engine = bound
+            runCatching { bound.warmUse(callback) }
+        }
+
+        override fun onServiceDisconnected(name: ComponentName) {
+            engine = null
+        }
+    }
+
+    private fun open(): Boolean {
+        DictionaryStageClock.mark("warmup_bind")
+        return EngineBindings.bind(context, EngineBindings.Engine.DICTIONARY, connection, Context.BIND_AUTO_CREATE) {
+            close()
+        }
+    }
+
+    override fun close() {
+        if (!closed.compareAndSet(false, true)) return
+        main.post {
+            engine?.let { runCatching { it.retireWarm() } }
+            engine = null
+            EngineBindings.unbind(connection)
+            DictionaryStageClock.mark("warmup_closed")
+        }
+    }
+
+    companion object {
+        /** Starts a warm-up on the main thread; null when the worker cannot be bound. */
+        fun start(context: Context): Closeable? {
+            val warmup = DictionaryUseWarmup(context.applicationContext)
+            return warmup.takeIf { it.open() } ?: run {
+                warmup.close()
+                null
+            }
+        }
+    }
+}

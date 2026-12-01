@@ -16,6 +16,9 @@ object S1Native {
     external fun loadDictionaryBase(modelPath: String): String
     external fun dictionaryUseScore(adapterPath: String, prompt: String, prefixPath: String?): Double
 
+    /** Loads the later-use adapter on the loaded base ahead of [dictionaryUseScore] (#574 warm-up); freed by [unload]. */
+    external fun dictionaryWarmAdapter(adapterPath: String): Boolean
+
     /**
      * Lab bench only (#574 Phase A; present in debug libraries built with -PdictionaryQualification=true): the shipped
      * later-use scorer with one cached adapter. Returns [status (0 scored, 1 abstained, 2 failed), shipped top-20 P(B),

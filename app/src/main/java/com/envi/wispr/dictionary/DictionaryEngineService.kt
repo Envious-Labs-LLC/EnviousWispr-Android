@@ -25,6 +25,8 @@ class DictionaryEngineService : Service() {
     private val scheduler = Executors.newSingleThreadScheduledExecutor()
     private val deadline = EngineDeadline(scheduler)
     private val active = AtomicBoolean(false)
+    // A warm-up or retire running native work (#574 B1); onDestroy kills the process rather than leave it loading.
+    private val warming = AtomicBoolean(false)
 
     private val engine = object : IDictionaryEngine.Stub() {
         override fun judgeEdit(
@@ -74,7 +76,13 @@ class DictionaryEngineService : Service() {
             }
         }
 
-        // #574 Phase A lab timing arm only. Runs on the same single worker, so a later checkUse waits for it.
+        override fun retireWarm() {
+            if (!BuildConfig.DICTIONARY_QUALIFICATION || !inEngineProcess()) return
+            runCatching { worker.execute { runCatching { DictionaryUseJudge.retire() } } }
+        }
+
+        // #574 warm-up. Runs on the same single worker, so a checkUse that arrives during warm-up waits for it (it
+        // would otherwise have to do the same loads itself) and a warm-up never runs during a decision.
         override fun warmUse(callback: IDictionaryEditResult?) {
             if (callback == null) return
             if (!BuildConfig.DICTIONARY_QUALIFICATION || !inEngineProcess()) {
@@ -82,7 +90,16 @@ class DictionaryEngineService : Service() {
                 return
             }
             try {
-                worker.execute { publish(callback, runCatching { DictionaryUseJudge.warm(this@DictionaryEngineService) }.getOrDefault(false)) }
+                worker.execute {
+                    warming.set(true)
+                    try {
+                        publish(callback, runCatching {
+                            DictionaryUseJudge.warm(this@DictionaryEngineService, File(filesDir, QUALIFICATION_FOLDER))
+                        }.getOrDefault(false))
+                    } finally {
+                        warming.set(false)
+                    }
+                }
             } catch (_: RejectedExecutionException) {
                 publish(callback, null)
             }
@@ -125,8 +142,10 @@ class DictionaryEngineService : Service() {
         engine.takeIf { BuildConfig.DICTIONARY_QUALIFICATION && inEngineProcess() }
 
     override fun onDestroy() {
-        worker.shutdown()
-        if (active.get()) stopOwnProcess()
+        worker.shutdownNow()
+        // A decision or warm-up still holds native state: end the process so nothing stays loaded.
+        if (active.get() || warming.get()) stopOwnProcess()
+        runCatching { DictionaryUseJudge.retire() }
         scheduler.shutdownNow()
         super.onDestroy()
     }

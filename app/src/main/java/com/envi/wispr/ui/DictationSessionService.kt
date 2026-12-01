@@ -2,6 +2,8 @@ package com.envi.wispr.ui
 
 import com.envi.wispr.BuildConfig
 import com.envi.wispr.dictionary.DictionaryConsent
+import com.envi.wispr.dictionary.DictionaryMemoryAdmission
+import com.envi.wispr.dictionary.DictionaryUseWarmup
 import com.envi.wispr.dictionary.checkDictionaryUse
 import android.app.Notification
 import android.app.Service
@@ -269,6 +271,9 @@ class DictationSessionService : Service() {
             checkLearnedUse = { proposal, original, deadline, canSend ->
                 checkDictionaryUse(applicationContext, proposal.spelling, original, proposal.text, deadline, canSend)
             },
+            prewarmLearnedUse = if (BuildConfig.DICTIONARY_QUALIFICATION) {
+                { if (DictionaryMemoryAdmission.allowsWarmup(applicationContext)) DictionaryUseWarmup.start(applicationContext) else null }
+            } else null,
             historyWrites = ModelBootstrapApplication.historyWrites(applicationContext),
             historySaves = ModelBootstrapApplication.historySaves(applicationContext),
             rescuedWords = ModelBootstrapApplication.rescuedWords(applicationContext),

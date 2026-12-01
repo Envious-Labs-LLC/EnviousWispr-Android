@@ -52,6 +52,9 @@ std::vector<uint8_t> g_cached_prefix_state;
 // Set by S1Native.abort from the deadline thread WITHOUT g_mutex (generation holds it); cleared by resetAbort
 // before the deadline is armed. Checked between steps and, through the llama abort callback, inside a decode.
 std::atomic<bool> g_abort{false};
+// The later-use adapter loaded ahead by dictionaryWarmAdapter (#574 B1); owned by g_model, forgotten by free_model.
+llama_adapter_lora * g_use_adapter = nullptr;
+std::string g_use_adapter_path;
 #ifdef EW_DICTIONARY_BENCH
 // Lab bench only (#574 Phase A, -PdictionaryQualification=true debug libraries): one adapter for many rows.
 // Owned by g_model; free_model forgets it.
@@ -132,6 +135,8 @@ struct SamplerGuard {
 
 void free_model() {
     clear_prefix_cache();
+    g_use_adapter = nullptr;
+    g_use_adapter_path.clear();
 #ifdef EW_DICTIONARY_BENCH
     g_bench_adapter = nullptr;
     g_bench_adapter_path.clear();
@@ -721,7 +726,8 @@ Java_com_envi_wispr_llama_S1Native_dictionaryUseScore(
 #ifdef EW_DICTIONARY_BENCH
     const auto adapter_begin = ggml_time_us();
 #endif
-    auto * adapter = llama_adapter_lora_init(g_model, path.c_str());
+    auto * adapter = g_use_adapter != nullptr && g_use_adapter_path == path ? g_use_adapter
+        : llama_adapter_lora_init(g_model, path.c_str());
     if (adapter == nullptr) return -1.0;
 #ifdef EW_DICTIONARY_BENCH
     const double adapter_ms = (ggml_time_us() - adapter_begin) / 1000.0;
@@ -778,6 +784,19 @@ Java_com_envi_wispr_llama_S1Native_dictionaryBenchScore(
     return result;
 }
 #endif
+
+// Loads the later-use adapter on the loaded base ahead of the check (#574 B1 warm-up). Freed with the model.
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_envi_wispr_llama_S1Native_dictionaryWarmAdapter(JNIEnv * env, jobject, jstring adapter_path) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (g_model == nullptr) return JNI_FALSE;
+    const auto path = from_jstring(env, adapter_path);
+    if (g_use_adapter == nullptr || g_use_adapter_path != path) {
+        g_use_adapter = llama_adapter_lora_init(g_model, path.c_str());
+        g_use_adapter_path = g_use_adapter != nullptr ? path : std::string();
+    }
+    return g_use_adapter != nullptr ? JNI_TRUE : JNI_FALSE;
+}
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_envi_wispr_llama_S1Native_warmPrefix(

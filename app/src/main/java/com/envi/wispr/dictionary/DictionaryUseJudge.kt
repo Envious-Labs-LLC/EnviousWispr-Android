@@ -18,19 +18,32 @@ internal object DictionaryUseJudge {
         return File(ModelStorage.directory(context, model), entry.name)
     }
 
-    // #574 Phase A lab arm only (warmUse): the base loaded ahead of the next decision, released by that decision.
-    @Volatile private var warmedBase: String? = null
+    // #574 warm-up (B1, qualification builds): base and adapter loaded at take start, released by the take's decision
+    // or by [retire]. Keyed by the verified base and adapter paths; a decision with another key loads cold.
+    @Volatile private var warmedKey: String? = null
 
-    /** Lab timing arm: load the base now; the next [decide] reuses it and still unloads afterwards. */
-    fun warm(context: Context): Boolean {
+    /** Loads the base and the later-use adapter now; the next [decide] reuses them and still unloads afterwards. */
+    fun warm(context: Context, assets: File): Boolean {
         val base = baseFile(context) ?: return false
-        if (warmedBase == base.path) return true
+        if (!QualificationDictionaryAsset.USE_ADAPTER.matches(assets)) return false
+        val adapter = File(assets, QualificationDictionaryAsset.USE_ADAPTER.filename)
+        val key = base.path + "|" + adapter.path
+        if (warmedKey == key) return true
         DictionaryStageClock.mark("warm_begin")
         if (S1Native.initialize(context.applicationInfo.nativeLibraryDir).startsWith("ERROR:")) return false
-        val loaded = !S1Native.loadDictionaryBase(base.path).startsWith("ERROR:")
-        warmedBase = base.path.takeIf { loaded }
+        val loaded = !S1Native.loadDictionaryBase(base.path).startsWith("ERROR:") && S1Native.dictionaryWarmAdapter(adapter.path)
+        if (!loaded) S1Native.unload()
+        warmedKey = key.takeIf { loaded }
         DictionaryStageClock.mark("warm_end", "loaded=$loaded")
         return loaded
+    }
+
+    /** Releases a warm state no decision used (take ended, cancelled, consent or model changed). */
+    fun retire() {
+        if (warmedKey == null) return
+        S1Native.unload()
+        warmedKey = null
+        DictionaryStageClock.mark("warm_retired")
     }
 
     fun decide(context: Context, assets: File, word: String, original: String, rewritten: String): Boolean? {
@@ -38,8 +51,11 @@ internal object DictionaryUseJudge {
         val prefix = QualificationDictionaryAsset.USE_PREFIX
             .takeIf { it.matches(assets) }?.let { File(assets, it.filename) }
         DictionaryStageClock.mark("use_verified")
+        val adapter = File(assets, QualificationDictionaryAsset.USE_ADAPTER.filename)
         val score = try {
-            if (warmedBase != base.path) {
+            if (warmedKey != base.path + "|" + adapter.path) {
+                if (warmedKey != null) S1Native.unload()
+                warmedKey = null
                 if (S1Native.initialize(context.applicationInfo.nativeLibraryDir).startsWith("ERROR:")) return null
                 DictionaryStageClock.mark("use_library_ready")
                 S1Native.resetAbort()
@@ -49,7 +65,6 @@ internal object DictionaryUseJudge {
                 S1Native.resetAbort()
                 DictionaryStageClock.mark("use_base_warm")
             }
-            val adapter = File(assets, QualificationDictionaryAsset.USE_ADAPTER.filename)
             S1Native.dictionaryUseScore(adapter.path, usePrompt(word, original, rewritten), prefix?.path)
         } finally {
             if (BuildConfig.DICTIONARY_QUALIFICATION) {
@@ -59,7 +74,7 @@ internal object DictionaryUseJudge {
                 } ?: "stages=unavailable")
             }
             S1Native.unload()
-            warmedBase = null
+            warmedKey = null
         }
         return score.takeIf { it in 0.0..1.0 }?.let { it >= APPLY_THRESHOLD }
     }

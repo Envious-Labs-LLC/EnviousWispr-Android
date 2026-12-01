@@ -17,7 +17,7 @@ internal object DictionaryVocabularyRevision {
     }
 
     suspend fun <T> write(block: suspend () -> T): T {
-        if (!BuildConfig.DICTIONARY_QUALIFICATION) return block()
+        if (!BuildConfig.DICTIONARY_LEARNING_AVAILABLE) return block()
         synchronized(lock) {
             revision++
             writes++

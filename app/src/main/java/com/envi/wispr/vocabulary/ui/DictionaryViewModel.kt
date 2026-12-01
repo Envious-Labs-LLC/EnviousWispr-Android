@@ -54,7 +54,7 @@ internal class DictionaryViewModel(
         customTermSearch,
         customTermMessage,
         customTermError,
-        if (BuildConfig.DICTIONARY_QUALIFICATION) customTermRepository.observeLearned() else flowOf(emptyList()),
+        if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) customTermRepository.observeLearned() else flowOf(emptyList()),
     ) { terms, termSearch, termMessage, termError, learned ->
         DictionaryUiState(
             loaded = true,

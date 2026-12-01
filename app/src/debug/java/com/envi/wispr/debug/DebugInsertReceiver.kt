@@ -24,7 +24,7 @@ import com.envi.wispr.paste.PasteAccessibilityService
 class DebugInsertReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val text = intent.getStringExtra("text") ?: "EnviousWispr debug insert"
-        val dictionaryTake = if (BuildConfig.DICTIONARY_QUALIFICATION) java.util.UUID.randomUUID().toString() else null
+        val dictionaryTake = if (BuildConfig.DICTIONARY_LAB) java.util.UUID.randomUUID().toString() else null
         dictionaryTake?.let(PasteAccessibilityService::noteDictionaryTake)
         val pin = PasteAccessibilityService.pinTargetForDictation()
         val handoff = PasteAccessibilityService.pasteWhenTargetReturns(HistoryRow.None, text, takeId = dictionaryTake)

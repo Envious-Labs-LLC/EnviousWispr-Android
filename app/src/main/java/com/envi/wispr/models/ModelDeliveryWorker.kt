@@ -224,7 +224,7 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
     }
 
     private suspend fun dictionaryDownloadAllowed(): Boolean =
-        com.envi.wispr.BuildConfig.DICTIONARY_QUALIFICATION &&
+        com.envi.wispr.BuildConfig.DICTIONARY_LEARNING_AVAILABLE &&
             runCatching { com.envi.wispr.settings.AppPreferences(applicationContext).dictionaryConsent.first() }.getOrDefault(false)
 
     /** The final-folder renames, with dictation paused; never for work WorkManager stopped or the user paused or cancelled. */

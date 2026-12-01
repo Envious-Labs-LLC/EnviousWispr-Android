@@ -16,6 +16,12 @@ val dictionaryQualification = providers.gradleProperty("dictionaryQualification"
     true
 } ?: false
 require(!(dictionaryQualification && recoveryQualification)) { "Enable only one qualification flag at a time" }
+// #574 Play route D7: the one switch for self-learning in a built app (BuildConfig and the :dictionary service together).
+// Off unless a build passes -PdictionaryLearning=true; play-internal.yml passes it explicitly and the build receipt records it.
+val dictionaryLearning = providers.gradleProperty("dictionaryLearning").orNull?.let {
+    require(it == "true" || it == "false") { "dictionaryLearning accepts only true or false" }
+    it == "true"
+} ?: false
 val dictionaryJniLibs = layout.buildDirectory.dir("generated/dictionary-jni-libs")
 
 android {
@@ -41,8 +47,10 @@ android {
         // build sends nothing. Compiled in, so removing a variable later changes nothing on installed phones.
         buildConfigField("String", "TELEMETRY_POSTHOG_KEY", "\"${providers.gradleProperty("telemetryPostHogKey").orNull.orEmpty()}\"")
         buildConfigField("String", "TELEMETRY_SENTRY_DSN", "\"${providers.gradleProperty("telemetrySentryDsn").orNull.orEmpty()}\"")
-        manifestPlaceholders["dictionaryEngineEnabled"] = "false"
-        buildConfigField("boolean", "DICTIONARY_QUALIFICATION", "false")
+        manifestPlaceholders["dictionaryEngineEnabled"] = "$dictionaryLearning"
+        buildConfigField("boolean", "DICTIONARY_LEARNING_AVAILABLE", "$dictionaryLearning")
+        // The lab door (benches, stage clock): debug builds with -PdictionaryQualification=true only.
+        buildConfigField("boolean", "DICTIONARY_LAB", "false")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
             abiFilters += "arm64-v8a"
@@ -57,8 +65,7 @@ android {
     // Opt-in separate app for fresh onboarding UAT without wiping a Play-signed daily installation.
     buildTypes.getByName("debug") {
         if (dictionaryQualification) {
-            buildConfigField("boolean", "DICTIONARY_QUALIFICATION", "true")
-            manifestPlaceholders["dictionaryEngineEnabled"] = "true"
+            buildConfigField("boolean", "DICTIONARY_LAB", "true")
         }
         if (providers.gradleProperty("onboardingPreview").orNull == "true") {
             applicationIdSuffix = ".onboardingpreview"
@@ -124,8 +131,9 @@ android {
     sourceSets {
         getByName("test").resources.srcDir("src/main/assets")
         getByName("androidTest").assets.srcDir("$projectDir/schemas")
+        // The word reader ships in every variant (#574 Play route chunk 4): a bundle cannot be built without it.
+        getByName("main").jniLibs.srcDir(dictionaryJniLibs)
         if (dictionaryQualification) {
-            getByName("debug").jniLibs.srcDir(dictionaryJniLibs)
             getByName("androidTest").java.srcDir("src/dictionaryQualificationTest/java")
         }
         if (recoveryQualification) {
@@ -143,7 +151,7 @@ android {
     }
 }
 
-if (dictionaryQualification) {
+run {
     val buildScript = rootProject.file("scripts/build-dictionary-tokenizer.sh")
     val sources = rootProject.file("native/dictionary-tokenizer")
     val ndk = androidComponents.sdkComponents.ndkDirectory
@@ -159,7 +167,7 @@ if (dictionaryQualification) {
             dictionaryJniLibs.get().asFile.absolutePath,
         )
     }
-    tasks.matching { it.name == "preDebugBuild" }.configureEach {
+    tasks.matching { it.name.startsWith("pre") && it.name.endsWith("Build") }.configureEach {
         dependsOn(buildDictionaryTokenizer)
     }
 }

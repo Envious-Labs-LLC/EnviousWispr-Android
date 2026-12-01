@@ -52,7 +52,7 @@ internal object DictionaryConsent {
     @Volatile private var request = 0L
 
     fun restore(context: Context) {
-        if (!BuildConfig.DICTIONARY_QUALIFICATION) return
+        if (!BuildConfig.DICTIONARY_LEARNING_AVAILABLE) return
         val app = context.applicationContext
         appScope.launch {
             if (request != 0L) return@launch
@@ -62,7 +62,7 @@ internal object DictionaryConsent {
     }
 
     fun setRequested(context: Context, enabled: Boolean) {
-        if (!BuildConfig.DICTIONARY_QUALIFICATION) return
+        if (!BuildConfig.DICTIONARY_LEARNING_AVAILABLE) return
         val app = context.applicationContext
         appScope.launch {
             val ownRequest = ++request
@@ -115,7 +115,7 @@ internal object DictionaryConsent {
 
     /** The model store holds its file lock until the change finishes. Verify reads through that same lock. */
     fun sharedModelChanged(context: Context) {
-        if (!BuildConfig.DICTIONARY_QUALIFICATION) return
+        if (!BuildConfig.DICTIONARY_LEARNING_AVAILABLE) return
         // Bumped before any re-verification, synchronously: a later-use approval taken under the old revision fails its
         // recheck at publication (B6-R9 authorization).
         sharedModelRevision.incrementAndGet()

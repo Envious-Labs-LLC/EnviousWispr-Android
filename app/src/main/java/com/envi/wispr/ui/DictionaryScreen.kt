@@ -589,7 +589,7 @@ internal fun DictionaryScreen(
         error?.let {
             Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
         }
-        if (BuildConfig.DICTIONARY_QUALIFICATION) {
+        if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) {
             DictionaryLearningControls(learningState, learningAutoPasteReady, onSetLearningEnabled)
             Text(stringResource(R.string.dictionary_auto_learned), style = MaterialTheme.typography.titleMedium)
             learned.forEach { pair ->

@@ -66,7 +66,7 @@ internal object DictionaryUseJudge {
             }
             S1Native.dictionaryUseScore(adapter.path, usePrompt(word, original, rewritten), prefix?.path)
         } finally {
-            if (BuildConfig.DICTIONARY_QUALIFICATION) {
+            if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) {
                 val stages = runCatching { S1Native.dictionaryLastUseStages() }.getOrNull()
                 DictionaryStageClock.mark("use_scored", stages?.let {
                     "adapter_ms=${it[0]} restore_ms=${it[1]} decode_ms=${it[2]} cached=${it[3].toInt()}"

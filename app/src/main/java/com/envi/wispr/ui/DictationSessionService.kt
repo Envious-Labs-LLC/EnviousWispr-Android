@@ -268,15 +268,15 @@ class DictationSessionService : Service() {
             log = DebugSessionLog,
             preferences = preferences,
             dictionaryReady = { DictionaryConsent.allowed },
-            loadLearnedInventory = if (BuildConfig.DICTIONARY_QUALIFICATION) customTermRepository::learnedUseInventory else null,
+            loadLearnedInventory = if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) customTermRepository::learnedUseInventory else null,
             checkLearnedUse = { proposal, original, deadline, canSend, use ->
                 val allowed = { canSend() && DictionaryConsent.useAllowed(use.route) }
                 if (allowed()) checkDictionaryUse(applicationContext, proposal.spelling, original, proposal.text, use, deadline, allowed) else null
             },
-            chooseLearnedUse = if (BuildConfig.DICTIONARY_QUALIFICATION) {
+            chooseLearnedUse = if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) {
                 { LearnedUseRoute.forTake(providerConfiguration.loadLocalPolishModel()) }
             } else null,
-            prewarmLearnedUse = if (BuildConfig.DICTIONARY_QUALIFICATION) {
+            prewarmLearnedUse = if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) {
                 { use ->
                     if (DictionaryConsent.useAllowed(use.route) && DictionaryMemoryAdmission.allowsWarmup(applicationContext)) {
                         DictionaryUseWarmup.start(applicationContext, use)

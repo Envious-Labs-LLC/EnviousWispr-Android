@@ -234,7 +234,7 @@ class PasteAccessibilityService : AccessibilityService() {
         }
 
         internal fun noteDictionaryTake(takeId: String) {
-            if (!BuildConfig.DICTIONARY_QUALIFICATION) return
+            if (!BuildConfig.DICTIONARY_LEARNING_AVAILABLE) return
             val service = instance ?: return
             service.dictionaryTakeId = takeId.takeIf { DictionaryConsent.allowed }
             service.dictionaryWatch?.cancel()
@@ -298,10 +298,10 @@ class PasteAccessibilityService : AccessibilityService() {
     private var dictionaryTakeId: String? = null
     private var insertionContentEvents = false
     private var dictionaryEditEvents = false
-    private val dictionaryWatch = if (BuildConfig.DICTIONARY_QUALIFICATION) {
+    private val dictionaryWatch = if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) {
         DictionaryEditWatch(mainHandler, historyScope, ::setDictionaryEvents, ::learnDictionaryEdit)
     } else null
-    private val dictionaryNotice = if (BuildConfig.DICTIONARY_QUALIFICATION) DictionaryUndoNotice(this, mainHandler) else null
+    private val dictionaryNotice = if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) DictionaryUndoNotice(this, mainHandler) else null
 
     private val runner = AccessibilityInsertionRunner(
         this,
@@ -309,7 +309,7 @@ class PasteAccessibilityService : AccessibilityService() {
         tracker,
         setContentChanges = ::configureEventMode,
         inputSession = { editorInputSession },
-        onObservedInsertion = if (BuildConfig.DICTIONARY_QUALIFICATION) ::armDictionaryWatch else null,
+        onObservedInsertion = if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) ::armDictionaryWatch else null,
     )
     private val bubble = AccessibilityBubbleHost(this, mainHandler, tracker, historyScope)
 

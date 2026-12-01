@@ -13,7 +13,7 @@ internal object DictionaryStageClock {
     private const val TAG = "DictionaryStage"
 
     fun mark(stage: String, detail: String = "") {
-        if (!BuildConfig.DICTIONARY_QUALIFICATION) return
+        if (!BuildConfig.DICTIONARY_LAB) return
         DebugLogger.log(TAG, "stage=$stage t_ns=${SystemClock.elapsedRealtimeNanos()} pid=${Process.myPid()}" +
             if (detail.isEmpty()) "" else " $detail")
     }

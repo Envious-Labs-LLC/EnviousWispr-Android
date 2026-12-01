@@ -49,7 +49,7 @@ class DictionaryEngineService : Service() {
             callback: IDictionaryEditResult?,
         ) {
             if (callback == null) return
-            if (!BuildConfig.DICTIONARY_QUALIFICATION || !inEngineProcess() ||
+            if (!BuildConfig.DICTIONARY_LEARNING_AVAILABLE || !inEngineProcess() ||
                 original.isNullOrBlank() || replacement.isNullOrBlank() || context.isNullOrBlank() ||
                 original.length > 96 || replacement.length > 96 || context.length > 500
             ) {
@@ -74,7 +74,7 @@ class DictionaryEngineService : Service() {
             callback: IDictionaryEditResult?,
         ) {
             if (callback == null) return
-            if (!BuildConfig.DICTIONARY_QUALIFICATION || !inEngineProcess() ||
+            if (!BuildConfig.DICTIONARY_LEARNING_AVAILABLE || !inEngineProcess() ||
                 word.isNullOrBlank() || original.isNullOrBlank() || rewritten.isNullOrBlank() ||
                 word.length > 96 || original.length > 500 || rewritten.length > 500 ||
                 listOf(word, original, rewritten).any { "<|" in it || '\n' in it || '\r' in it }
@@ -89,7 +89,7 @@ class DictionaryEngineService : Service() {
         }
 
         override fun retireWarm() {
-            if (!BuildConfig.DICTIONARY_QUALIFICATION || !inEngineProcess()) return
+            if (!BuildConfig.DICTIONARY_LEARNING_AVAILABLE || !inEngineProcess()) return
             runCatching { worker.execute { runCatching { DictionaryUseJudge.retire() } } }
         }
 
@@ -97,7 +97,7 @@ class DictionaryEngineService : Service() {
         // would otherwise have to do the same loads itself) and a warm-up never runs during a decision.
         override fun warmUse(callback: IDictionaryEditResult?) {
             if (callback == null) return
-            if (!BuildConfig.DICTIONARY_QUALIFICATION || !inEngineProcess()) {
+            if (!BuildConfig.DICTIONARY_LEARNING_AVAILABLE || !inEngineProcess()) {
                 publish(callback, null)
                 return
             }
@@ -119,7 +119,7 @@ class DictionaryEngineService : Service() {
 
         override fun prepareUse(route: String?, callback: IDictionaryEditResult?) {
             if (callback == null) return
-            if (!BuildConfig.DICTIONARY_QUALIFICATION || !inEngineProcess()) { publish(callback, null); return }
+            if (!BuildConfig.DICTIONARY_LEARNING_AVAILABLE || !inEngineProcess()) { publish(callback, null); return }
             if (route != ROUTE_MICRO) { publish(callback, true); return }
             val queued = microSubmit {
                 val bound = deadline.arm(MICRO_PREPARE_BOUND_MS, ::stopOwnProcess)
@@ -132,7 +132,7 @@ class DictionaryEngineService : Service() {
         override fun warmUseFor(route: String?, key: String?, callback: IDictionaryEditResult?) {
             if (callback == null) return
             if (route != ROUTE_MICRO) { warmUse(callback); return }
-            if (!BuildConfig.DICTIONARY_QUALIFICATION || !inEngineProcess() || key.isNullOrBlank()) { publish(callback, null); return }
+            if (!BuildConfig.DICTIONARY_LEARNING_AVAILABLE || !inEngineProcess() || key.isNullOrBlank()) { publish(callback, null); return }
             val queued = microSubmit {
                 val bound = deadline.arm(MICRO_WARM_BOUND_MS, ::stopOwnProcess)
                 val primed = try {
@@ -156,7 +156,7 @@ class DictionaryEngineService : Service() {
         ) {
             if (callback == null) return
             if (route != ROUTE_MICRO) { checkUse(word, original, rewritten, deadlineElapsedMs, callback); return }
-            if (!BuildConfig.DICTIONARY_QUALIFICATION || !inEngineProcess() || key.isNullOrBlank() ||
+            if (!BuildConfig.DICTIONARY_LEARNING_AVAILABLE || !inEngineProcess() || key.isNullOrBlank() ||
                 word.isNullOrBlank() || original.isNullOrBlank() || rewritten.isNullOrBlank() ||
                 word.length > 96 || original.length > 500 || rewritten.length > 500 ||
                 listOf(word, original, rewritten).any { "<|" in it || '\n' in it || '\r' in it }
@@ -185,7 +185,7 @@ class DictionaryEngineService : Service() {
 
         override fun retireWarmFor(route: String?, key: String?) {
             if (route != ROUTE_MICRO) { retireWarm(); return }
-            if (!BuildConfig.DICTIONARY_QUALIFICATION || !inEngineProcess() || key.isNullOrBlank()) return
+            if (!BuildConfig.DICTIONARY_LEARNING_AVAILABLE || !inEngineProcess() || key.isNullOrBlank()) return
             microSubmit {
                 if (DictionaryMicroJudge.primedFor(key)) {
                     val cleanup = deadline.arm(MICRO_CLEANUP_BOUND_MS, ::stopOwnProcess)
@@ -243,7 +243,7 @@ class DictionaryEngineService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder? =
-        engine.takeIf { BuildConfig.DICTIONARY_QUALIFICATION && inEngineProcess() }
+        engine.takeIf { BuildConfig.DICTIONARY_LEARNING_AVAILABLE && inEngineProcess() }
 
     override fun onDestroy() {
         val microBusy = synchronized(microGate) {

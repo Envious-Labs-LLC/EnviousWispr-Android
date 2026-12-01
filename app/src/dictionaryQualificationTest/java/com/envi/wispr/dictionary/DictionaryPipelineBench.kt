@@ -101,59 +101,6 @@ class DictionaryPipelineBench {
         }
     }
 
-    /**
-     * Paired speech-thread receipt (#574 B1): on one phone, alternate spinning (shipped) and no-spin speech sessions per
-     * pair, ABBA order, each on a fresh `:asr` process after one untimed load take. Each take runs the polish-off warm path,
-     * so one row gives the speech time (stop_to_prepared_ms) and the checker time. Args: pipeSpinPairs=N, benchFromTmp=true.
-     */
-    @Test
-    fun speechSpinPairs() = runBlocking {
-        assumeTrue("pair run not requested", args.getString("pipeSpinPairs") != null)
-        val pairs = args.getString("pipeSpinPairs")!!.toInt()
-        val takeMs = args.getString("pipeTakeMs")?.toLong() ?: 3_000L
-        val assets = File(context.filesDir, "dictionary-qualification")
-        if (args.getString("benchFromTmp") == "true") {
-            check(assets.isDirectory || assets.mkdirs())
-            FirebaseModelFixture.stageParakeet(context)
-            FirebaseModelFixture.stageS1(context)
-            QualificationDictionaryAsset.entries.forEach { FirebaseModelFixture.copyFromTmp(it.filename, assets) }
-            FirebaseModelFixture.copyFromTmp("reference-speech.pcm", assets)
-        }
-        val speech = File(assets, "reference-speech.pcm")
-        assertTrue("Checker inputs and speech clip must be staged",
-            speech.isFile && QualificationDictionaryAsset.entries.all { it.matches(assets) })
-        val outDir = File(checkNotNull(context.getExternalFilesDir(null)), "dictionary-bench")
-        check(outDir.isDirectory || outDir.mkdirs())
-        // pipeSpinBlock=N keeps one speech process for N takes per arm (the long-lived case); default 1 restarts per take.
-        val block = args.getString("pipeSpinBlock")?.toInt() ?: 1
-        val out = File(outDir, if (block > 1) "speech-spin-blocks$block.jsonl" else "speech-spin-pairs.jsonl")
-        val marker = File(context.noBackupFilesDir, "qualification-asr-spin")
-        try {
-            repeat(pairs) { pair ->
-                val order = if (pair % 2 == 0) listOf(true, false) else listOf(false, true)
-                order.forEach { spin ->
-                    if (spin) marker.writeText("1") else marker.delete()
-                    killProcess(":asr")
-                    val asr = bindAsr()
-                    try {
-                        runCatching { transcribe(asr.second, speech) }
-                        repeat(block) { take ->
-                            val row = runCatching { trial("off", "warm", takeMs, PolishPolicy.Off, asr.second, speech) }
-                                .getOrElse { JSONObject().put("status", "failed").put("error", it.toString().take(300)) }
-                            row.put("pair", pair).put("spin", spin).put("block_take", take).put("take_ms", takeMs)
-                            out.appendText(row.toString() + "\n")
-                            Log.i(TAG, row.toString())
-                        }
-                    } finally {
-                        EngineBindings.unbind(asr.first)
-                    }
-                }
-            }
-        } finally {
-            marker.delete()
-        }
-    }
-
     private suspend fun trial(
         route: String, arm: String, takeMs: Long, policy: PolishPolicy, asr: IAsrService, speech: File,
     ): JSONObject {

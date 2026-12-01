@@ -22,6 +22,7 @@ internal const val ROUTE_MICRO = "eg1-micro"
 private const val MICRO_PREPARE_BOUND_MS = 120_000L
 private const val MICRO_WARM_BOUND_MS = 10_000L
 private const val MICRO_CLEANUP_BOUND_MS = 2_000L
+private const val LEASE_WAIT_MS = 300L
 
 /** The qualification engine runs in its own process and keeps no model resident between calls. */
 class DictionaryEngineService : Service() {
@@ -39,6 +40,11 @@ class DictionaryEngineService : Service() {
     private var microPending = 0
     private var microDestroyed = false
     private val microActive = AtomicBoolean(false)
+    // DictionaryModelLock leases (Play route D3): held from before any model file opens until native cleanup.
+    // s1Lease: S1 warm state (worker thread only); microLease: EG-1 Micro native state (Micro worker only).
+    private var s1Lease: DictionaryModelLock.Lease? = null
+    private var microLease: DictionaryModelLock.Lease? = null
+    private val modelLock by lazy { DictionaryModelLock.of(this) }
 
     private val engine = object : IDictionaryEngine.Stub() {
         override fun judgeEdit(
@@ -57,12 +63,15 @@ class DictionaryEngineService : Service() {
                 return
             }
             runDecision(deadlineElapsedMs, DICTIONARY_EDIT_BUDGET_MS, callback) {
+                val lease = modelLock.shared(LEASE_WAIT_MS) ?: return@runDecision null
+                try {
                 val packet = DictionaryTokenizer(DictionaryFiles.tokenizer(this@DictionaryEngineService)).use { tokenizer ->
                     tokenizer.encode(original, replacement, context)
                 }
                 val scores = DictionaryEditJudge(DictionaryFiles.editModel(this@DictionaryEngineService)).logits(packet)
                 val probability = 1.0 / (1.0 + exp(scores[0].toDouble() - scores[1].toDouble()))
                 probability >= MAC_REFERENCE_THRESHOLD
+                } finally { lease.release() }
             }
         }
 
@@ -84,13 +93,16 @@ class DictionaryEngineService : Service() {
             }
             DictionaryStageClock.mark("use_received")
             runDecision(deadlineElapsedMs, DICTIONARY_USE_BUDGET_MS, callback) {
-                DictionaryUseJudge.decide(this@DictionaryEngineService, word, original, rewritten)
+                val lease = s1Lease ?: modelLock.shared(LEASE_WAIT_MS) ?: return@runDecision null
+                s1Lease = null
+                // The decision always unloads, so its lease ends with it.
+                try { DictionaryUseJudge.decide(this@DictionaryEngineService, word, original, rewritten) } finally { lease.release() }
             }
         }
 
         override fun retireWarm() {
             if (!BuildConfig.DICTIONARY_LEARNING_AVAILABLE || !inEngineProcess()) return
-            runCatching { worker.execute { runCatching { DictionaryUseJudge.retire() } } }
+            runCatching { worker.execute { runCatching { DictionaryUseJudge.retire() }; s1Lease?.release(); s1Lease = null } }
         }
 
         // #574 warm-up. Runs on the same single worker, so a checkUse that arrives during warm-up waits for it (it
@@ -106,7 +118,11 @@ class DictionaryEngineService : Service() {
                     warming.set(true)
                     try {
                         publish(callback, runCatching {
-                            DictionaryUseJudge.warm(this@DictionaryEngineService)
+                            val lease = s1Lease ?: modelLock.shared(LEASE_WAIT_MS)
+                            s1Lease = lease
+                            (lease != null && DictionaryUseJudge.warm(this@DictionaryEngineService)).also { warmed ->
+                                if (!warmed) { lease?.release(); s1Lease = null }
+                            }
                         }.getOrDefault(false))
                     } finally {
                         warming.set(false)
@@ -123,7 +139,9 @@ class DictionaryEngineService : Service() {
             if (route != ROUTE_MICRO) { publish(callback, true); return }
             val queued = microSubmit {
                 val bound = deadline.arm(MICRO_PREPARE_BOUND_MS, ::stopOwnProcess)
-                val ready = try { runCatching { DictionaryMicroJudge.prepare(this@DictionaryEngineService) }.getOrDefault(false) } finally { bound.cancel() }
+                val ready = try {
+                    runCatching { DictionaryMicroJudge.prepare(this@DictionaryEngineService, modelLock) }.getOrDefault(false)
+                } finally { bound.cancel() }
                 publish(callback, ready)
             }
             if (!queued) publish(callback, null)
@@ -136,10 +154,18 @@ class DictionaryEngineService : Service() {
             val queued = microSubmit {
                 val bound = deadline.arm(MICRO_WARM_BOUND_MS, ::stopOwnProcess)
                 val primed = try {
-                    runCatching {
+                    val lease = microLease ?: modelLock.shared(LEASE_WAIT_MS)
+                    microLease = lease
+                    lease != null && runCatching {
                         DictionaryMicroJudge.warm(this@DictionaryEngineService, DictionaryFiles.microAdapter(this@DictionaryEngineService), key)
                     }.getOrDefault(false)
-                } finally { bound.cancel() }
+                } finally {
+                    bound.cancel()
+                    if (!DictionaryMicroJudge.resident) {
+                        microLease?.release(); microLease = null
+                        DictionaryMicroJudge.retireFailedGeneration(this@DictionaryEngineService, modelLock)
+                    }
+                }
                 publish(callback, primed)
             }
             if (!queued) publish(callback, null)
@@ -178,7 +204,7 @@ class DictionaryEngineService : Service() {
                 finish(runCatching { DictionaryMicroJudge.decide(key, word, original, rewritten) }.getOrNull())
                 // The decision is published; cleanup follows with its own bound.
                 val cleanup = deadline.arm(MICRO_CLEANUP_BOUND_MS, ::stopOwnProcess)
-                try { DictionaryMicroJudge.unload() } finally { cleanup.cancel() }
+                try { DictionaryMicroJudge.unload() } finally { cleanup.cancel(); microLease?.release(); microLease = null }
             }
             if (!queued) finish(null)
         }
@@ -189,7 +215,7 @@ class DictionaryEngineService : Service() {
             microSubmit {
                 if (DictionaryMicroJudge.primedFor(key)) {
                     val cleanup = deadline.arm(MICRO_CLEANUP_BOUND_MS, ::stopOwnProcess)
-                    try { DictionaryMicroJudge.unload() } finally { cleanup.cancel() }
+                    try { DictionaryMicroJudge.unload() } finally { cleanup.cancel(); microLease?.release(); microLease = null }
                 }
             }
         }

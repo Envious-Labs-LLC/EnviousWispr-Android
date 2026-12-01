@@ -19,11 +19,16 @@ import java.io.File
 internal object DictionaryMicroJudge {
     private const val STAGING_SUFFIX = ".staging"
     private const val SPACE_MARGIN_BYTES = 128L * 1024L * 1024L
+    private const val MANIFEST = "cache-manifest.txt"
+    private const val LEASE_BUILD_WAIT_MS = 2_000L
+    private const val LEASE_COMMIT_WAIT_MS = 2_000L
     // The built weight cache's allocation, measured on the S26 (#531; the weight part of `eg1Micro.engineCacheBytes`).
     internal const val WEIGHT_CACHE_BYTES = 699_969_536L
     // Warm state: the take key it was primed for, or null. Cleared by every decision and by [retire].
     @Volatile private var primedKey: String? = null
     @Volatile private var loadedKey: String? = null
+    /** The cache generation the last warm could not load; [retireFailedGeneration] removes exactly that one. */
+    @Volatile private var failedGeneration: String? = null
 
     /** This process's own cache root, outside [EngineCache.root], so the polish load's sweeps can never reach it. */
     private fun root(context: Context): File =
@@ -46,33 +51,75 @@ internal object DictionaryMicroJudge {
         S1ModelSelector.resolve(context, ModelManifest.eg1Micro)?.file?.takeIf { it.name == EgOneMnnRuntime.CONFIG_FILE && it.isFile }
 
     /** True when this process's EG-1 Micro weight cache is published for the pinned base and engine build. */
-    fun cachePublished(context: Context): Boolean = EgOneMnnRuntime.cacheBuilt(cache(context))
+    fun cachePublished(context: Context): Boolean = cache(context).let { EgOneMnnRuntime.cacheBuilt(it) && manifestHolds(it) }
 
     /**
      * Builds the weight cache outside dictation: one full load into a staging folder; after the native model is unloaded
      * the folder is renamed into place, which publishes it, so a take never maps a partial cache. True when published.
      */
-    fun prepare(context: Context): Boolean {
+    fun prepare(context: Context, lock: DictionaryModelLock): Boolean {
         if (cachePublished(context)) return true
         val config = config(context) ?: return false
         val target = cache(context)
         val staging = File(target.parentFile, target.name + STAGING_SUFFIX)
+        // Abandoned staging (and any stale generation) goes before the space check (B6-R9 r5 #3).
         root(context).listFiles().orEmpty().filter { it != target }.forEach { removeFiles(it) }
-        if (staging.exists() || !staging.mkdirs()) return false
+        if (!staging.mkdirs()) return false
         if (StatFs(staging.path).availableBytes < WEIGHT_CACHE_BYTES + SPACE_MARGIN_BYTES) {
             removeFiles(staging)
             return false
         }
-        unload()
+        val generation = ModelManifest.eg1Micro.pinnedRevision
+        // Build under a shared lease: it only reads the installed base (B6-R9 r5 #1).
+        val read = lock.shared(LEASE_BUILD_WAIT_MS) ?: run { removeFiles(staging); return false }
         val built = try {
-            MnnNative.loadModel(config.path, "cpu", threads(context), staging.path, "").isEmpty()
+            unload()
+            try {
+                MnnNative.loadModel(config.path, "cpu", threads(context), staging.path, "").isEmpty()
+            } finally {
+                MnnNative.unload()
+            }
         } finally {
-            MnnNative.unload()
+            read.release()
         }
-        val published = built && EgOneMnnRuntime.cacheBuilt(staging) && staging.renameTo(target)
-        if (!published) removeFiles(staging)
-        return published && cachePublished(context)
+        if (!built || !EgOneMnnRuntime.cacheBuilt(staging) || !writeManifest(staging, generation)) { removeFiles(staging); return false }
+        // Commit under a short exclusive lease, after rechecking the base it was built against (r6 #1).
+        val committed = lock.withExclusive(LEASE_COMMIT_WAIT_MS) {
+            config(context) != null && ModelManifest.eg1Micro.pinnedRevision == generation && staging.renameTo(target)
+        } == true
+        if (!committed) removeFiles(staging)
+        return committed && cachePublished(context)
     }
+
+    /** Every cache file's name and size, written last into staging; readiness requires all of them (r6 #3). */
+    private fun writeManifest(folder: File, generation: String): Boolean = runCatching {
+        val files = folder.listFiles().orEmpty().filter { it.isFile && it.name != MANIFEST }.sortedBy { it.name }
+        val body = buildString {
+            append(generation).append('\n')
+            files.forEach { append(it.name).append(' ').append(it.length()).append('\n') }
+        }
+        File(folder, MANIFEST).writeText(body)
+        true
+    }.getOrDefault(false)
+
+    private fun manifestHolds(folder: File): Boolean = runCatching {
+        val lines = File(folder, MANIFEST).readLines().filter { it.isNotBlank() }
+        lines.firstOrNull() == ModelManifest.eg1Micro.pinnedRevision && lines.size > 1 && lines.drop(1).all { line ->
+            val name = line.substringBeforeLast(' ')
+            File(folder, name).let { it.isFile && it.length() == line.substringAfterLast(' ').toLong() }
+        }
+    }.getOrDefault(false)
+
+    /** Removes the generation a warm failed to load, under an exclusive lease; Micro then reports PREPARING again. */
+    fun retireFailedGeneration(context: Context, lock: DictionaryModelLock) {
+        val name = failedGeneration ?: return
+        failedGeneration = null
+        lock.withExclusive(LEASE_COMMIT_WAIT_MS) { File(root(context), name).takeIf { it.isDirectory }?.let { removeFiles(it) } }
+    }
+
+    /** Removes every generation of the private cache (Remove of the Micro checker); the caller holds the exclusive lease. */
+    fun removeCache(context: Context): Boolean =
+        root(context).listFiles().orEmpty().map { removeFiles(it) }.all { it } && (!root(context).exists() || root(context).delete())
 
     /** Deletes a cache folder's files and then the folder; never recursive (a cache folder holds files only). */
     private fun removeFiles(folder: File): Boolean {
@@ -97,7 +144,8 @@ internal object DictionaryMicroJudge {
             val threads = threads(context)
             DictionaryStageClock.mark("micro_threads_used", "threads=$threads")
             val status = MnnNative.loadModel(config.path, "cpu", threads, cache(context).path, "")
-            if (status.isNotEmpty()) { unload(); return false }
+            // A committed generation that still fails to load is retired by the caller after it drops its lease (r6 #1).
+            if (status.isNotEmpty()) { unload(); failedGeneration = cache(context).name; return false }
             // MNN joins llm_model to the base folder (llmconfig.hpp llm_model()), so the child gets a relative path.
             val relative = config.parentFile!!.toPath().relativize(adapter.toPath()).toString()
             if (MnnNative.checkerLoad(relative).isNotEmpty()) { unload(); return false }

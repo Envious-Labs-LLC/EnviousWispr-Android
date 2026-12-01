@@ -25,6 +25,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+private const val DICTIONARY_LOCK_WAIT_MS = 2_000L
+
 class ModelDeliveryWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val model = ModelManifest.all.firstOrNull { it.id == inputData.getString(KEY_MODEL_ID) }
@@ -39,7 +41,10 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
             // With dictation paused and the engines stopped (#108); a take in progress finishes first.
             // #531: the engine cache goes with the model, inside the same exclusive section (engines stopped).
             val removed = whenIdle {
-                ModelSwap.exclusive(applicationContext) { store.remove(model) && EngineCache.removeAll(applicationContext, model) }
+                guardedSwap(model) {
+                    store.remove(model) && EngineCache.removeAll(applicationContext, model) &&
+                        (model != ModelManifest.dictionaryCheckMicro || com.envi.wispr.dictionary.DictionaryMicroJudge.removeCache(applicationContext))
+                }
             } ?: return@withContext Result.retry()
             val removedPolish = localPolishModel(model)
             if (removedPolish != null && ModelStorage.usable(applicationContext, model) == null) {
@@ -76,7 +81,7 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
                     override fun isStopped() = this@ModelDeliveryWorker.isStopped
                     override fun isPaused() = controls.read(model) == ModelDeliveryControlState.PAUSED
                     override fun isCancelled() = controls.read(model) == ModelDeliveryControlState.CANCELLED
-                }, exclusive = { mutation -> ModelSwap.exclusive(applicationContext, mutation) })
+                }, exclusive = { mutation -> guardedSwap(model, mutation) })
             } ?: return@withContext Result.retry()
             if (!cleaned) {
                 if (isStopped || controls.read(model) != ModelDeliveryControlState.ACTIVE) return@withContext Result.success()
@@ -229,8 +234,19 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
 
     /** The final-folder renames, with dictation paused; never for work WorkManager stopped or the user paused or cancelled. */
     private fun gatedAdmission(model: ModelDescriptor, controls: ModelDeliveryControlStore, mutation: () -> Boolean): Boolean? =
-        ModelSwap.exclusive(applicationContext) {
+        guardedSwap(model) {
             if (isStopped || controls.read(model) != ModelDeliveryControlState.ACTIVE) false else mutation()
+        }
+
+    /**
+     * `ModelSwap.exclusive` plus, for files the `:dictionary` engine reads, `DictionaryModelLock` exclusive (#574 Play route
+     * G2: swap gate, which revokes `:dictionary`, then the file lock, then the mutation). Null, with nothing changed, when
+     * either is held elsewhere; the caller's existing idle wait retries.
+     */
+    private fun <T> guardedSwap(model: ModelDescriptor, mutation: () -> T): T? =
+        ModelSwap.exclusive(applicationContext) {
+            if (!com.envi.wispr.dictionary.DictionaryModelLock.covers(model)) mutation()
+            else com.envi.wispr.dictionary.DictionaryModelLock.of(applicationContext).withExclusive(DICTIONARY_LOCK_WAIT_MS, mutation)
         }
 
     /**

@@ -29,6 +29,32 @@ class ModelAdoptionTest {
         root.deleteRecursively(); legacy.deleteRecursively()
     }
 
+    @Test fun startupRecoversAnAdoptionThatWasWaitingForAdmission() {
+        val fixture = Files.createTempDirectory("deferred-adoption").toFile()
+        try {
+            val bytes = "verified".toByteArray()
+            val model = descriptor(bytes)
+            val legacy = File(fixture, "legacy").apply { mkdir() }
+            File(legacy, "model.bin").writeBytes(bytes)
+            val root = File(fixture, "models")
+            val store = ModelDeliveryStore(root)
+
+            val staged = store.adoptExisting(model, legacy, admission = { null })
+            assertEquals(DownloadState.STAGED, staged.state)
+            assertTrue(File(root, ".demo.adopt/.verified-receipt").isFile)
+            assertFalse(store.finalDirectory(model).exists())
+            assertFalse(File(root, ".demo.old").exists())
+            assertFalse(File(root, ".demo.download/.verified-receipt").exists())
+
+            assertTrue(store.interruptedAdmission(model))
+            assertTrue(store.reconcile(model))
+            assertTrue(store.isVerified(model))
+            assertFalse(store.interruptedAdmission(model))
+        } finally {
+            fixture.deleteRecursively()
+        }
+    }
+
     @Test fun tamperAndPartialSetsAreRejectedWithoutPromotion() {
         val legacy = Files.createTempDirectory("legacy").toFile(); java.io.File(legacy, "model.bin").writeText("tampered")
         val root = Files.createTempDirectory("models").toFile(); val store = ModelDeliveryStore(root)

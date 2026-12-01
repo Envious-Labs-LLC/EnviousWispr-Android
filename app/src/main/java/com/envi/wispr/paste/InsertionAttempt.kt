@@ -416,22 +416,27 @@ internal class InsertionAttempt(
         return verdict(Judgement.VERIFIED)
     }
 
-    // Samsung Notes creates a paragraph when the first keyboard commit fills an empty note.
-    // Accept only a full original-body read containing the entire dictated payload and that one LF.
+    // Samsung Notes can end an appended dictation with a paragraph break instead of our seam space.
+    // Both reads must describe the same append, preserving the entire old body and the dictated words.
     private fun nodeRecord(record: Verification, read: EditorRead): Verification {
-        if (!editor.requiresVerifiedCommit || record.beforeText != "" || record.beforeWasHint || read.isShowingHintText ||
-            text.lastOrNull()?.isWhitespace() != false) return record
+        if (!editor.requiresVerifiedCommit || record.beforeWasHint || read.isShowingHintText ||
+            text.lastOrNull()?.isWhitespace() != false || record.insertedText.isBlank()) return record
+        val before = record.beforeText ?: return record
         val start = record.beforeWindow ?: return record
-        if (!start.atDocumentStart || start.before.isNotEmpty() || start.selected.isNotEmpty() || start.after.isNotEmpty()) return record
+        if (!start.composable || start.selected.isNotEmpty() || start.after.isNotEmpty() || !start.coversDocumentEnd(before.length) ||
+            !before.endsWith(start.before)) return record
         val paragraph = record.insertedText.removeSuffix(" ") + "\n"
-        return if (read.text == paragraph) record.copy(insertedText = paragraph) else record
+        val actual = read.text ?: return record
+        return if (actual.length == before.length + paragraph.length && actual.startsWith(before) && actual.endsWith(paragraph)) {
+            record.copy(insertedText = paragraph)
+        } else record
     }
 
     private fun nodeObservation(record: Verification, read: EditorRead): ObservedInsertion? {
         val effective = nodeRecord(record, read)
         val observed = AccessibilityInsertionRules.observation(effective, read) ?: return null
         // The native paragraph ending belongs to Notes. Only the words are eligible for a lesson.
-        return if (effective === record) observed else ObservedInsertion(observed.text, 0, observed.end - 1)
+        return if (effective === record) observed else ObservedInsertion(observed.text, observed.start, observed.end - 1)
     }
 
     private fun verdict(judgement: Judgement): Tick = when {

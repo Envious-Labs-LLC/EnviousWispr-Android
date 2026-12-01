@@ -176,6 +176,50 @@ class InsertionAttemptTest {
 
     // ---- #201: a sibling field in the same window holds input focus when the take stops ----------------
 
+    @Test fun firstNotesParagraphMustContainExactlyTheInsertedWordsOnce() {
+        for ((readback, verified) in listOf("First.\n" to true, "First.\n\n" to false, "Firs\n" to false, "First.First.\n" to false)) {
+            val editor = FakeEditor(field = "", selection = EditorSelection(0, 0), commitEligible = true,
+                requiresVerifiedCommit = true, commitAppliesLate = true, frozenSurrounding = "")
+            val attempt = InsertionAttempt(editor, "First.", smartInsertion = true, deadlineMs = 2500L)
+            assertEquals(InsertionAttempt.Tick.Waiting, attempt.tick())
+            editor.field = readback
+            assertEquals(verified, attempt.tick() is InsertionAttempt.Tick.Verified)
+            assertEquals(1, editor.commits)
+        }
+    }
+
+    @Test fun secondNotesDictationVerifiesOnlyTheExactAppendWithOneParagraphEnding() {
+        val before = "Meet me at gate two. "
+        val words = "The purple lantern is beside the quiet garden."
+        for ((after, verified) in listOf(
+            before + words + "\n" to true,
+            before to false,
+            before + words + words + "\n" to false,
+            before + words + "\n\n" to false,
+            before + words.dropLast(1) + "\n" to false,
+            before.trimEnd() + words + "\n" to false,
+        )) {
+            val editor = FakeEditor(field = before, commitEligible = true, requiresVerifiedCommit = true,
+                commitAppliesLate = true)
+            val attempt = InsertionAttempt(editor, words, smartInsertion = true, deadlineMs = 2500L)
+            assertEquals(InsertionAttempt.Tick.Waiting, attempt.tick())
+            editor.field = after
+            assertEquals(after, verified, attempt.tick() is InsertionAttempt.Tick.Verified)
+            assertEquals(1, editor.commits)
+        }
+    }
+
+    @Test fun paragraphBreakAloneCannotVerifyAnEmptyNotesCommit() {
+        val editor = FakeEditor(field = "gate", requiresVerifiedCommit = true, commitEligible = true,
+            commitAppliesLate = true)
+        val attempt = InsertionAttempt(editor, "gate", smartInsertion = true, deadlineMs = 2500L)
+        assertEquals(InsertionAttempt.Tick.Waiting, attempt.tick())
+        assertTrue(attempt.verification!!.insertedText.isBlank())
+        editor.field = "gate\n"
+        assertEquals(InsertionAttempt.Tick.Waiting, attempt.tick())
+        assertEquals(1, editor.commits)
+    }
+
     @Test fun anUnreadableNotesCommitIsNeverTrustedOrRepeated() {
         val editor = FakeEditor(commitEligible = true, surroundingAvailable = false, readThrowsAfterWrite = true,
             requiresVerifiedCommit = true)

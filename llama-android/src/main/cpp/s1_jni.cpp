@@ -623,11 +623,10 @@ struct DictionaryScore {
     double decode_ms = 0;
 };
 
-DictionaryScore dictionary_score_with_adapter(llama_adapter_lora * adapter, const std::string & prompt,
+DictionaryScore dictionary_score_with_adapter(llama_adapter_lora * adapter, const llama_tokens & tokens,
                                               const std::string * prefix_path) {
     DictionaryScore out;
     if (g_model == nullptr || g_context == nullptr || adapter == nullptr) return out;
-    const auto tokens = common_tokenize(g_context, prompt, true, true);
     out.tokens = static_cast<int>(tokens.size());
     if (tokens.empty() || tokens.size() > BATCH_SIZE) return out;
     float scale = 1.0f;
@@ -636,7 +635,9 @@ DictionaryScore dictionary_score_with_adapter(llama_adapter_lora * adapter, cons
     llama_memory_clear(memory, false);
 
     size_t cached = 0;
+#ifdef EW_DICTIONARY_BENCH
     const auto restore_begin = ggml_time_us();
+#endif
     if (prefix_path != nullptr) {
         llama_tokens prefix(tokens.size());
         const size_t restored = llama_state_seq_load_file(g_context, prefix_path->c_str(), 0,
@@ -649,10 +650,14 @@ DictionaryScore dictionary_score_with_adapter(llama_adapter_lora * adapter, cons
         }
     }
     out.cached = static_cast<int>(cached);
+#ifdef EW_DICTIONARY_BENCH
     const auto decode_begin = ggml_time_us();
     out.restore_ms = (decode_begin - restore_begin) / 1000.0;
+#endif
     if (decode_tokens(tokens, cached) != 0) return out;
+#ifdef EW_DICTIONARY_BENCH
     out.decode_ms = (ggml_time_us() - decode_begin) / 1000.0;
+#endif
     const float * logits = llama_get_logits_ith(g_context, -1);
     const auto * vocab = llama_model_get_vocab(g_model);
     const int count = llama_vocab_n_tokens(vocab);
@@ -707,26 +712,25 @@ Java_com_envi_wispr_llama_S1Native_dictionaryUseScore(
     JNIEnv * env, jobject, jstring adapter_path, jstring prompt, jstring prefix_path) {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (g_model == nullptr || g_context == nullptr) return -1.0;
-    const auto text = from_jstring(env, prompt);
-    {
-        const auto tokens = common_tokenize(g_context, text, true, true);
-        if (tokens.empty() || tokens.size() > BATCH_SIZE) return -1.0;
-    }
+    const auto tokens = common_tokenize(g_context, from_jstring(env, prompt), true, true);
+    if (tokens.empty() || tokens.size() > BATCH_SIZE) return -1.0;
     const auto path = from_jstring(env, adapter_path);
+#ifdef EW_DICTIONARY_BENCH
     const auto adapter_begin = ggml_time_us();
+#endif
     auto * adapter = llama_adapter_lora_init(g_model, path.c_str());
     if (adapter == nullptr) return -1.0;
+#ifdef EW_DICTIONARY_BENCH
     const double adapter_ms = (ggml_time_us() - adapter_begin) / 1000.0;
+#endif
     std::string saved_path;
     if (prefix_path != nullptr) saved_path = from_jstring(env, prefix_path);
-    const auto score = dictionary_score_with_adapter(adapter, text, prefix_path != nullptr ? &saved_path : nullptr);
+    const auto score = dictionary_score_with_adapter(adapter, tokens, prefix_path != nullptr ? &saved_path : nullptr);
 #ifdef EW_DICTIONARY_BENCH
     g_last_use_stages[0] = adapter_ms;
     g_last_use_stages[1] = score.restore_ms;
     g_last_use_stages[2] = score.decode_ms;
     g_last_use_stages[3] = score.cached;
-#else
-    (void) adapter_ms;
 #endif
     return score.status == 0 ? score.top_b : -1.0;
 }
@@ -756,8 +760,12 @@ Java_com_envi_wispr_llama_S1Native_dictionaryBenchScore(
         std::string saved_path;
         if (prefix_path != nullptr) saved_path = from_jstring(env, prefix_path);
         const auto begin = ggml_time_us();
-        score = dictionary_score_with_adapter(g_bench_adapter, from_jstring(env, prompt),
-            prefix_path != nullptr ? &saved_path : nullptr);
+        const auto tokens = common_tokenize(g_context, from_jstring(env, prompt), true, true);
+        if (!tokens.empty() && tokens.size() <= BATCH_SIZE) {
+            score = dictionary_score_with_adapter(g_bench_adapter, tokens, prefix_path != nullptr ? &saved_path : nullptr);
+        } else {
+            score.tokens = static_cast<int>(tokens.size());
+        }
         elapsed_ms = (ggml_time_us() - begin) / 1000.0;
     }
     const jdouble values[8] = {static_cast<double>(score.status), score.top_b, score.full_b, score.full_mass_a,

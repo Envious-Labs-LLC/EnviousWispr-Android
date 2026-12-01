@@ -9,7 +9,10 @@ import java.nio.IntBuffer
 
 /** Qualified asset boundary for local test fixtures. All calls run on the test worker. */
 internal class DictionaryEditJudge(private val modelFile: File) {
-    fun logits(packet: IntArray): FloatArray = open().use { it.logits(packet) }
+    fun logits(packet: IntArray): FloatArray {
+        require(packet.size == DictionaryTokenizer.PACKED_SIZE)
+        return open().use { it.logits(packet) }
+    }
 
     /** One ONNX session for one or more packets; [logits] opens one per call. The lab bench (#574) reuses one. */
     fun open(): Session = Session(modelFile)
@@ -45,8 +48,11 @@ internal class DictionaryEditJudge(private val modelFile: File) {
         }
 
         override fun close() {
-            session.close()
-            options.close()
+            try {
+                session.close()
+            } finally {
+                options.close()
+            }
         }
     }
 }

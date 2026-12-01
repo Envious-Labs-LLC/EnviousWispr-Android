@@ -120,7 +120,7 @@ internal object SentrySchema {
             Provider.entries.flatMap { provider -> listOf(false, true).map { PolishContext.Cloud(provider, it) } })
             .map { it.encode() }.toSet()
 
-    private val processTags = setOf("main", "asr", "audio", "polish", "vad")
+    private val processTags = setOf("main", "asr", "audio", "polish", "vad", "dictionary")
 
     /** Every key a tag, an extra or a breadcrumb datum may carry, with its one shape. */
     val keys: Map<String, Shape> = mapOf(

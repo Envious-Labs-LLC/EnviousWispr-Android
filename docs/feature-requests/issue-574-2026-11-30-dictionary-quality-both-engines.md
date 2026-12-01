@@ -1,7 +1,7 @@
 # Issue #574 — Self-learning quality and speed on S1 mini and EG-1 Micro — 2026-11-30
 
 GitHub issue: `#574`. Tier: LARGE (native inference on two engines, a new model artifact, the later-use check's process and timing, qualification harness). Status: revision 9 (B6-R9 EG-1 Micro checker build, 2026-12-01; Codex PROCEED-AS-PLANNED round 7, audit
-`enviouswispr-android/runs/2026/12/20261201-173122-android-574-b6-r9-plan-review-a721/`; D-4 pending). Gate 2 APPROVED 2026-11-30 (D-1, D-2, D-3 recorded in §3P); Codex PROCEED-AS-PLANNED (round 9), revision 8 (round 8 PROCEED-WITH-REVISIONS, 5 findings folded into B1, B2, B8, D-gates and the S1 core); revision 7 (round 7 PROCEED-WITH-REVISIONS, 10 findings folded into §3P and §12); revision 6 added Phase B design (§3P); revision 5 (round 5: 1 finding, Mac tie rule; round 4 PROCEED-WITH-REVISIONS, 2 findings folded into §13; round 3 PROCEED-WITH-REVISIONS, 5 findings folded into §13, A0, A1, A2, A4; round 1 PROCEED-WITH-REVISIONS, 13 findings; round 2 PROCEED-WITH-REVISIONS, 9 findings, folded into A0–A5 and §13; audit `AgentArtifacts/enviouswispr/runs/2026/11/20261130-102717-android-574-quality-plan-review-9c11/review-r1.txt`). Revision 1 splits the work: Phase A (this plan's build scope) is measurement, baselines and feasibility with no shipped-behaviour change; Phase B (the speed and placement design) is written as a revision of this plan from Phase A's receipts and reviewed again before any product-code change.
+`enviouswispr-android/runs/2026/12/20261201-173122-android-574-b6-r9-plan-review-a721/`; D-4 decided 2026-12-01). Gate 2 APPROVED 2026-11-30 (D-1, D-2, D-3 recorded in §3P); Codex PROCEED-AS-PLANNED (round 9), revision 8 (round 8 PROCEED-WITH-REVISIONS, 5 findings folded into B1, B2, B8, D-gates and the S1 core); revision 7 (round 7 PROCEED-WITH-REVISIONS, 10 findings folded into §3P and §12); revision 6 added Phase B design (§3P); revision 5 (round 5: 1 finding, Mac tie rule; round 4 PROCEED-WITH-REVISIONS, 2 findings folded into §13; round 3 PROCEED-WITH-REVISIONS, 5 findings folded into §13, A0, A1, A2, A4; round 1 PROCEED-WITH-REVISIONS, 13 findings; round 2 PROCEED-WITH-REVISIONS, 9 findings, folded into A0–A5 and §13; audit `AgentArtifacts/enviouswispr/runs/2026/11/20261130-102717-android-574-quality-plan-review-9c11/review-r1.txt`). Revision 1 splits the work: Phase A (this plan's build scope) is measurement, baselines and feasibility with no shipped-behaviour change; Phase B (the speed and placement design) is written as a revision of this plan from Phase A's receipts and reviewed again before any product-code change.
 
 Founder decisions this plan implements (2026-11-30, #574 comments 7282781735 and 7282802476):
 - Do not ship self-learning to Play until it works very well on BOTH local polish engines, S1 mini and EG-1 Micro.
@@ -234,7 +234,12 @@ Founder 2026-12-01: "I don't want to launch S1 without Micro"; D-3 option (c) is
   median 401, p95 545, max 665. One unit (matrix-2h3wepk1fatlr) ran 1.6x slow on every part including the instruction prime
   (1210 vs 571-814 ms); a same-time control with the original add-on reproduced the earlier unit speed.
 
-**Founder decision pending (D-4):** the retrained add-on misses §3P D-3's "caught ≥ Mac comparison point" by 1.4 pt at the
+**Decided 2026-12-01, D-4:** "the variance is fine for now" (internal testing). Recorded §13 rule for EG-1 Micro row 3:
+caught ≥ Mac comparison point − 1.5 pt, wrong swaps ≤ 2.8%, at the phone tune-frozen cutoff (tune cap 2%), exam and holdout;
+row 4 unchanged (everyday ≤ 14.0%, name-harm ≤ 41.5%). Phone gate 1 (2026-12-01, `a1/bar/phone-micro-c48`): cutoff 0.8840,
+exam 82.02% caught (Mac 83.08%, −1.06 pt) / 2.15% wrong, everyday 12.21%, name-harm 38.1%: all rows met.
+
+History (D-4 as asked): the retrained add-on misses §3P D-3's "caught ≥ Mac comparison point" by 1.4 pt at the
 tune-frozen cutoff; no tune cap meets all four EG-1 rows (tune cap 2.3%: 83.61% caught, but name-harm 43.0%). Proposed rule:
 EG-1 Micro caught ≥ Mac comparison point − 1.5 pt with D-3's wrong (≤ 2.8%), everyday (≤ 14.0%) and name-harm (≤ 41.5%) rows
 unchanged, on phone-scored exam and holdout at the phone tune-frozen cutoff (tune cap 2%). Recorded in §13 before the holdout.

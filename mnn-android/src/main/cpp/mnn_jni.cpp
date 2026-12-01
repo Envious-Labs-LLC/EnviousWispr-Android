@@ -35,6 +35,8 @@ std::unique_ptr<Llm> g_llm;
 Llm* g_checker = nullptr;
 // Instruction tokens whose KV the checker child holds between rows (resident-prefix arm); empty when none.
 std::vector<int> g_residentPrefix;
+// Extra set_config keys for the next loadModel (speed sweep, e.g. "power" and "dynamic_option"); empty for none.
+std::string g_benchExtraConfig;
 void freeChecker() {
     if (g_checker != nullptr) Llm::destroy(g_checker);
     g_checker = nullptr;
@@ -325,6 +327,9 @@ JNIEXPORT jstring JNICALL Java_com_envi_wispr_mnn_MnnNative_loadModel(JNIEnv* en
            << ",\"precision\":\"low\",\"memory\":\"low\",\"sampler_type\":\"greedy\",\"reuse_kv\":false"
            << ",\"use_mmap\":true,\"tmp_path\":" << jsonString(cacheDir);
     if (!prefixDir.empty()) config << ",\"kvcache_mmap\":true,\"prefix_cache_path\":" << jsonString(prefixDir);
+#ifdef EW_DICTIONARY_BENCH
+    if (!g_benchExtraConfig.empty()) config << "," << g_benchExtraConfig;
+#endif
     config
            << ",\"jinja\":{\"context\":{\"enable_thinking\":false}}}";
     if (!llm->set_config(config.str())) return toJava(env, "ERROR: set_config failed");
@@ -428,6 +433,11 @@ JNIEXPORT void JNICALL Java_com_envi_wispr_mnn_MnnNative_unload(JNIEnv*, jobject
 }
 
 #ifdef EW_DICTIONARY_BENCH
+// Lab bench only: extra set_config keys (a JSON object body without braces) applied by the next loadModel.
+JNIEXPORT void JNICALL Java_com_envi_wispr_mnn_MnnNative_benchExtraConfig(JNIEnv* env, jobject, jstring jExtra) {
+    g_benchExtraConfig = fromJava(env, jExtra);
+}
+
 // Lab bench only: load the checker add-on (MNN --lora_split lora.mnn) as a child of the loaded base. "" or "ERROR: ...".
 JNIEXPORT jstring JNICALL Java_com_envi_wispr_mnn_MnnNative_checkerLoad(JNIEnv* env, jobject, jstring jLoraPath) {
     if (!g_llm) return toJava(env, "ERROR: no base");

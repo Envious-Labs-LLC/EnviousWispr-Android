@@ -127,6 +127,44 @@ class DictionaryQualityBench {
         }
     }
 
+    /**
+     * #574 B6 speed sweep: the same rows scored under several MNN runtime settings, one load each. benchSweep is a
+     * `,` or `+` list of `threads/power/dynamic_option` (e.g. `4/normal/0,4/high/0`); each variant writes its own out file.
+     * benchSweepRows caps the rows per variant (default 60); the first 3 rows of each variant are warm-up, unscored.
+     */
+    @Test
+    fun judge2MicroSweep() {
+        val (rows, _) = io("judge2MicroSweep")
+        val sweep = checkNotNull(args.getString("benchSweep")) { "benchSweep not given" }
+        val limit = args.getString("benchSweepRows")?.toInt() ?: 60
+        val model = File(ModelStorage.directory(context, ModelManifest.eg1Micro), "config.json")
+        val lora = File(assets, MICRO_LORA)
+        check(model.isFile && lora.isFile) { "EG-1 Micro base or checker add-on not staged" }
+        val cache = File(context.cacheDir, "mnn-bench").apply { check(isDirectory || mkdirs()) }
+        val relative = model.parentFile!!.toPath().relativize(lora.toPath()).toString()
+        sweep.split(',', '+').filter { it.isNotBlank() }.forEachIndexed { order, variant ->
+            val (threads, power, dynamic) = variant.split('/')
+            val out = File(outDir, "judge2MicroSweep-$order-${variant.replace('/', '_')}.out.jsonl")
+            MnnNative.benchExtraConfig("\"power\":\"$power\",\"dynamic_option\":$dynamic")
+            val load = MnnNative.loadModel(model.path, "cpu", threads.toInt(), cache.path, "")
+            check(load.isEmpty()) { "$variant: $load" }
+            try {
+                MnnNative.checkerLoad(relative).let { check(it.isEmpty()) { "$variant: $it" } }
+                rows.take(3).forEach { MnnNative.checkerScore(microPrompt(it.getString("word"), it.getString("a"), it.getString("b")), false) }
+                run(rows.drop(3).take(limit), out) { row ->
+                    val v = MnnNative.checkerScore(microPrompt(row.getString("word"), row.getString("a"), row.getString("b")), false)
+                    check(v.size == 6)
+                    JSONObject().put("status", if (v[0].toInt() == 0) "scored" else "failed")
+                        .put("score", v[1]).put("tokens", v[4].toInt()).put("ms", v[5])
+                        .put("variant", variant).put("order", order)
+                }
+            } finally {
+                MnnNative.unload()
+                MnnNative.benchExtraConfig("")
+            }
+        }
+    }
+
     /** Control: the shipped one-shot entry (fresh base, adapter and unload per call) agrees with the bench entry. */
     @Test
     fun judge2ShippedEntryParity() {
@@ -167,7 +205,7 @@ class DictionaryQualityBench {
         val rowsName = args.getString("benchRows")
         assumeTrue("benchRows not given", rowsName != null)
         assumeTrue("benchArm selects another arm", args.getString("benchArm") in listOf(null, arm))
-        if (args.getString("benchFromTmp") == "true") stageFromTmp(rowsName!!, micro = arm == "judge2Micro")
+        if (args.getString("benchFromTmp") == "true") stageFromTmp(rowsName!!, micro = arm.startsWith("judge2Micro"))
         val input = File(benchDir, rowsName!!)
         val lines = input.readLines().filter { it.isNotBlank() }
         val rows = lines.map(::JSONObject)

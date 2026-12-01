@@ -33,9 +33,12 @@ std::unique_ptr<Llm> g_llm;
 #ifdef EW_DICTIONARY_BENCH
 // #574 Phase A lab bench: the EG-1 Micro checker as an MNN split-LoRA child of g_llm. Destroyed before g_llm.
 Llm* g_checker = nullptr;
+// Instruction tokens whose KV the checker child holds between rows (resident-prefix arm); empty when none.
+std::vector<int> g_residentPrefix;
 void freeChecker() {
     if (g_checker != nullptr) Llm::destroy(g_checker);
     g_checker = nullptr;
+    g_residentPrefix.clear();
 }
 #else
 void freeChecker() {}
@@ -433,6 +436,79 @@ JNIEXPORT jstring JNICALL Java_com_envi_wispr_mnn_MnnNative_checkerLoad(JNIEnv* 
     return toJava(env, g_checker != nullptr ? "" : "ERROR: create_lora failed");
 }
 
+// Full softmax of the last position's logits: fills out[1..3] (pB/(pA+pB), pA, pB) and out[0] = 0, or leaves out[0] = 2.
+static void scoreLastLogits(MNN::Express::VARP logits, int a, int b, double* out) {
+    if (logits.get() == nullptr) return;
+    const auto* info = logits->getInfo();
+    const float* p = logits->readMap<float>();
+    const int vocab = info != nullptr && !info->dim.empty() ? info->dim.back() : 0;
+    if (p == nullptr || vocab <= std::max(a, b) || info->size < vocab) return;
+    const float* last = p + (info->size - vocab);
+    double top = -1e300;
+    bool finite = true;
+    for (int i = 0; i < vocab; ++i) {
+        if (!std::isfinite(last[i])) finite = false; else top = std::max(top, static_cast<double>(last[i]));
+    }
+    double z = 0;
+    for (int i = 0; i < vocab; ++i) if (std::isfinite(last[i])) z += std::exp(last[i] - top);
+    if (!finite || z <= 0) return;
+    out[2] = std::exp(last[a] - top) / z;
+    out[3] = std::exp(last[b] - top) / z;
+    out[1] = out[2] + out[3] > 0 ? out[3] / (out[2] + out[3]) : -1;
+    out[0] = out[1] >= 0 ? 0 : 2;
+}
+
+// Lab bench only (#574 B6 timing): the checker child keeps the instruction tokens' KV between rows and reads only the
+// rest of each prompt, then erases it. [prefixChars] marks the instruction text in [jPrompt]. Returns [status, pB/(pA+pB),
+// pA, pB, prompt tokens, resident tokens, rest tokens, rest ms, primed (1 when the instructions were read this call),
+// prime ms, tokenize ms].
+JNIEXPORT jdoubleArray JNICALL Java_com_envi_wispr_mnn_MnnNative_checkerScoreResident(JNIEnv* env, jobject,
+                                                                                      jstring jPrompt, jint prefixChars) {
+    double out[11] = {2, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    if (g_checker != nullptr) {
+        using clock = std::chrono::steady_clock;
+        auto ms = [](clock::time_point from) { return std::chrono::duration<double, std::milli>(clock::now() - from).count(); };
+        const auto t0 = clock::now();
+        const std::string prompt = fromJava(env, jPrompt);
+        const auto ids = g_checker->tokenizer_encode(prompt);
+        const auto head = g_checker->tokenizer_encode(prompt.substr(0, static_cast<size_t>(prefixChars)));
+        const auto a = g_checker->tokenizer_encode("A");
+        const auto b = g_checker->tokenizer_encode("B");
+        size_t n = 0;
+        while (n < head.size() && n < ids.size() && head[n] == ids[n]) ++n;
+        if (n > 0) --n;  // the boundary token may merge with what follows
+        out[10] = ms(t0);
+        out[4] = static_cast<double>(ids.size());
+        out[5] = static_cast<double>(n);
+        if (n > 0 && n < ids.size() && a.size() == 1 && b.size() == 1) {
+            const std::vector<int> prefix(ids.begin(), ids.begin() + n);
+            if (prefix != g_residentPrefix) {
+                const auto tp = clock::now();
+                g_residentPrefix.clear();
+                g_checker->generate_init(nullptr, nullptr);
+                g_checker->generate(g_checker->embedding(prefix), 0);
+                out[8] = 1;
+                out[9] = ms(tp);
+                if (g_checker->getContext()->status != LlmStatus::INTERNAL_ERROR) g_residentPrefix = prefix;
+            }
+            const std::vector<int> rest(ids.begin() + n, ids.end());
+            if (g_residentPrefix != prefix) n = ids.size();  // priming failed: report failure below
+            out[6] = static_cast<double>(rest.size());
+            const auto tr = clock::now();
+            if (n < ids.size()) g_checker->generate(g_checker->embedding(rest), 0);
+            const auto outputs = g_checker->getOutputs();
+            if (g_checker->getContext()->status != LlmStatus::INTERNAL_ERROR && !outputs.empty()) {
+                scoreLastLogits(outputs[0], a[0], b[0], out);
+            }
+            out[7] = ms(tr);
+            if (n < ids.size()) g_checker->eraseHistory(n, 0);
+        }
+    }
+    jdoubleArray result = env->NewDoubleArray(11);
+    if (result != nullptr) env->SetDoubleArrayRegion(result, 0, 11, out);
+    return result;
+}
+
 // Lab bench only: [status (0 scored, 2 failed), pB/(pA+pB), pA, pB, prompt tokens, ms]; full softmax of the last
 // prompt token (Mac EnviousDecodeWordCheck rule). The prompt is the complete chat text ending at the assistant turn.
 JNIEXPORT jdoubleArray JNICALL Java_com_envi_wispr_mnn_MnnNative_checkerScore(JNIEnv* env, jobject, jstring jPrompt,
@@ -447,6 +523,7 @@ JNIEXPORT jdoubleArray JNICALL Java_com_envi_wispr_mnn_MnnNative_checkerScore(JN
         out[4] = static_cast<double>(ids.size());
         if (!ids.empty() && a.size() == 1 && b.size() == 1) {
             model->reset();
+            if (model == g_checker) g_residentPrefix.clear();  // reset dropped the resident instructions
             auto logits = model->forward(ids);
             if (logits.get() != nullptr) {
                 const auto* info = logits->getInfo();

@@ -40,6 +40,9 @@ object MnnNative {
     /** Lab bench only (#574 Phase A, debug libraries built with -PdictionaryQualification=true): load lora.mnn as a child. */
     external fun checkerLoad(loraPath: String): String
 
+    /** Lab bench only (#574 B6): instruction KV kept between rows; see mnn_jni.cpp checkerScoreResident. */
+    external fun checkerScoreResident(prompt: String, prefixChars: Int): DoubleArray
+
     /** Lab bench only: [status (0 scored, 2 failed), pB/(pA+pB), pA, pB, prompt tokens, ms]; useBase scores the base alone. */
     external fun checkerScore(prompt: String, useBase: Boolean): DoubleArray
 

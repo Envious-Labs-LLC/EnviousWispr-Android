@@ -90,6 +90,29 @@ class DictionaryQualityBench {
             // MNN joins llm_model to the base folder (llmconfig.hpp llm_model()), so the child gets a relative path.
             val relative = model.parentFile!!.toPath().relativize(lora.toPath()).toString()
             if (!useBase) MnnNative.checkerLoad(relative).let { check(it.isEmpty()) { "$it ($relative)" } }
+            // benchMicroResident=true: instructions read once and kept; each row reads only the rest (#574 B6 timing).
+            // Every 10th row is also scored the full way so the two scores can be compared.
+            if (args.getString("benchMicroResident") == "true") {
+                check(!useBase)
+                val prefixChars = "<|im_start|>system\n$MICRO_SYSTEM<|im_end|>\n".length
+                var index = 0
+                run(rows, out) { row ->
+                    val prompt = microPrompt(row.getString("word"), row.getString("a"), row.getString("b"))
+                    val v = MnnNative.checkerScoreResident(prompt, prefixChars)
+                    check(v.size == 11)
+                    val result = JSONObject().put("status", if (v[0].toInt() == 0) "scored" else "failed")
+                        .put("score", v[1]).put("p_a", v[2]).put("p_b", v[3]).put("tokens", v[4].toInt())
+                        .put("resident_tokens", v[5].toInt()).put("rest_tokens", v[6].toInt()).put("rest_ms", v[7])
+                        .put("primed", v[8].toInt()).put("prime_ms", v[9]).put("tokenize_ms", v[10])
+                        .put("arm", "checker_resident")
+                    if (index++ % 10 == 0) {
+                        val full = MnnNative.checkerScore(prompt, false)
+                        result.put("full_score", full[1]).put("full_ms", full[5])
+                    }
+                    result
+                }
+                return
+            }
             run(rows, out) { row ->
                 val prompt = microPrompt(row.getString("word"), row.getString("a"), row.getString("b"))
                 val v = MnnNative.checkerScore(prompt, useBase)

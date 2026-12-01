@@ -25,6 +25,12 @@ internal object FirebaseModelFixture {
         stageModel(context, ModelManifest.eg1Micro, "firebase-eg1-")
     }
 
+    /** #574: the self-learning descriptors a route needs, from Test Lab uploads, through the same verified admission. */
+    fun stageDictionary(context: Context, micro: Boolean = false) {
+        stageModel(context, ModelManifest.dictionaryLearning, "firebase-dictionary-")
+        stageModel(context, if (micro) ModelManifest.dictionaryCheckMicro else ModelManifest.dictionaryCheckS1, "firebase-dictionary-check-")
+    }
+
     /** Existing speech benchmark fixture, shared with recovery qualification. */
     fun stageParakeet(context: Context) {
         stageModel(context, ModelManifest.parakeet, "firebase-parakeet-")

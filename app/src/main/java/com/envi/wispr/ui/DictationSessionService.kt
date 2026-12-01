@@ -270,13 +270,18 @@ class DictationSessionService : Service() {
             dictionaryReady = { DictionaryConsent.allowed },
             loadLearnedInventory = if (BuildConfig.DICTIONARY_QUALIFICATION) customTermRepository::learnedUseInventory else null,
             checkLearnedUse = { proposal, original, deadline, canSend, use ->
-                checkDictionaryUse(applicationContext, proposal.spelling, original, proposal.text, use, deadline, canSend)
+                val allowed = { canSend() && DictionaryConsent.useAllowed(use.route) }
+                if (allowed()) checkDictionaryUse(applicationContext, proposal.spelling, original, proposal.text, use, deadline, allowed) else null
             },
             chooseLearnedUse = if (BuildConfig.DICTIONARY_QUALIFICATION) {
                 { LearnedUseRoute.forTake(providerConfiguration.loadLocalPolishModel()) }
             } else null,
             prewarmLearnedUse = if (BuildConfig.DICTIONARY_QUALIFICATION) {
-                { use -> if (DictionaryMemoryAdmission.allowsWarmup(applicationContext)) DictionaryUseWarmup.start(applicationContext, use) else null }
+                { use ->
+                    if (DictionaryConsent.useAllowed(use.route) && DictionaryMemoryAdmission.allowsWarmup(applicationContext)) {
+                        DictionaryUseWarmup.start(applicationContext, use)
+                    } else null
+                }
             } else null,
             historyWrites = ModelBootstrapApplication.historyWrites(applicationContext),
             historySaves = ModelBootstrapApplication.historySaves(applicationContext),

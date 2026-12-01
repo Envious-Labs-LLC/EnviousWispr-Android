@@ -76,13 +76,12 @@ class DictionaryPipelineBench {
             FirebaseModelFixture.stageParakeet(context)
             FirebaseModelFixture.stageS1(context)
             if (route == "eg1" || checker == "micro") FirebaseModelFixture.stageEg1IfRequested(context)
-            if (checker == "micro") FirebaseModelFixture.copyFromTmp(MICRO_ADAPTER, assets)
-            QualificationDictionaryAsset.entries.forEach { FirebaseModelFixture.copyFromTmp(it.filename, assets) }
+            FirebaseModelFixture.stageDictionary(context, micro = checker == "micro")
             FirebaseModelFixture.copyFromTmp("reference-speech.pcm", assets)
         }
         val speech = File(assets, "reference-speech.pcm")
         assertTrue("Checker inputs and speech clip must be staged",
-            speech.isFile && QualificationDictionaryAsset.entries.all { it.matches(assets) })
+            speech.isFile && DictionaryFiles.learningReady(context) && DictionaryFiles.useFilesReady(context, checkerRoute))
         val outDir = if (args.getString("benchOutExternal") == "true") {
             File(checkNotNull(context.getExternalFilesDir(null)), "dictionary-bench")
         } else File(context.filesDir, "dictionary-bench")

@@ -8,7 +8,7 @@ internal object ModelStorage {
     fun root(context: Context): File = File(context.applicationContext.noBackupFilesDir, "models")
     /** Final-folder writers share this notification; readers do not need to subscribe. */
     fun deliveryStore(context: Context): ModelDeliveryStore = ModelDeliveryStore(root(context)) { model ->
-        if (model.id == ModelManifest.s1.id) {
+        if (model.id == ModelManifest.s1.id || model.id == ModelManifest.eg1Micro.id || model in ModelManifest.DICTIONARY) {
             com.envi.wispr.dictionary.DictionaryConsent.sharedModelChanged(context)
         }
     }

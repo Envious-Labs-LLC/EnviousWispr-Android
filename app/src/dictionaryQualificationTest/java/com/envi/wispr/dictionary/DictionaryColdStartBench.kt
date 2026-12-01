@@ -49,10 +49,10 @@ class DictionaryColdStartBench {
         if (args.getString("benchFromTmp") == "true") {
             check(assets.isDirectory || assets.mkdirs())
             com.envi.wispr.models.FirebaseModelFixture.stageS1(context)
-            QualificationDictionaryAsset.entries.forEach { com.envi.wispr.models.FirebaseModelFixture.copyFromTmp(it.filename, assets) }
+            com.envi.wispr.models.FirebaseModelFixture.stageDictionary(context)
         }
         assertTrue("Checker inputs must verify before timing",
-            DictionaryUseJudge.baseFile(context)?.isFile == true && QualificationDictionaryAsset.entries.all { it.matches(assets) })
+            DictionaryFiles.learningReady(context) && DictionaryFiles.useFilesReady(context, ROUTE_S1))
         val trials = args.getString("coldTrials")?.toInt() ?: 6
         val takeMs = args.getString("coldTakeMs")?.toLong() ?: 1_500L
         val preparedMs = args.getString("coldPreparedMs")?.toLong() ?: 700L

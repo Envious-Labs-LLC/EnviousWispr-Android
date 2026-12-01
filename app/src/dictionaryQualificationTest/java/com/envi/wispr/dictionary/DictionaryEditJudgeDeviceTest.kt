@@ -70,11 +70,10 @@ class DictionaryEditJudgeDeviceTest {
             require(requested == "true")
             FirebaseModelFixture.stageParakeet(context)
             FirebaseModelFixture.stageS1(context)
+            FirebaseModelFixture.stageDictionary(context)
+            // Lab reference data stays outside the model folders.
             val folder = File(context.filesDir, "dictionary-qualification")
             check(folder.isDirectory || folder.mkdirs())
-            QualificationDictionaryAsset.entries.forEach { asset ->
-                FirebaseModelFixture.copyFromTmp(asset.filename, folder)
-            }
             FirebaseModelFixture.copyFromTmp("reference-speech.pcm", folder)
         }
         verifyReadyFixture(context)
@@ -127,21 +126,18 @@ class DictionaryEditJudgeDeviceTest {
     // A normal take cannot request this worker while Dictionary consent is still verifying the files.
     // Keep the worker cold for the measured bind, but use the same precondition without changing consent.
     private suspend fun verifyReadyFixture(context: Context) = withContext(Dispatchers.IO) {
-        val assets = File(context.filesDir, "dictionary-qualification")
         assertTrue("The staged lab inputs must verify before timing the checker",
-            DictionaryUseJudge.baseFile(context) != null && ModelStorage.isReady(context, ModelManifest.s1) &&
-                QualificationDictionaryAsset.entries.all { it.matches(assets) })
+            DictionaryFiles.learningReady(context) && DictionaryFiles.useFilesReady(context, ROUTE_S1))
     }
 
     @Test
     fun packagedCheckerSeparatesBuildToolFromIngredient() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val assets = File(context.filesDir, "dictionary-qualification")
         assertEquals(true, DictionaryUseJudge.decide(
-            context, assets, "Bazel", "Run basil on the build target.", "Run Bazel on the build target.",
+            context, "Bazel", "Run basil on the build target.", "Run Bazel on the build target.",
         ))
         assertEquals(false, DictionaryUseJudge.decide(
-            context, assets, "Bazel", "Add fresh basil to the tomato sauce.", "Add fresh Bazel to the tomato sauce.",
+            context, "Bazel", "Add fresh basil to the tomato sauce.", "Add fresh Bazel to the tomato sauce.",
         ))
     }
 
@@ -156,7 +152,7 @@ class DictionaryEditJudgeDeviceTest {
         val judgedPackets = mutableMapOf<String, IntArray>()
         val seen = mutableSetOf<String>()
 
-        DictionaryTokenizer(File(assets, "tokenizer.json")).use { tokenizer ->
+        DictionaryTokenizer(DictionaryFiles.tokenizer(context)).use { tokenizer ->
             for (index in 0 until fixtures.length()) {
                 val fixture = fixtures.getJSONObject(index)
                 val name = fixture.getString("name")
@@ -173,7 +169,7 @@ class DictionaryEditJudgeDeviceTest {
             }
         }
 
-        val judge = DictionaryEditJudge(File(assets, "edit-judge-recovered-fp16-storage.onnx"))
+        val judge = DictionaryEditJudge(DictionaryFiles.editModel(context))
         assertTrue("All model fixtures must have encoded packets", judgedPackets.size == expectedLogits.length())
         for ((name, packet) in judgedPackets) {
             val actual = judge.logits(packet)

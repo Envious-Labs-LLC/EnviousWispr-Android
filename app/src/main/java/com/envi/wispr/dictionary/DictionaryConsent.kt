@@ -8,9 +8,7 @@ import com.envi.wispr.models.ModelSwapGate
 import com.envi.wispr.paste.PasteAccessibilityService
 import com.envi.wispr.settings.AppPreferences
 import com.envi.wispr.vocabulary.DictionaryVocabularyRevision
-import java.io.File
 import java.io.IOException
-import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -27,6 +25,7 @@ import kotlinx.coroutines.withContext
 /** Default-process authority for the opt-in lab build. Every state except Ready withholds access. */
 internal object DictionaryConsent {
     const val NOTICE_VERSION = 1
+    private const val MICRO_PREPARE_WAIT_MS = 180_000L
 
     enum class State { OFF, PREPARING, READY, MODELS_MISSING, STOPPING, SAVE_ON_FAILED, SAVE_OFF_FAILED }
 
@@ -34,8 +33,17 @@ internal object DictionaryConsent {
     val state = current.asStateFlow()
     private val sharedModelRevision = AtomicLong()
     @Volatile private var verifiedRevision = -1L
+    /** Learning from edits: the edit judge files verified (#574 B6-R9 readiness split). */
     val allowed: Boolean get() = current.value == State.READY &&
         verifiedRevision == sharedModelRevision.get() && ModelSwapGate.main.open
+    // The checker route whose files (and, for EG-1 Micro, private cache) verified with the last READY; null when none.
+    @Volatile private var useRoute: String? = null
+
+    /** Later use on [route]: learning allowed and that route's checker verified under the same model revision. */
+    fun useAllowed(route: String): Boolean = allowed && useRoute == route
+
+    /** The route whose later-use check verified, for the Dictionary screen; null while it is missing or preparing. */
+    val readyUseRoute: String? get() = useRoute?.takeIf { allowed }
     private val appScope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) }
     private val preferenceWrites = Mutex()
     private val modelChecks = Mutex()
@@ -77,18 +85,28 @@ internal object DictionaryConsent {
         modelChecks.withLock {
             while (request == ownRequest) {
                 val revision = sharedModelRevision.get()
-                val ready = withContext(Dispatchers.IO) {
-                    val folder = File(context.filesDir, "dictionary-qualification")
-                    DictionaryUseJudge.baseFile(context) != null && ModelStorage.isReady(context, ModelManifest.s1) &&
-                        QualificationDictionaryAsset.entries.all {
-                            ensureActive()
-                            request == ownRequest && it.matches(folder)
-                        }
+                val route = LearnedUseRoute.forTake(
+                    com.envi.wispr.providers.ProviderConfigurationRepository(context).loadLocalPolishModel(),
+                ).route
+                val learning = withContext(Dispatchers.IO) { DictionaryFiles.learningReady(context) }
+                if (request != ownRequest) return
+                var useFiles = withContext(Dispatchers.IO) { DictionaryFiles.useFilesReady(context, route) }
+                if (request != ownRequest) return
+                // Queue whatever the switch owes and is missing; bases are offered by their own screens, never here.
+                DictionaryFiles.downloadsFor(route).forEach { model ->
+                    if (request == ownRequest && !withContext(Dispatchers.IO) { ModelStorage.isReady(context, model) }) {
+                        runCatching { com.envi.wispr.models.ModelDeliveryWorker.enqueue(context, model) }
+                    }
+                }
+                // EG-1 Micro: the private engine cache is built once, outside dictation, by `:dictionary` (B6-R9).
+                if (useFiles && route == ROUTE_MICRO) {
+                    useFiles = prepareDictionaryUse(context, ROUTE_MICRO, MICRO_PREPARE_WAIT_MS) == true
                 }
                 if (request != ownRequest) return
                 if (revision == sharedModelRevision.get()) {
                     verifiedRevision = revision
-                    publish(if (ready) State.READY else State.MODELS_MISSING)
+                    useRoute = route.takeIf { learning && useFiles }
+                    publish(if (learning) State.READY else State.MODELS_MISSING)
                     return
                 }
             }
@@ -98,7 +116,10 @@ internal object DictionaryConsent {
     /** The model store holds its file lock until the change finishes. Verify reads through that same lock. */
     fun sharedModelChanged(context: Context) {
         if (!BuildConfig.DICTIONARY_QUALIFICATION) return
+        // Bumped before any re-verification, synchronously: a later-use approval taken under the old revision fails its
+        // recheck at publication (B6-R9 authorization).
         sharedModelRevision.incrementAndGet()
+        useRoute = null
         appScope.launch {
             if (current.value == State.READY || current.value == State.MODELS_MISSING) {
                 verify(context.applicationContext, request)
@@ -107,34 +128,10 @@ internal object DictionaryConsent {
     }
 
     private fun publish(value: State) {
+        if (value != State.READY) useRoute = null
         if (current.value == value) return
         current.value = value
         DictionaryVocabularyRevision.invalidateAuthorization()
         if (value != State.READY) PasteAccessibilityService.stopDictionaryObservation()
     }
-}
-
-/** Exact artifacts used in the lab. Play delivery will use the verified model descriptor. */
-internal enum class QualificationDictionaryAsset(val filename: String, private val bytes: Long, sha256: String) {
-    EDIT_MODEL("edit-judge-recovered-fp16-storage.onnx", 281_519_483L, "76ffeeed7e1b8fb42d63180b3b6aaed01257b4d56100bbf7cec672d7c86a2f4b"),
-    TOKENIZER("tokenizer.json", 34_363_188L, "609d8f4c067cd3950f88594c5a802616cea245823836ef5848ee4fc40aab5b6f"),
-    USE_ADAPTER("s1c-d5-f16.gguf", 80_767_264L, "43da0f1ceda643a26a20898e3577476d4eedace5ff8b0f1ab03e9ff84f54f825"),
-    USE_PREFIX("dictionary-prefix.bin", 8_144_684L, "c8e8761e90d553282331b3f4c9bb87e34ef76f994196319a51a6d488f19f9efc");
-
-    private val digest = sha256.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
-
-    fun matches(folder: File): Boolean = runCatching {
-        val file = File(folder, filename)
-        if (!file.isFile || file.length() != bytes) return false
-        val hash = MessageDigest.getInstance("SHA-256")
-        file.inputStream().use { input ->
-            val buffer = ByteArray(64 * 1024)
-            var count = input.read(buffer)
-            while (count > 0) {
-                hash.update(buffer, 0, count)
-                count = input.read(buffer)
-            }
-        }
-        hash.digest().contentEquals(digest)
-    }.getOrDefault(false)
 }

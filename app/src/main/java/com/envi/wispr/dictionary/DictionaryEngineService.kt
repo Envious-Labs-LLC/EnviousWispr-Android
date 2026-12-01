@@ -16,11 +16,9 @@ import kotlin.math.exp
 
 internal const val DICTIONARY_USE_BUDGET_MS = 800L
 internal const val DICTIONARY_EDIT_BUDGET_MS = 2_000L
-private const val QUALIFICATION_FOLDER = "dictionary-qualification"
 private const val MAC_REFERENCE_THRESHOLD = 0.6803221702575684
 internal const val ROUTE_S1 = "s1"
 internal const val ROUTE_MICRO = "eg1-micro"
-internal const val MICRO_ADAPTER = "eg1-micro-checker-lora.mnn"
 private const val MICRO_PREPARE_BOUND_MS = 120_000L
 private const val MICRO_WARM_BOUND_MS = 10_000L
 private const val MICRO_CLEANUP_BOUND_MS = 2_000L
@@ -58,11 +56,11 @@ class DictionaryEngineService : Service() {
                 publish(callback, null)
                 return
             }
-            runDecision(deadlineElapsedMs, DICTIONARY_EDIT_BUDGET_MS, callback) { files ->
-                val packet = DictionaryTokenizer(File(files, QualificationDictionaryAsset.TOKENIZER.filename)).use { tokenizer ->
+            runDecision(deadlineElapsedMs, DICTIONARY_EDIT_BUDGET_MS, callback) {
+                val packet = DictionaryTokenizer(DictionaryFiles.tokenizer(this@DictionaryEngineService)).use { tokenizer ->
                     tokenizer.encode(original, replacement, context)
                 }
-                val scores = DictionaryEditJudge(File(files, QualificationDictionaryAsset.EDIT_MODEL.filename)).logits(packet)
+                val scores = DictionaryEditJudge(DictionaryFiles.editModel(this@DictionaryEngineService)).logits(packet)
                 val probability = 1.0 / (1.0 + exp(scores[0].toDouble() - scores[1].toDouble()))
                 probability >= MAC_REFERENCE_THRESHOLD
             }
@@ -85,8 +83,8 @@ class DictionaryEngineService : Service() {
                 return
             }
             DictionaryStageClock.mark("use_received")
-            runDecision(deadlineElapsedMs, DICTIONARY_USE_BUDGET_MS, callback) { files ->
-                DictionaryUseJudge.decide(this@DictionaryEngineService, files, word, original, rewritten)
+            runDecision(deadlineElapsedMs, DICTIONARY_USE_BUDGET_MS, callback) {
+                DictionaryUseJudge.decide(this@DictionaryEngineService, word, original, rewritten)
             }
         }
 
@@ -108,7 +106,7 @@ class DictionaryEngineService : Service() {
                     warming.set(true)
                     try {
                         publish(callback, runCatching {
-                            DictionaryUseJudge.warm(this@DictionaryEngineService, File(filesDir, QUALIFICATION_FOLDER))
+                            DictionaryUseJudge.warm(this@DictionaryEngineService)
                         }.getOrDefault(false))
                     } finally {
                         warming.set(false)
@@ -139,7 +137,7 @@ class DictionaryEngineService : Service() {
                 val bound = deadline.arm(MICRO_WARM_BOUND_MS, ::stopOwnProcess)
                 val primed = try {
                     runCatching {
-                        DictionaryMicroJudge.warm(this@DictionaryEngineService, File(File(filesDir, QUALIFICATION_FOLDER), MICRO_ADAPTER), key)
+                        DictionaryMicroJudge.warm(this@DictionaryEngineService, DictionaryFiles.microAdapter(this@DictionaryEngineService), key)
                     }.getOrDefault(false)
                 } finally { bound.cancel() }
                 publish(callback, primed)
@@ -216,7 +214,7 @@ class DictionaryEngineService : Service() {
         deadlineElapsedMs: Long,
         budgetMs: Long,
         callback: IDictionaryEditResult,
-        decide: (File) -> Boolean?,
+        decide: () -> Boolean?,
     ) {
         val remaining = deadlineElapsedMs - SystemClock.elapsedRealtime()
         if (remaining !in 1..budgetMs || !active.compareAndSet(false, true)) {
@@ -232,7 +230,7 @@ class DictionaryEngineService : Service() {
         }
         try {
             worker.execute {
-                finish(runCatching { decide(File(filesDir, QUALIFICATION_FOLDER)) }.getOrNull())
+                finish(runCatching { decide() }.getOrNull())
             }
         } catch (_: RejectedExecutionException) {
             finish(null)

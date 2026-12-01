@@ -23,10 +23,9 @@ internal object DictionaryUseJudge {
     @Volatile private var warmedKey: String? = null
 
     /** Loads the base and the later-use adapter now; the next [decide] reuses them and still unloads afterwards. */
-    fun warm(context: Context, assets: File): Boolean {
+    fun warm(context: Context): Boolean {
         val base = baseFile(context) ?: return false
-        if (!QualificationDictionaryAsset.USE_ADAPTER.matches(assets)) return false
-        val adapter = File(assets, QualificationDictionaryAsset.USE_ADAPTER.filename)
+        val adapter = DictionaryFiles.s1Adapter(context).takeIf { it.isFile } ?: return false
         val key = base.path + "|" + adapter.path
         if (warmedKey == key) return true
         DictionaryStageClock.mark("warm_begin")
@@ -46,12 +45,12 @@ internal object DictionaryUseJudge {
         DictionaryStageClock.mark("warm_retired")
     }
 
-    fun decide(context: Context, assets: File, word: String, original: String, rewritten: String): Boolean? {
+    fun decide(context: Context, word: String, original: String, rewritten: String): Boolean? {
         val base = baseFile(context) ?: return null
-        val prefix = QualificationDictionaryAsset.USE_PREFIX
-            .takeIf { it.matches(assets) }?.let { File(assets, it.filename) }
+        // Consent verified both files before any take could reach here (DictionaryFiles.useFilesReady).
+        val prefix = DictionaryFiles.s1Prefix(context).takeIf { it.isFile }
         DictionaryStageClock.mark("use_verified")
-        val adapter = File(assets, QualificationDictionaryAsset.USE_ADAPTER.filename)
+        val adapter = DictionaryFiles.s1Adapter(context)
         val score = try {
             if (warmedKey != base.path + "|" + adapter.path) {
                 if (warmedKey != null) S1Native.unload()

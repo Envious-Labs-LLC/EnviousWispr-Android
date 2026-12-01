@@ -47,9 +47,9 @@ class DictionaryQualityBench {
     fun judge2S1() {
         val (rows, out) = io("judge2")
         val base = checkNotNull(DictionaryUseJudge.baseFile(context)) { "S1 base missing or not the trained weights" }
-        assertTrue("Checker assets must verify", QualificationDictionaryAsset.entries.all { it.matches(assets) })
-        val adapter = File(assets, QualificationDictionaryAsset.USE_ADAPTER.filename).path
-        val prefix = File(assets, QualificationDictionaryAsset.USE_PREFIX.filename).path
+        assertTrue("Checker files must verify", DictionaryFiles.useFilesReady(context, ROUTE_S1))
+        val adapter = DictionaryFiles.s1Adapter(context).path
+        val prefix = DictionaryFiles.s1Prefix(context).path
         check(!S1Native.initialize(context.applicationInfo.nativeLibraryDir).startsWith("ERROR:"))
         S1Native.resetAbort()
         val load = S1Native.loadDictionaryBase(base.path)
@@ -81,7 +81,7 @@ class DictionaryQualityBench {
         val useBase = args.getString("benchMicroBase") == "true"
         val model = File(ModelStorage.directory(context, ModelManifest.eg1Micro), "config.json")
         check(model.isFile) { "EG-1 Micro base not staged" }
-        val lora = File(assets, MICRO_LORA)
+        val lora = DictionaryFiles.microAdapter(context)
         check(useBase || lora.isFile) { "checker add-on not staged" }
         val cache = File(context.cacheDir, "mnn-bench").apply { check(isDirectory || mkdirs()) }
         val load = MnnNative.loadModel(model.path, "cpu", 4, cache.path, "")
@@ -138,7 +138,7 @@ class DictionaryQualityBench {
         val sweep = checkNotNull(args.getString("benchSweep")) { "benchSweep not given" }
         val limit = args.getString("benchSweepRows")?.toInt() ?: 60
         val model = File(ModelStorage.directory(context, ModelManifest.eg1Micro), "config.json")
-        val lora = File(assets, MICRO_LORA)
+        val lora = DictionaryFiles.microAdapter(context)
         check(model.isFile && lora.isFile) { "EG-1 Micro base or checker add-on not staged" }
         val cache = File(context.cacheDir, "mnn-bench").apply { check(isDirectory || mkdirs()) }
         val relative = model.parentFile!!.toPath().relativize(lora.toPath()).toString()
@@ -174,7 +174,7 @@ class DictionaryQualityBench {
             val a = row.getString("a")
             val b = row.getString("b")
             val started = SystemClock.elapsedRealtime()
-            val decision = DictionaryUseJudge.decide(context, assets, word, a, b)
+            val decision = DictionaryUseJudge.decide(context, word, a, b)
             JSONObject().put("status", if (decision == null) "abstained_or_failed" else "scored")
                 .put("approved", decision ?: JSONObject.NULL)
                 .put("ms", SystemClock.elapsedRealtime() - started)
@@ -184,8 +184,8 @@ class DictionaryQualityBench {
     @Test
     fun judge1() {
         val (rows, out) = io("judge1")
-        DictionaryTokenizer(File(assets, QualificationDictionaryAsset.TOKENIZER.filename)).use { tokenizer ->
-            DictionaryEditJudge(File(assets, QualificationDictionaryAsset.EDIT_MODEL.filename)).open().use { session ->
+        DictionaryTokenizer(DictionaryFiles.tokenizer(context)).use { tokenizer ->
+            DictionaryEditJudge(DictionaryFiles.editModel(context)).open().use { session ->
                 run(rows, out) { row ->
                     val packet = tokenizer.encode(row.getString("original"), row.getString("replacement"), row.getString("context"))
                     val started = SystemClock.elapsedRealtimeNanos()
@@ -223,10 +223,10 @@ class DictionaryQualityBench {
         if (micro) {
             // Admits the five pinned EG-1 Micro files through the production adoption checks (firebaseEg1Fixture=true).
             FirebaseModelFixture.stageEg1IfRequested(context)
-            FirebaseModelFixture.copyFromTmp(MICRO_LORA, assets)
+            FirebaseModelFixture.stageDictionary(context, micro = true)
         } else {
             FirebaseModelFixture.stageS1(context)
-            QualificationDictionaryAsset.entries.forEach { FirebaseModelFixture.copyFromTmp(it.filename, assets) }
+            FirebaseModelFixture.stageDictionary(context)
         }
         FirebaseModelFixture.copyFromTmp(rowsName, benchDir)
     }
@@ -261,7 +261,6 @@ class DictionaryQualityBench {
     private companion object {
         const val TAG = "DictionaryQualityBench"
         const val PARITY_ROWS = 40
-        const val MICRO_LORA = "eg1-micro-checker-lora.mnn"
         // Mac HelperWordCheck system text (same task text as the S1 checker; no think block for EG-1).
         const val MICRO_SYSTEM = "[Task: check] A word from the user's dictionary may have been misheard in a dictated sentence. " +
             "A is the sentence as transcribed. B writes the dictionary word at one spot. Answer B only if the speaker meant " +

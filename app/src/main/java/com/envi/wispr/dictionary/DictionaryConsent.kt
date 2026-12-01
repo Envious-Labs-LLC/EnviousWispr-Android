@@ -54,6 +54,21 @@ internal object DictionaryConsent {
     private val preferenceWrites = Mutex()
     private val modelChecks = Mutex()
 
+    // Play route E2/F3/G3: the learned-pair save and Off share one mutex. A save captures [saveToken] when its edit is
+    // dispatched and commits only if the token is unchanged inside the mutex; Off bumps it inside the same mutex. So Off
+    // either lands before the check (the save is dropped) or after the commit (the pair is the user's last action before
+    // Off and stays visible with Undo and Remove).
+    private val writeMutex = Mutex()
+    private val saveToken = java.util.concurrent.atomic.AtomicLong()
+
+    /** The token an edit captures at dispatch. */
+    fun currentSaveToken(): Long = saveToken.get()
+
+    /** Runs [save] only while learning is allowed and [token] is still current, under the Off mutex. */
+    suspend fun <T> saveIfCurrent(token: Long, save: suspend () -> T?): T? = writeMutex.withLock {
+        if (token != saveToken.get() || !allowed) null else save()
+    }
+
     // Changes begin on main. Disk work reads this only to drop superseded requests.
     @Volatile private var request = 0L
 
@@ -73,6 +88,8 @@ internal object DictionaryConsent {
         appScope.launch {
             val ownRequest = ++request
             publish(if (enabled) State.PREPARING else State.STOPPING)
+            // Off: STOPPING (published above) has closed observation and later use; then invalidate in-flight saves.
+            if (!enabled) writeMutex.withLock { saveToken.incrementAndGet() }
             try {
                 preferenceWrites.withLock {
                     if (request == ownRequest) AppPreferences(app).setDictionaryConsent(enabled, NOTICE_VERSION)

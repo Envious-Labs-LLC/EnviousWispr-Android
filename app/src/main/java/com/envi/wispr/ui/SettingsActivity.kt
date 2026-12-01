@@ -173,6 +173,7 @@ class SettingsActivity : ComponentActivity() {
                             onBulkDelete = dictionaryViewModel::bulkDeleteCustomTerms,
                             onImport = dictionaryViewModel::importCustomTerms,
                             onSetLearningEnabled = dictionaryViewModel::setLearningEnabled,
+                            onRemoveLearningFiles = dictionaryViewModel::removeLearningFiles,
                             onRemoveLearned = dictionaryViewModel::removeLearned,
                             onForgetDismissed = dictionaryViewModel::forgetDismissed,
                             onPreviewContacts = dictionaryViewModel::previewContactsImport,

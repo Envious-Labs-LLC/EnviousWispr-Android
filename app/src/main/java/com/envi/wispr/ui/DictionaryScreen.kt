@@ -314,6 +314,7 @@ private fun DictionaryLearningControls(
     useReady: Boolean,
     autoPasteReady: Boolean,
     setEnabled: (Boolean) -> Unit,
+    onRemoveFiles: (() -> Unit)? = null,
 ) {
     var showConsent by rememberSaveable { mutableStateOf(false) }
     val status = when (state) {
@@ -334,8 +335,12 @@ private fun DictionaryLearningControls(
             Text(stringResource(status), color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         when (state) {
-            DictionaryConsent.State.OFF, DictionaryConsent.State.SAVE_ON_FAILED ->
+            DictionaryConsent.State.OFF, DictionaryConsent.State.SAVE_ON_FAILED -> Row {
+                if (onRemoveFiles != null) {
+                    TextButton(onClick = onRemoveFiles) { Text(stringResource(R.string.dictionary_learning_remove_files)) }
+                }
                 TextButton(onClick = { showConsent = true }) { Text(stringResource(R.string.dictionary_learning_enable)) }
+            }
             DictionaryConsent.State.STOPPING -> Unit
             DictionaryConsent.State.MODELS_MISSING -> Row {
                 TextButton(onClick = { setEnabled(true) }) { Text(stringResource(R.string.dictionary_learning_retry)) }
@@ -383,6 +388,7 @@ internal fun DictionaryScreen(
     learningState: DictionaryConsent.State = DictionaryConsent.State.OFF,
     learningUseReady: Boolean = false,
     learningAutoPasteReady: Boolean = false,
+    onRemoveLearningFiles: (() -> Unit)? = null,
     onSetLearningEnabled: (Boolean) -> Unit = {},
     onRemoveLearned: (String) -> Unit = {},
     onForgetDismissed: () -> Unit = {},
@@ -599,7 +605,7 @@ internal fun DictionaryScreen(
             Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
         }
         if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) {
-            DictionaryLearningControls(learningState, learningUseReady, learningAutoPasteReady, onSetLearningEnabled)
+            DictionaryLearningControls(learningState, learningUseReady, learningAutoPasteReady, onSetLearningEnabled, onRemoveLearningFiles)
             Text(stringResource(R.string.dictionary_auto_learned), style = MaterialTheme.typography.titleMedium)
             learned.forEach { pair ->
                 Row(verticalAlignment = Alignment.CenterVertically) {

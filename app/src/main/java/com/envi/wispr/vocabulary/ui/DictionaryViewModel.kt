@@ -100,6 +100,15 @@ internal class DictionaryViewModel(
 
     fun setLearningEnabled(enabled: Boolean) = DictionaryConsent.setRequested(appContext, enabled)
 
+    /** Off keeps the downloaded learning files; this deletes them through the shared installer (Play route D2/G1). */
+    fun removeLearningFiles() {
+        com.envi.wispr.models.ModelDeliveryWorker.launch {
+            com.envi.wispr.models.ModelManifest.DICTIONARY.forEach { model ->
+                com.envi.wispr.models.ModelDeliveryWorker.enqueueRemove(appContext, model)
+            }
+        }
+    }
+
     fun removeLearned(revision: String) {
         updateCustomTerms {
             if (customTermRepository.dismissLearned(revision)) "Removed learned word" else "Already removed"

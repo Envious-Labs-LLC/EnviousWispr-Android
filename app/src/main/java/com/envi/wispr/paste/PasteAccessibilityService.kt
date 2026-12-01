@@ -333,6 +333,7 @@ class PasteAccessibilityService : AccessibilityService() {
     private fun learnDictionaryEdit(candidate: FinishedEditCandidate, claim: suspend () -> Boolean) =
         historyScope.launch(Dispatchers.Main.immediate) {
             val owner = dictionaryTakeId
+            val saveToken = DictionaryConsent.currentSaveToken()
             DebugLogger.log("DictionaryEdit", "Finished candidate originalChars=${candidate.original.length} replacementChars=${candidate.replacement.length}")
             val canSend = {
                 DictionaryConsent.allowed && owner != null && owner == dictionaryTakeId &&
@@ -342,7 +343,9 @@ class PasteAccessibilityService : AccessibilityService() {
                 return@launch
             }
             val repository = CustomTermRepository(applicationContext)
-            val learned = runCatching { repository.saveLearned(candidate.original, candidate.replacement) }.getOrNull() ?: return@launch
+            val learned = runCatching {
+                DictionaryConsent.saveIfCurrent(saveToken) { repository.saveLearned(candidate.original, candidate.replacement) }
+            }.getOrNull() ?: return@launch
             DebugLogger.log("DictionaryEdit", "Learned one pair")
             if (!DictionaryConsent.allowed || owner == null || owner != dictionaryTakeId ||
                 instance !== this@PasteAccessibilityService

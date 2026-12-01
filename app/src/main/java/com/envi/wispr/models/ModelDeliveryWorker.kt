@@ -417,6 +417,8 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
         internal const val KIND_SETUP = "setup"
         internal const val KIND_UPDATE = "update"
         internal const val KIND_REPAIR = "repair"
+        // Tagged so network reapply never rebuilds a queued Remove as a download (#574 Play route H1).
+        internal const val KIND_REMOVE = "remove"
         internal val KINDS = setOf(KIND_DOWNLOAD, KIND_SETUP, KIND_UPDATE, KIND_REPAIR)
         internal const val KEY_ADOPT_ONLY = "adopt_only"
         internal const val KEY_STATE = "state"
@@ -502,12 +504,25 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
         }
 
         private suspend fun submit(context: Context, model: ModelDescriptor, kind: String, policy: ExistingWorkPolicy) {
+            val anyNetwork = ModelDownloadPolicy.anyNetwork(context, model)
             withContext(Dispatchers.IO) {
-                WorkManager.getInstance(context).enqueueUniqueWork(
-                    downloadWorkName(model), policy, request(model, kind, ModelDownloadPolicy.anyNetwork(context, model)),
-                ).result.get()
+                // #574 Play route G1: dictionary submissions share one mutex with Remove, and a download never replaces a
+                // Remove that is queued or running, so a delayed request cannot undo the user's Remove.
+                synchronized(dictionarySubmissions) {
+                    val manager = WorkManager.getInstance(context)
+                    if (model in ModelManifest.DICTIONARY && removePending(manager, model)) return@withContext
+                    manager.enqueueUniqueWork(downloadWorkName(model), policy, request(model, kind, anyNetwork)).result.get()
+                }
             }
         }
+
+        /** Serializes dictionary download submissions against Remove (Play route G1). */
+        private val dictionarySubmissions = Any()
+
+        private fun removePending(manager: WorkManager, model: ModelDescriptor): Boolean =
+            manager.getWorkInfosForUniqueWork(downloadWorkName(model)).get().any { info ->
+                (KIND_TAG_PREFIX + KIND_REMOVE) in info.tags && !info.state.isFinished
+            }
 
         private fun request(model: ModelDescriptor, kind: String, anyNetwork: Boolean, id: java.util.UUID = java.util.UUID.randomUUID()) = OneTimeWorkRequestBuilder<ModelDeliveryWorker>()
             .setId(id)
@@ -531,6 +546,8 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
                 val waiting = manager.getWorkInfosForUniqueWork(downloadWorkName(model)).get()
                     .firstOrNull { it.state == androidx.work.WorkInfo.State.ENQUEUED } ?: return@forEach
                 if (onlyLegacyWifi && !ModelDownloadPolicy.excludesVpn(waiting.constraints)) return@forEach
+                // A queued Remove is never rebuilt as a download (Play route H1).
+                if ((KIND_TAG_PREFIX + KIND_REMOVE) in waiting.tags) return@forEach
                 // Untagged work was queued by a build before #108; it resumes as a download, never repeating a cleanup.
                 val kind = waiting.tags.firstOrNull { it.startsWith(KIND_TAG_PREFIX) }?.removePrefix(KIND_TAG_PREFIX)?.takeIf { it in KINDS } ?: KIND_DOWNLOAD
                 // The captured request, by its id: a Remove or a newer request queued meanwhile is never replaced.
@@ -545,7 +562,7 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
             WorkManager.getInstance(context).enqueueUniqueWork(adoptionWorkName(model), ExistingWorkPolicy.KEEP, request)
         }
 
-        internal fun enqueueRemove(context: Context, model: ModelDescriptor) {
+        internal fun enqueueRemove(context: Context, model: ModelDescriptor) = synchronized(dictionarySubmissions) {
             ModelDeliveryControlStore(ModelStorage.root(context)).write(model, ModelDeliveryControlState.CANCELLED)
             val manager = WorkManager.getInstance(context)
             // Explicit cancellation makes removal win over a queued or running transfer.
@@ -553,6 +570,7 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
             manager.cancelUniqueWork(adoptionWorkName(model)).result.get()
             val request = OneTimeWorkRequestBuilder<ModelDeliveryWorker>()
                 .setInputData(Data.Builder().putString(KEY_MODEL_ID, model.id).putBoolean(KEY_REMOVE, true).build())
+                .addTag(KIND_TAG_PREFIX + KIND_REMOVE)
                 .build()
             manager.enqueueUniqueWork(downloadWorkName(model), ExistingWorkPolicy.REPLACE, request).result.get()
             localPolishModel(model)?.let { ProviderConfigurationRepository(context).cancelLocalPolishDownload(it) }

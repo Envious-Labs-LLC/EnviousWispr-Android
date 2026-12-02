@@ -16,6 +16,10 @@ package com.envi.wispr.dictionary
 internal object MicroThreadChoice {
     val CANDIDATES = listOf(1, 4)
     const val EXPLORE_EVERY = 16
+    // When one setting is clearly faster, re-measuring the other costs a missed check (Pixel 8 1 thread, Galaxy S26 4
+    // threads, 2026-12-01: each exploration take missed 800 ms), so it is rare then.
+    const val EXPLORE_EVERY_WHEN_CLEAR = 128
+    private const val CLEAR_RATIO = 1.3
     private const val SMOOTHING = 0.3
 
     data class State(val primeMs: Map<Int, Double> = emptyMap(), val takes: Int = 0, val scoreMsPerToken: Map<Int, Double> = emptyMap())
@@ -26,7 +30,10 @@ internal object MicroThreadChoice {
         if (untried.isNotEmpty()) return if (firstGuess in untried) firstGuess else untried.first()
         val byScore = CANDIDATES.all { it in state.scoreMsPerToken }
         val best = CANDIDATES.minBy { if (byScore) state.scoreMsPerToken.getValue(it) else state.primeMs.getValue(it) }
-        return if (state.takes > 0 && state.takes % EXPLORE_EVERY == 0) CANDIDATES.first { it != best } else best
+        val metric = { t: Int -> if (byScore) state.scoreMsPerToken.getValue(t) else state.primeMs.getValue(t) }
+        val other = CANDIDATES.first { it != best }
+        val every = if (metric(other) / metric(best) >= CLEAR_RATIO) EXPLORE_EVERY_WHEN_CLEAR else EXPLORE_EVERY
+        return if (state.takes > 0 && state.takes % every == 0) other else best
     }
 
     /** Folds one measured prime into the state. */

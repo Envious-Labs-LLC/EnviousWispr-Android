@@ -18,10 +18,13 @@ class MicroThreadChoiceTest {
         assertEquals("Galaxy S26: 1 thread primes faster", 1, MicroThreadChoice.choose(state, firstGuess = 1))
     }
 
-    @Test fun reMeasuresTheOtherSettingEverySixteenthTake() {
-        var state = MicroThreadChoice.record(MicroThreadChoice.record(MicroThreadChoice.State(), 1, 900.0), 4, 300.0)
-        val picks = (0 until 32).map { MicroThreadChoice.choose(state, 1).also { state = MicroThreadChoice.record(state, it, if (it == 4) 300.0 else 900.0) } }
-        assertEquals(2, picks.count { it == 1 })
+    @Test fun reMeasuresAClearLoserRarelyAndACloseOneEverySixteenthTake() {
+        var clear = MicroThreadChoice.record(MicroThreadChoice.record(MicroThreadChoice.State(), 1, 900.0), 4, 300.0)
+        val clearPicks = (0 until 128).map { MicroThreadChoice.choose(clear, 1).also { clear = MicroThreadChoice.record(clear, it, if (it == 4) 300.0 else 900.0) } }
+        assertEquals(1, clearPicks.count { it == 1 })
+        var close = MicroThreadChoice.record(MicroThreadChoice.record(MicroThreadChoice.State(), 1, 900.0), 4, 800.0)
+        val closePicks = (0 until 32).map { MicroThreadChoice.choose(close, 1).also { close = MicroThreadChoice.record(close, it, if (it == 4) 800.0 else 900.0) } }
+        assertEquals(2, closePicks.count { it == 1 })
     }
 
     @Test fun scoreTimeOverridesACloseOrMisleadingPrimeTime() {

@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+import json
 import sys
 import urllib.error
 import urllib.parse
@@ -414,6 +415,40 @@ def bundled_block(item: dict[str, str]) -> list[str]:
     ]
 
 
+def rust_crates() -> list[dict]:
+    """#574: every crate linked into native/dictionary-tokenizer for the Android target (Cargo.lock, offline), with the
+    licence files each crate ships, read from the local Cargo registry source of that exact version."""
+    tokenizer = REPO / "native" / "dictionary-tokenizer"
+    metadata = json.loads(subprocess.run(
+        ["cargo", "metadata", "--format-version", "1", "--locked", "--offline", "--filter-platform", "aarch64-linux-android"],
+        cwd=tokenizer, capture_output=True, text=True, check=True,
+    ).stdout)
+    resolve = metadata["resolve"]
+    nodes = {node["id"]: node for node in resolve["nodes"]}
+    seen, stack = set(), [resolve["root"]]
+    while stack:
+        current = stack.pop()
+        if current in seen:
+            continue
+        seen.add(current)
+        stack += [dep["pkg"] for dep in nodes[current]["deps"]
+                  if any(kind["kind"] in (None, "normal", "build") for kind in dep["dep_kinds"])]
+    packages = {package["id"]: package for package in metadata["packages"]}
+    crates = []
+    for package_id in sorted(seen - {resolve["root"]}, key=lambda i: (packages[i]["name"], packages[i]["version"])):
+        package = packages[package_id]
+        folder = Path(package["manifest_path"]).parent
+        texts = sorted(f for f in folder.iterdir() if f.is_file() and f.name.upper().startswith(("LICENSE", "LICENCE", "COPYING", "UNLICENSE", "NOTICE")))
+        if not package.get("license") and not texts:
+            fail(f"Rust crate {package['name']} {package['version']} declares no licence and ships no licence file")
+        crates.append({
+            "name": package["name"], "version": package["version"], "license": package.get("license") or "(see file)",
+            "source": package.get("repository") or "https://crates.io/crates/" + package["name"],
+            "texts": [(t.name, t.read_text(encoding="utf-8", errors="replace").strip()) for t in texts],
+        })
+    return crates
+
+
 def main() -> None:
     arguments = sys.argv[1:]
     check_only = "--check" in arguments
@@ -569,6 +604,16 @@ def main() -> None:
             out.extend(f"      {url}" for url in sorted(declared_urls[name]))
             out.extend(f"      {coordinate}" for coordinate in unrecognised[name])
             out.append("")
+
+    crates = rust_crates()
+    out.extend(["", "PART 3B - RUST CRATES IN THE DICTIONARY WORD READER (libwispr_dictionary_tokenizer.so)", "=" * 80, "",
+                "Every crate Cargo.lock links for aarch64-linux-android, with the licence files that crate ships, copied",
+                "verbatim from its published source.", ""])
+    for crate in crates:
+        out.extend([RULE, f"{crate['name']} {crate['version']}", f"  License: {crate['license']}", f"  Source:  {crate['source']}"])
+        for name, text in crate["texts"]:
+            out.extend(["", f"  --- {name} ---", text])
+        out.extend([RULE, ""])
 
     out.extend(["", "PART 4 - FULL LICENCE TEXTS", "=" * 27, ""])
     sections = [(SHARED_TEXT[0], SHARED_TEXT[1], SHARED_TEXT[2])]

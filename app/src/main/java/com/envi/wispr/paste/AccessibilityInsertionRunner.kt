@@ -166,15 +166,26 @@ internal class AccessibilityInsertionRunner(
             pending.previousClipboard = previousClipboard
             pending.previousClipboardCaptured = true
         }
+        // Read once: the capture decision and its skip log must describe the same answer.
+        val learningAllowedAtQueue = DictionaryConsent.allowed
         pending.attempt = InsertionAttempt(
             editor = ServiceEditor(pending),
             text = if (policy.snippetWordSpacing == true && !text.endsWith(" ")) "$text " else text,
             smartInsertion = policy.smartInsertion && policy.snippetWordSpacing == null,
             deadlineMs = pending.deadlineMs,
             // A snippet take's text is partly snippet output, not speech, so its edits never teach the dictionary.
-            captureObservation = onObservedInsertion != null && DictionaryConsent.allowed && takeId != null && recoveryTranscriptId == null &&
+            captureObservation = onObservedInsertion != null && learningAllowedAtQueue && takeId != null && recoveryTranscriptId == null &&
                 policy.snippetWordSpacing == null,
         )
+        if (onObservedInsertion != null && takeId != null && recoveryTranscriptId == null && !pending.attempt.captureObservation) {
+            // Decided here, so it is logged whatever the insertion's outcome.
+            // Same order as the capture decision above: readiness is tested before snippet status.
+            DebugLogger.log(
+                "DictionaryEdit",
+                if (!learningAllowedAtQueue) "Not watching: check=learning_not_allowed_at_queue" else "Not watching: check=snippet_take",
+                takeId,
+            )
+        }
         pendingInsertion = pending
         setContentChanges(true)
         DebugLogger.log(TAG, "Insertion requested; waiting for the original editor")
@@ -217,13 +228,22 @@ internal class AccessibilityInsertionRunner(
         finalizePending(ServiceFallbackReason.SERVICE_DESTROYED, InsertionOutcomeLine.Outcome.DESTROYED)
     }
 
+    /** An insertion that ended without verification: the one place that says why no edit watch began. */
+    private fun logNoWatch(pending: PendingInsertion, check: String) {
+        if (onObservedInsertion != null && pending.attempt.captureObservation) {
+            DebugLogger.log("DictionaryEdit", "Not watching: check=$check", pending.takeId)
+        }
+    }
+
     private fun finalizePending(reason: ServiceFallbackReason, outcome: InsertionOutcomeLine.Outcome) {
         pendingInsertion?.let { pending ->
             pending.targetPackage = tracker.pinnedPackage
             logOutcome(pending, outcome, tracker.pinnedPackage)
             if (pending.attempt.written) {
+                logNoWatch(pending, "insertion_unverified")
                 recordAndAnnounce(ServiceFallbackReason.UNVERIFIED, pending)
             } else {
+                logNoWatch(pending, "insertion_not_written outcome=$outcome")
                 recordAndAnnounce(reason, pending)
             }
         }
@@ -245,6 +265,16 @@ internal class AccessibilityInsertionRunner(
                 val verifiedSession = pending.commitSession?.takeIf { tick.route == InsertionRoute.COMMIT }
                 if (observed != null && owner != null && verifiedSession != null) {
                     runCatching { onObservedInsertion?.invoke(owner, observed, verifiedSession) }
+                        .onFailure { DebugLogger.log("DictionaryEdit", "Arming threw: check=arm_threw type=${it.javaClass.simpleName}", owner) }
+                } else if (onObservedInsertion != null && attempt.captureObservation) {
+                    // Content-free: the check that withheld the watch, by the condition the code tested.
+                    val missing = when {
+                        tick.route != InsertionRoute.COMMIT -> "route_not_commit route=${tick.route}"
+                        verifiedSession == null -> "no_verified_commit_session"
+                        observed == null -> "no_observation reason=${attempt.observationRejection ?: "not_attempted"} evidence=${attempt.evidence}"
+                        else -> "no_take_owner"
+                    }
+                    DebugLogger.log("DictionaryEdit", "Not watching: check=$missing", owner)
                 }
                 finish(pending, InsertionOutcomeLine.Outcome.VERIFIED)
                 if (pending.policy.restoreClipboardAfterPaste) {
@@ -261,16 +291,19 @@ internal class AccessibilityInsertionRunner(
                 performResultHaptic(success = true)
             }
             InsertionAttempt.Tick.Rejected -> {
+                logNoWatch(pending, "insertion_not_written outcome=REJECTED")
                 DebugLogger.warn(TAG, "The editor refused the paste; clipboard only")
                 finish(pending, InsertionOutcomeLine.Outcome.REJECTED)
                 recordAndAnnounce(ServiceFallbackReason.NO_INSERTION_ACTION, pending)
             }
             InsertionAttempt.Tick.StagingFailed -> {
+                logNoWatch(pending, "insertion_not_written outcome=STAGING_FAILED")
                 DebugLogger.warn(TAG, "The clipboard could not be staged; nothing written")
                 finish(pending, InsertionOutcomeLine.Outcome.STAGING_FAILED)
                 recordAndAnnounce(ServiceFallbackReason.NO_INSERTION_ACTION, pending)
             }
             is InsertionAttempt.Tick.Expired -> {
+                logNoWatch(pending, if (tick.written) "insertion_unverified" else "insertion_ended_unwritten reason=${attempt.unwrittenReason ?: "deadline"}")
                 DebugLogger.warn(
                     TAG,
                     if (tick.written) {

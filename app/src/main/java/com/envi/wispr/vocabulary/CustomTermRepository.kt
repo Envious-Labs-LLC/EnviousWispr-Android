@@ -1,6 +1,7 @@
 package com.envi.wispr.vocabulary
 
 import android.content.Context
+import com.envi.wispr.debug.DebugLogger
 import androidx.room.withTransaction
 import com.envi.wispr.history.EnviousWisprDatabase
 import com.envi.wispr.settings.CustomWordsStore
@@ -31,23 +32,27 @@ internal class CustomTermRepository(private val database: EnviousWisprDatabase) 
     }
 
     /** The caller has already claimed a judged edit. The write competes with current manual terms. */
-    suspend fun saveLearned(heard: String, replacement: String): LearnedDictionaryPair? {
+    suspend fun saveLearned(heard: String, replacement: String, takeId: String? = null): LearnedDictionaryPair? {
+        // Each refusal names its check (no words) with the take, so a tester can tell why an approved fix was not saved.
+        fun refuse(check: String): LearnedDictionaryPair? = null.also { DebugLogger.log(LEARN_TAG, "Save refused: check=$check", takeId) }
         val original = heard.trim()
         val corrected = replacement.trim()
-        if (original.length !in 1..MAX_STRING_LENGTH || corrected.length !in 1..MAX_STRING_LENGTH) return null
+        if (original.length !in 1..MAX_STRING_LENGTH || corrected.length !in 1..MAX_STRING_LENGTH) return refuse("length_out_of_range")
         val originalForm = normalizedLearnedForm(original)
         val correctedForm = normalizedLearnedForm(corrected)
-        if (originalForm.isBlank() || correctedForm.isBlank() || originalForm == correctedForm) return null
+        if (originalForm.isBlank() || correctedForm.isBlank()) return refuse("blank_normalized_form")
+        if (originalForm == correctedForm) return refuse("same_normalized_form")
         val heardKey = learnedKey(originalForm)
         val replacementKey = learnedKey(correctedForm)
         val learned = database.learnedDictionaryPairDao()
         return withVocabularyWrite {
-            if (learned.blocks(heardKey, replacementKey) || learned.count() >= MAX_TERMS) return@withVocabularyWrite null
+            if (learned.blocks(heardKey, replacementKey)) return@withVocabularyWrite refuse("heard_already_learned_or_pair_recorded")
+            if (learned.count() >= MAX_TERMS) return@withVocabularyWrite refuse("learned_list_full")
             val existing = BuiltinVocabulary.withUserTerms(dao.list().map { it.toCustomTerm() })
             val exact = learnedExactForms(existing)
-            if (originalForm in exact || correctedForm in exact) return@withVocabularyWrite null
+            if (originalForm in exact || correctedForm in exact) return@withVocabularyWrite refuse("exact_form_in_vocabulary")
             val matcher = StructuredTermRestorer.compile(existing)
-            if (matcher.hasClaim(original) || matcher.hasClaim(corrected)) return@withVocabularyWrite null
+            if (matcher.hasClaim(original) || matcher.hasClaim(corrected)) return@withVocabularyWrite refuse("claimed_by_vocabulary_term")
             LearnedDictionaryPair(heardKey, replacementKey, UUID.randomUUID().toString(), original, corrected).also {
                 learned.insert(it)
             }
@@ -248,6 +253,7 @@ internal class CustomTermRepository(private val database: EnviousWisprDatabase) 
     }
 
     private companion object {
+        const val LEARN_TAG = "DictionaryEdit"
         const val MAX_TERMS = 2_000
         const val MAX_TOTAL_ALIASES = 2_000
         const val MAX_STRING_LENGTH = 200

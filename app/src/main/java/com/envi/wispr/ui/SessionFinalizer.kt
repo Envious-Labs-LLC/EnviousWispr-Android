@@ -408,6 +408,10 @@ internal class SessionFinalizer(
         // Read once: the copy, the announcement and the log agree on whether History already holds the words.
         val saved = row.savedNow
         if (handoff != InsertionHandoff.SCHEDULED) {
+            // Logged from the reconciled handoff, the same value History and the announcement read.
+            if (com.envi.wispr.BuildConfig.DICTIONARY_LEARNING_AVAILABLE) {
+                com.envi.wispr.debug.DebugLogger.log("DictionaryEdit", "Not watching: check=insertion_handoff_refused handoff=${handoff.name}", takeId)
+            }
             insertion.releasePinnedTarget()
             // Three outcomes, not two. A copy that was never attempted is the user's own auto-copy setting
             // with History already holding the words; until the save has answered SAVED the copy is forced,

@@ -140,7 +140,7 @@ internal class InsertionAttempt(
     private val text: String,
     private val smartInsertion: Boolean,
     private var deadlineMs: Long,
-    private val captureObservation: Boolean = false,
+    internal val captureObservation: Boolean = false,
 ) {
     /** Raises the deadline up to [newDeadlineMs] when a UI fallback switches from auto-return to manual switch (#17). */
     fun extendDeadline(newDeadlineMs: Long) {
@@ -179,6 +179,10 @@ internal class InsertionAttempt(
     var evidence: Evidence = Evidence.NONE
         private set
     var observation: ObservedInsertion? = null
+    /** The check that withheld [observation] when one was attempted (content-free), for diagnostics. */
+    var observationRejection: String? = null
+    /** Why an unwritten attempt ended, when it ended for a reason other than its deadline (diagnostics only). */
+    var unwrittenReason: String? = null
         private set
     var lastJudgement: Judgement? = null
         private set
@@ -230,7 +234,10 @@ internal class InsertionAttempt(
         val baseline = AccessibilityInsertionRules.baseline(target.read)
         // After a focus action the COMMIT route is off (see [refocusTried]); PASTE needs no input session.
         val chosen = InsertionRoutePolicy.select(!refocusTried && commitEligible())
-        if (editor.requiresVerifiedCommit && chosen != InsertionRoute.COMMIT) return Tick.Expired(false)
+        if (editor.requiresVerifiedCommit && chosen != InsertionRoute.COMMIT) {
+            unwrittenReason = "verified_commit_unavailable"
+            return Tick.Expired(false)
+        }
         route = chosen
         return when (chosen) {
             InsertionRoute.COMMIT -> {
@@ -357,7 +364,7 @@ internal class InsertionAttempt(
             if (byWindow == Judgement.MISS) sawMiss = true
             evidence = Evidence.SURROUNDING
             if (captureObservation && byWindow == Judgement.VERIFIED) {
-                observation = AccessibilityInsertionRules.windowObservation(record, window)
+                observation = AccessibilityInsertionRules.windowObservation(record, window) { observationRejection = it }
             }
             lastMissShape = when (byWindow) {
                 Judgement.VERIFIED -> null
@@ -434,7 +441,7 @@ internal class InsertionAttempt(
 
     private fun nodeObservation(record: Verification, read: EditorRead): ObservedInsertion? {
         val effective = nodeRecord(record, read)
-        val observed = AccessibilityInsertionRules.observation(effective, read) ?: return null
+        val observed = AccessibilityInsertionRules.observation(effective, read) { observationRejection = it } ?: return null
         // The native paragraph ending belongs to Notes. Only the words are eligible for a lesson.
         return if (effective === record) observed else ObservedInsertion(observed.text, observed.start, observed.end - 1)
     }

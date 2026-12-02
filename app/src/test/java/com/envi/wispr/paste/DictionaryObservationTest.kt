@@ -29,4 +29,61 @@ class DictionaryObservationTest {
         assertEquals("Arvind", "Draft: I met Arvind.".substring(edit.start, edit.end))
         assertNull(FinishedEditCandidate.from(observation, "Note: I met Arvindd."))
     }
+
+    private fun window(before: String, after: String = "", offset: Int = 0) =
+        AccessibilityInsertionRules.SurroundingWindow(before, "", after, offset)
+
+    private fun commit(nodeBaseline: String?, beforeWindow: AccessibilityInsertionRules.SurroundingWindow, inserted: String) =
+        AccessibilityInsertionRules.Verification(
+            AccessibilityInsertionRules.Action.COMMIT, nodeBaseline, false,
+            nodeBaseline?.let { AccessibilityInsertionRules.EditorSelection(it.length, it.length) }, inserted, beforeWindow,
+        )
+
+    /** WhatsApp (build 339): the empty compose box gave the node unflagged text; the connection said empty. */
+    @Test
+    fun anEmptyFieldOnTheConnectionOutranksUnflaggedNodeText() {
+        val inserted = "I spoke to Kairov today."
+        val observation = checkNotNull(
+            AccessibilityInsertionRules.windowObservation(commit("Message", window(""), inserted), window(inserted)),
+        )
+        assertEquals(inserted, observation.text)
+        assertEquals(0, observation.start)
+        assertEquals(inserted.length, observation.end)
+    }
+
+    @Test
+    fun anEmptyConnectionReadStillNeedsTheSecondReadToHoldOnlyTheWrite() {
+        val inserted = "I spoke to Kairov today."
+        val rejected = mutableListOf<String>()
+        assertNull(
+            AccessibilityInsertionRules.windowObservation(
+                commit("Message", window(""), inserted), window("Earlier text. $inserted"),
+            ) { rejected += it },
+        )
+        assertEquals(listOf("length_delta_mismatch"), rejected)
+    }
+
+    @Test
+    fun anEmptyConnectionReadAwayFromTheDocumentStartProvesNothing() {
+        val rejected = mutableListOf<String>()
+        assertNull(
+            AccessibilityInsertionRules.windowObservation(commit("Message", window("", offset = 12), "Hi."), window("Hi.")) { rejected += it },
+        )
+        assertEquals(listOf("window_does_not_cover_field"), rejected)
+    }
+
+    @Test
+    fun aNonEmptyFieldStillNeedsTheNodeLengthToProveTheWholeField() {
+        val rejected = mutableListOf<String>()
+        assertNull(
+            AccessibilityInsertionRules.windowObservation(
+                commit("Draft: and more text the window missed", window("Draft: "), "Hi."), window("Draft: Hi."),
+            ) { rejected += it },
+        )
+        assertEquals(listOf("window_does_not_cover_field"), rejected)
+        val observation = checkNotNull(
+            AccessibilityInsertionRules.windowObservation(commit("Draft: ", window("Draft: "), "Hi."), window("Draft: Hi.")),
+        )
+        assertEquals("Draft: Hi.", observation.text)
+    }
 }

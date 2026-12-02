@@ -267,15 +267,30 @@ internal object AccessibilityInsertionRules {
         return ObservedInsertion(actual, first, first + inserted.length)
     }
 
-    /** Reuse the commit proof only when the read includes the entire known field. */
+    /**
+     * Reuse the commit proof only when the read includes the entire known field.
+     *
+     * An input connection that reports an empty document from its start is the field's own answer, and it
+     * outranks the node: WhatsApp's empty compose box gave the node a non-empty text without flagging it as
+     * a hint, so the node length never matched and no edit there was ever watched (build 339 log,
+     * `window_does_not_cover_field`). That baseline is then the empty field, and the length check in
+     * [observation] proves the second read holds only what was written. If the node really held other
+     * text, the edit watch's own read of the node no longer chains to this observation, so nothing is
+     * learned from it.
+     */
     fun windowObservation(verification: Verification, after: SurroundingWindow, onReject: (String) -> Unit = {}): ObservedInsertion? {
         val before = verification.beforeWindow ?: return null.also { onReject("before_window_unknown") }
-        val baseline = verification.beforeText ?: return null.also { onReject("before_text_unknown") }
-        if (!before.atDocumentStart || !after.atDocumentStart || !before.coversDocumentEnd(baseline.length)) {
-            return null.also { onReject("window_does_not_cover_field") }
+        if (!before.atDocumentStart || !after.atDocumentStart) return null.also { onReject("window_does_not_cover_field") }
+        val fieldWasEmpty = before.before.isEmpty() && before.selected.isEmpty() && before.after.isEmpty()
+        val judged = if (fieldWasEmpty) {
+            verification.copy(beforeText = "", selection = null)
+        } else {
+            val baseline = verification.beforeText ?: return null.also { onReject("before_text_unknown") }
+            if (!before.coversDocumentEnd(baseline.length)) return null.also { onReject("window_does_not_cover_field") }
+            verification
         }
         if (after.before.length + after.after.length > FinishedEditCandidate.MAX_FIELD_CHARS) return null.also { onReject("field_over_limit") }
-        return observation(verification, EditorRead(after.before + after.after, isShowingHintText = false), onReject)
+        return observation(judged, EditorRead(after.before + after.after, isShowingHintText = false), onReject)
     }
 
     /**

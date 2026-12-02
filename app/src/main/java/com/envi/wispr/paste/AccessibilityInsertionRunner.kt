@@ -243,17 +243,18 @@ internal class AccessibilityInsertionRunner(
                 val verifiedSession = pending.commitSession?.takeIf { tick.route == InsertionRoute.COMMIT }
                 if (observed != null && owner != null && verifiedSession != null) {
                     runCatching { onObservedInsertion?.invoke(owner, observed, verifiedSession) }
+                        .onFailure { DebugLogger.log("DictionaryEdit", "Not watching: check=arm_threw type=${it.javaClass.simpleName}", owner) }
                 } else if (onObservedInsertion != null && attempt.captureObservation) {
-                    // Content-free: which piece of field evidence was missing, so a tester can see why no watch began.
+                    // Content-free: the check that withheld the watch, by the condition the code tested.
                     val missing = when {
-                        tick.route != InsertionRoute.COMMIT -> "the words went in by ${tick.route}, not a direct commit"
-                        verifiedSession == null -> "the direct commit had no verified keyboard session"
-                        observed == null -> "the insertion lacked enough field evidence to watch edits"
-                        else -> "the take has no owner"
+                        tick.route != InsertionRoute.COMMIT -> "route_not_commit route=${tick.route}"
+                        verifiedSession == null -> "no_verified_commit_session"
+                        observed == null -> "no_observation"
+                        else -> "no_take_owner"
                     }
-                    DebugLogger.log("DictionaryEdit", "Not watching: $missing")
+                    DebugLogger.log("DictionaryEdit", "Not watching: check=$missing", owner)
                 } else if (onObservedInsertion != null && owner != null && pending.recoveryTranscriptId == null) {
-                    DebugLogger.log("DictionaryEdit", "Not watching: learning was not ready when the insertion was queued")
+                    DebugLogger.log("DictionaryEdit", "Not watching: check=consent_not_allowed_at_queue", owner)
                 }
                 finish(pending, InsertionOutcomeLine.Outcome.VERIFIED)
                 if (pending.policy.restoreClipboardAfterPaste) {

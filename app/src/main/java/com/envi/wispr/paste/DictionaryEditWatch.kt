@@ -36,6 +36,7 @@ internal class DictionaryEditWatch(
         val insertion: ObservedInsertion,
         val target: DictionaryEditTarget,
         val inputGeneration: Long,
+        val takeId: String,
         val armedAt: Long,
         val deadline: Long,
     ) {
@@ -54,27 +55,31 @@ internal class DictionaryEditWatch(
     private val expire = Runnable { cancel(expiryReason()) }
     private var sourceReadInFlight = false
 
-    fun arm(insertion: ObservedInsertion, target: DictionaryEditTarget, inputGeneration: Long) {
-        cancel("new insertion")
-        if (sourceSlot.get()) { note("Not watching: an earlier field read is still running"); return }
+    fun arm(insertion: ObservedInsertion, target: DictionaryEditTarget, inputGeneration: Long, takeId: String) {
+        cancel("replaced_by_new_insertion")
+        if (sourceSlot.get()) { DebugLogger.log(TAG, "Not watching: check=source_slot_busy", takeId); return }
         val now = SystemClock.uptimeMillis()
-        watch = Observation(insertion, target, inputGeneration, now, now + WATCH_MS)
+        val observation = Observation(insertion, target, inputGeneration, takeId, now, now + WATCH_MS)
+        watch = observation
         main.postAtTime(expire, now + WATCH_MS)
         setListening(true)
-        note("Watching edits fieldChars=${insertion.text.length} insertedChars=${insertion.end - insertion.start}")
+        note(observation, "Watching edits fieldChars=${insertion.text.length} insertedChars=${insertion.end - insertion.start}")
     }
 
-    /** Ends the watch. [reason] is a fixed phrase with counts only, never field text, so a tester can see where it stopped. */
-    fun cancel(reason: String) {
+    /**
+     * Ends the watch. [check] names the code condition that ended it (with counts only, never field text): it states the
+     * predicate that failed, not a guessed user action, so a tester reads exactly what the code observed.
+     */
+    fun cancel(check: String) {
         val current = watch ?: return
         watch = null
-        if (!current.claimed) note("Stopped watching: $reason")
+        if (!current.claimed) note(current, "Stopped watching: check=$check")
         if (!current.claimed) current.job?.cancel()
         main.removeCallbacks(expire)
         setListening(false)
     }
 
-    fun inputSessionChanged() = cancel("the field's input session changed")
+    fun inputSessionChanged() = cancel("input_session_changed")
 
     fun onTextChanged(event: AccessibilityEvent) {
         val current = watch ?: return
@@ -82,13 +87,13 @@ internal class DictionaryEditWatch(
             event.packageName?.toString() != current.target.node.packageName?.toString()
         ) return
         if (current.deciding) {
-            cancel("a text change arrived in the same window after the fix was handed to the check")
+            cancel("text_event_in_window_after_handoff")
             return
         }
         val revision = ++current.eventRevision
         if (sourceReadInFlight || !sourceSlot.compareAndSet(false, true)) {
             // A potentially relevant edit during a wait can break the before/after chain.
-            cancel("a text change arrived while an earlier one was still being read")
+            cancel("text_event_during_source_read")
             return
         }
         sourceReadInFlight = true
@@ -107,44 +112,62 @@ internal class DictionaryEditWatch(
                 val isTarget = sameNode && !protected && authorized() && current.target.acceptsSource(checkNotNull(source), ::authorized)
                 if (protected || current.target.eventHost != null && (source == null || sameNode && !isTarget)) {
                     val why = when {
-                        protected -> "the field is protected"
-                        source == null -> "the changed field could not be read"
-                        else -> "the dictated field could no longer be verified"
+                        protected -> "protected_field"
+                        source == null -> "delegated_event_source_unavailable"
+                        !authorized() -> "not_authorized"
+                        else -> "delegated_source_not_accepted"
                     }
                     main.post { sourceReadInFlight = false; if (watch === current) cancel(why) }
                     return@launch
                 }
+                // An ordinary field's unreadable event is still ignored (behavior unchanged); it is logged so an expiry
+                // with no candidate can be traced to it.
+                if (source == null) main.post { if (watch === current) note(current, "Ignored text event: check=event_source_unavailable") }
+                var missing = "not_authorized"
                 val read = if (isTarget && authorized()) {
                     val before = snapshot.beforeText?.toString()
                     val after = snapshot.text.singleOrNull()?.toString()
-                    if (before != null && after != null && authorized() && current.target.matchesBodyText(after)) before to after else null
+                    when {
+                        before == null -> { missing = "before_text_null"; null }
+                        after == null -> { missing = "after_text_not_single"; null }
+                        !authorized() -> null
+                        !current.target.matchesBodyText(after) -> { missing = "body_text_mismatch"; null }
+                        else -> before to after
+                    }
                 } else null
-                main.post { accept(current, revision, isTarget, snapshot.eventTime, read) }
+                main.post { accept(current, revision, isTarget, snapshot.eventTime, read, missing) }
             } catch (_: Exception) {
-                main.post { accept(current, revision, true, 0, null) }
+                main.post { accept(current, revision, true, 0, null, missing = "source_read_threw") }
             }
         }.invokeOnCompletion { sourceSlot.set(false) }
     }
 
-    private fun accept(current: Observation, revision: Int, isTarget: Boolean, eventTime: Long, read: Pair<String, String>?) {
+    private fun accept(
+        current: Observation,
+        revision: Int,
+        isTarget: Boolean,
+        eventTime: Long,
+        read: Pair<String, String>?,
+        missing: String,
+    ) {
         sourceReadInFlight = false
         if (watch !== current || revision != current.eventRevision) return
-        if (!current.target.isCurrent()) { cancel("the dictated field is no longer current"); return }
+        if (!current.target.isCurrent()) { cancel("target_not_current"); return }
         if (!isTarget) return
         val why = when {
-            SystemClock.uptimeMillis() >= current.deadline -> "the watch window ended"
-            read == null -> "the change's text was missing or did not match the field"
-            read.first != current.text -> "the change did not follow from the last known text (beforeChars=${read.first.length} knownChars=${current.text.length})"
-            read.second.length > FinishedEditCandidate.MAX_FIELD_CHARS -> "the field is too long"
+            SystemClock.uptimeMillis() >= current.deadline -> "deadline_passed"
+            read == null -> missing
+            read.first != current.text -> "before_text_mismatch beforeChars=${read.first.length} knownChars=${current.text.length}"
+            read.second.length > FinishedEditCandidate.MAX_FIELD_CHARS -> "field_over_limit"
             else -> null
         }
         if (why != null || read == null) {
-            cancel(why ?: "the change's text was missing or did not match the field")
+            cancel(why ?: missing)
             return
         }
         current.text = read.second
         current.candidate = FinishedEditCandidate.from(current.insertion, current.text)
-        current.candidate.let { note(if (it == null) "Edit seen: not yet a fix the app can learn" else "Edit seen: fix of originalChars=${it.original.length} replacementChars=${it.replacement.length}") }
+        current.candidate.let { note(current, if (it == null) "Edit seen: candidate=none" else "Edit seen: candidate originalChars=${it.original.length} replacementChars=${it.replacement.length}") }
         current.editTime = eventTime
         current.hadOverlappingComposition = false
         current.firstCaretOutside = null
@@ -153,9 +176,9 @@ internal class DictionaryEditWatch(
     fun onSelection(generation: Long, oldStart: Int, oldEnd: Int, start: Int, end: Int, composingStart: Int, composingEnd: Int) {
         val current = watch ?: return
         val why = when {
-            generation != current.inputGeneration -> "the keyboard session changed"
-            !current.target.isCurrent() -> "the dictated field is no longer current"
-            SystemClock.uptimeMillis() >= current.deadline -> "the watch window ended"
+            generation != current.inputGeneration -> "input_generation_changed"
+            !current.target.isCurrent() -> "target_not_current"
+            SystemClock.uptimeMillis() >= current.deadline -> "deadline_passed"
             else -> null
         }
         if (why != null) {
@@ -195,25 +218,26 @@ internal class DictionaryEditWatch(
                 false
             } else {
                 current.claimed = true
-                cancel("claimed for saving")
+                cancel("claimed")
                 true
             }
         }
     }
 
+    /** The watch's state at expiry, by the flags the code holds (see onSelection for what finishes a candidate). */
     private fun expiryReason(): String {
-        val current = watch ?: return "the watch window ended"
-        val candidate = current.candidate
-        return when {
-            current.deciding && current.job?.isActive == true -> "the watch window ended while the fix was being checked"
-            current.deciding -> "the watch window ended after the fix check finished without learning"
-            candidate == null -> "the watch window ended with no learnable fix remaining"
-            current.hadOverlappingComposition -> "the watch window ended without a qualifying completion signal after the keyboard composed over the fixed word"
-            else -> "the watch window ended without a qualifying completion signal (a cursor move from inside the fixed word to outside it, then a second move to a different place outside it)"
+        val current = watch ?: return "deadline_passed"
+        val state = when {
+            current.deciding && current.job?.isActive == true -> "handed_off_job_active"
+            current.deciding -> "handed_off_job_done"
+            current.candidate == null -> "no_candidate"
+            current.hadOverlappingComposition -> "candidate_not_finished overlappingComposition=true"
+            else -> "candidate_not_finished firstCaretOutside=${current.firstCaretOutside != null}"
         }
+        return "deadline_passed state=$state"
     }
 
-    private fun note(message: String) = DebugLogger.log(TAG, message)
+    private fun note(current: Observation, message: String) = DebugLogger.log(TAG, message, current.takeId)
 
     private companion object {
         const val TAG = "DictionaryEdit"

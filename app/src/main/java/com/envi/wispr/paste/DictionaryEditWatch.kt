@@ -30,7 +30,8 @@ internal class DictionaryEditWatch(
     private val main: Handler,
     private val sourceScope: CoroutineScope,
     private val setListening: (Boolean) -> Unit,
-    private val onFinished: (FinishedEditCandidate, suspend () -> Boolean) -> Job,
+    /** The finished fix, a one-time [confirm] that it still stands in the editor, and [stillWanted] checked right before the save. */
+    private val onFinished: (FinishedEditCandidate, confirm: suspend () -> Boolean, stillWanted: suspend () -> Boolean) -> Job,
 ) {
     private class Observation(
         val insertion: ObservedInsertion,
@@ -38,10 +39,10 @@ internal class DictionaryEditWatch(
         val inputGeneration: Long,
         val takeId: String,
         val armedAt: Long,
-        val deadline: Long,
+        @Volatile var deadline: Long,
     ) {
         var eventRevision = 0
-        var text: String = insertion.text
+        @Volatile var text: String = insertion.text
         var candidate: FinishedEditCandidate? = null
         var editTime = armedAt
         var hadOverlappingComposition = false
@@ -49,7 +50,18 @@ internal class DictionaryEditWatch(
         val earlyRejections = HashSet<String>()
         var lastSelectionCheck = "none"
         var deciding = false
-        var claimed = false
+        // #589: the fix was confirmed in the editor before judging. From here only a text event that undoes it (the field
+        // still has text but no longer the replacement) withdraws it; Send emptying the field, leaving the editor, or the
+        // watch ending otherwise does not, since the judge can take seconds on a cold model.
+        var confirmed = false
+        @Volatile var reverted = false
+        // A clear of the original editor seen after confirmation (a Send): final, whatever is typed next.
+        @Volatile var sent = false
+        // A clear whose source is being resolved: the save waits for this answer (true: the original editor).
+        @Volatile var sendCheck: kotlinx.coroutines.CompletableDeferred<Boolean>? = null
+        // The confirmed replacement's span in [text], moved as text changes before it.
+        var fixStart = 0
+        var fixEnd = 0
         var job: Job? = null
     }
 
@@ -75,8 +87,8 @@ internal class DictionaryEditWatch(
     fun cancel(check: String) {
         val current = watch ?: return
         watch = null
-        if (!current.claimed) note(current, "Stopped watching: check=$check")
-        if (!current.claimed) current.job?.cancel()
+        note(current, if (current.confirmed) "Stopped watching confirmed fix: check=$check" else "Stopped watching: check=$check")
+        if (!current.confirmed) current.job?.cancel()
         main.removeCallbacks(expire)
         setListening(false)
     }
@@ -97,7 +109,22 @@ internal class DictionaryEditWatch(
             return
         }
         if (current.deciding) {
-            cancel("text_event_in_window_after_handoff")
+            if (!current.confirmed) { cancel("text_event_in_window_after_handoff"); return }
+            // In memory only: the event's own before and after text, read for whether the fixed span is untouched.
+            val change = TextChange.fromEvent(event.beforeText?.toString(), event.text.singleOrNull()?.toString(),
+                event.fromIndex, event.addedCount, event.removedCount)
+            when (val check = guardFix(current, event.beforeText?.toString(), change)) {
+                null -> once(current, "Kept confirmed fix: check=fix_span_untouched")
+                "field_emptied" -> {
+                    once(current, "Kept confirmed fix: check=field_emptied_source_pending")
+                    confirmSend(current, AccessibilityEvent(event))
+                }
+                else -> {
+                    current.reverted = true
+                    current.job?.cancel()
+                    cancel(check)
+                }
+            }
             return
         }
         val revision = ++current.eventRevision
@@ -249,7 +276,7 @@ internal class DictionaryEditWatch(
             return
         }
         current.deciding = true
-        current.job = onFinished(candidate) {
+        current.job = onFinished(candidate, {
             fun eligible() = watch === current && DictionaryConsent.allowed &&
                 current.target.isCurrent() && SystemClock.uptimeMillis() < current.deadline
             val verify = current.target.verifyForSave
@@ -266,11 +293,83 @@ internal class DictionaryEditWatch(
                 note(current, "Claim refused: check=$refused")
                 false
             } else {
-                current.claimed = true
-                cancel("claimed")
+                current.confirmed = true
+                current.fixStart = candidate.start
+                current.fixEnd = candidate.end
+                note(current, "Confirmed fix in editor")
+                // The undo guard stays up while the judge may still run; the watch's other checks no longer withdraw it.
+                val hold = SystemClock.uptimeMillis() + CONFIRMED_HOLD_MS
+                if (hold > current.deadline) {
+                    current.deadline = hold
+                    main.removeCallbacks(expire)
+                    main.postAtTime(expire, hold)
+                }
                 true
             }
+        }, {
+            // A clear seen after confirmation is decided by its source (bounded; unknown withdraws), checked again on main
+            // after the editor read, since a clear can arrive during it.
+            suspend fun clearOk(): Boolean =
+                current.sendCheck?.let { kotlinx.coroutines.withTimeoutOrNull(SEND_CHECK_WAIT_MS) { it.await() } ?: false } ?: true
+            if (!clearOk() || current.reverted) return@onFinished false
+            val editorAgrees = withContext(Dispatchers.IO) { runCatching { editorStillAgrees(current) }.getOrDefault(false) }
+            // A clear verified as the original editor's (a Send) outranks the snapshot, which may already show the next draft.
+            clearOk() && !current.reverted && (editorAgrees || current.sent)
+        })
+    }
+
+    /**
+     * #589 undo guard after confirmation: null keeps the fix and moves its span; "field_emptied" keeps it (Send); any
+     * other answer withdraws it. Text that cannot be chained to the field as confirmed is unknown, so it withdraws too.
+     */
+    private fun guardFix(current: Observation, before: String?, change: TextChange?): String? {
+        // After a clear the fix's span is gone and the clear's source alone decides (the save waits for that answer):
+        // later text, such as the next message, is not about the fix.
+        if (current.sendCheck != null) return null
+        if (before != current.text) return "text_chain_broken_after_confirm"
+        if (change == null) return "fix_unknown_after_confirm"
+        if (change.emptied) { current.text = ""; return "field_emptied" }
+        if (change.touches(current.fixStart, current.fixEnd)) return "fix_edited_after_confirm"
+        if (change.end <= current.fixStart) {
+            current.fixStart += change.delta
+            current.fixEnd += change.delta
         }
+        current.text = change.after
+        return null
+    }
+
+    /**
+     * #589: a clear counts as a Send only when it came from the original editor, resolved off main like any event
+     * source. Until then the guard stays up; an event from another field, or no source, withdraws the fix.
+     */
+    private fun confirmSend(current: Observation, snapshot: AccessibilityEvent) {
+        val check = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        current.sendCheck = check
+        sourceScope.launch {
+            val source = runCatching { snapshot.getSource(0) }.getOrNull()
+            val own = source != null && (source == current.target.node || source == current.target.eventHost)
+            // Answered whatever the watch does meanwhile: the save consumes it even after the editor is gone.
+            if (own) current.sent = true else current.reverted = true
+            check.complete(own)
+            main.post {
+                if (watch !== current) return@post
+                if (own) cancel("clear_from_original_editor")
+                else { current.job?.cancel(); cancel("clear_not_from_original_editor") }
+            }
+        }
+    }
+
+    /**
+     * #589 last check before the save, off main: unless a Send from the original editor was already seen, when that
+     * editor is still on screen it must show exactly the text the guard last accepted, or be empty or showing its hint.
+     * Any other text means an edit the delayed events have not delivered yet, so the fix is withdrawn.
+     */
+    private fun editorStillAgrees(current: Observation): Boolean {
+        if (current.sent || !current.target.isCurrent()) return true
+        val node = current.target.node
+        if (!node.refresh()) return true
+        val text = node.text?.toString().orEmpty()
+        return text == current.text || text.isEmpty() || node.isShowingHintText
     }
 
     /** The watch's state at expiry, by the flags the code holds (see onSelection for what finishes a candidate). */
@@ -296,6 +395,9 @@ internal class DictionaryEditWatch(
     private companion object {
         const val TAG = "DictionaryEdit"
         const val WATCH_MS = 20_000L
+        // The judge's whole budget plus margin for the language check and the save.
+        const val SEND_CHECK_WAIT_MS = 1_000L
+        const val CONFIRMED_HOLD_MS = com.envi.wispr.dictionary.DICTIONARY_EDIT_BUDGET_MS + 2_000L
         val sourceSlot = AtomicBoolean(false)
     }
 }
@@ -303,3 +405,38 @@ internal class DictionaryEditWatch(
 
 internal fun AccessibilityNodeInfo.isLearningProtected(): Boolean =
     PasswordFieldRule.isPasswordField(this) || (android.os.Build.VERSION.SDK_INT >= 34 && isAccessibilityDataSensitive)
+
+/**
+ * One edit as the text-changed event reports it: [start, end) of the old text became [start, end + delta) of [after].
+ * Built only when the event's own range agrees with its before and after text (so a repeated word cannot be mistaken for
+ * the one edited), or when the event says every character was removed ([emptied]; the after text may then be a hint).
+ */
+internal class TextChange private constructor(val start: Int, val end: Int, val delta: Int, val after: String, val emptied: Boolean) {
+    /**
+     * True when the change edits the span [spanStart, spanEnd): it overlaps it, or adds word characters right against it
+     * (typing onto the word changes the word; a space or punctuation beside it does not), or joins it to a word.
+     */
+    fun touches(spanStart: Int, spanEnd: Int): Boolean {
+        if (start < spanEnd && end > spanStart) return true
+        val inserted = after.substring(start, end + delta)
+        val atEnd = start == spanEnd && inserted.firstOrNull()?.let(::wordPart) == true
+        val atStart = end == spanStart && inserted.lastOrNull()?.let(::wordPart) == true
+        // A deletion beside the span that leaves a word character against it joins two words.
+        val joins = inserted.isEmpty() && start < end && (end == spanStart && start > 0 && wordPart(after[start - 1]) ||
+            start == spanEnd && start < after.length && wordPart(after[start]))
+        return atEnd || atStart || joins
+    }
+
+    companion object {
+        fun fromEvent(before: String?, after: String?, from: Int, added: Int, removed: Int): TextChange? {
+            if (before == null || from < 0 || added < 0 || removed < 0 || from + removed > before.length) return null
+            if (from == 0 && added == 0 && removed == before.length && before.isNotEmpty()) return TextChange(0, before.length, -before.length, "", true)
+            if (after == null || from + added > after.length) return null
+            val rebuilt = before.substring(0, from) + after.substring(from, from + added) + before.substring(from + removed)
+            if (rebuilt != after) return null
+            return TextChange(from, from + removed, added - removed, after, after.isEmpty())
+        }
+
+        private fun wordPart(char: Char): Boolean = FinishedEditCandidate.wordPart(char)
+    }
+}

@@ -29,7 +29,7 @@ import java.util.concurrent.atomic.AtomicLong
  * latest request for a switch may publish a settled state. A switch shows On or Off only when DataStore and
  * its flag agree; until then it is Pending, and a failure is Error, never a settled value.
  *
- * Detailed log Off is a barrier, not a poll: the worker takes all five processes' log locks in a fixed order
+ * Detailed log Off is a barrier, not a poll: the worker takes every process's log lock in a fixed order
  * (a writer mid-batch holds its own, so the barrier waits for that batch), deletes the flag, verifies it is
  * gone, and only then reports Off. Every writer re-checks the flag under its lock before it writes, so no
  * line is written after the barrier returns.
@@ -154,7 +154,7 @@ internal class DeveloperSwitches(
         return if (flag.exists()) Switch.Error("The switch file could not be removed") else Switch.Off
     }
 
-    /** All five log locks in [LogFiles.PROCESSES] order, then the delete and its verification, inside them. */
+    /** Every log lock in [LogFiles.PROCESSES] order, then the delete and its verification, inside them. */
     private fun offBarrier(): Switch {
         if (!files.detailedLogFlag.exists()) return Switch.Off
         fun hold(index: Int): Boolean {

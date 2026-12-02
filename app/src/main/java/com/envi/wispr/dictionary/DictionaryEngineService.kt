@@ -12,11 +12,8 @@ import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.math.exp
 
 internal const val DICTIONARY_USE_BUDGET_MS = 800L
-internal const val DICTIONARY_EDIT_BUDGET_MS = 2_000L
-private const val MAC_REFERENCE_THRESHOLD = 0.6803221702575684
 internal const val ROUTE_S1 = "s1"
 internal const val ROUTE_MICRO = "eg1-micro"
 private const val MICRO_PREPARE_BOUND_MS = 120_000L
@@ -28,10 +25,9 @@ private const val LEASE_WAIT_MS = 300L
 private const val S1_WARM_BOUND_MS = 5_000L
 // Least time left for a check to start on the worker: measured p95 work plus margin (B6-R9 receipts).
 private const val MICRO_WORKER_FLOOR_MS = 550L
-private const val EDIT_WORKER_FLOOR_MS = 500L
 private const val S1_WORKER_FLOOR_MS = 520L
 
-/** The qualification engine runs in its own process and keeps no model resident between calls. */
+/** The later-use checker engine runs in its own process; the edit judge has its own (DictionaryEditService). */
 class DictionaryEngineService : Service() {
     private val worker = Executors.newSingleThreadExecutor()
     private val scheduler = Executors.newSingleThreadScheduledExecutor()
@@ -62,25 +58,8 @@ class DictionaryEngineService : Service() {
             deadlineElapsedMs: Long,
             callback: IDictionaryEditResult?,
         ) {
-            if (callback == null) return
-            if (!BuildConfig.DICTIONARY_LEARNING_AVAILABLE || !inEngineProcess() ||
-                original.isNullOrBlank() || replacement.isNullOrBlank() || context.isNullOrBlank() ||
-                original.length > 96 || replacement.length > 96 || context.length > 500
-            ) {
-                publish(callback, null)
-                return
-            }
-            runDecision(deadlineElapsedMs, DICTIONARY_EDIT_BUDGET_MS, callback, EDIT_WORKER_FLOOR_MS) {
-                val lease = modelLock.shared(LEASE_WAIT_MS) ?: return@runDecision null
-                try {
-                val packet = DictionaryTokenizer(DictionaryFiles.tokenizer(this@DictionaryEngineService)).use { tokenizer ->
-                    tokenizer.encode(original, replacement, context)
-                }
-                val scores = DictionaryEditJudge(DictionaryFiles.editModel(this@DictionaryEngineService)).logits(packet)
-                val probability = 1.0 / (1.0 + exp(scores[0].toDouble() - scores[1].toDouble()))
-                probability >= MAC_REFERENCE_THRESHOLD
-                } finally { lease.release() }
-            }
+            // #589: the edit judge runs in DictionaryEditService (`:dictionaryEdit`), so a take can end it without this checker.
+            if (callback != null) publish(callback, null)
         }
 
         // Unkeyed calls from before B6-R9: a check only ever scores a state warmed for its own take, so these abstain.

@@ -17,10 +17,40 @@ internal suspend fun judgeDictionaryEdit(
     candidate: FinishedEditCandidate,
     canSend: () -> Boolean,
     endAt: Long = SystemClock.elapsedRealtime() + DICTIONARY_EDIT_BUDGET_MS,
-): Boolean? =
-    dictionaryDecision(context, endAt, canSend) { engine, deadline, callback ->
+): Boolean? {
+    // `:dictionaryEdit` ends after every reply and on cancellation, so its death marks the judge's end (EditJudgeLiveness).
+    return dictionaryDecision(context, endAt, canSend, EngineBindings.Engine.DICTIONARY_EDIT) { engine, deadline, callback ->
+        EditJudgeLiveness.sent(engine.asBinder(), deadline)
         engine.judgeEdit(candidate.original, candidate.replacement, candidate.context, deadline, callback)
     }
+}
+
+/**
+ * #589: whether an edit judge may still be loading or scoring in `:dictionaryEdit`. The judge runs natively until its
+ * process ends (after every reply, on cancellation, or at its deadline), so the end is that process's death. A take
+ * skips its checker warm-up until then. Bounded by the judge's own deadline plus
+ * margin, in case a death notice never arrives.
+ */
+internal object EditJudgeLiveness {
+    private const val DEATH_MARGIN_MS = 1_000L
+
+    /** One judge request; only its own process's death clears it. */
+    class Request internal constructor(val busyUntil: Long)
+
+    private val current = java.util.concurrent.atomic.AtomicReference<Request?>(null)
+
+    fun sent(binder: android.os.IBinder, deadline: Long): Request {
+        val request = Request(deadline + DEATH_MARGIN_MS)
+        current.set(request)
+        // Already dead: linkToDeath throws, and that is the end of its work.
+        runCatching { binder.linkToDeath({ ended(request) }, 0) }.onFailure { ended(request) }
+        return request
+    }
+
+    fun ended(request: Request) { current.compareAndSet(request, null) }
+
+    val busy: Boolean get() = current.get()?.let { SystemClock.elapsedRealtime() < it.busyUntil } == true
+}
 
 internal suspend fun checkDictionaryUse(
     context: Context,
@@ -68,6 +98,7 @@ private suspend fun dictionaryDecision(
     context: Context,
     endAt: Long,
     canSend: () -> Boolean,
+    target: EngineBindings.Engine = EngineBindings.Engine.DICTIONARY,
     send: (IDictionaryEngine, Long, IDictionaryEditResult) -> Unit,
 ): Boolean? = withTimeoutOrNull(endAt - SystemClock.elapsedRealtime()) {
     suspendCancellableCoroutine { continuation ->
@@ -99,7 +130,7 @@ private suspend fun dictionaryDecision(
         }
         continuation.invokeOnCancellation { main.post { EngineBindings.unbind(connection) } }
         if (!canSend() ||
-            !EngineBindings.bind(context, EngineBindings.Engine.DICTIONARY, connection, Context.BIND_AUTO_CREATE) { finish(null) }
+            !EngineBindings.bind(context, target, connection, Context.BIND_AUTO_CREATE) { finish(null) }
         ) {
             finish(null)
         }

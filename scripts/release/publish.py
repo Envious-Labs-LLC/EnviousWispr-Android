@@ -126,7 +126,8 @@ def read_api(session, method, url, attempts=3, **kwargs):
 
 DICTIONARY_LIBRARY = 'base/lib/arm64-v8a/libwispr_dictionary_tokenizer.so'
 DICTIONARY_EXPORTS = tuple(f'Java_com_envi_wispr_dictionary_DictionaryTokenizer_{name}Native' for name in ('open', 'encode', 'close'))
-DICTIONARY_SERVICE = 'com.envi.wispr.dictionary.DictionaryEngineService'
+# The later-use checker (:dictionary) and the edit judge (:dictionaryEdit, #589).
+DICTIONARY_SERVICES = ('com.envi.wispr.dictionary.DictionaryEngineService', 'com.envi.wispr.dictionary.DictionaryEditService')
 RUST_NOTICES = 'base/assets/THIRD_PARTY_NOTICES_RUST.txt'
 
 
@@ -144,13 +145,14 @@ def require_dictionary_library(source):
 
 
 def require_dictionary_service(root, learning):
-    """The packaged :dictionary service is enabled exactly when the build receipt says learning is on."""
+    """Each packaged dictionary service is enabled exactly when the build receipt says learning is on."""
     android = '{http://schemas.android.com/apk/res/android}'
-    services = [s for s in root.iter('service') if s.get(android + 'name') == DICTIONARY_SERVICE]
-    if len(services) != 1:
-        raise RuntimeError('The bundle must declare the dictionary service once')
-    if services[0].get(android + 'enabled', 'true') != ('true' if learning else 'false'):
-        raise RuntimeError('The dictionary service state does not match the build receipt')
+    for name in DICTIONARY_SERVICES:
+        services = [s for s in root.iter('service') if s.get(android + 'name') == name]
+        if len(services) != 1:
+            raise RuntimeError('The bundle must declare each dictionary service once')
+        if services[0].get(android + 'enabled', 'true') != ('true' if learning else 'false'):
+            raise RuntimeError('A dictionary service state does not match the build receipt')
 
 
 def require_bundle(source, version, dictionary_learning):

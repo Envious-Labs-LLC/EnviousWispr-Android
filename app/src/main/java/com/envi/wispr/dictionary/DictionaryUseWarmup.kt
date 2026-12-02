@@ -70,6 +70,8 @@ internal class DictionaryUseWarmup private constructor(private val context: Cont
         fun closeAll() = open.forEach { it.close() }
 
         fun start(context: Context, use: LearnedUseRoute): Closeable? {
+            // #589: an edit judge still ending would load its model alongside this checker, so this take's learned-word check abstains.
+            if (EditJudgeLiveness.busy) { DictionaryStageClock.mark("warmup_skipped", "edit_judge_busy=true"); return null }
             val warmup = DictionaryUseWarmup(context.applicationContext, use).also { open.add(it) }
             return warmup.takeIf { it.open() } ?: run {
                 warmup.close()

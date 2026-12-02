@@ -207,7 +207,7 @@ internal class DictionaryEditWatch(
         return when {
             current.deciding && current.job?.isActive == true -> "the watch window ended while the fix was being checked"
             current.deciding -> "the watch window ended after the fix check finished without learning"
-            candidate == null -> "the watch window ended with no learnable fix seen"
+            candidate == null -> "the watch window ended with no learnable fix remaining"
             current.hadOverlappingComposition -> "the watch window ended without a qualifying completion signal after the keyboard composed over the fixed word"
             else -> "the watch window ended without a qualifying completion signal (a cursor move from inside the fixed word to outside it, then a second move to a different place outside it)"
         }

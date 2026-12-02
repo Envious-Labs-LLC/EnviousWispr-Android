@@ -73,7 +73,12 @@ internal class DictionaryEditWatch(
         cancel("replaced_by_new_insertion")
         if (sourceSlot.get()) { DebugLogger.log(TAG, "Not watching: check=source_slot_busy", takeId); return }
         val now = SystemClock.uptimeMillis()
-        val observation = Observation(insertion, target, inputGeneration, takeId, now, now + WATCH_MS)
+        // Every text the watch holds or compares is folded the same way as the insertion judge (Gmail's no-break space,
+        // #589: the first edit read back U+00A0 where the observation had a space, and the watch gave up).
+        val observation = Observation(
+            ObservedInsertion(AccessibilityInsertionRules.foldSpaces(insertion.text), insertion.start, insertion.end),
+            target, inputGeneration, takeId, now, now + WATCH_MS,
+        )
         watch = observation
         main.postAtTime(expire, now + WATCH_MS)
         setListening(true)
@@ -108,12 +113,20 @@ internal class DictionaryEditWatch(
             once(current, "Ignored text event: check=$early")
             return
         }
+        // A whole-field event whose folded text did not change (Gmail swapping a space for a no-break space) changes
+        // nothing the watch holds, whichever node sent it: dropped here, before it can cancel a source read in flight
+        // or bump the revision that read must match (Codex review m2).
+        if (isFoldedNoOp(event.beforeText?.toString(), event.text.singleOrNull()?.toString(), event.fromIndex, event.addedCount, event.removedCount)) {
+            once(current, "Ignored text event: check=space_type_only")
+            return
+        }
         if (current.deciding) {
             if (!current.confirmed) { cancel("text_event_in_window_after_handoff"); return }
             // In memory only: the event's own before and after text, read for whether the fixed span is untouched.
-            val change = TextChange.fromEvent(event.beforeText?.toString(), event.text.singleOrNull()?.toString(),
+            val eventBefore = event.beforeText?.toString()?.let(AccessibilityInsertionRules::foldSpaces)
+            val change = TextChange.fromEvent(eventBefore, event.text.singleOrNull()?.toString()?.let(AccessibilityInsertionRules::foldSpaces),
                 event.fromIndex, event.addedCount, event.removedCount)
-            when (val check = guardFix(current, event.beforeText?.toString(), change)) {
+            when (val check = guardFix(current, eventBefore, change)) {
                 null -> once(current, "Kept confirmed fix: check=fix_span_untouched")
                 "field_emptied" -> {
                     once(current, "Kept confirmed fix: check=field_emptied_source_pending")
@@ -173,7 +186,7 @@ internal class DictionaryEditWatch(
                         after == null -> { missing = "after_text_not_single"; null }
                         !authorized() -> null
                         !current.target.matchesBodyText(after) -> { missing = "body_text_mismatch"; null }
-                        else -> before to after
+                        else -> sourceReadTexts(before, after, snapshot.fromIndex, snapshot.addedCount, snapshot.removedCount)
                     }
                 } else null
                 val ignored = when {
@@ -328,6 +341,9 @@ internal class DictionaryEditWatch(
         if (current.sendCheck != null) return null
         if (before != current.text) return "text_chain_broken_after_confirm"
         if (change == null) return "fix_unknown_after_confirm"
+        // Texts are folded on read, so an event that only swapped a space for a no-break space (Gmail) leaves the field
+        // as confirmed: it neither edits nor undoes the fix (Codex review m1).
+        if (change.after == before) return null
         if (change.emptied) { current.text = ""; return "field_emptied" }
         if (change.touches(current.fixStart, current.fixEnd)) return "fix_edited_after_confirm"
         if (change.end <= current.fixStart) {
@@ -368,7 +384,7 @@ internal class DictionaryEditWatch(
         if (current.sent || !current.target.isCurrent()) return true
         val node = current.target.node
         if (!node.refresh()) return true
-        val text = node.text?.toString().orEmpty()
+        val text = AccessibilityInsertionRules.foldSpaces(node.text?.toString().orEmpty())
         return text == current.text || text.isEmpty() || node.isShowingHintText
     }
 
@@ -439,4 +455,26 @@ internal class TextChange private constructor(val start: Int, val end: Int, val 
 
         private fun wordPart(char: Char): Boolean = FinishedEditCandidate.wordPart(char)
     }
+}
+
+/**
+ * The source read's folded before and after texts. A full clear reads as empty after-text whatever the editor reports
+ * (a hint equal to the old text must not recreate the correction it cleared, Codex review m13).
+ */
+internal fun sourceReadTexts(before: String, after: String, from: Int, added: Int, removed: Int): Pair<String, String> {
+    val foldedBefore = AccessibilityInsertionRules.foldSpaces(before)
+    val foldedAfter = AccessibilityInsertionRules.foldSpaces(after)
+    val cleared = TextChange.fromEvent(foldedBefore, foldedAfter, from, added, removed)?.emptied == true
+    return foldedBefore to if (cleared) "" else foldedAfter
+}
+
+/**
+ * True when an event is a whole, consistent change ([TextChange.fromEvent]) that is not a full clear and leaves the
+ * folded text as it was: no edit (#589, Gmail's space-type swap). A clear whose after-text is a hint equal to the old
+ * text is a clear, never a no-op (Codex review m3).
+ */
+internal fun isFoldedNoOp(before: String?, after: String?, from: Int, added: Int, removed: Int): Boolean {
+    val folded = before?.let(AccessibilityInsertionRules::foldSpaces) ?: return false
+    val change = TextChange.fromEvent(folded, after?.let(AccessibilityInsertionRules::foldSpaces), from, added, removed) ?: return false
+    return !change.emptied && change.after == folded
 }

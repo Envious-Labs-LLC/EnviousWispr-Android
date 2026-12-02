@@ -1286,7 +1286,7 @@ internal class DictationSessionCoordinator(
                 // The words are on this phone before they are handed anywhere (#288), bounded so a slow disk never holds them.
                 finalizer.awaitRescue(current.history)
                 // #563: register eligible external takes BEFORE deliver() so settlement completes only on COMMITTED/PASTED.
-                if (isExternalSettlementTarget(current.targetPin, targetFieldId)) {
+                if (isSettlementTargetAtDelivery(current.targetPin, targetFieldId, insertion.latePin())) {
                     runCatching { host.registerSettlementCandidate(takeId) }
                 }
                 finalizer.deliver(takeId, current.targetPin, payload, current.history, sessionPreferences.clipboard)

@@ -220,6 +220,7 @@ internal class DictionaryEditWatch(
         if (candidate.overlaps(composingStart, composingEnd)) {
             current.hadOverlappingComposition = true
             current.firstCaretOutside = null
+            current.lastSelectionCheck = "composition_overlaps_fix"
             return
         }
         val validSelection = start in 0..current.text.length && end in start..current.text.length

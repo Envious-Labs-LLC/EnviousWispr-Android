@@ -294,10 +294,11 @@ internal object AccessibilityInsertionRules {
         val placeholder = verification.placeholderText
         val judged = if (placeholder != null) {
             // The connection showed an empty field. Real draft text it missed would survive in the field, whole or
-            // in part, beside or instead of the write, so the observation needs the field to share no word with the
-            // node's old text. A placeholder word the user really dictated only costs that take its observation.
+            // in part (an ignored, clipped or deletion-only write), so the field must hold no trace of the node's old
+            // text: not the whole of it, and no run of OVERLAP_RUN letters from it. Text with no letter is no
+            // placeholder. A placeholder word the user really dictated only costs that take its observation.
             if (!after.atDocumentStart) return null.also { onReject("window_does_not_cover_field") }
-            if (sharesWord(placeholder, after.before + after.after)) return null.also { onReject("after_text_shares_placeholder_words") }
+            if (!overlapsNothing(placeholder, after.before + after.after)) return null.also { onReject("after_text_overlaps_placeholder") }
             verification.copy(beforeText = "", selection = null)
         } else {
             val baseline = verification.beforeText ?: return null.also { onReject("before_text_unknown") }
@@ -319,11 +320,13 @@ internal object AccessibilityInsertionRules {
      * side of the comparison. Nothing else is normalised: a word, a quote or a full stop the editor
      * changed is still a MISS, because those are content.
      */
-    private val WORD = Regex("[\\p{L}\\p{N}]+")
+    private const val OVERLAP_RUN = 4
 
-    private fun sharesWord(a: String, b: String): Boolean {
-        val words = WORD.findAll(a.lowercase()).map { it.value }.toSet()
-        return WORD.findAll(b.lowercase()).any { it.value in words }
+    private fun overlapsNothing(placeholder: String, field: String): Boolean {
+        val old = foldSpaces(placeholder).lowercase()
+        val now = foldSpaces(field).lowercase()
+        if (old.none { it.isLetter() } || now.contains(old)) return false
+        return (0..old.length - OVERLAP_RUN).none { now.contains(old.substring(it, it + OVERLAP_RUN)) }
     }
 
     fun sameText(a: String, b: String): Boolean = foldSpaces(a) == foldSpaces(b)

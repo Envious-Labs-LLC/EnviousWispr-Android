@@ -53,10 +53,14 @@ class DictionaryObservationTest {
             "I met Kairov today. X" to "I met Kairov today.",
             "old Kairov today." to "I met Kairov today.",
             "Message" to "Message me later.",
+            "mur" to "murmur",
+            "Kairovs" to "Kairov",
+            "!" to "I met Kairov today.",
+            "Message" to "This is messy.",
         )) {
             val rejected = mutableListOf<String>()
             assertNull(AccessibilityInsertionRules.windowObservation(whatsAppWrite(field, node), after(field)) { rejected += it })
-            assertEquals(listOf("after_text_shares_placeholder_words"), rejected)
+            assertEquals(node, listOf("after_text_overlaps_placeholder"), rejected)
         }
     }
 

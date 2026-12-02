@@ -16,8 +16,9 @@ internal suspend fun judgeDictionaryEdit(
     context: Context,
     candidate: FinishedEditCandidate,
     canSend: () -> Boolean,
+    endAt: Long = SystemClock.elapsedRealtime() + DICTIONARY_EDIT_BUDGET_MS,
 ): Boolean? =
-    dictionaryDecision(context, SystemClock.elapsedRealtime() + DICTIONARY_EDIT_BUDGET_MS, canSend) { engine, deadline, callback ->
+    dictionaryDecision(context, endAt, canSend) { engine, deadline, callback ->
         engine.judgeEdit(candidate.original, candidate.replacement, candidate.context, deadline, callback)
     }
 

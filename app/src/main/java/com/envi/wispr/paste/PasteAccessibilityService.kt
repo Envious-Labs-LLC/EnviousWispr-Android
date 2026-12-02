@@ -345,6 +345,8 @@ class PasteAccessibilityService : AccessibilityService() {
                 DictionaryConsent.allowed && owner != null && owner == dictionaryTakeId &&
                     instance === this@PasteAccessibilityService
             }
+            // One absolute edit deadline covers detection and judging (review r2 #8).
+            val editDeadline = android.os.SystemClock.elapsedRealtime() + com.envi.wispr.dictionary.DICTIONARY_EDIT_BUDGET_MS
             // D11: learn only from confident English context, detected off main inside the edit budget.
             val english = withContext(Dispatchers.Default) {
                 withTimeoutOrNull(EDIT_LANGUAGE_BUDGET_MS) {
@@ -352,7 +354,7 @@ class PasteAccessibilityService : AccessibilityService() {
                 }
             } == com.envi.wispr.cleanup.CleanupLanguage.Known("en")
             if (!english || !canSend()) return@launch
-            if (judgeDictionaryEdit(this@PasteAccessibilityService, candidate, canSend) != true || !canSend() || !claim()) {
+            if (judgeDictionaryEdit(this@PasteAccessibilityService, candidate, canSend, editDeadline) != true || !canSend() || !claim()) {
                 return@launch
             }
             val repository = CustomTermRepository(applicationContext)

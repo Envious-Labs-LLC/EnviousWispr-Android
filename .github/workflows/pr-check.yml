@@ -49,6 +49,11 @@ jobs:
       - name: Debug unit tests and assemble
         if: steps.classify.outputs.class == 'build'
         run: bash scripts/ci/check.sh
+      - name: Notices match the dependency set and Cargo.lock
+        if: steps.classify.outputs.class == 'build'
+        run: |
+          ./gradlew -I scripts/notices-deps.init.gradle :app:printNoticesDependencies --console=plain > "$RUNNER_TEMP/deps.txt"
+          python3 scripts/generate-notices.py --check "$RUNNER_TEMP/deps.txt"
       - name: Documentation-only change
         if: steps.classify.outputs.class == 'skip'
         run: echo "Only documentation changed; the Android build is not needed."

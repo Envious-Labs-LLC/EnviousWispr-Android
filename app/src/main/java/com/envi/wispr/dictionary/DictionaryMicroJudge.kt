@@ -137,15 +137,17 @@ internal object DictionaryMicroJudge {
      * was built from, replaces an unverified leftover target, and renames. Called by the main-process owner from inside its
      * Off-ordered commit (review r9 #1); safe from any app process.
      */
-    fun commitStaged(context: Context, lock: DictionaryModelLock): Boolean {
+    fun commitStaged(context: Context, lock: DictionaryModelLock, authorize: (rename: () -> Boolean) -> Boolean = { it() }): Boolean {
         val target = cache(context)
         val staging = File(target.parentFile, target.name + STAGING_SUFFIX)
         val built = runCatching { File(staging, INPUTS).readLines() }.getOrNull() ?: return false
+        // Installation stamps are read first (store monitors), never while holding the file lease (review r10 #1).
+        val now = inputStamps(context) ?: return false
+        if (built != listOf(now.first, now.second)) return false
         return lock.withExclusive(LEASE_COMMIT_WAIT_MS) {
-            val now = inputStamps(context)
-            if (now == null || built != listOf(now.first, now.second)) return@withExclusive false
             if (target.exists() && !cachePublished(context)) removeFiles(target)
-            !target.exists() && staging.renameTo(target)
+            // Only the final authorization and the rename run inside the caller's Off-ordered step.
+            authorize { !target.exists() && staging.renameTo(target) }
         } == true && cachePublished(context)
     }
 

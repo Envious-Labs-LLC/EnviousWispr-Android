@@ -121,6 +121,7 @@ internal object DictionaryConsent {
     }
 
     @Volatile private var prepareInFlight = false
+    @Volatile private var buildStarted = false
     private val offGate = Any()
 
     /**
@@ -128,7 +129,9 @@ internal object DictionaryConsent {
      * loading, or drops its result before committing), and preparation retries between takes (review r6 #2).
      */
     fun onTakeStarted(context: Context) {
-        if (prepareInFlight) abortDictionaryPrepare(context.applicationContext)
+        // Only a build that has not passed start admission is stopped; an admitted one finishes and publishes if its
+        // authorization still holds (review r10 #3; the planned overlap).
+        if (prepareInFlight && !buildStarted) abortDictionaryPrepare(context.applicationContext)
     }
 
     /** The verified later-use route, for the Dictionary screen (null while that route's files download or prepare). */
@@ -290,6 +293,7 @@ internal object DictionaryConsent {
                 if (request != ownRequest || revision != sharedModelRevision.get()) return@launch
                 if (!(ModelSwapGate.main.idle && DictionaryMemoryAdmission.allowsWarmup(context))) return@launch
                 prepareInFlight = true
+                buildStarted = false
                 val stillWanted = { request == ownRequest && revision == sharedModelRevision.get() && current.value == State.READY }
                 val ready = try {
                     prepareDictionaryUse(
@@ -297,12 +301,22 @@ internal object DictionaryConsent {
                         // Rechecked when the connection arrives, right before the request is sent (review r4 #4).
                         canSend = { stillWanted() && ModelSwapGate.main.idle && DictionaryMemoryAdmission.allowsWarmup(context) },
                         // Asked by the worker right before loading (no take admitted, memory).
-                        mayStart = { stillWanted() && ModelSwapGate.main.idle && DictionaryMemoryAdmission.allowsWarmup(context) },
+                        mayStart = {
+                            (stillWanted() && ModelSwapGate.main.idle && DictionaryMemoryAdmission.allowsWarmup(context))
+                                .also { if (it) buildStarted = true }
+                        },
                         // Authorized and performed here, under the gate Off takes, so Off and the rename are ordered (r9 #1).
-                        commit = { synchronized(offGate) { stillWanted() && DictionaryMicroJudge.commitStaged(context, DictionaryModelLock.of(context)) } },
+                        commit = {
+                            DictionaryMicroJudge.commitStaged(context, DictionaryModelLock.of(context)) { rename ->
+                                // Request and model revision rechecked after the lease, in one step with Off and with every
+                                // revision advance (review r10 #1, #2).
+                                synchronized(offGate) { stillWanted() && rename() }
+                            }
+                        },
                     ) == true
                 } finally {
                     prepareInFlight = false
+                    buildStarted = false
                 }
                 // Publish only if this request and the model revision it verified are still current.
                 if (ready && request == ownRequest && revision == sharedModelRevision.get() && current.value == State.READY) {
@@ -326,8 +340,8 @@ internal object DictionaryConsent {
     fun sharedModelChanged(context: Context) {
         if (!BuildConfig.DICTIONARY_LEARNING_AVAILABLE) return
         // Bumped before any re-verification, synchronously: a later-use approval taken under the old revision fails its
-        // recheck at publication (B6-R9 authorization).
-        sharedModelRevision.incrementAndGet()
+        // recheck at publication (B6-R9 authorization). Ordered with a Micro cache commit (review r10 #2).
+        synchronized(offGate) { sharedModelRevision.incrementAndGet() }
         useRoute = null
         DictionaryUseWarmup.closeAll()
         refreshSavedRoute(context)

@@ -181,6 +181,8 @@ internal class InsertionAttempt(
     var observation: ObservedInsertion? = null
     /** The check that withheld [observation] when one was attempted (content-free), for diagnostics. */
     var observationRejection: String? = null
+    /** Why an unwritten attempt ended, when it ended for a reason other than its deadline (diagnostics only). */
+    var unwrittenReason: String? = null
         private set
     var lastJudgement: Judgement? = null
         private set
@@ -232,7 +234,10 @@ internal class InsertionAttempt(
         val baseline = AccessibilityInsertionRules.baseline(target.read)
         // After a focus action the COMMIT route is off (see [refocusTried]); PASTE needs no input session.
         val chosen = InsertionRoutePolicy.select(!refocusTried && commitEligible())
-        if (editor.requiresVerifiedCommit && chosen != InsertionRoute.COMMIT) return Tick.Expired(false)
+        if (editor.requiresVerifiedCommit && chosen != InsertionRoute.COMMIT) {
+            unwrittenReason = "verified_commit_unavailable"
+            return Tick.Expired(false)
+        }
         route = chosen
         return when (chosen) {
             InsertionRoute.COMMIT -> {

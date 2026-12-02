@@ -294,7 +294,7 @@ internal class AccessibilityInsertionRunner(
                 recordAndAnnounce(ServiceFallbackReason.NO_INSERTION_ACTION, pending)
             }
             is InsertionAttempt.Tick.Expired -> {
-                logNoWatch(pending, if (tick.written) "insertion_unverified" else "insertion_ended_unwritten")
+                logNoWatch(pending, if (tick.written) "insertion_unverified" else "insertion_ended_unwritten reason=${attempt.unwrittenReason ?: "deadline"}")
                 DebugLogger.warn(
                     TAG,
                     if (tick.written) {

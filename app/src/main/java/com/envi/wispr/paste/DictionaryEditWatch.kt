@@ -237,7 +237,8 @@ internal class DictionaryEditWatch(
                 start != end -> "selection_is_range"
                 start in candidate.start..candidate.end -> "caret_inside_fix"
                 oldStart != oldEnd -> "previous_selection_was_range"
-                current.firstCaretOutside == null -> "first_outside_move"
+                current.firstCaretOutside == null && oldStart in candidate.start..candidate.end -> "first_outside_move_recorded"
+                current.firstCaretOutside == null -> "outside_move_not_from_inside_fix"
                 current.firstCaretOutside != oldStart -> "move_not_from_first_outside_position"
                 else -> "caret_did_not_move"
             }

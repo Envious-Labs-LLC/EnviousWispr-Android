@@ -46,7 +46,7 @@ internal class LogFiles(filesDir: File, cacheDir: File) {
         const val ROTATIONS = 3
         const val MAX_FILE_BYTES = 2_500_000L
 
-        /** The five processes the manifest declares, as `TelemetryConfig.processTag` names them. */
-        val PROCESSES = listOf("main", "audio", "vad", "asr", "polish")
+        /** Every process the manifest declares, as `TelemetryConfig.processTag` names them. */
+        val PROCESSES = listOf("main", "audio", "vad", "asr", "polish", "dictionary", "dictionaryEdit")
     }
 }

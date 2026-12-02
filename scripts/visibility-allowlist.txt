@@ -5,6 +5,7 @@
 app/src/main/java/com/envi/wispr/asr/AsrService.kt:AsrService  # manifest <service>, process :asr
 app/src/main/java/com/envi/wispr/audio/AudioCaptureService.kt:AudioCaptureService  # manifest <service>, process :audio
 app/src/main/java/com/envi/wispr/dictionary/DictionaryEngineService.kt:DictionaryEngineService  # manifest <service>, process :dictionary
+app/src/main/java/com/envi/wispr/dictionary/DictionaryEditService.kt:DictionaryEditService  # manifest <service>, process :dictionaryEdit
 app/src/main/java/com/envi/wispr/models/ModelBootstrapApplication.kt:ModelBootstrapApplication  # manifest <application>
 app/src/main/java/com/envi/wispr/models/ModelDeliveryNotification.kt:ModelDeliveryCancelReceiver  # manifest <receiver>
 app/src/main/java/com/envi/wispr/models/ModelDeliveryWorker.kt:ModelDeliveryWorker  # WorkManager reconstructs it by class name

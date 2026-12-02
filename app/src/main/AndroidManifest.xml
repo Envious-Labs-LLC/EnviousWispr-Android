@@ -160,6 +160,13 @@
             android:exported="false"
             android:process=":dictionary" />
 
+        <!-- #589: the edit judge alone, so a new take can end it without the later-use checker. -->
+        <service
+            android:name=".dictionary.DictionaryEditService"
+            android:enabled="${dictionaryEngineEnabled}"
+            android:exported="false"
+            android:process=":dictionaryEdit" />
+
         <service
             android:name=".paste.PasteAccessibilityService"
             android:exported="true"

@@ -60,7 +60,8 @@ internal class FinishedEditCandidate(
             )
         }
 
-        private fun wordPart(char: Char): Boolean =
+        /** A letter, digit or combining mark: the one word-character rule (the #589 undo guard uses it too). */
+        fun wordPart(char: Char): Boolean =
             char.isLetterOrDigit() || Character.getType(char) in Character.NON_SPACING_MARK.toInt()..Character.COMBINING_SPACING_MARK.toInt()
 
         private fun isPossibleTerm(text: String): Boolean =

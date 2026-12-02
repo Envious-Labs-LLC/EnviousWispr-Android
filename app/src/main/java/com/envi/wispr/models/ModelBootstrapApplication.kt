@@ -200,7 +200,10 @@ class ModelBootstrapApplication : Application() {
                     // dictionary file lock, else left for the delivery worker (Play route E3/G2).
                     runCatching {
                         if (!com.envi.wispr.dictionary.DictionaryModelLock.covers(model)) modelStore.reconcile(model)
-                        else com.envi.wispr.dictionary.DictionaryModelLock.of(app).withExclusive(0L) { modelStore.reconcile(model) } ?: false
+                        // Store monitor first, then the non-blocking file-lock try (G2 order under the closed startup gate).
+                        else modelStore.withModelLock(model) {
+                            com.envi.wispr.dictionary.DictionaryModelLock.of(app).withExclusive(0L) { modelStore.reconcile(model) } ?: false
+                        }
                     }
                         .onSuccess { if (it) com.envi.wispr.debug.DebugLogger.log("ModelDelivery", "Recovered an interrupted model admission (${model.id})") }
                 }

@@ -250,8 +250,15 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
      * False when the gate or the lock is busy; the caller retries.
      */
     private suspend fun settleInterruptedAdmission(model: ModelDescriptor, store: ModelDeliveryStore): Boolean {
-        if (!com.envi.wispr.dictionary.DictionaryModelLock.covers(model) || !store.interruptedAdmission(model)) return true
-        return whenIdle { store.withModelLock(model) { guardedSwap(model) { store.reconcile(model); true } } } != null
+        if (!com.envi.wispr.dictionary.DictionaryModelLock.covers(model)) return true
+        // Store monitor, then the swap gate, then the file lock (G2). Interrupted state is read under the monitor, and the
+        // caller proceeds only when nothing interrupted is left, so the store's own early settle has nothing to move.
+        return whenIdle {
+            store.withModelLock(model) {
+                if (!store.interruptedAdmission(model)) true
+                else guardedSwap(model) { store.reconcile(model); !store.interruptedAdmission(model) }?.takeIf { it }
+            }
+        } == true
     }
 
     /**

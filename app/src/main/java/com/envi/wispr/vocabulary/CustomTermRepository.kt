@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.room.withTransaction
 import com.envi.wispr.history.EnviousWisprDatabase
 import com.envi.wispr.settings.CustomWordsStore
+import java.security.MessageDigest
+import java.util.UUID
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -16,6 +18,55 @@ internal class CustomTermRepository(private val database: EnviousWisprDatabase) 
     constructor(context: Context) : this(EnviousWisprDatabase.get(context))
 
     private val dao: CustomTermDao = database.customTermDao()
+
+    fun observeLearned(): Flow<List<LearnedDictionaryPair>> = database.learnedDictionaryPairDao().observeActive()
+
+    suspend fun learnedUseInventory(): LearnedUseInventory? {
+        val revision = DictionaryVocabularyRevision.readable() ?: return null
+        val pairs = database.learnedDictionaryPairDao().active()
+        if (pairs.isEmpty()) return null
+        val terms = BuiltinVocabulary.withUserTerms(dao.list().map { it.toCustomTerm() })
+        return LearnedUseInventory(revision, pairs, StructuredTermRestorer.compile(terms), learnedExactForms(terms))
+            .takeIf { DictionaryVocabularyRevision.readable() == revision }
+    }
+
+    /** The caller has already claimed a judged edit. The write competes with current manual terms. */
+    suspend fun saveLearned(heard: String, replacement: String): LearnedDictionaryPair? {
+        val original = heard.trim()
+        val corrected = replacement.trim()
+        if (original.length !in 1..MAX_STRING_LENGTH || corrected.length !in 1..MAX_STRING_LENGTH) return null
+        val originalForm = normalizedLearnedForm(original)
+        val correctedForm = normalizedLearnedForm(corrected)
+        if (originalForm.isBlank() || correctedForm.isBlank() || originalForm == correctedForm) return null
+        val heardKey = learnedKey(originalForm)
+        val replacementKey = learnedKey(correctedForm)
+        val learned = database.learnedDictionaryPairDao()
+        return withVocabularyWrite {
+            if (learned.blocks(heardKey, replacementKey) || learned.count() >= MAX_TERMS) return@withVocabularyWrite null
+            val existing = BuiltinVocabulary.withUserTerms(dao.list().map { it.toCustomTerm() })
+            val exact = learnedExactForms(existing)
+            if (originalForm in exact || correctedForm in exact) return@withVocabularyWrite null
+            val matcher = StructuredTermRestorer.compile(existing)
+            if (matcher.hasClaim(original) || matcher.hasClaim(corrected)) return@withVocabularyWrite null
+            LearnedDictionaryPair(heardKey, replacementKey, UUID.randomUUID().toString(), original, corrected).also {
+                learned.insert(it)
+            }
+        }
+    }
+
+    suspend fun dismissLearned(revision: String): Boolean = withVocabularyWrite {
+        database.learnedDictionaryPairDao().dismiss(revision) == 1
+    }
+
+    suspend fun forgetLearnedDismissals() = withVocabularyWrite {
+        database.learnedDictionaryPairDao().forgetDismissals()
+    }
+
+    private suspend fun <T> withVocabularyWrite(block: suspend () -> T): T =
+        DictionaryVocabularyRevision.write { database.withTransaction(block) }
+
+    private fun learnedKey(normalized: String): String =
+        MessageDigest.getInstance("SHA-256").digest(normalized.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
 
     fun observe(): Flow<List<CustomTermRecord>> = dao.observeAll().map { rows ->
         rows.map(CustomTermEntity::toRecord).sortedBy(CustomTermRecord::id)
@@ -34,7 +85,7 @@ internal class CustomTermRepository(private val database: EnviousWisprDatabase) 
 
     suspend fun add(term: CustomTerm, nowMs: Long = System.currentTimeMillis()): CustomTermRecord {
         val normalized = normalizeForStorage(term)
-        return database.withTransaction {
+        return withVocabularyWrite {
             requireTermCapacity(1)
             requireAliasCapacity(normalized.aliases.size)
             ensureNoCollision(normalized)
@@ -45,8 +96,8 @@ internal class CustomTermRepository(private val database: EnviousWisprDatabase) 
 
     suspend fun edit(id: Long, term: CustomTerm, nowMs: Long = System.currentTimeMillis()): CustomTermRecord? {
         val normalized = normalizeForStorage(term)
-        return database.withTransaction {
-            val existing = dao.findById(id) ?: return@withTransaction null
+        return withVocabularyWrite {
+            val existing = dao.findById(id) ?: return@withVocabularyWrite null
             requireAliasCapacity(normalized.aliases.size, removed = existing.toCustomTerm().aliases.size)
             ensureNoCollision(normalized, id)
             val updated = CustomTermEntity.fromCustomTerm(
@@ -54,17 +105,17 @@ internal class CustomTermRepository(private val database: EnviousWisprDatabase) 
                 nowMs,
                 id,
             ).copy(createdAtMs = existing.createdAtMs)
-            if (dao.update(updated) != 1) return@withTransaction null
+            if (dao.update(updated) != 1) return@withVocabularyWrite null
             updated.toRecord()
         }
     }
 
-    suspend fun delete(id: Long): Boolean = database.withTransaction { dao.deleteById(id) == 1 }
+    suspend fun delete(id: Long): Boolean = withVocabularyWrite { dao.deleteById(id) == 1 }
 
     suspend fun bulkDelete(ids: Collection<Long>): Int {
         val distinctIds = ids.distinct()
         if (distinctIds.isEmpty()) return 0
-        return database.withTransaction { dao.deleteByIds(distinctIds) }
+        return withVocabularyWrite { dao.deleteByIds(distinctIds) }
     }
 
     suspend fun incrementUsage(id: Long, amount: Long = 1, nowMs: Long = System.currentTimeMillis()): Boolean {
@@ -76,7 +127,7 @@ internal class CustomTermRepository(private val database: EnviousWisprDatabase) 
     suspend fun applyImport(
         preview: ImportPreview,
         nowMs: Long = System.currentTimeMillis(),
-    ): CustomTermImportResult = database.withTransaction {
+    ): CustomTermImportResult = withVocabularyWrite {
         val currentRows = dao.list()
         val occupiedSpellings = currentRows.mapTo(mutableListOf()) { it.spelling }
         val accepted = preview.accepted.map { candidate ->
@@ -131,7 +182,7 @@ internal class CustomTermRepository(private val database: EnviousWisprDatabase) 
         val preferences = context.applicationContext.getSharedPreferences(LEGACY_PREFERENCES, Context.MODE_PRIVATE)
         if (preferences.getBoolean(LEGACY_MIGRATION_MARKER, false)) return 0
         val legacyWords = CustomWordsStore(context).load()
-        val imported = database.withTransaction {
+        val imported = withVocabularyWrite {
             var remaining = (MAX_TERMS - dao.count()).coerceAtLeast(0)
             val occupiedSpellings = dao.list().mapTo(mutableListOf()) { it.spelling }
             legacyWords.count { word ->

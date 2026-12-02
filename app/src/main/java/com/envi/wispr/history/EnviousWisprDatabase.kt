@@ -10,15 +10,18 @@ import com.envi.wispr.telemetry.TakeJournalDao
 import com.envi.wispr.telemetry.TakeJournalEntry
 import com.envi.wispr.vocabulary.CustomTermDao
 import com.envi.wispr.vocabulary.CustomTermEntity
+import com.envi.wispr.vocabulary.LearnedDictionaryPair
+import com.envi.wispr.vocabulary.LearnedDictionaryPairDao
 
 @Database(
-    entities = [TranscriptEntity::class, CustomTermEntity::class, TakeJournalEntry::class, DeletedTake::class],
-    version = 12,
+    entities = [TranscriptEntity::class, CustomTermEntity::class, TakeJournalEntry::class, DeletedTake::class, LearnedDictionaryPair::class],
+    version = 13,
     exportSchema = true,
 )
 internal abstract class EnviousWisprDatabase : RoomDatabase() {
     abstract fun transcriptDao(): TranscriptDao
     abstract fun customTermDao(): CustomTermDao
+    abstract fun learnedDictionaryPairDao(): LearnedDictionaryPairDao
     abstract fun takeJournalDao(): TakeJournalDao
 
     companion object {
@@ -31,7 +34,7 @@ internal abstract class EnviousWisprDatabase : RoomDatabase() {
                     context.applicationContext,
                     EnviousWisprDatabase::class.java,
                     "enviouswispr.db",
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12).build().also { database -> instance = database }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13).build().also { database -> instance = database }
             }
         }
 
@@ -138,6 +141,25 @@ internal abstract class EnviousWisprDatabase : RoomDatabase() {
                 database.execSQL("ALTER TABLE transcripts ADD COLUMN recoveryStartSample INTEGER")
                 database.execSQL("ALTER TABLE transcripts ADD COLUMN recoveryPartial INTEGER")
                 database.execSQL("ALTER TABLE transcripts ADD COLUMN recoveryModelIdentity TEXT")
+            }
+        }
+
+        /**
+         * #574 learned dictionary pairs. Version 12 is Snippets' word-spacing column (already on internal testers'
+         * phones), so the learned dictionary is version 13 here. Additive and IF NOT EXISTS, so a database that already
+         * has the table (from a dictionary-first build whose 12 was this table) is left as it is.
+         */
+        internal val MIGRATION_12_13 = object : Migration(12, 13) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                database.execSQL(
+                    "CREATE TABLE IF NOT EXISTS learned_dictionary_pairs (" +
+                        "heardKey TEXT NOT NULL, replacementKey TEXT NOT NULL, revision TEXT NOT NULL, " +
+                        "heard TEXT, replacement TEXT, PRIMARY KEY(heardKey, replacementKey))",
+                )
+                database.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS index_learned_dictionary_pairs_revision " +
+                        "ON learned_dictionary_pairs (revision)",
+                )
             }
         }
 

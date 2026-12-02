@@ -14,13 +14,21 @@ internal object FirebaseModelFixture {
     fun stageS1IfRequested(context: Context) {
         val option = InstrumentationRegistry.getArguments().getString("firebaseS1Fixture") ?: return
         require(option == "true") { "firebaseS1Fixture must be true when supplied" }
-        stageModel(context, ModelManifest.s1, "firebase-s1-")
+        stageS1(context)
     }
+
+    fun stageS1(context: Context) = stageModel(context, ModelManifest.s1, "firebase-s1-")
 
     fun stageEg1IfRequested(context: Context) {
         val option = InstrumentationRegistry.getArguments().getString("firebaseEg1Fixture") ?: return
         require(option == "true") { "firebaseEg1Fixture must be true when supplied" }
         stageModel(context, ModelManifest.eg1Micro, "firebase-eg1-")
+    }
+
+    /** #574: the self-learning descriptors a route needs, from Test Lab uploads, through the same verified admission. */
+    fun stageDictionary(context: Context, micro: Boolean = false) {
+        stageModel(context, ModelManifest.dictionaryLearning, "firebase-dictionary-")
+        stageModel(context, if (micro) ModelManifest.dictionaryCheckMicro else ModelManifest.dictionaryCheckS1, "firebase-dictionary-check-")
     }
 
     /** Existing speech benchmark fixture, shared with recovery qualification. */

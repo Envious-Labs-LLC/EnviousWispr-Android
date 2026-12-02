@@ -232,6 +232,26 @@ class EnviousWisprDatabaseMigrationTest {
         }
     }
 
+    @Test fun migration12To13PreservesManualWordsAndProvidesAnEmptyLearnedDictionary() {
+        helper.createDatabase(TEST_DATABASE, 12).use { database ->
+            database.execSQL(
+                "INSERT INTO custom_terms (id, spelling, aliases, priority, forceReplace, caseSensitive, " +
+                    "usageCount, imported, createdAtMs, updatedAtMs) " +
+                    "VALUES (1, 'Existing word', '', 0, 0, 0, 0, 0, 123, 123)",
+            )
+        }
+        helper.runMigrationsAndValidate(TEST_DATABASE, 13, true, EnviousWisprDatabase.MIGRATION_12_13).use { database ->
+            database.query("SELECT spelling FROM custom_terms WHERE id = 1").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals("Existing word", cursor.getString(0))
+            }
+            database.query("SELECT COUNT(*) FROM learned_dictionary_pairs").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals(0, cursor.getInt(0))
+            }
+        }
+    }
+
     @Test fun migration10To11PreservesExistingDataAndKeepsLegacyRecoveryFactsUnknown() {
         fun snapshot(database: SupportSQLiteDatabase, table: String): Map<String, String?> =
             database.query("SELECT * FROM $table").use { cursor ->
@@ -284,7 +304,8 @@ class EnviousWisprDatabaseMigrationTest {
             }
         }
         val reopened = Room.databaseBuilder(InstrumentationRegistry.getInstrumentation().targetContext,
-            EnviousWisprDatabase::class.java, TEST_DATABASE).build()
+            EnviousWisprDatabase::class.java, TEST_DATABASE)
+            .addMigrations(EnviousWisprDatabase.MIGRATION_11_12, EnviousWisprDatabase.MIGRATION_12_13).build()
         try {
             runBlocking {
                 val row = requireNotNull(reopened.transcriptDao().findByTakeId("legacy-take"))
@@ -298,16 +319,16 @@ class EnviousWisprDatabaseMigrationTest {
         } finally { reopened.close() }
     }
 
-    /** The whole supported chain, 1 through 11, against the exported schemas: what an old install walks. */
+    /** The whole supported chain, 1 through 13, against the exported schemas: what an old install walks. */
     @Test
-    fun theWholeMigrationChainReachesVersion12() {
+    fun theWholeMigrationChainReachesVersion13() {
         helper.createDatabase(TEST_DATABASE, 1).close()
         helper.runMigrationsAndValidate(
-            TEST_DATABASE, 12, true,
+            TEST_DATABASE, 13, true,
             EnviousWisprDatabase.MIGRATION_1_2, EnviousWisprDatabase.MIGRATION_2_3, EnviousWisprDatabase.MIGRATION_3_4,
             EnviousWisprDatabase.MIGRATION_4_5, EnviousWisprDatabase.MIGRATION_5_6, EnviousWisprDatabase.MIGRATION_6_7,
             EnviousWisprDatabase.MIGRATION_7_8, EnviousWisprDatabase.MIGRATION_8_9, EnviousWisprDatabase.MIGRATION_9_10,
-            EnviousWisprDatabase.MIGRATION_10_11, EnviousWisprDatabase.MIGRATION_11_12,
+            EnviousWisprDatabase.MIGRATION_10_11, EnviousWisprDatabase.MIGRATION_11_12, EnviousWisprDatabase.MIGRATION_12_13,
         ).close()
     }
 

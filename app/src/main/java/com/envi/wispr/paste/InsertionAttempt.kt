@@ -1,5 +1,7 @@
 package com.envi.wispr.paste
 
+import com.envi.wispr.dictionary.ObservedInsertion
+
 import com.envi.wispr.insertion.InsertionText
 import com.envi.wispr.paste.AccessibilityInsertionRules.EditorRead
 import com.envi.wispr.paste.AccessibilityInsertionRules.EditorSelection
@@ -138,6 +140,7 @@ internal class InsertionAttempt(
     private val text: String,
     private val smartInsertion: Boolean,
     private var deadlineMs: Long,
+    private val captureObservation: Boolean = false,
 ) {
     /** Raises the deadline up to [newDeadlineMs] when a UI fallback switches from auto-return to manual switch (#17). */
     fun extendDeadline(newDeadlineMs: Long) {
@@ -174,6 +177,8 @@ internal class InsertionAttempt(
     var returned: Returned = Returned.NONE
         private set
     var evidence: Evidence = Evidence.NONE
+        private set
+    var observation: ObservedInsertion? = null
         private set
     var lastJudgement: Judgement? = null
         private set
@@ -351,6 +356,9 @@ internal class InsertionAttempt(
             lastJudgement = byWindow
             if (byWindow == Judgement.MISS) sawMiss = true
             evidence = Evidence.SURROUNDING
+            if (captureObservation && byWindow == Judgement.VERIFIED) {
+                observation = AccessibilityInsertionRules.windowObservation(record, window)
+            }
             lastMissShape = when (byWindow) {
                 Judgement.VERIFIED -> null
                 Judgement.MISS, Judgement.UNREADABLE -> "judgement=${byWindow.name} evidence=SURROUNDING " +
@@ -369,6 +377,9 @@ internal class InsertionAttempt(
         if (judgement == Judgement.MISS) sawMiss = true
         if (judgement == Judgement.UNREADABLE && unreadableSinceMs < 0) unreadableSinceMs = editor.now()
         evidence = if (judgement == Judgement.UNREADABLE) Evidence.UNREADABLE else Evidence.NODE
+        if (captureObservation && judgement == Judgement.VERIFIED && read != null) {
+            observation = nodeObservation(record, read)
+        }
         lastMissShape = when (judgement) {
             Judgement.VERIFIED -> null
             Judgement.MISS -> "judgement=MISS actualLen=${read?.text?.length ?: -1} " +
@@ -400,6 +411,7 @@ internal class InsertionAttempt(
         if (AccessibilityInsertionRules.judge(nodeRecord(record, read), read) != Judgement.VERIFIED) return null
         lastJudgement = Judgement.VERIFIED
         evidence = Evidence.NODE
+        if (captureObservation) observation = nodeObservation(record, read)
         lastMissShape = null
         return verdict(Judgement.VERIFIED)
     }
@@ -418,6 +430,13 @@ internal class InsertionAttempt(
         return if (actual.length == before.length + paragraph.length && actual.startsWith(before) && actual.endsWith(paragraph)) {
             record.copy(insertedText = paragraph)
         } else record
+    }
+
+    private fun nodeObservation(record: Verification, read: EditorRead): ObservedInsertion? {
+        val effective = nodeRecord(record, read)
+        val observed = AccessibilityInsertionRules.observation(effective, read) ?: return null
+        // The native paragraph ending belongs to Notes. Only the words are eligible for a lesson.
+        return if (effective === record) observed else ObservedInsertion(observed.text, observed.start, observed.end - 1)
     }
 
     private fun verdict(judgement: Judgement): Tick = when {

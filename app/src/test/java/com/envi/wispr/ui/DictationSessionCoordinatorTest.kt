@@ -6,10 +6,15 @@ import com.envi.wispr.snippets.expand
 import com.envi.wispr.audio.AudioCaptureService
 import com.envi.wispr.audio.SpectrumAnalyzer
 import com.envi.wispr.history.TranscriptEntity
+import com.envi.wispr.paste.AutoPasteAvailability
 import com.envi.wispr.paste.InsertionHandoff
 import com.envi.wispr.polish.PolishReason
 import com.envi.wispr.settings.AppPreferencesState
 import com.envi.wispr.vocabulary.CustomTerm
+import com.envi.wispr.vocabulary.DictionaryVocabularyRevision
+import com.envi.wispr.vocabulary.LearnedDictionaryPair
+import com.envi.wispr.vocabulary.LearnedUseInventory
+import com.envi.wispr.vocabulary.StructuredTermRestorer
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.flow
@@ -1233,6 +1238,138 @@ class DictationSessionCoordinatorTest {
         assertEquals("start(autoStop=true, pause=1.5)", rig.capture.startArguments.single())
         assertNull("an ordinary take carries no fallback token", rig.endings.facts.single().settingsFallback)
         assertTrue(fallbackWarnings().isEmpty())
+    }
+
+    @Test
+    fun approvedLearnedUsePublishesTheSameTextToHistoryAndTheEditor() {
+        val captured = CountDownLatch(1)
+        val inventory = LearnedUseInventory(
+            checkNotNull(DictionaryVocabularyRevision.readable()),
+            listOf(LearnedDictionaryPair("heard", "spelling", "lesson", "basil", "Bazel")),
+            StructuredTermRestorer.compile(emptyList()),
+        )
+        val coordinator = rig.coordinator(
+            loadLearnedInventory = { inventory.also { captured.countDown() } },
+            checkLearnedUse = { proposal, original, _, _, _ ->
+                assertEquals("Run basil on the build target.", original)
+                assertEquals("Run Bazel on the build target.", proposal.text)
+                true
+            },
+        )
+        startAndGoLive(coordinator)
+        assertTrue("The take captured the learned inventory", captured.await(5, TimeUnit.SECONDS))
+        val polish = stopAndTranscribe(coordinator, "run basil on the build target")
+        polish.listener!!.onOutcome(polish.outcome("Run basil on the build target.", languageCode = "en"))
+
+        assertEquals(TerminalReason.COMPLETED, rig.endings.awaitOne())
+        rig.host.awaitStopped()
+        assertEquals(listOf(1L to "Run Bazel on the build target."), rig.insertion.pastes.toList())
+        assertEquals("Run Bazel on the build target.", theOnlyRow().finalText)
+    }
+
+    /** #574 review r1 #5: an approval whose take authorization lapsed before publication lands the prepared text. */
+    @Test
+    fun aLapsedAuthorizationPublishesThePreparedText() {
+        val captured = CountDownLatch(1)
+        val inventory = LearnedUseInventory(
+            checkNotNull(DictionaryVocabularyRevision.readable()),
+            listOf(LearnedDictionaryPair("heard", "spelling", "lesson", "basil", "Bazel")),
+            StructuredTermRestorer.compile(emptyList()),
+        )
+        var authorized = true
+        val coordinator = rig.coordinator(
+            loadLearnedInventory = { inventory.also { captured.countDown() } },
+            checkLearnedUse = { _, _, _, _, _ -> authorized = false; true },
+            learnedUseAuthorized = { authorized },
+        )
+        startAndGoLive(coordinator)
+        assertTrue("The take captured the learned inventory", captured.await(5, TimeUnit.SECONDS))
+        val polish = stopAndTranscribe(coordinator, "run basil on the build target")
+        polish.listener!!.onOutcome(polish.outcome("Run basil on the build target.", languageCode = "en"))
+
+        assertEquals(TerminalReason.COMPLETED, rig.endings.awaitOne())
+        rig.host.awaitStopped()
+        assertEquals(listOf(1L to "Run basil on the build target."), rig.insertion.pastes.toList())
+    }
+
+    /** #574 D11: later use runs only on confident English; a French answer lands unchanged and the checker is never asked. */
+    @Test
+    fun aNonEnglishAnswerIsNeverChecked() {
+        val captured = CountDownLatch(1)
+        val inventory = LearnedUseInventory(
+            checkNotNull(DictionaryVocabularyRevision.readable()),
+            listOf(LearnedDictionaryPair("heard", "spelling", "lesson", "basil", "Bazel")),
+            StructuredTermRestorer.compile(emptyList()),
+        )
+        var asked = false
+        val coordinator = rig.coordinator(
+            loadLearnedInventory = { inventory.also { captured.countDown() } },
+            checkLearnedUse = { _, _, _, _, _ -> asked = true; true },
+        )
+        startAndGoLive(coordinator)
+        assertTrue("The take captured the learned inventory", captured.await(5, TimeUnit.SECONDS))
+        val polish = stopAndTranscribe(coordinator, "run basil on the build target")
+        polish.listener!!.onOutcome(polish.outcome("Run basil on the build target.", languageCode = "fr"))
+
+        assertEquals(TerminalReason.COMPLETED, rig.endings.awaitOne())
+        rig.host.awaitStopped()
+        assertFalse("the checker is never asked about non-English text", asked)
+        assertEquals(listOf(1L to "Run basil on the build target."), rig.insertion.pastes.toList())
+    }
+
+    /** #574 B6-R9 r1 #7: a checker-side cancellation is an abstention; the prepared text still lands exactly once. */
+    @Test
+    fun aCancelledCheckPublishesThePreparedTextOnce() {
+        val captured = CountDownLatch(1)
+        val inventory = LearnedUseInventory(
+            checkNotNull(DictionaryVocabularyRevision.readable()),
+            listOf(LearnedDictionaryPair("heard", "spelling", "lesson", "basil", "Bazel")),
+            StructuredTermRestorer.compile(emptyList()),
+        )
+        val coordinator = rig.coordinator(
+            loadLearnedInventory = { inventory.also { captured.countDown() } },
+            checkLearnedUse = { _, _, _, _, _ -> throw kotlinx.coroutines.CancellationException("checker binding cancelled") },
+        )
+        startAndGoLive(coordinator)
+        assertTrue("The take captured the learned inventory", captured.await(5, TimeUnit.SECONDS))
+        val polish = stopAndTranscribe(coordinator, "run basil on the build target")
+        polish.listener!!.onOutcome(polish.outcome("Run basil on the build target.", languageCode = "en"))
+
+        assertEquals(TerminalReason.COMPLETED, rig.endings.awaitOne())
+        rig.host.awaitStopped()
+        assertEquals(listOf(1L to "Run basil on the build target."), rig.insertion.pastes.toList())
+        assertEquals("Run basil on the build target.", theOnlyRow().finalText)
+    }
+
+    @Test
+    fun autoPasteOffDuringTheCheckPreservesThePreparedText() {
+        val captured = CountDownLatch(1)
+        val finalRead = CountDownLatch(1)
+        rig.host.clock = { 1_000L }
+        val inventory = LearnedUseInventory(
+            checkNotNull(DictionaryVocabularyRevision.readable()),
+            listOf(LearnedDictionaryPair("heard", "spelling", "lesson", "basil", "Bazel")),
+            StructuredTermRestorer.compile(emptyList()),
+        )
+        val coordinator = rig.coordinator(
+            loadLearnedInventory = { inventory.also { captured.countDown() } },
+            checkLearnedUse = { _, _, deadline, _, _ ->
+                assertEquals(1_800L, deadline)
+                rig.host.autoPaste = AutoPasteAvailability.NOT_PERMITTED
+                rig.host.onAutoPasteRead = { finalRead.countDown() }
+                true
+            },
+        )
+        startAndGoLive(coordinator)
+        assertTrue("The take captured the learned inventory", captured.await(5, TimeUnit.SECONDS))
+        val polish = stopAndTranscribe(coordinator, "run basil on the build target")
+        polish.listener!!.onOutcome(polish.outcome("Run basil on the build target.", languageCode = "en"))
+
+        assertEquals(TerminalReason.COMPLETED, rig.endings.awaitOne())
+        rig.host.awaitStopped()
+        assertEquals("The approval reached the final readiness check", 0L, finalRead.count)
+        assertEquals(listOf(1L to "Run basil on the build target."), rig.insertion.pastes.toList())
+        assertEquals("Run basil on the build target.", theOnlyRow().finalText)
     }
 
     /**

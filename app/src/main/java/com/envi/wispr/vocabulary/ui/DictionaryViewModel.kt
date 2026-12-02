@@ -18,6 +18,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
+import com.envi.wispr.BuildConfig
+import com.envi.wispr.dictionary.DictionaryConsent
+import com.envi.wispr.vocabulary.LearnedDictionaryPair
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -27,6 +31,16 @@ internal data class DictionaryUiState(
     /** False only in the initial value; every value built from a real emission sets it, an empty list included. */
     val loaded: Boolean = false,
     val allTerms: List<CustomTermRecord> = emptyList(),
+    val learned: List<LearnedDictionaryPair> = emptyList(),
+    val learningState: DictionaryConsent.State = DictionaryConsent.State.OFF,
+    /** Learned words can be applied to new dictation (the take route's checker verified). */
+    val learningUseReady: Boolean = false,
+    /** The polish model later use needs and the phone lacks (its display name and size), or null. */
+    val learningMissingBase: String? = null,
+    /** Self-learning files still on this phone (Off keeps them); drives the Remove button. */
+    val learningFilesRetained: Boolean = false,
+    /** A newly needed checker download waiting for the user's confirmation (name and size), or null. */
+    val learningRouteToConfirm: String? = null,
     val terms: List<CustomTermRecord> = emptyList(),
     val totalCount: Int = 0,
     val search: String = "",
@@ -42,16 +56,23 @@ internal class DictionaryViewModel(
     private val customTermSearch = MutableStateFlow("")
     private val customTermMessage = MutableStateFlow("")
     private val customTermError = MutableStateFlow<String?>(null)
+    // (files retained, last Remove result), refreshed from disk, never from WorkManager (the model work owner observes that).
+    private val learningFiles = MutableStateFlow(false to (null as String?))
 
     val state: StateFlow<DictionaryUiState> = combine(
         customTermRepository.observe(),
         customTermSearch,
         customTermMessage,
         customTermError,
-    ) { terms, termSearch, termMessage, termError ->
+        if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) customTermRepository.observeLearned() else flowOf(emptyList()),
+    ) { terms, termSearch, termMessage, termError, learned ->
         DictionaryUiState(
             loaded = true,
             allTerms = terms,
+            learned = learned.filter {
+                termSearch.isBlank() || it.replacement?.contains(termSearch, ignoreCase = true) == true ||
+                    it.heard?.contains(termSearch, ignoreCase = true) == true
+            },
             terms = terms.filter { record ->
                 termSearch.isBlank() ||
                     record.term.spelling.contains(termSearch, ignoreCase = true) ||
@@ -63,6 +84,16 @@ internal class DictionaryViewModel(
             message = termMessage,
             error = termError,
         )
+    }.combine(DictionaryConsent.state) { common, learning ->
+        common.copy(learningState = learning)
+    }.combine(DictionaryConsent.useReady) { common, route ->
+        common.copy(learningUseReady = route != null)
+    }.combine(learningFiles) { common, files ->
+        common.copy(learningFilesRetained = files.first)
+    }.combine(DictionaryConsent.routeToConfirm) { common, model ->
+        common.copy(learningRouteToConfirm = model?.let { "${it.displayName} (${com.envi.wispr.ui.formatModelBytes(it.files.sumOf { f -> f.expectedBytes })})" })
+    }.combine(DictionaryConsent.missingBase) { common, base ->
+        common.copy(learningMissingBase = base?.let { "${it.displayName} (${com.envi.wispr.ui.formatModelBytes(it.files.sumOf { f -> f.expectedBytes })})" })
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
@@ -70,6 +101,8 @@ internal class DictionaryViewModel(
     )
 
     init {
+        refreshLearningFiles()
+        viewModelScope.launch { DictionaryConsent.state.collect { refreshLearningFiles() } }
         viewModelScope.launch {
             runCatching { customTermRepository.migrateLegacySharedPreferences(appContext) }
                 .onSuccess { imported ->
@@ -78,6 +111,52 @@ internal class DictionaryViewModel(
                 .onFailure { failure ->
                     customTermError.value = failure.message ?: "Could not migrate existing custom terms"
                 }
+        }
+    }
+
+    fun setLearningEnabled(enabled: Boolean) = DictionaryConsent.setRequested(appContext, enabled)
+
+    /** Downloads the missing polish model for later use without selecting it for polish (Play route D1). */
+    fun downloadMissingBase() {
+        val base = DictionaryConsent.missingBase.value ?: return
+        com.envi.wispr.models.ModelDeliveryWorker.launch { com.envi.wispr.models.ModelDeliveryWorker.enqueueSetup(appContext, base) }
+    }
+
+    /** Off keeps the downloaded learning files; this deletes them through the shared installer (Play route D2/G1). */
+    fun removeLearningFiles() {
+        com.envi.wispr.models.ModelDeliveryWorker.launch {
+            com.envi.wispr.models.ModelManifest.DICTIONARY.forEach { model ->
+                com.envi.wispr.models.ModelDeliveryWorker.enqueueRemove(appContext, model)
+            }
+        }
+        // The outcome is the Remove work's own terminal state (ModelWorkViewModel.dictionaryRemoval); retained files are
+        // re-read from disk when the screen next refreshes.
+    }
+
+    fun retryLearning() = DictionaryConsent.retry(appContext)
+
+    /** Re-reads which learning files are still on the phone (after a removal finishes). */
+    fun refreshRetainedFiles() = refreshLearningFiles()
+
+    fun confirmLearningRoute() = DictionaryConsent.confirmRouteDownload(appContext)
+
+    private fun refreshLearningFiles() {
+        viewModelScope.launch {
+            val retained = withContext(Dispatchers.IO) { DictionaryConsent.filesRetained(appContext) }
+            learningFiles.value = retained to learningFiles.value.second
+        }
+    }
+
+    fun removeLearned(revision: String) {
+        updateCustomTerms {
+            if (customTermRepository.dismissLearned(revision)) "Removed learned word" else "Already removed"
+        }
+    }
+
+    fun forgetDismissed() {
+        updateCustomTerms {
+            customTermRepository.forgetLearnedDismissals()
+            "Forgot dismissed corrections"
         }
     }
 

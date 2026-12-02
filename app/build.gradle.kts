@@ -11,6 +11,19 @@ val recoveryQualification = providers.gradleProperty("recoveryQualification").or
     true
 } ?: false
 
+val dictionaryQualification = providers.gradleProperty("dictionaryQualification").orNull?.let {
+    require(it == "true") { "dictionaryQualification accepts only true or an absent property" }
+    true
+} ?: false
+require(!(dictionaryQualification && recoveryQualification)) { "Enable only one qualification flag at a time" }
+// #574 Play route D7: the one switch for self-learning in a built app (BuildConfig and the :dictionary service together).
+// Off unless a build passes -PdictionaryLearning=true; play-internal.yml passes it explicitly and the build receipt records it.
+val dictionaryLearning = providers.gradleProperty("dictionaryLearning").orNull?.let {
+    require(it == "true" || it == "false") { "dictionaryLearning accepts only true or false" }
+    it == "true"
+} ?: false
+val dictionaryJniLibs = layout.buildDirectory.dir("generated/dictionary-jni-libs")
+
 android {
     namespace = "com.envi.wispr"
     compileSdk = 36
@@ -34,6 +47,12 @@ android {
         // build sends nothing. Compiled in, so removing a variable later changes nothing on installed phones.
         buildConfigField("String", "TELEMETRY_POSTHOG_KEY", "\"${providers.gradleProperty("telemetryPostHogKey").orNull.orEmpty()}\"")
         buildConfigField("String", "TELEMETRY_SENTRY_DSN", "\"${providers.gradleProperty("telemetrySentryDsn").orNull.orEmpty()}\"")
+        manifestPlaceholders["dictionaryEngineEnabled"] = "$dictionaryLearning"
+        buildConfigField("boolean", "DICTIONARY_LEARNING_AVAILABLE", "$dictionaryLearning")
+        // The llama.cpp submodule commit this build compiles, for the S1 dictionary prefix contract (#574 Play route D5).
+        buildConfigField("String", "LLAMA_CPP_PIN", "\"${providers.exec { commandLine("git", "-C", rootProject.file("third_party/llama.cpp").path, "rev-parse", "HEAD") }.standardOutput.asText.get().trim()}\"")
+        // The lab door (benches, stage clock): debug builds with -PdictionaryQualification=true only.
+        buildConfigField("boolean", "DICTIONARY_LAB", "false")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
             abiFilters += "arm64-v8a"
@@ -47,6 +66,9 @@ android {
 
     // Opt-in separate app for fresh onboarding UAT without wiping a Play-signed daily installation.
     buildTypes.getByName("debug") {
+        if (dictionaryQualification) {
+            buildConfigField("boolean", "DICTIONARY_LAB", "true")
+        }
         if (providers.gradleProperty("onboardingPreview").orNull == "true") {
             applicationIdSuffix = ".onboardingpreview"
             manifestPlaceholders["applicationLabel"] = "EnviousWispr Preview"
@@ -111,6 +133,11 @@ android {
     sourceSets {
         getByName("test").resources.srcDir("src/main/assets")
         getByName("androidTest").assets.srcDir("$projectDir/schemas")
+        // The word reader ships in every variant (#574 Play route chunk 4): a bundle cannot be built without it.
+        getByName("main").jniLibs.srcDir(dictionaryJniLibs)
+        if (dictionaryQualification) {
+            getByName("androidTest").java.srcDir("src/dictionaryQualificationTest/java")
+        }
         if (recoveryQualification) {
             getByName("release").java.srcDir("src/recoveryQualificationApp/java")
             getByName("release").manifest.srcFile("src/recoveryQualificationApp/AndroidManifest.xml")
@@ -123,6 +150,27 @@ android {
         testBuildType = "release"
         // Both lab APKs use the existing development certificate, never production signing secrets.
         buildTypes.getByName("release").signingConfig = signingConfigs.getByName("debug")
+    }
+}
+
+run {
+    val buildScript = rootProject.file("scripts/build-dictionary-tokenizer.sh")
+    val sources = rootProject.file("native/dictionary-tokenizer")
+    val ndk = androidComponents.sdkComponents.ndkDirectory
+    val buildDictionaryTokenizer = tasks.register<Exec>("buildDictionaryTokenizer") {
+        inputs.file(buildScript)
+        inputs.dir(sources)
+        inputs.file(ndk.map { it.file("source.properties") })
+        outputs.file(dictionaryJniLibs.map { it.file("arm64-v8a/libwispr_dictionary_tokenizer.so") })
+        outputs.upToDateWhen { false } // Cargo owns reuse across compiler environment changes.
+        commandLine(
+            "bash", buildScript.absolutePath, ndk.get().asFile.absolutePath,
+            layout.buildDirectory.dir("dictionary-cargo-target").get().asFile.absolutePath,
+            dictionaryJniLibs.get().asFile.absolutePath,
+        )
+    }
+    tasks.matching { it.name.startsWith("pre") && it.name.endsWith("Build") }.configureEach {
+        dependsOn(buildDictionaryTokenizer)
     }
 }
 

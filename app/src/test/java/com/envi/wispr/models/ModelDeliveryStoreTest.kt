@@ -620,7 +620,11 @@ class ModelDeliveryStoreTest {
     @Test fun aDownloadAfterTheDeathNeverLosesThePreviousModel() {
         val (root, current) = interruptedAdmission(stagingComplete = false)
         try {
-            val status = ModelDeliveryStore(root).download(current, ModelTransport { _, _ -> throw java.io.IOException("network gone") })
+            val changing = mutableListOf<ModelDescriptor>()
+            val status = ModelDeliveryStore(root) { changing += it }
+                .download(current, ModelTransport { _, _ -> throw java.io.IOException("network gone") })
+            assertEquals("restoring the old final folder must refresh consumers even when the download fails",
+                listOf(current), changing)
             assertEquals(DownloadState.FAILED, status.state)
             assertEquals("previous model", java.io.File(root, "demo/model.bin").readText())
         } finally { root.deleteRecursively() }

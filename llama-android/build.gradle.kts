@@ -3,6 +3,9 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// #574 Phase A lab bench: the same property the app reads; debug libraries only, never release.
+val dictionaryQualification = providers.gradleProperty("dictionaryQualification").orNull == "true"
+
 android {
     namespace = "com.envi.wispr.llama"
     compileSdk = 36
@@ -44,6 +47,7 @@ android {
                 cmake {
                     // Copy-ahead test switches (#510, s1_jni.cpp) and JNI UTF-8 test switches (#532): debug libraries only.
                     cppFlags += listOf("-DEW_COPY_AHEAD_TEST_SWITCHES", "-DEW_S1_TEST_SWITCHES")
+                    if (dictionaryQualification) cppFlags += "-DEW_DICTIONARY_BENCH"
                 }
             }
         }

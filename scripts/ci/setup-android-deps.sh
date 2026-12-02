@@ -23,3 +23,11 @@ y
 SDK_LICENSES
 
 printf 'sdk.dir=%s\ncmake.dir=%s/cmake/3.31.6\n' "$ANDROID_HOME" "$ANDROID_HOME" > local.properties
+
+# #574: every variant links the dictionary word reader (native/dictionary-tokenizer), built from source with the
+# pinned Rust toolchain in native/dictionary-tokenizer/rust-toolchain.toml. CI installs it with
+# dtolnay/rust-toolchain; a local machine needs rustup. Fail here, with the fix, rather than mid-Gradle.
+if ! command -v cargo >/dev/null 2>&1; then
+  echo 'Rust is required: install rustup, then: rustup toolchain install 1.91.1 --target aarch64-linux-android' >&2
+  exit 1
+fi

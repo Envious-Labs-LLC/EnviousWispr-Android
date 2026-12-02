@@ -194,18 +194,46 @@ class ModelBootstrapApplication : Application() {
         val app = this
         // #108: the swap gate opens once no admission is left half done (a cheap check for `.old`, no hashing), so
         // no engine binds while recovery could still move a model folder. The common start opens it right here.
-        val interrupted = runCatching { ModelManifest.all.any { ModelDeliveryStore(ModelStorage.root(app)).interruptedAdmission(it) } }.getOrDefault(true)
+        val modelStore = ModelStorage.deliveryStore(app)
+        // Self-learning descriptors count only an interrupted rename; their staged downloads never hold the gate (r5 #1).
+        val interrupted = runCatching {
+            ModelManifest.all.any { if (it in ModelManifest.DICTIONARY) modelStore.interruptedRename(it) else modelStore.interruptedAdmission(it) }
+        }.getOrDefault(true)
         if (!interrupted) ModelSwapGate.main.recovered()
         speechUpgradeScope.launch {
+            // #492: an admission a process death interrupted is finished or undone before anything decides the
+            // model is missing. Never throws; serialized with the worker by the store's per-model lock.
             if (interrupted) {
-                // #492: an admission a process death interrupted is finished or undone before anything decides the
-                // model is missing. Never throws; serialized with the worker by the store's per-model lock.
                 ModelManifest.all.forEach { model ->
-                    runCatching { ModelDeliveryStore(ModelStorage.root(app)).reconcile(model) }
+                    // Files the `:dictionary` engine may still hold from the previous process: a non-blocking try of the
+                    // dictionary file lock, else left for the delivery worker (Play route E3/G2).
+                    runCatching {
+                        when {
+                            !com.envi.wispr.dictionary.DictionaryModelLock.covers(model) -> modelStore.reconcile(model)
+                            // Self-learning files: only an interrupted rename is undone at startup; a staged download is
+                            // never promoted here, since consent may be off (review r4 #1). Delivery finishes it later.
+                            // Preselected without the monitor, so an unrelated transfer holding it never delays startup (r6 #3).
+                            model in ModelManifest.DICTIONARY && !modelStore.interruptedRename(model) -> false
+                            model in ModelManifest.DICTIONARY -> modelStore.withModelLock(model) {
+                                if (!modelStore.interruptedRename(model)) false
+                                else com.envi.wispr.dictionary.DictionaryModelLock.of(app).withExclusive(0L) { modelStore.restoreOnly(model) } ?: false
+                            }
+                            // Store monitor first, then the non-blocking file-lock try (G2 order under the closed startup gate).
+                            else -> modelStore.withModelLock(model) {
+                                com.envi.wispr.dictionary.DictionaryModelLock.of(app).withExclusive(0L) { modelStore.reconcile(model) }
+                            } ?: run {
+                                // The lock was held (a previous process's engine): the delivery worker settles it under the
+                                // full store, gate and lock order, queued now (refuter C1).
+                                if (modelStore.interruptedRename(model)) ModelDeliveryWorker.enqueueOwedUpdate(app, model)
+                                false
+                            }
+                        }
+                    }
                         .onSuccess { if (it) com.envi.wispr.debug.DebugLogger.log("ModelDelivery", "Recovered an interrupted model admission (${model.id})") }
                 }
                 ModelSwapGate.main.recovered()
             }
+            com.envi.wispr.dictionary.DictionaryConsent.restore(app)
             runCatching { ModelDeliveryWorker.reapplyNetwork(app, onlyLegacyWifi = true) }
                 .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
             SpeechModelUpgrade.run(app)

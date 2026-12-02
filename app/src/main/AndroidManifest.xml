@@ -155,6 +155,12 @@
 
         <!-- Accessibility service for auto-paste -->
         <service
+            android:name=".dictionary.DictionaryEngineService"
+            android:enabled="${dictionaryEngineEnabled}"
+            android:exported="false"
+            android:process=":dictionary" />
+
+        <service
             android:name=".paste.PasteAccessibilityService"
             android:exported="true"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">

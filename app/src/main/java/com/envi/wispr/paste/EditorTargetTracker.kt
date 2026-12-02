@@ -123,6 +123,35 @@ internal class EditorTargetTracker(
     /** The accessibility view id of the pinned editor, or null when nothing is pinned or it has none. */
     val pinnedViewId: String? get() = pinnedTarget?.viewId
 
+    /** Copy only the already pinned identity. The edit observer must not refresh the node here. */
+    fun pinnedObservationTarget(): DictionaryEditTarget? {
+        val node = pinnedTarget?.node ?: return null
+        if (node.isLearningProtected()) return null
+        val copy = AccessibilityNodeInfo.obtain(node)
+        val proof = pinnedTarget?.notes ?: return DictionaryEditTarget(copy, { true }, { source, _ -> source.isFocused })
+        val host = AccessibilityNodeInfo.obtain(proof.host)
+        fun bodyStillCurrent(authorized: () -> Boolean): Boolean =
+            !proof.departed && authorized() && host.refresh() && !host.isLearningProtected() && host.isFocused && authorized() && copy.refresh() && authorized() && copy.getParent(0) == host &&
+                copy.isEditable && !copy.isLearningProtected() && authorized() && host.window?.isFocused == true
+        val evidenceBody = AccessibilityNodeInfo.obtain(copy)
+        val evidenceHost = AccessibilityNodeInfo.obtain(host)
+        return DictionaryEditTarget(copy,
+            { notesSessionLive(proof) },
+            { source, authorized ->
+                // Notes emits keyboard edits from the focus holder. Only its original editable
+                // body supplies the corroborating text, after both identities are checked.
+                !proof.departed && proof.session.generation == proof.captured.generation &&
+                    (source == evidenceBody || source == evidenceHost) && authorized() && evidenceHost.refresh() &&
+                    !evidenceHost.isLearningProtected() && evidenceHost.isFocused && authorized() && evidenceHost.window?.isFocused == true &&
+                    authorized() && evidenceBody.refresh() && evidenceBody.isEditable && !evidenceBody.isLearningProtected() &&
+                    authorized() && evidenceBody.getParent(0) == evidenceHost
+            },
+            eventHost = evidenceHost,
+            verifyForSave = ::bodyStillCurrent,
+            matchesBodyText = { after -> evidenceBody.text?.toString() == after },
+        )
+    }
+
     /** True when the event named a new editable target and it was remembered. */
     fun rememberEditableTarget(event: AccessibilityEvent): Boolean {
         val eventPackage = event.packageName?.toString().orEmpty()

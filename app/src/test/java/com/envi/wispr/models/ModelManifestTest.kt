@@ -49,6 +49,24 @@ class ModelManifestTest {
      * MUTATIONS: reuse a retired id (`parakeet`, `parakeet-sq`: it would share a swept folder); change a byte count or
      * hash; drop a file.
      */
+    /**
+     * #574: the three self-learning descriptors, each pinned to the SHA-1 of its sorted `name sha256` lines (the hosted
+     * path segment), never onboarding or polish models. REVERT: change a hash or size without moving the revision.
+     */
+    @Test fun dictionaryDescriptorsArePinnedToTheirOwnFileLists() {
+        ModelManifest.DICTIONARY.forEach { model ->
+            assertTrue(model.id, model.isAvailable)
+            val lines = model.files.map { "${it.name} ${it.sha256}" }.sorted().joinToString("\n")
+            val sha1 = java.security.MessageDigest.getInstance("SHA-1").digest(lines.toByteArray()).joinToString("") { "%02x".format(it) }
+            assertEquals(model.id, sha1, model.pinnedRevision)
+            assertFalse(model.id, model in ModelManifest.ONBOARDING || model in ModelManifest.LOCAL_POLISH)
+        }
+        assertEquals(listOf(281_519_483L + 34_363_188L, 80_767_264L + 8_144_684L, 45_591_320L),
+            ModelManifest.DICTIONARY.map { m -> m.files.sumOf { it.expectedBytes } })
+        assertEquals(listOf("dictionary-learning", "dictionary-check-s1", "dictionary-check-micro"), ModelManifest.DICTIONARY.map { it.id })
+        assertTrue(ModelManifest.all.containsAll(ModelManifest.DICTIONARY))
+    }
+
     @Test fun theSpeechModelIsParakeetUltraUnderItsOwnId() {
         val speech = ModelManifest.parakeet
         assertEquals("parakeet-ultra", speech.id)
@@ -154,6 +172,11 @@ class ModelManifestTest {
                 "eg1-micro/llm.mnn",
                 "eg1-micro/llm.mnn.weight",
                 "eg1-micro/tokenizer.mtok",
+                "dictionary-learning/edit-judge-recovered-fp16-storage.onnx",
+                "dictionary-learning/tokenizer.json",
+                "dictionary-check-s1/s1c-d5-f16.gguf",
+                "dictionary-check-s1/dictionary-prefix.bin",
+                "dictionary-check-micro/lora.mnn",
             ),
             withoutFallback,
         )

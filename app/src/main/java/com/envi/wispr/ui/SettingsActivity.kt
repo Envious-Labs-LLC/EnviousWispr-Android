@@ -90,7 +90,10 @@ class SettingsActivity : ComponentActivity() {
         enableEdgeToEdge()
         val thirdPartyNotices = runCatching {
             assets.open("THIRD_PARTY_NOTICES.txt").bufferedReader().use { it.readText() }
-        }.getOrElse { "Third-party notices are unavailable in this build." }
+        }.getOrElse { "Third-party notices are unavailable in this build." } + "\n\n" + runCatching {
+            // The Rust crates in the dictionary word reader, generated with the repository notices (#574).
+            assets.open("THIRD_PARTY_NOTICES_RUST.txt").bufferedReader().use { it.readText() }
+        }.getOrElse { "Notices for the dictionary word reader are unavailable in this build." }
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) { polishViewModel.observeProcessingUpdates() }
         }
@@ -172,6 +175,14 @@ class SettingsActivity : ComponentActivity() {
                             onDelete = dictionaryViewModel::deleteCustomTerm,
                             onBulkDelete = dictionaryViewModel::bulkDeleteCustomTerms,
                             onImport = dictionaryViewModel::importCustomTerms,
+                            onSetLearningEnabled = dictionaryViewModel::setLearningEnabled,
+                            onRemoveLearningFiles = dictionaryViewModel::removeLearningFiles,
+                            onDownloadLearningBase = dictionaryViewModel::downloadMissingBase,
+                            onConfirmLearningRoute = dictionaryViewModel::confirmLearningRoute,
+                            onRetryLearning = dictionaryViewModel::retryLearning,
+                            onLearningRemovalSettled = dictionaryViewModel::refreshRetainedFiles,
+                            onRemoveLearned = dictionaryViewModel::removeLearned,
+                            onForgetDismissed = dictionaryViewModel::forgetDismissed,
                             onPreviewContacts = dictionaryViewModel::previewContactsImport,
                             onApplyContacts = dictionaryViewModel::applyContactsImport,
                         ),

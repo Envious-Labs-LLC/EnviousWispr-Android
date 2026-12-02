@@ -51,6 +51,9 @@ internal object ModelManifest {
     private const val s1Repo = "superwhisper/s1-mini-GGUF"
     private const val s1Revision = "34add00a48a2e5d24e5a4ee5405a99620a3a240c"
     private const val eg1Revision = "eg1-micro-1.0-g3d-mnn-b32"
+    private const val DICTIONARY_LEARNING_REVISION = "fe87cdf8defeb5d242d7318ab5a6f4088dfd0ef5"
+    private const val DICTIONARY_CHECK_S1_REVISION = "0bb4dd4aa43c7ca37c8dd4e48be97842b143bcf6"
+    private const val DICTIONARY_CHECK_MICRO_REVISION = "d370abf6eb9edd40bbab244620edc27025985be9"
     private fun resolve(repo: String, revision: String, file: String) = "https://huggingface.co/$repo/resolve/$revision/$file?download=true"
 
     /**
@@ -106,9 +109,58 @@ internal object ModelManifest {
         // rebuilt and 16 MiB of KV scratch (peak seen 15,138,816).
         engineCacheBytes = 699_969_536L + 5L * 24_750_854L + 16_777_216L,
     )
+    /**
+     * Self-learning (#574, Play route plan 3a-6): three descriptors on the shared installer, so an EG-1 Micro learner never
+     * downloads S1 files. [dictionaryLearning] (edit judge and its tokenizer) serves both routes; the later-use checker is
+     * [dictionaryCheckS1] (S1 adapter and its saved prompt state, bound to the S1 base) or [dictionaryCheckMicro] (the
+     * EG-1 Micro split-LoRA add-on, exported against [eg1Micro]'s five files). Each revision is the SHA-1 of its sorted
+     * `name sha256` lines (`ModelManifestTest`). Opt-in only: never in [ONBOARDING] or [LOCAL_POLISH].
+     */
+    val dictionaryLearning = ModelDescriptor(
+        id = "dictionary-learning",
+        engineId = "onnxruntime",
+        displayName = "Learn from my edits",
+        creator = "Envious Labs",
+        license = "Envious Labs model weights on mmBERT-small (MIT)",
+        notice = "THIRD_PARTY_NOTICES.txt",
+        pinnedRevision = DICTIONARY_LEARNING_REVISION,
+        files = listOf(
+            ModelFile("edit-judge-recovered-fp16-storage.onnx", 281_519_483L, "76ffeeed7e1b8fb42d63180b3b6aaed01257b4d56100bbf7cec672d7c86a2f4b", hosted("dictionary", DICTIONARY_LEARNING_REVISION, "edit-judge-recovered-fp16-storage.onnx")),
+            ModelFile("tokenizer.json", 34_363_188L, "609d8f4c067cd3950f88594c5a802616cea245823836ef5848ee4fc40aab5b6f", hosted("dictionary", DICTIONARY_LEARNING_REVISION, "tokenizer.json")),
+        ),
+    )
+    val dictionaryCheckS1 = ModelDescriptor(
+        id = "dictionary-check-s1",
+        engineId = "llama.cpp",
+        displayName = "Learned words for S1-mini",
+        creator = "Envious Labs",
+        license = "Envious Labs adapter on S1-mini (Apache License 2.0)",
+        notice = "THIRD_PARTY_NOTICES.txt",
+        pinnedRevision = DICTIONARY_CHECK_S1_REVISION,
+        files = listOf(
+            ModelFile("s1c-d5-f16.gguf", 80_767_264L, "43da0f1ceda643a26a20898e3577476d4eedace5ff8b0f1ab03e9ff84f54f825", hosted("dictionary-check-s1", DICTIONARY_CHECK_S1_REVISION, "s1c-d5-f16.gguf")),
+            ModelFile("dictionary-prefix.bin", 8_144_684L, "c8e8761e90d553282331b3f4c9bb87e34ef76f994196319a51a6d488f19f9efc", hosted("dictionary-check-s1", DICTIONARY_CHECK_S1_REVISION, "dictionary-prefix.bin")),
+        ),
+    )
+    val dictionaryCheckMicro = ModelDescriptor(
+        id = "dictionary-check-micro",
+        engineId = "mnn",
+        displayName = "Learned words for EG-1 Micro",
+        creator = "Envious Labs",
+        license = "Envious Labs proprietary model weights",
+        notice = "THIRD_PARTY_NOTICES.txt",
+        pinnedRevision = DICTIONARY_CHECK_MICRO_REVISION,
+        files = listOf(
+            ModelFile("lora.mnn", 45_591_320L, "ce912a44ba6934c61137152fdc153d4e87f6d6c9d5ee8982760b194b49fc4fcb", hosted("dictionary-check-micro", DICTIONARY_CHECK_MICRO_REVISION, "lora.mnn")),
+        ),
+        // The private EG-1 Micro weight cache `:dictionary` builds for this checker (quality plan B6-R9), measured on the S26.
+        engineCacheBytes = 699_969_536L,
+    )
+    val DICTIONARY = listOf(dictionaryLearning, dictionaryCheckS1, dictionaryCheckMicro)
+
     val ONBOARDING = listOf(parakeet, s1)
     val LOCAL_POLISH = listOf(s1, eg1Micro)
-    val all = listOf(parakeet, s1, eg1Micro)
+    val all = listOf(parakeet, s1, eg1Micro) + DICTIONARY
 
     fun localPolish(id: String?): ModelDescriptor = LOCAL_POLISH.firstOrNull { it.id == id } ?: s1
 }

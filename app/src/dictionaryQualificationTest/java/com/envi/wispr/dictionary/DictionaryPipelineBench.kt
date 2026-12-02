@@ -57,6 +57,7 @@ class DictionaryPipelineBench {
     private val context: Context get() = instrumentation.targetContext
     private val args get() = InstrumentationRegistry.getArguments()
     private var gapMs = 0L
+    private var measureWarmMemory = false
     private var checkerRoute = ROUTE_S1
 
     @Test
@@ -70,6 +71,9 @@ class DictionaryPipelineBench {
         val takeMs = args.getString("pipeTakeMs")?.toLong() ?: 3_000L
         // Diagnostic only: wait this long after prepared text before the check (contention right after speech).
         gapMs = args.getString("pipeGapMs")?.toLong() ?: 0L
+        // Warm memory is a separate measurement run (B3): its ~190 ms dumpsys read would otherwise give the checker
+        // warm-up time the app never has, or land inside the timed window (review r16 #1).
+        measureWarmMemory = args.getString("pipeWarmMemory") == "true"
         val assets = File(context.filesDir, "dictionary-qualification")
         if (args.getString("benchFromTmp") == "true") {
             check(assets.isDirectory || assets.mkdirs())
@@ -141,9 +145,8 @@ class DictionaryPipelineBench {
             val raw = transcribe(asr, speech)
             val prepared = if (policy is PolishPolicy.Off) raw else polishText(polish.second, raw, policy)
             if (gapMs > 0) delay(gapMs)
-            // B3: every app process's PSS with the checker warm, taken before the timed window starts (a dumpsys read of
-            // every process takes ~190 ms and is not part of the take).
-            val warmPss = JSONObject(processMemoryKb() as Map<*, *>)
+            // B3 memory runs only: every app process's PSS with the checker warm (timing from such runs is not a receipt).
+            val warmPss = if (measureWarmMemory) JSONObject(processMemoryKb() as Map<*, *>) else null
             DictionaryStageClock.mark("prepared_text", "route=$route arm=$arm gap_ms=$gapMs")
             val preparedAt = SystemClock.elapsedRealtime()
             val inventory = LearnedUseInventory(
@@ -164,7 +167,7 @@ class DictionaryPipelineBench {
                 .put("check_ms", checkMs).put("stop_to_prepared_ms", preparedAt - stop)
                 .put("warmup_started", warmup != null).put("checker", checkerRoute)
                 .put("process_pss_kb", JSONObject(processMemoryKb() as Map<*, *>))
-                .put("process_pss_kb_warm", warmPss)
+                .put("process_pss_kb_warm", warmPss ?: JSONObject.NULL)
         } finally {
             warmup?.close()
             instrumentation.runOnMainSync { runCatching { context.unbindService(polish.first) } }

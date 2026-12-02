@@ -350,16 +350,19 @@ class PasteAccessibilityService : AccessibilityService() {
             // One absolute edit deadline covers detection and judging (review r2 #8).
             val editDeadline = android.os.SystemClock.elapsedRealtime() + com.envi.wispr.dictionary.DICTIONARY_EDIT_BUDGET_MS
             // D11: learn only from confident English context, detected off main inside the edit budget.
+            val languageStart = android.os.SystemClock.elapsedRealtime()
             val language = withContext(Dispatchers.Default) {
                 withTimeoutOrNull(EDIT_LANGUAGE_BUDGET_MS) {
                     com.envi.wispr.cleanup.CleanupLanguagePolicy.resolve(editLanguage.detect(candidate.context))
                 }
             }
+            // The detector blocks, so the timeout cannot cut it short: the measured time is logged with every outcome.
+            val languageMs = android.os.SystemClock.elapsedRealtime() - languageStart
             if (language != com.envi.wispr.cleanup.CleanupLanguage.Known("en")) {
                 outcome(when (language) {
-                    null -> "Not learned: check=language_timeout"
-                    com.envi.wispr.cleanup.CleanupLanguage.Unknown -> "Not learned: check=language_unknown"
-                    is com.envi.wispr.cleanup.CleanupLanguage.Known -> "Not learned: check=language_not_english"
+                    null -> "Not learned: check=language_timeout_null elapsedMs=$languageMs"
+                    com.envi.wispr.cleanup.CleanupLanguage.Unknown -> "Not learned: check=language_unknown elapsedMs=$languageMs"
+                    is com.envi.wispr.cleanup.CleanupLanguage.Known -> "Not learned: check=language_not_english elapsedMs=$languageMs"
                 })
                 return@launch
             }

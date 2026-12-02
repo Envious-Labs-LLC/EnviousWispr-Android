@@ -46,6 +46,7 @@ internal class DictionaryEditWatch(
         var editTime = armedAt
         var hadOverlappingComposition = false
         var firstCaretOutside: Int? = null
+        val earlyRejections = HashSet<String>()
         var deciding = false
         var claimed = false
         var job: Job? = null
@@ -83,9 +84,17 @@ internal class DictionaryEditWatch(
 
     fun onTextChanged(event: AccessibilityEvent) {
         val current = watch ?: return
-        if (event.eventTime < current.armedAt || event.windowId != current.target.node.windowId ||
-            event.packageName?.toString() != current.target.node.packageName?.toString()
-        ) return
+        val early = when {
+            event.eventTime < current.armedAt -> "event_before_arm"
+            event.windowId != current.target.node.windowId -> "event_window_mismatch"
+            event.packageName?.toString() != current.target.node.packageName?.toString() -> "event_package_mismatch"
+            else -> null
+        }
+        if (early != null) {
+            // Ignored as before; logged once per check per watch so a no_candidate expiry can be traced.
+            if (current.earlyRejections.add(early)) note(current, "Ignored text event: check=$early")
+            return
+        }
         if (current.deciding) {
             cancel("text_event_in_window_after_handoff")
             return

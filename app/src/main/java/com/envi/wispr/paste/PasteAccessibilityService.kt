@@ -359,7 +359,7 @@ class PasteAccessibilityService : AccessibilityService() {
                 outcome(when (language) {
                     null -> "Not learned: check=language_timeout"
                     com.envi.wispr.cleanup.CleanupLanguage.Unknown -> "Not learned: check=language_unknown"
-                    else -> "Not learned: check=language_not_english"
+                    is com.envi.wispr.cleanup.CleanupLanguage.Known -> "Not learned: check=language_not_english"
                 })
                 return@launch
             }

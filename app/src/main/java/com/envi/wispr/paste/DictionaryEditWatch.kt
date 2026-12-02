@@ -132,7 +132,14 @@ internal class DictionaryEditWatch(
                         else -> before to after
                     }
                 } else null
-                main.post { accept(current, revision, isTarget, snapshot.eventTime, read, missing, sourceUnavailable = source == null) }
+                val ignored = when {
+                    isTarget -> null
+                    source == null -> "event_source_unavailable"
+                    !sameNode -> "event_from_other_node"
+                    !authorized() -> "not_authorized"
+                    else -> "source_not_accepted"
+                }
+                main.post { accept(current, revision, isTarget, snapshot.eventTime, read, missing, ignored) }
             } catch (_: Exception) {
                 main.post { accept(current, revision, true, 0, null, missing = "source_read_threw") }
             }
@@ -146,14 +153,14 @@ internal class DictionaryEditWatch(
         eventTime: Long,
         read: Pair<String, String>?,
         missing: String,
-        sourceUnavailable: Boolean = false,
+        ignored: String? = null,
     ) {
         sourceReadInFlight = false
         if (watch !== current || revision != current.eventRevision) return
         if (!current.target.isCurrent()) { cancel("target_not_current"); return }
-        // An ordinary field's unreadable event is still ignored (behavior unchanged); logged here, in the one completion
+        // A non-target event is still ignored (behavior unchanged); its check is logged here, in the one completion
         // callback, so an expiry with no candidate can be traced to it without a second post.
-        if (!isTarget) { if (sourceUnavailable) note(current, "Ignored text event: check=event_source_unavailable"); return }
+        if (!isTarget) { ignored?.let { note(current, "Ignored text event: check=$it") }; return }
         val why = when {
             SystemClock.uptimeMillis() >= current.deadline -> "deadline_passed"
             read == null -> missing

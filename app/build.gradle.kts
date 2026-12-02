@@ -49,6 +49,8 @@ android {
         buildConfigField("String", "TELEMETRY_SENTRY_DSN", "\"${providers.gradleProperty("telemetrySentryDsn").orNull.orEmpty()}\"")
         manifestPlaceholders["dictionaryEngineEnabled"] = "$dictionaryLearning"
         buildConfigField("boolean", "DICTIONARY_LEARNING_AVAILABLE", "$dictionaryLearning")
+        // The llama.cpp submodule commit this build compiles, for the S1 dictionary prefix contract (#574 Play route D5).
+        buildConfigField("String", "LLAMA_CPP_PIN", "\"${providers.exec { commandLine("git", "-C", rootProject.file("third_party/llama.cpp").path, "rev-parse", "HEAD") }.standardOutput.asText.get().trim()}\"")
         // The lab door (benches, stage clock): debug builds with -PdictionaryQualification=true only.
         buildConfigField("boolean", "DICTIONARY_LAB", "false")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

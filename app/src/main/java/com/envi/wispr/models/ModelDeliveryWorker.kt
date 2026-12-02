@@ -43,7 +43,7 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
             val removed = whenIdle {
                 guardedSwap(model) {
                     store.remove(model) && EngineCache.removeAll(applicationContext, model) &&
-                        (model != ModelManifest.dictionaryCheckMicro || com.envi.wispr.dictionary.DictionaryMicroJudge.removeCache(applicationContext))
+                        (model != ModelManifest.dictionaryCheckMicro && model != ModelManifest.eg1Micro || com.envi.wispr.dictionary.DictionaryMicroJudge.removeCache(applicationContext))
                 }
             } ?: return@withContext Result.retry()
             val removedPolish = localPolishModel(model)

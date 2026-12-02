@@ -23,6 +23,9 @@ internal class DictionaryUseWarmup private constructor(private val context: Cont
 
     private val callback = object : IDictionaryEditResult.Stub() {
         override fun finished(decided: Boolean, approved: Boolean) {
+            if (decided && approved && !closed.get()) use.ready.set(true)
+            // A Micro warm that failed may have retired an unusable cache: let readiness re-verify (review r1 #8).
+            if (decided && !approved && use.route == ROUTE_MICRO) main.post { DictionaryConsent.sharedModelChanged(context) }
             DictionaryStageClock.mark("warmup_answered", "loaded=${decided && approved}")
         }
     }

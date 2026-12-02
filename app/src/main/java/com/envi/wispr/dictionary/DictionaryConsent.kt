@@ -27,6 +27,8 @@ internal object DictionaryConsent {
     // 2: the Play pilot (#574) downloads its files and reads the field after dictation; lab opt-ins confirm again.
     const val NOTICE_VERSION = 2
     private const val MICRO_PREPARE_WAIT_MS = 180_000L
+    private const val PREPARE_ADMISSION_WAIT_MS = 10L * 60_000L
+    private const val PREPARE_ADMISSION_POLL_MS = 15_000L
 
     enum class State { OFF, PREPARING, READY, MODELS_MISSING, STOPPING, SAVE_ON_FAILED, SAVE_OFF_FAILED }
 
@@ -123,7 +125,17 @@ internal object DictionaryConsent {
                 }
                 // EG-1 Micro: the private engine cache is built once, outside dictation, by `:dictionary` (B6-R9).
                 if (useFiles && route == ROUTE_MICRO) {
-                    useFiles = prepareDictionaryUse(context, ROUTE_MICRO, MICRO_PREPARE_WAIT_MS) == true
+                    // The build runs only between takes and with memory headroom (B6-R9 r5 #2, review r1 #7).
+                    var waited = 0L
+                    while (request == ownRequest && waited < PREPARE_ADMISSION_WAIT_MS &&
+                        !(ModelSwapGate.main.idle && DictionaryMemoryAdmission.allowsWarmup(context))
+                    ) {
+                        kotlinx.coroutines.delay(PREPARE_ADMISSION_POLL_MS)
+                        waited += PREPARE_ADMISSION_POLL_MS
+                    }
+                    if (request != ownRequest) return
+                    useFiles = ModelSwapGate.main.idle && DictionaryMemoryAdmission.allowsWarmup(context) &&
+                        prepareDictionaryUse(context, ROUTE_MICRO, MICRO_PREPARE_WAIT_MS) == true
                 }
                 if (request != ownRequest) return
                 if (revision == sharedModelRevision.get()) {

@@ -28,6 +28,7 @@ internal object DictionaryMicroJudge {
     @Volatile private var primedKey: String? = null
     @Volatile private var loadedKey: String? = null
     @Volatile private var loadedThreads = 0
+    @Volatile private var ownerKey: String? = null
     /** The cache generation the last warm could not load; [retireFailedGeneration] removes exactly that one. */
     @Volatile private var failedGeneration: String? = null
 
@@ -87,7 +88,8 @@ internal object DictionaryMicroJudge {
             removeFiles(staging)
             return false
         }
-        val generation = ModelManifest.eg1Micro.pinnedRevision
+        val generation = java.util.UUID.randomUUID().toString()
+        val inputs = inputStamps(context) ?: run { removeFiles(staging); return false }
         // Build under a shared lease: it only reads the installed base (B6-R9 r5 #1).
         val read = lock.shared(LEASE_BUILD_WAIT_MS) ?: run { removeFiles(staging); return false }
         val built = try {
@@ -103,26 +105,41 @@ internal object DictionaryMicroJudge {
         if (!built || !EgOneMnnRuntime.cacheBuilt(staging) || !writeManifest(staging, generation)) { removeFiles(staging); return false }
         // Commit under a short exclusive lease, after rechecking the base it was built against (r6 #1).
         val committed = lock.withExclusive(LEASE_COMMIT_WAIT_MS) {
-            config(context) != null && ModelManifest.eg1Micro.pinnedRevision == generation && staging.renameTo(target)
+            // A base or checker reinstall, repair or removal since admission changes the stamps: never publish then.
+            val sameInputs = inputStamps(context) == inputs
+            // A leftover target that never verified (an interrupted earlier commit) is replaced, not kept.
+            if (sameInputs && target.exists() && !cachePublished(context)) removeFiles(target)
+            sameInputs && !target.exists() && staging.renameTo(target)
         } == true
         if (!committed) removeFiles(staging)
         return committed && cachePublished(context)
+    }
+
+    /** The installed base's and checker's installation stamps; null when either is missing. */
+    private fun inputStamps(context: Context): Pair<String, String>? {
+        val root = com.envi.wispr.models.ModelStorage.root(context)
+        val base = S1ModelSelector.installationStamp(root, ModelManifest.eg1Micro) ?: return null
+        val checker = S1ModelSelector.installationStamp(root, ModelManifest.dictionaryCheckMicro) ?: return null
+        return base to checker
     }
 
     /** Every cache file's name and size, written last into staging; readiness requires all of them (r6 #3). */
     private fun writeManifest(folder: File, generation: String): Boolean = runCatching {
         val files = folder.listFiles().orEmpty().filter { it.isFile && it.name != MANIFEST }.sortedBy { it.name }
         val body = buildString {
-            append(generation).append('\n')
+            append(ModelManifest.eg1Micro.pinnedRevision).append(' ').append(generation).append('\n')
             files.forEach { append(it.name).append(' ').append(it.length()).append('\n') }
         }
         File(folder, MANIFEST).writeText(body)
         true
     }.getOrDefault(false)
 
+    private fun generationOf(folder: File): String? =
+        runCatching { File(folder, MANIFEST).readLines().firstOrNull()?.substringAfter(' ', "")?.takeIf { it.isNotEmpty() } }.getOrNull()
+
     private fun manifestHolds(folder: File): Boolean = runCatching {
         val lines = File(folder, MANIFEST).readLines().filter { it.isNotBlank() }
-        lines.firstOrNull() == ModelManifest.eg1Micro.pinnedRevision && lines.size > 1 && lines.drop(1).all { line ->
+        lines.firstOrNull()?.substringBefore(' ') == ModelManifest.eg1Micro.pinnedRevision && lines.size > 1 && lines.drop(1).all { line ->
             val name = line.substringBeforeLast(' ')
             File(folder, name).let { it.isFile && it.length() == line.substringAfterLast(' ').toLong() }
         }
@@ -130,9 +147,12 @@ internal object DictionaryMicroJudge {
 
     /** Removes the generation a warm failed to load, under an exclusive lease; Micro then reports PREPARING again. */
     fun retireFailedGeneration(context: Context, lock: DictionaryModelLock) {
-        val name = failedGeneration ?: return
+        val generation = failedGeneration ?: return
         failedGeneration = null
-        lock.withExclusive(LEASE_COMMIT_WAIT_MS) { File(root(context), name).takeIf { it.isDirectory }?.let { removeFiles(it) } }
+        // Only the exact generation warm opened: a rebuilt one with the same folder name carries a new id.
+        lock.withExclusive(LEASE_COMMIT_WAIT_MS) {
+            cache(context).takeIf { generationOf(it) == generation }?.let { removeFiles(it) }
+        }
     }
 
     /** Removes every generation of the private cache (Remove of the Micro checker); the caller holds the exclusive lease. */
@@ -153,6 +173,7 @@ internal object DictionaryMicroJudge {
      */
     fun warm(context: Context, adapter: File, key: String): Boolean {
         primedKey = null
+        ownerKey = key
         if (!adapter.isFile || !cachePublished(context)) return false
         val config = config(context) ?: return false
         val base = config.path + "|" + adapter.path
@@ -164,7 +185,7 @@ internal object DictionaryMicroJudge {
             DictionaryStageClock.mark("micro_threads_used", "threads=$threads")
             val status = MnnNative.loadModel(config.path, "cpu", threads, cache(context).path, "")
             // A committed generation that still fails to load is retired by the caller after it drops its lease (r6 #1).
-            if (status.isNotEmpty()) { unload(); failedGeneration = cache(context).name; return false }
+            if (status.isNotEmpty()) { unload(); failedGeneration = generationOf(cache(context)); return false }
             // MNN joins llm_model to the base folder (llmconfig.hpp llm_model()), so the child gets a relative path.
             val relative = config.parentFile!!.toPath().relativize(adapter.toPath()).toString()
             if (MnnNative.checkerLoad(relative).isNotEmpty()) { unload(); return false }
@@ -196,11 +217,13 @@ internal object DictionaryMicroJudge {
     /** True while a base or child is loaded in this process. */
     val resident: Boolean get() = loadedKey != null
 
-    fun primedFor(key: String): Boolean = primedKey == key
+    /** True when the resident state was loaded for [key] (primed or not), so its retire may free it (review r1 #9). */
+    fun ownedBy(key: String): Boolean = ownerKey == key
 
     /** Frees the child, then the base. Safe to call when nothing is loaded. */
     fun unload() {
         primedKey = null
+        ownerKey = null
         if (loadedKey != null) {
             MnnNative.checkerUnload()
             MnnNative.unload()

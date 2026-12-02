@@ -47,8 +47,9 @@ internal object DictionaryUseJudge {
 
     fun decide(context: Context, word: String, original: String, rewritten: String): Boolean? {
         val base = baseFile(context) ?: return null
-        // Consent verified both files before any take could reach here (DictionaryFiles.useFilesReady).
-        val prefix = DictionaryFiles.s1Prefix(context).takeIf { it.isFile }
+        // Consent verified both files before any take could reach here (DictionaryFiles.useFilesReady). The saved prefix
+        // is used only while its contract still holds (prompt head and llama.cpp pin, Play route D5); otherwise full decode.
+        val prefix = DictionaryFiles.s1Prefix(context).takeIf { it.isFile && prefixContractHolds() }
         DictionaryStageClock.mark("use_verified")
         val adapter = DictionaryFiles.s1Adapter(context)
         val score = try {
@@ -85,6 +86,13 @@ internal object DictionaryUseJudge {
             "the speaker meant the dictionary word there; otherwise answer A. Answer with one letter." +
             "<|im_end|>\n<|im_start|>user\nDictionary word: $word\n" +
             "A: $original\nB: $rewritten<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+
+    internal fun prefixHead(): String = usePrompt("", "", "").substringBefore("Dictionary word: ")
+
+    internal fun prefixContractHolds(): Boolean =
+        java.security.MessageDigest.getInstance("SHA-256").digest(prefixHead().toByteArray())
+            .joinToString("") { "%02x".format(it) } == DictionaryFiles.S1_PREFIX_PROMPT_SHA256 &&
+            com.envi.wispr.BuildConfig.LLAMA_CPP_PIN == DictionaryFiles.S1_PREFIX_LLAMA_PIN
 
     internal const val APPLY_THRESHOLD = 0.858
 }

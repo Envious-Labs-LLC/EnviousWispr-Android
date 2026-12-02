@@ -23,6 +23,7 @@ private const val MICRO_PREPARE_BOUND_MS = 120_000L
 private const val MICRO_WARM_BOUND_MS = 10_000L
 private const val MICRO_CLEANUP_BOUND_MS = 2_000L
 private const val LEASE_WAIT_MS = 300L
+private const val S1_WARM_BOUND_MS = 5_000L
 
 /** The qualification engine runs in its own process and keeps no model resident between calls. */
 class DictionaryEngineService : Service() {
@@ -43,6 +44,9 @@ class DictionaryEngineService : Service() {
     // DictionaryModelLock leases (Play route D3): held from before any model file opens until native cleanup.
     // s1Lease: S1 warm state (worker thread only); microLease: EG-1 Micro native state (Micro worker only).
     private var s1Lease: DictionaryModelLock.Lease? = null
+    // The take key the S1 warm state belongs to (worker thread; read in onDestroy only to decide on a process kill).
+    @Volatile private var s1WarmKey: String? = null
+    private var s1Pending = 0
     private var microLease: DictionaryModelLock.Lease? = null
     private val modelLock by lazy { DictionaryModelLock.of(this) }
 
@@ -75,6 +79,7 @@ class DictionaryEngineService : Service() {
             }
         }
 
+        // Unkeyed calls from before B6-R9: a check only ever scores a state warmed for its own take, so these abstain.
         override fun checkUse(
             word: String?,
             original: String?,
@@ -82,55 +87,13 @@ class DictionaryEngineService : Service() {
             deadlineElapsedMs: Long,
             callback: IDictionaryEditResult?,
         ) {
-            if (callback == null) return
-            if (!BuildConfig.DICTIONARY_LEARNING_AVAILABLE || !inEngineProcess() ||
-                word.isNullOrBlank() || original.isNullOrBlank() || rewritten.isNullOrBlank() ||
-                word.length > 96 || original.length > 500 || rewritten.length > 500 ||
-                listOf(word, original, rewritten).any { "<|" in it || '\n' in it || '\r' in it }
-            ) {
-                publish(callback, null)
-                return
-            }
-            DictionaryStageClock.mark("use_received")
-            runDecision(deadlineElapsedMs, DICTIONARY_USE_BUDGET_MS, callback) {
-                val lease = s1Lease ?: modelLock.shared(LEASE_WAIT_MS) ?: return@runDecision null
-                s1Lease = null
-                // The decision always unloads, so its lease ends with it.
-                try { DictionaryUseJudge.decide(this@DictionaryEngineService, word, original, rewritten) } finally { lease.release() }
-            }
+            if (callback != null) publish(callback, null)
         }
 
-        override fun retireWarm() {
-            if (!BuildConfig.DICTIONARY_LEARNING_AVAILABLE || !inEngineProcess()) return
-            runCatching { worker.execute { runCatching { DictionaryUseJudge.retire() }; s1Lease?.release(); s1Lease = null } }
-        }
+        override fun retireWarm() = retireWarmFor(ROUTE_S1, s1WarmKey)
 
-        // #574 warm-up. Runs on the same single worker, so a checkUse that arrives during warm-up waits for it (it
-        // would otherwise have to do the same loads itself) and a warm-up never runs during a decision.
         override fun warmUse(callback: IDictionaryEditResult?) {
-            if (callback == null) return
-            if (!BuildConfig.DICTIONARY_LEARNING_AVAILABLE || !inEngineProcess()) {
-                publish(callback, null)
-                return
-            }
-            try {
-                worker.execute {
-                    warming.set(true)
-                    try {
-                        publish(callback, runCatching {
-                            val lease = s1Lease ?: modelLock.shared(LEASE_WAIT_MS)
-                            s1Lease = lease
-                            (lease != null && DictionaryUseJudge.warm(this@DictionaryEngineService)).also { warmed ->
-                                if (!warmed) { lease?.release(); s1Lease = null }
-                            }
-                        }.getOrDefault(false))
-                    } finally {
-                        warming.set(false)
-                    }
-                }
-            } catch (_: RejectedExecutionException) {
-                publish(callback, null)
-            }
+            if (callback != null) publish(callback, null)
         }
 
         override fun prepareUse(route: String?, callback: IDictionaryEditResult?) {
@@ -149,7 +112,7 @@ class DictionaryEngineService : Service() {
 
         override fun warmUseFor(route: String?, key: String?, callback: IDictionaryEditResult?) {
             if (callback == null) return
-            if (route != ROUTE_MICRO) { warmUse(callback); return }
+            if (route != ROUTE_MICRO) { warmS1(key, callback); return }
             if (!BuildConfig.DICTIONARY_LEARNING_AVAILABLE || !inEngineProcess() || key.isNullOrBlank()) { publish(callback, null); return }
             val queued = microSubmit {
                 val bound = deadline.arm(MICRO_WARM_BOUND_MS, ::stopOwnProcess)
@@ -181,7 +144,7 @@ class DictionaryEngineService : Service() {
             callback: IDictionaryEditResult?,
         ) {
             if (callback == null) return
-            if (route != ROUTE_MICRO) { checkUse(word, original, rewritten, deadlineElapsedMs, callback); return }
+            if (route != ROUTE_MICRO) { checkS1(key, word, original, rewritten, deadlineElapsedMs, callback); return }
             if (!BuildConfig.DICTIONARY_LEARNING_AVAILABLE || !inEngineProcess() || key.isNullOrBlank() ||
                 word.isNullOrBlank() || original.isNullOrBlank() || rewritten.isNullOrBlank() ||
                 word.length > 96 || original.length > 500 || rewritten.length > 500 ||
@@ -210,14 +173,76 @@ class DictionaryEngineService : Service() {
         }
 
         override fun retireWarmFor(route: String?, key: String?) {
-            if (route != ROUTE_MICRO) { retireWarm(); return }
+            if (route != ROUTE_MICRO) { retireS1(key); return }
             if (!BuildConfig.DICTIONARY_LEARNING_AVAILABLE || !inEngineProcess() || key.isNullOrBlank()) return
             microSubmit {
-                if (DictionaryMicroJudge.primedFor(key)) {
+                if (DictionaryMicroJudge.ownedBy(key)) {
                     val cleanup = deadline.arm(MICRO_CLEANUP_BOUND_MS, ::stopOwnProcess)
                     try { DictionaryMicroJudge.unload() } finally { cleanup.cancel(); microLease?.release(); microLease = null }
                 }
             }
+        }
+    }
+
+    /** S1 take-start warm-up for [key] (B1, keyed and counted before it is queued, review r1 #3). */
+    private fun warmS1(key: String?, callback: IDictionaryEditResult) {
+        if (!BuildConfig.DICTIONARY_LEARNING_AVAILABLE || !inEngineProcess() || key.isNullOrBlank()) { publish(callback, null); return }
+        val queued = s1Submit {
+            val bound = deadline.arm(S1_WARM_BOUND_MS, ::stopOwnProcess)
+            val warmed = try {
+                val lease = s1Lease ?: modelLock.shared(LEASE_WAIT_MS)
+                s1Lease = lease
+                (lease != null && runCatching { DictionaryUseJudge.warm(this@DictionaryEngineService) }.getOrDefault(false)).also { ok ->
+                    if (ok) s1WarmKey = key else { runCatching { DictionaryUseJudge.retire() }; lease?.release(); s1Lease = null; s1WarmKey = null }
+                }
+            } finally { bound.cancel() }
+            publish(callback, warmed)
+        }
+        if (!queued) publish(callback, null)
+    }
+
+    /** One S1 decision on the state warmed for [key]; any other key abstains (no cold load inside the budget). */
+    private fun checkS1(key: String?, word: String?, original: String?, rewritten: String?, deadlineElapsedMs: Long, callback: IDictionaryEditResult) {
+        if (!BuildConfig.DICTIONARY_LEARNING_AVAILABLE || !inEngineProcess() || key.isNullOrBlank() ||
+            word.isNullOrBlank() || original.isNullOrBlank() || rewritten.isNullOrBlank() ||
+            word.length > 96 || original.length > 500 || rewritten.length > 500 ||
+            listOf(word, original, rewritten).any { "<|" in it || '\n' in it || '\r' in it }
+        ) {
+            publish(callback, null)
+            return
+        }
+        DictionaryStageClock.mark("use_received")
+        runDecision(deadlineElapsedMs, DICTIONARY_USE_BUDGET_MS, callback) {
+            if (s1WarmKey != key) return@runDecision null
+            val lease = s1Lease
+            s1Lease = null
+            s1WarmKey = null
+            // The decision always unloads, so its lease ends with it.
+            try { DictionaryUseJudge.decide(this@DictionaryEngineService, word, original, rewritten) } finally { lease?.release() }
+        }
+    }
+
+    /** Releases the S1 state warmed for [key]; a no-op for any other key. */
+    private fun retireS1(key: String?) {
+        if (!BuildConfig.DICTIONARY_LEARNING_AVAILABLE || !inEngineProcess() || key == null) return
+        s1Submit {
+            if (s1WarmKey == key) {
+                val cleanup = deadline.arm(MICRO_CLEANUP_BOUND_MS, ::stopOwnProcess)
+                try { runCatching { DictionaryUseJudge.retire() } } finally { cleanup.cancel(); s1Lease?.release(); s1Lease = null; s1WarmKey = null }
+            }
+        }
+    }
+
+    /** Counts [task] before queueing it on the S1 and edit worker; false when the service is ending. */
+    private fun s1Submit(task: () -> Unit): Boolean = synchronized(microGate) {
+        if (microDestroyed) return false
+        s1Pending++
+        try {
+            worker.execute { try { task() } finally { synchronized(microGate) { s1Pending-- } } }
+            true
+        } catch (_: RejectedExecutionException) {
+            s1Pending--
+            false
         }
     }
 
@@ -272,17 +297,14 @@ class DictionaryEngineService : Service() {
         engine.takeIf { BuildConfig.DICTIONARY_LEARNING_AVAILABLE && inEngineProcess() }
 
     override fun onDestroy() {
-        val microBusy = synchronized(microGate) {
+        val busy = synchronized(microGate) {
             microDestroyed = true
-            microPending > 0 || DictionaryMicroJudge.resident
+            microPending > 0 || s1Pending > 0 || DictionaryMicroJudge.resident || s1WarmKey != null
         }
-        // EG-1 Micro native state is never cleaned up here: end the process instead (B6-R9).
-        if (microBusy) stopOwnProcess()
+        // Native state or a queued operation is never cleaned up here: end the process instead (B6-R9, review r1 #3).
+        if (busy || active.get() || warming.get() || microActive.get()) stopOwnProcess()
         microWorker.shutdownNow()
         worker.shutdownNow()
-        // A decision or warm-up still holds native state: end the process so nothing stays loaded.
-        if (active.get() || warming.get()) stopOwnProcess()
-        runCatching { DictionaryUseJudge.retire() }
         scheduler.shutdownNow()
         super.onDestroy()
     }

@@ -124,6 +124,20 @@ internal object ModelDeliveryNotification {
         runCatching { context.getSystemService(NotificationManager::class.java).cancel(notificationId(model)) }
     }
 
+    /** A self-learning transfer's paused card has its own id, so WorkManager ending the worker never removes it (r7 #4). */
+    fun pausedId(model: ModelDescriptor): Int = notificationId(model) + 5_000
+
+    fun notifyPaused(context: Context, model: ModelDescriptor, workId: java.util.UUID?) {
+        runCatching {
+            context.getSystemService(NotificationManager::class.java)
+                .notify(pausedId(model), build(context, model, 0, 0, DownloadState.PAUSED, null, ModelDeliveryWorker.downloadWorkName(model), workId))
+        }
+    }
+
+    fun clearPaused(context: Context, model: ModelDescriptor) {
+        runCatching { context.getSystemService(NotificationManager::class.java).cancel(pausedId(model)) }
+    }
+
     private fun formatBytes(bytes: Long): String {
         if (bytes < 1_024L * 1_024L) return "${bytes / 1_024L} KB"
         return String.format(Locale.US, "%.1f GB", bytes / (1_024.0 * 1_024.0 * 1_024.0))

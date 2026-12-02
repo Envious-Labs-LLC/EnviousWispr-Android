@@ -102,7 +102,8 @@ internal object DictionaryMicroJudge {
         val inputs = inputStamps(context) ?: run { removeFiles(staging); return false }
         // Build under a shared lease: it only reads the installed base (B6-R9 r5 #1).
         val read = lock.shared(LEASE_BUILD_WAIT_MS) ?: run { removeFiles(staging); return false }
-        if (resident) return false
+        // Rechecked immediately before the native load, after the reads and the lease (review r7 #2).
+        if (resident || prepareAborted(prepareId)) { read.release(); removeFiles(staging); return false }
         val built = try {
             try {
                 MnnNative.loadModel(config.path, "cpu", threads(context), staging.path, "").isEmpty()
@@ -117,10 +118,12 @@ internal object DictionaryMicroJudge {
         val committed = lock.withExclusive(LEASE_COMMIT_WAIT_MS) {
             // A base or checker reinstall, repair or removal since admission changes the stamps: never publish then.
             // ...and this request is still authorized, rechecked under the lease right before the rename (review r6 #1).
-            val sameInputs = inputStamps(context) == inputs && !prepareAborted(prepareId)
             // A leftover target that never verified (an interrupted earlier commit) is replaced, not kept.
-            if (sameInputs && target.exists() && !cachePublished(context)) removeFiles(target)
-            sameInputs && !target.exists() && staging.renameTo(target)
+            if (target.exists() && !cachePublished(context)) removeFiles(target)
+            // The authorization check and the rename are one step against Off's abort (review r7 #3).
+            synchronized(abortGate) {
+                inputStamps(context) == inputs && !prepareAborted(prepareId) && !target.exists() && staging.renameTo(target)
+            }
         } == true
         if (!committed) removeFiles(staging)
         return committed && cachePublished(context)
@@ -171,7 +174,8 @@ internal object DictionaryMicroJudge {
     private val issued = java.util.concurrent.atomic.AtomicLong()
     private val abortedThrough = java.util.concurrent.atomic.AtomicLong()
     fun newPrepareId(): Long = issued.incrementAndGet()
-    fun abortPrepare() { abortedThrough.set(issued.get()) }
+    private val abortGate = Any()
+    fun abortPrepare() = synchronized(abortGate) { abortedThrough.set(issued.get()) }
     fun prepareAborted(id: Long): Boolean = id <= abortedThrough.get()
 
     /** Bytes the private cache holds now (every generation and staging), for the Storage page. */

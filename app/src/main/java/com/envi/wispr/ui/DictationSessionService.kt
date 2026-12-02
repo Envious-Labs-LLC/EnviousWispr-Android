@@ -281,7 +281,6 @@ class DictationSessionService : Service() {
             chooseLearnedUse = if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) {
                 {
                     // One take-start snapshot of the saved model, with its authorization token (null: no check this take).
-                    DictionaryConsent.onTakeStarted(applicationContext)
                     // The saved route cached off the take path; any saved-model write bumps the take's token first, so a stale
                     // pairing abstains rather than mixing models (review r4 #5, r5 #5).
                     DictionaryConsent.savedRoute?.let { route ->
@@ -290,6 +289,7 @@ class DictationSessionService : Service() {
                 }
             } else null,
             learnedUseAuthorized = { use -> DictionaryConsent.useTokenValid(use.route, use.token) },
+            onTakeAdmitted = { DictionaryConsent.onTakeStarted(applicationContext) },
             prewarmLearnedUse = if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) {
                 { use ->
                     if (DictionaryConsent.useAllowed(use.route) && DictionaryMemoryAdmission.allowsWarmup(applicationContext)) {

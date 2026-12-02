@@ -128,6 +128,8 @@ internal class DictationSessionCoordinator(
     /** #574 B1: starts a text-free warm-up of the later-use checker for one take; closed when the take finishes. */
     // #574 B6-R9: the take's later-use checker route, chosen once at take start; the warm-up and the check both use it.
     private val chooseLearnedUse: (() -> LearnedUseRoute?)? = null,
+    // Every admitted take, whatever the dictionary's state (review r7 #1): stops a pending optional model build.
+    private val onTakeAdmitted: () -> Unit = {},
     // Rechecked under the publication reservation: the take's authorization still holds (B6-R9, review r1 #5).
     private val learnedUseAuthorized: (LearnedUseRoute) -> Boolean = { true },
     private val prewarmLearnedUse: ((LearnedUseRoute) -> java.io.Closeable?)? = null,
@@ -416,6 +418,7 @@ internal class DictationSessionCoordinator(
         val acceptedAtMs = host.elapsedRealtimeMs()
         historyRecovery.recordAdmitted()
         val takeId = UUID.randomUUID().toString().lowercase()
+        runCatching { onTakeAdmitted() }
         PasteAccessibilityService.noteDictionaryTake(takeId)
         learnedInventory?.cancel()
         val dictionaryRevision = DictionaryVocabularyRevision.readable()

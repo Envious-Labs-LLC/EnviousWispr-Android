@@ -590,6 +590,7 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
                         }
                     ) return@withContext null
                     ModelDeliveryControlStore(ModelStorage.root(context)).clear(model)
+                    ModelDeliveryNotification.clearPaused(context, model)
                     val next = request(model, KIND_DOWNLOAD, anyNetwork)
                     manager.enqueueUniqueWork(downloadWorkName(model), ExistingWorkPolicy.KEEP, next).result.get()
                     next.id
@@ -599,6 +600,8 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
 
         /** Off: cancels exactly the transfers it captured, never by the shared name, so a newer request survives (F1). */
         internal fun cancelCaptured(context: Context, ids: Collection<java.util.UUID>) = synchronized(dictionarySubmissions) {
+            // Off: no paused self-learning card outlives learning.
+            ModelManifest.DICTIONARY.forEach { ModelDeliveryNotification.clearPaused(context, it) }
             val manager = WorkManager.getInstance(context)
             ids.forEach { id -> runCatching { manager.cancelWorkById(id).result.get() } }
         }
@@ -670,6 +673,7 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
         }
 
         internal fun enqueueRemove(context: Context, model: ModelDescriptor) = synchronized(dictionarySubmissions) {
+            ModelDeliveryNotification.clearPaused(context, model)
             ModelDeliveryControlStore(ModelStorage.root(context)).write(model, ModelDeliveryControlState.CANCELLED)
             val manager = WorkManager.getInstance(context)
             // Explicit cancellation makes removal win over a queued or running transfer.
@@ -697,7 +701,7 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
             if (model in ModelManifest.DICTIONARY && !ownsActiveTransfer(WorkManager.getInstance(context), model, workId)) return@synchronized
             ModelDeliveryControlStore(ModelStorage.root(context)).write(model, ModelDeliveryControlState.PAUSED)
             // The paused card with Resume, for this transfer, before the worker stops (review r6 #5).
-            if (model in ModelManifest.DICTIONARY) ModelDeliveryNotification.notify(context, model, 0, 0, DownloadState.PAUSED, workId = workId)
+            if (model in ModelManifest.DICTIONARY) ModelDeliveryNotification.notifyPaused(context, model, workId)
             val manager = WorkManager.getInstance(context)
             manager.cancelUniqueWork(downloadWorkName(model))
             manager.cancelUniqueWork(adoptionWorkName(model))

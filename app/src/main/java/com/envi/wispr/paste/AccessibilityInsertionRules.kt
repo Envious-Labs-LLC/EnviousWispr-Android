@@ -238,39 +238,44 @@ internal object AccessibilityInsertionRules {
      * Text observation is stricter than delivery. A full read must identify one unique actual splice.
      * A trusted selection can disambiguate repeats. A collapsed or missing selection cannot.
      */
-    fun observation(verification: Verification, after: EditorRead): ObservedInsertion? {
-        val before = verification.beforeText ?: return null
-        val actual = after.text?.takeUnless { after.isShowingHintText } ?: return null
-        if (before.length > FinishedEditCandidate.MAX_FIELD_CHARS || actual.length > FinishedEditCandidate.MAX_FIELD_CHARS) return null
+    fun observation(verification: Verification, after: EditorRead, onReject: (String) -> Unit = {}): ObservedInsertion? {
+        // [onReject] receives the refusing check's name (no text), for diagnostics only.
+        fun reject(check: String): ObservedInsertion? = null.also { onReject(check) }
+        val before = verification.beforeText ?: return reject("before_text_unknown")
+        val actual = after.text?.takeUnless { after.isShowingHintText } ?: return reject("after_text_unreadable_or_hint")
+        if (before.length > FinishedEditCandidate.MAX_FIELD_CHARS || actual.length > FinishedEditCandidate.MAX_FIELD_CHARS) return reject("field_over_limit")
         val inserted = foldSpaces(verification.insertedText)
-        if (inserted.isEmpty()) return null
+        if (inserted.isEmpty()) return reject("inserted_text_empty")
         val foldedBefore = foldSpaces(before)
         val foldedActual = foldSpaces(actual)
-        if (foldedBefore == foldedActual) return null
+        if (foldedBefore == foldedActual) return reject("field_unchanged")
         val selection = verification.selection
         if (selection != null && selection.start != selection.end) {
-            if (!isSingleInsertion(foldedBefore, selection, inserted, foldedActual)) return null
+            if (!isSingleInsertion(foldedBefore, selection, inserted, foldedActual)) return reject("selection_not_single_insertion")
             return ObservedInsertion(actual, selection.start, selection.start + inserted.length)
         }
-        if (foldedActual.length != foldedBefore.length + inserted.length) return null
+        if (foldedActual.length != foldedBefore.length + inserted.length) return reject("length_delta_mismatch")
         val prefix = foldedBefore.commonPrefixWith(foldedActual).length
         val suffix = foldedBefore.commonSuffixWith(foldedActual).length
         val low = foldedBefore.length - suffix
         val high = prefix
-        if (low > high) return null
+        if (low > high) return reject("splice_bounds_inverted")
         val limit = high + inserted.length
         val first = firstOccurrence(foldedActual, inserted, low, limit)
-        if (first < 0 || firstOccurrence(foldedActual, inserted, first + 1, limit) >= 0) return null
+        if (first < 0) return reject("inserted_text_not_found")
+        if (firstOccurrence(foldedActual, inserted, first + 1, limit) >= 0) return reject("inserted_text_ambiguous")
         return ObservedInsertion(actual, first, first + inserted.length)
     }
 
     /** Reuse the commit proof only when the read includes the entire known field. */
-    fun windowObservation(verification: Verification, after: SurroundingWindow): ObservedInsertion? {
-        val before = verification.beforeWindow ?: return null
-        val baseline = verification.beforeText ?: return null
-        if (!before.atDocumentStart || !after.atDocumentStart || !before.coversDocumentEnd(baseline.length)) return null
-        if (after.before.length + after.after.length > FinishedEditCandidate.MAX_FIELD_CHARS) return null
-        return observation(verification, EditorRead(after.before + after.after, isShowingHintText = false))
+    fun windowObservation(verification: Verification, after: SurroundingWindow, onReject: (String) -> Unit = {}): ObservedInsertion? {
+        val before = verification.beforeWindow ?: return null.also { onReject("before_window_unknown") }
+        val baseline = verification.beforeText ?: return null.also { onReject("before_text_unknown") }
+        if (!before.atDocumentStart || !after.atDocumentStart || !before.coversDocumentEnd(baseline.length)) {
+            return null.also { onReject("window_does_not_cover_field") }
+        }
+        if (after.before.length + after.after.length > FinishedEditCandidate.MAX_FIELD_CHARS) return null.also { onReject("field_over_limit") }
+        return observation(verification, EditorRead(after.before + after.after, isShowingHintText = false), onReject)
     }
 
     /**

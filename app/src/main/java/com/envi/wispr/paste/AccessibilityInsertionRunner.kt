@@ -173,6 +173,10 @@ internal class AccessibilityInsertionRunner(
             deadlineMs = pending.deadlineMs,
             captureObservation = onObservedInsertion != null && DictionaryConsent.allowed && takeId != null && recoveryTranscriptId == null,
         )
+        if (onObservedInsertion != null && takeId != null && recoveryTranscriptId == null && !pending.attempt.captureObservation) {
+            // Decided here, so it is logged whatever the insertion's outcome.
+            DebugLogger.log("DictionaryEdit", "Not watching: check=learning_not_allowed_at_queue", takeId)
+        }
         pendingInsertion = pending
         setContentChanges(true)
         DebugLogger.log(TAG, "Insertion requested; waiting for the original editor")
@@ -258,12 +262,10 @@ internal class AccessibilityInsertionRunner(
                     val missing = when {
                         tick.route != InsertionRoute.COMMIT -> "route_not_commit route=${tick.route}"
                         verifiedSession == null -> "no_verified_commit_session"
-                        observed == null -> "no_observation"
+                        observed == null -> "no_observation reason=${attempt.observationRejection ?: "not_attempted"}"
                         else -> "no_take_owner"
                     }
                     DebugLogger.log("DictionaryEdit", "Not watching: check=$missing", owner)
-                } else if (onObservedInsertion != null && owner != null && pending.recoveryTranscriptId == null) {
-                    DebugLogger.log("DictionaryEdit", "Not watching: check=learning_not_allowed_at_queue", owner)
                 }
                 finish(pending, InsertionOutcomeLine.Outcome.VERIFIED)
                 if (pending.policy.restoreClipboardAfterPaste) {

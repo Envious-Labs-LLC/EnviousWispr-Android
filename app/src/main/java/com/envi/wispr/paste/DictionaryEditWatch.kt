@@ -47,6 +47,7 @@ internal class DictionaryEditWatch(
         var hadOverlappingComposition = false
         var firstCaretOutside: Int? = null
         val earlyRejections = HashSet<String>()
+        var lastSelectionCheck = "none"
         var deciding = false
         var claimed = false
         var job: Job? = null
@@ -229,6 +230,16 @@ internal class DictionaryEditWatch(
         val corroborated = caretOutside && oldStart == oldEnd &&
             current.firstCaretOutside == oldStart && start != oldStart
         if (!current.hadOverlappingComposition && !corroborated) {
+            // Which completion condition this update failed, kept for the expiry line (state only, no text).
+            current.lastSelectionCheck = when {
+                composingStart != -1 -> "composing_active"
+                start != end -> "selection_is_range"
+                start in candidate.start..candidate.end -> "caret_inside_fix"
+                oldStart != oldEnd -> "previous_selection_was_range"
+                current.firstCaretOutside == null -> "first_outside_move"
+                current.firstCaretOutside != oldStart -> "move_not_from_first_outside_position"
+                else -> "caret_did_not_move"
+            }
             current.firstCaretOutside = start.takeIf {
                 caretOutside && oldStart == oldEnd && oldStart in candidate.start..candidate.end
             }
@@ -266,8 +277,8 @@ internal class DictionaryEditWatch(
             current.deciding && current.job?.isActive == true -> "handed_off_job_active"
             current.deciding -> "handed_off_job_done"
             current.candidate == null -> "no_candidate"
-            current.hadOverlappingComposition -> "candidate_not_finished overlappingComposition=true"
-            else -> "candidate_not_finished firstCaretOutside=${current.firstCaretOutside != null}"
+            current.hadOverlappingComposition -> "candidate_not_finished overlappingComposition=true lastSelection=${current.lastSelectionCheck}"
+            else -> "candidate_not_finished firstCaretOutside=${current.firstCaretOutside != null} lastSelection=${current.lastSelectionCheck}"
         }
         return "deadline_passed state=$state readPending=$sourceReadInFlight"
     }

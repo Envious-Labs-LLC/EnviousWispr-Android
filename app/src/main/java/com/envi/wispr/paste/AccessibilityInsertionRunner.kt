@@ -166,12 +166,14 @@ internal class AccessibilityInsertionRunner(
             pending.previousClipboard = previousClipboard
             pending.previousClipboardCaptured = true
         }
+        // Read once: the capture decision and its skip log must describe the same answer.
+        val learningAllowedAtQueue = DictionaryConsent.allowed
         pending.attempt = InsertionAttempt(
             editor = ServiceEditor(pending),
             text = text,
             smartInsertion = policy.smartInsertion,
             deadlineMs = pending.deadlineMs,
-            captureObservation = onObservedInsertion != null && DictionaryConsent.allowed && takeId != null && recoveryTranscriptId == null,
+            captureObservation = onObservedInsertion != null && learningAllowedAtQueue && takeId != null && recoveryTranscriptId == null,
         )
         if (onObservedInsertion != null && takeId != null && recoveryTranscriptId == null && !pending.attempt.captureObservation) {
             // Decided here, so it is logged whatever the insertion's outcome.

@@ -358,15 +358,16 @@ class PasteAccessibilityService : AccessibilityService() {
             }
             // The detector blocks, so the timeout cannot cut it short: the measured time is logged with every outcome.
             val languageMs = android.os.SystemClock.elapsedRealtime() - languageStart
+            val languageTiming = "elapsedMs=$languageMs overBudget=${languageMs > EDIT_LANGUAGE_BUDGET_MS}"
             if (language != com.envi.wispr.cleanup.CleanupLanguage.Known("en")) {
                 outcome(when (language) {
-                    null -> "Not learned: check=language_timeout_null elapsedMs=$languageMs"
-                    com.envi.wispr.cleanup.CleanupLanguage.Unknown -> "Not learned: check=language_unknown elapsedMs=$languageMs"
-                    is com.envi.wispr.cleanup.CleanupLanguage.Known -> "Not learned: check=language_not_english elapsedMs=$languageMs"
+                    null -> "Not learned: check=language_timeout_null $languageTiming"
+                    com.envi.wispr.cleanup.CleanupLanguage.Unknown -> "Not learned: check=language_unknown $languageTiming"
+                    is com.envi.wispr.cleanup.CleanupLanguage.Known -> "Not learned: check=language_not_english $languageTiming"
                 })
                 return@launch
             }
-            outcome("Language check passed elapsedMs=$languageMs")
+            outcome("Language check passed $languageTiming")
             if (!canSend()) { outcome("Not learned: check=cannot_send_before_judge"); return@launch }
             val verdict = judgeDictionaryEdit(this@PasteAccessibilityService, candidate, canSend, editDeadline)
             if (verdict != true) {

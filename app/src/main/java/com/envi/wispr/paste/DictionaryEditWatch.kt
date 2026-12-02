@@ -82,13 +82,13 @@ internal class DictionaryEditWatch(
             event.packageName?.toString() != current.target.node.packageName?.toString()
         ) return
         if (current.deciding) {
-            cancel("the field changed while the fix was being checked")
+            cancel("the field changed after the fix was handed to the check")
             return
         }
         val revision = ++current.eventRevision
         if (sourceReadInFlight || !sourceSlot.compareAndSet(false, true)) {
             // A potentially relevant edit during a wait can break the before/after chain.
-            cancel("a second text change arrived while the first was still being read")
+            cancel("a text change arrived while an earlier one was still being read")
             return
         }
         sourceReadInFlight = true
@@ -109,7 +109,7 @@ internal class DictionaryEditWatch(
                     val why = when {
                         protected -> "the field is protected"
                         source == null -> "the changed field could not be read"
-                        else -> "the change came from a field that is not the dictated one"
+                        else -> "the dictated field could no longer be verified"
                     }
                     main.post { sourceReadInFlight = false; if (watch === current) cancel(why) }
                     return@launch
@@ -129,22 +129,22 @@ internal class DictionaryEditWatch(
     private fun accept(current: Observation, revision: Int, isTarget: Boolean, eventTime: Long, read: Pair<String, String>?) {
         sourceReadInFlight = false
         if (watch !== current || revision != current.eventRevision) return
-        if (!current.target.isCurrent()) { cancel("the dictated field is gone"); return }
+        if (!current.target.isCurrent()) { cancel("the dictated field is no longer current"); return }
         if (!isTarget) return
         val why = when {
             SystemClock.uptimeMillis() >= current.deadline -> "the watch window ended"
-            read == null -> "the change carried no before-and-after text"
+            read == null -> "the change's text was missing or did not match the field"
             read.first != current.text -> "the change did not follow from the last known text (beforeChars=${read.first.length} knownChars=${current.text.length})"
             read.second.length > FinishedEditCandidate.MAX_FIELD_CHARS -> "the field is too long"
             else -> null
         }
         if (why != null || read == null) {
-            cancel(why ?: "the change carried no before-and-after text")
+            cancel(why ?: "the change's text was missing or did not match the field")
             return
         }
         current.text = read.second
         current.candidate = FinishedEditCandidate.from(current.insertion, current.text)
-        current.candidate.let { note(if (it == null) "Edit seen: no single-word fix yet" else "Edit seen: fix of originalChars=${it.original.length} replacementChars=${it.replacement.length}") }
+        current.candidate.let { note(if (it == null) "Edit seen: not yet a fix the app can learn" else "Edit seen: fix of originalChars=${it.original.length} replacementChars=${it.replacement.length}") }
         current.editTime = eventTime
         current.hadOverlappingComposition = false
         current.firstCaretOutside = null
@@ -153,8 +153,8 @@ internal class DictionaryEditWatch(
     fun onSelection(generation: Long, oldStart: Int, oldEnd: Int, start: Int, end: Int, composingStart: Int, composingEnd: Int) {
         val current = watch ?: return
         val why = when {
-            generation != current.inputGeneration -> "the cursor moved in a different input session"
-            !current.target.isCurrent() -> "the dictated field is gone"
+            generation != current.inputGeneration -> "the keyboard session changed"
+            !current.target.isCurrent() -> "the dictated field is no longer current"
             SystemClock.uptimeMillis() >= current.deadline -> "the watch window ended"
             else -> null
         }
@@ -205,8 +205,9 @@ internal class DictionaryEditWatch(
         val current = watch ?: return "the watch window ended"
         val candidate = current.candidate
         return when {
-            current.deciding -> "the watch window ended while the fix was being checked"
-            candidate == null -> "the watch window ended with no fix seen"
+            current.deciding && current.job?.isActive == true -> "the watch window ended while the fix was being checked"
+            current.deciding -> "the watch window ended after the fix check finished without learning"
+            candidate == null -> "the watch window ended with no learnable fix seen"
             current.hadOverlappingComposition -> "the watch window ended after the keyboard composed over the fixed word, with no later cursor move away from it"
             else -> "the watch window ended without the cursor moving away from the fixed word twice"
         }

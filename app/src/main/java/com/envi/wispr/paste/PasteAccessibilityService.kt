@@ -354,7 +354,7 @@ class PasteAccessibilityService : AccessibilityService() {
                 }
             } == com.envi.wispr.cleanup.CleanupLanguage.Known("en")
             if (!english) { DebugLogger.log("DictionaryEdit", "Not learned: the text around the fix is not confidently English"); return@launch }
-            if (!canSend()) { DebugLogger.log("DictionaryEdit", "Not learned: learning was turned off or a new take started"); return@launch }
+            if (!canSend()) { DebugLogger.log("DictionaryEdit", "Not learned: learning or the take changed before checking"); return@launch }
             val verdict = judgeDictionaryEdit(this@PasteAccessibilityService, candidate, canSend, editDeadline)
             if (verdict != true) {
                 DebugLogger.log("DictionaryEdit", if (verdict == false) "Not learned: the judge declined the fix" else "Not learned: the judge returned no decision")
@@ -362,11 +362,14 @@ class PasteAccessibilityService : AccessibilityService() {
             }
             if (!canSend() || !claim()) { DebugLogger.log("DictionaryEdit", "Not learned: the field or learning changed before saving"); return@launch }
             val repository = CustomTermRepository(applicationContext)
-            val learned = runCatching {
+            val saved = runCatching {
                 DictionaryConsent.saveIfCurrent(saveToken) { repository.saveLearned(candidate.original, candidate.replacement) }
-            }.getOrNull()
+            }
+            val learned = saved.getOrNull()
             if (learned == null) {
-                DebugLogger.log("DictionaryEdit", "Not learned: the judge approved but the pair was not saved (learning changed, or the word conflicts with the dictionary)")
+                // Content-free: the exception class only, never its message.
+                DebugLogger.log("DictionaryEdit", saved.exceptionOrNull()?.let { "Not learned: the judge approved but saving failed (${it.javaClass.simpleName})" }
+                    ?: "Not learned: the judge approved but the save was refused (learning changed, or the word is not accepted by the dictionary)")
                 return@launch
             }
             DebugLogger.log("DictionaryEdit", "Learned one pair")
@@ -394,11 +397,11 @@ class PasteAccessibilityService : AccessibilityService() {
     ) {
         if (!DictionaryConsent.allowed || dictionaryTakeId != takeId) return
         fun skip(reason: String) = DebugLogger.log("DictionaryEdit", "Not watching: $reason")
-        val target = tracker.pinnedObservationTarget() ?: return skip("no pinned field to observe")
+        val target = tracker.pinnedObservationTarget() ?: return skip("no eligible field (none pinned, or the field is protected)")
         val packageName = target.node.packageName?.toString() ?: return skip("the field has no app name")
         if (packageName == this.packageName) return
         val generation = editorInputSession?.observationGeneration(packageName, captured)
-            ?: return skip("the keyboard session did not match the insertion")
+            ?: return skip("the keyboard session could not be matched to the insertion")
         dictionaryWatch?.arm(evidence, target, generation)
     }
 

@@ -239,6 +239,12 @@ caught ≥ Mac comparison point − 1.5 pt, wrong swaps ≤ 2.8%, at the phone t
 row 4 unchanged (everyday ≤ 14.0%, name-harm ≤ 41.5%). Phone gate 1 (2026-12-01, `a1/bar/phone-micro-c48`): cutoff 0.8840,
 exam 82.02% caught (Mac 83.08%, −1.06 pt) / 2.15% wrong, everyday 12.21%, name-harm 38.1%: all rows met.
 
+**Final holdout (opened once 2026-12-01, run `enviouswispr-android/runs/2026/12/20261201-201015-android-574-final-holdout-9214/`):**
+S1 met every row. Two fixed limits missed, with the phone equal to or better than Mac on both: Judge 1 false learns 9.14%
+(Mac 9.14%, limit 5.5%) and EG-1 Micro everyday 16.28% (Mac 16.95%, limit 14.0%). Every other row met (Judge 1 recall
+92.07%; S1 81.65% caught / 1.43% wrong / 14.77% everyday; Micro 88.70% caught / 2.49% wrong).
+**Decided 2026-12-01, D-5:** the founder chose "Ship it": for this release those two rows read "no worse than the Mac app".
+
 History (D-4 as asked): the retrained add-on misses §3P D-3's "caught ≥ Mac comparison point" by 1.4 pt at the
 tune-frozen cutoff; no tune cap meets all four EG-1 rows (tune cap 2.3%: 83.61% caught, but name-harm 43.0%). Proposed rule:
 EG-1 Micro caught ≥ Mac comparison point − 1.5 pt with D-3's wrong (≤ 2.8%), everyday (≤ 14.0%) and name-harm (≤ 41.5%) rows

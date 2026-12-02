@@ -42,12 +42,12 @@ internal suspend fun prepareDictionaryUse(
     timeoutMs: Long,
     canSend: () -> Boolean = { true },
     mayStart: () -> Boolean = { false },
-    commit: () -> Boolean = { false },
+    commit: (generation: String) -> Boolean = { false },
 ): Boolean? {
     // The worker asks these synchronously: right before its native load, and to authorize and perform its commit (r8, r9 #1).
     val gate = object : IDictionaryPrepareGate.Stub() {
         override fun mayStart(): Boolean = runCatching { mayStart() }.getOrDefault(false)
-        override fun commit(): Boolean = runCatching { commit() }.getOrDefault(false)
+        override fun commit(generation: String?): Boolean = runCatching { generation != null && commit(generation) }.getOrDefault(false)
     }
     return dictionaryDecision(context, SystemClock.elapsedRealtime() + timeoutMs, canSend) { engine, _, callback ->
         engine.prepareUseGated(route, gate, callback)

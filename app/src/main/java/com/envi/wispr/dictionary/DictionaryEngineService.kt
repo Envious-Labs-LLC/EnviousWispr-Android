@@ -107,7 +107,7 @@ class DictionaryEngineService : Service() {
         override fun prepareUseGated(route: String?, gate: IDictionaryPrepareGate?, callback: IDictionaryEditResult?) {
             if (callback == null) return
             if (gate == null) { publish(callback, null); return }
-            prepare(route, callback, { runCatching { gate.mayStart() }.getOrDefault(false) }, { runCatching { gate.commit() }.getOrDefault(false) })
+            prepare(route, callback, { runCatching { gate.mayStart() }.getOrDefault(false) }, { generation -> runCatching { gate.commit(generation) }.getOrDefault(false) })
         }
 
         // Ungated requests (older callers) are refused: a build must be authorized by the main-process owner (r8 #1).
@@ -115,7 +115,7 @@ class DictionaryEngineService : Service() {
             if (callback != null) publish(callback, null)
         }
 
-        private fun prepare(route: String?, callback: IDictionaryEditResult, mayStart: () -> Boolean, commit: () -> Boolean) {
+        private fun prepare(route: String?, callback: IDictionaryEditResult, mayStart: () -> Boolean, commit: (String) -> Boolean) {
             if (callback == null) return
             if (!BuildConfig.DICTIONARY_LEARNING_AVAILABLE || !inEngineProcess()) { publish(callback, null); return }
             if (route != ROUTE_MICRO) { publish(callback, true); return }

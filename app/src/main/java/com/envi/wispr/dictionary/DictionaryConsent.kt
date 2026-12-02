@@ -129,9 +129,11 @@ internal object DictionaryConsent {
      * loading, or drops its result before committing), and preparation retries between takes (review r6 #2).
      */
     fun onTakeStarted(context: Context) {
+        // Read under the take-admission lock that also records a build's start (review r11 #1).
+        val started = synchronized(ModelSwapGate.main) { buildStarted }
         // Only a build that has not passed start admission is stopped; an admitted one finishes and publishes if its
         // authorization still holds (review r10 #3; the planned overlap).
-        if (prepareInFlight && !buildStarted) abortDictionaryPrepare(context.applicationContext)
+        if (prepareInFlight && !started) abortDictionaryPrepare(context.applicationContext)
     }
 
     /** The verified later-use route, for the Dictionary screen (null while that route's files download or prepare). */
@@ -302,12 +304,14 @@ internal object DictionaryConsent {
                         canSend = { stillWanted() && ModelSwapGate.main.idle && DictionaryMemoryAdmission.allowsWarmup(context) },
                         // Asked by the worker right before loading (no take admitted, memory).
                         mayStart = {
-                            (stillWanted() && ModelSwapGate.main.idle && DictionaryMemoryAdmission.allowsWarmup(context))
-                                .also { if (it) buildStarted = true }
+                            // Memory first; then "no take admitted" and "this build started" are one step under the take
+                            // admission lock, so a take is either refused-over or sees the build as started (review r11 #1).
+                            stillWanted() && DictionaryMemoryAdmission.allowsWarmup(context) &&
+                                synchronized(ModelSwapGate.main) { ModelSwapGate.main.idle.also { if (it) buildStarted = true } }
                         },
                         // Authorized and performed here, under the gate Off takes, so Off and the rename are ordered (r9 #1).
-                        commit = {
-                            DictionaryMicroJudge.commitStaged(context, DictionaryModelLock.of(context)) { rename ->
+                        commit = { generation ->
+                            DictionaryMicroJudge.commitStaged(context, DictionaryModelLock.of(context), generation) { rename ->
                                 // Request and model revision rechecked after the lease, in one step with Off and with every
                                 // revision advance (review r10 #1, #2).
                                 synchronized(offGate) { stillWanted() && rename() }

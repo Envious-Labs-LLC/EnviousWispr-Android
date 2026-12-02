@@ -84,11 +84,13 @@ internal object DictionaryMicroJudge {
      * Builds the weight cache outside dictation: one full load into a staging folder; after the native model is unloaded
      * the folder is renamed into place, which publishes it, so a take never maps a partial cache. True when published.
      */
-    fun prepare(context: Context, lock: DictionaryModelLock, prepareId: Long, mayStart: () -> Boolean = { true }, commit: () -> Boolean = { commitStaged(context, lock) }): Boolean {
+    fun prepare(context: Context, lock: DictionaryModelLock, prepareId: Long, mayStart: () -> Boolean = { true }, commit: (generation: String) -> Boolean = { commitStaged(context, lock, it) }): Boolean {
         if (cachePublished(context)) return true
         val config = config(context) ?: return false
         val target = cache(context)
-        val staging = File(target.parentFile, target.name + STAGING_SUFFIX)
+        val generation = java.util.UUID.randomUUID().toString()
+        // An attempt-specific staging folder, so a late commit for one attempt can never rename another's (review r11 #2).
+        val staging = stagingFor(target, generation)
         // Abandoned staging (and any stale generation) goes before the space check (B6-R9 r5 #3), under the exclusive lease
         // like every other change to this folder (refuter C1).
         lock.withExclusive(LEASE_COMMIT_WAIT_MS) { root(context).listFiles().orEmpty().filter { it != target }.forEach { removeFiles(it) } }
@@ -98,7 +100,6 @@ internal object DictionaryMicroJudge {
             removeFiles(staging)
             return false
         }
-        val generation = java.util.UUID.randomUUID().toString()
         val inputs = inputStamps(context) ?: run { removeFiles(staging); return false }
         // Build under a shared lease: it only reads the installed base (B6-R9 r5 #1).
         val read = lock.shared(LEASE_BUILD_WAIT_MS) ?: run { removeFiles(staging); return false }
@@ -117,7 +118,7 @@ internal object DictionaryMicroJudge {
         // The commit is authorized and performed by the main-process owner in one step ordered with Off (review r9 #1);
         // the staging records the inputs it was built from, which the commit rechecks.
         val committed = !prepareAborted(prepareId) && File(staging, INPUTS).runCatching { writeText("${inputs.first}\n${inputs.second}") }.isSuccess &&
-            runCatching { commit() }.getOrDefault(false)
+            runCatching { commit(generation) }.getOrDefault(false)
         if (!committed) removeFiles(staging)
         return committed && cachePublished(context)
     }
@@ -137,14 +138,19 @@ internal object DictionaryMicroJudge {
      * was built from, replaces an unverified leftover target, and renames. Called by the main-process owner from inside its
      * Off-ordered commit (review r9 #1); safe from any app process.
      */
-    fun commitStaged(context: Context, lock: DictionaryModelLock, authorize: (rename: () -> Boolean) -> Boolean = { it() }): Boolean {
+    private fun stagingFor(target: File, generation: String) = File(target.parentFile, target.name + STAGING_SUFFIX + "-" + generation)
+
+    fun commitStaged(context: Context, lock: DictionaryModelLock, generation: String, authorize: (rename: () -> Boolean) -> Boolean = { it() }): Boolean {
+        if (!generation.matches(Regex("[0-9a-f-]{36}"))) return false
         val target = cache(context)
-        val staging = File(target.parentFile, target.name + STAGING_SUFFIX)
+        val staging = stagingFor(target, generation)
         val built = runCatching { File(staging, INPUTS).readLines() }.getOrNull() ?: return false
         // Installation stamps are read first (store monitors), never while holding the file lease (review r10 #1).
         val now = inputStamps(context) ?: return false
         if (built != listOf(now.first, now.second)) return false
         return lock.withExclusive(LEASE_COMMIT_WAIT_MS) {
+            // The exact completed build: its manifest names this generation and every file it lists is whole.
+            if (generationOf(staging) != generation || !manifestHolds(staging)) return@withExclusive false
             if (target.exists() && !cachePublished(context)) removeFiles(target)
             // Only the final authorization and the rename run inside the caller's Off-ordered step.
             authorize { !target.exists() && staging.renameTo(target) }

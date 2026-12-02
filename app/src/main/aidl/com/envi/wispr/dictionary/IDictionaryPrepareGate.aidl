@@ -7,6 +7,6 @@ interface IDictionaryPrepareGate {
     // Before the native load: true when no take is admitted and the request is still wanted.
     boolean mayStart();
     // After the build: the main-process owner authorizes AND performs the commit rename in one step ordered with Off
-    // (review r9 #1). True when the cache was published.
-    boolean commit();
+    // (review r9 #1). [generation] names the exact completed build (r11 #2). True when the cache was published.
+    boolean commit(String generation);
 }

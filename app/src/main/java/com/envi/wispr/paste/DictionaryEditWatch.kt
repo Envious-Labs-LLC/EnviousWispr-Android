@@ -169,7 +169,7 @@ internal class DictionaryEditWatch(
         if (!current.target.isCurrent()) { cancel("target_not_current"); return }
         // A non-target event is still ignored (behavior unchanged); its check is logged here, in the one completion
         // callback, so an expiry with no candidate can be traced to it without a second post.
-        if (!isTarget) { ignored?.let { note(current, "Ignored text event: check=$it") }; return }
+        if (!isTarget) { ignored?.let { once(current, "Ignored text event: check=$it") }; return }
         val why = when {
             SystemClock.uptimeMillis() >= current.deadline -> expiryReason()
             read == null -> missing

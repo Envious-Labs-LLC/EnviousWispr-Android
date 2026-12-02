@@ -281,6 +281,9 @@ internal class AccessibilityInsertionRunner(
                 recordAndAnnounce(ServiceFallbackReason.NO_INSERTION_ACTION, pending)
             }
             is InsertionAttempt.Tick.Expired -> {
+                if (tick.written && onObservedInsertion != null && attempt.captureObservation) {
+                    DebugLogger.log("DictionaryEdit", "Not watching: check=insertion_unverified", pending.takeId)
+                }
                 DebugLogger.warn(
                     TAG,
                     if (tick.written) {

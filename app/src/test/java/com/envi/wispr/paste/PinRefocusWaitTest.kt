@@ -37,12 +37,26 @@ class PinRefocusWaitTest {
         assertTrue(arm.contains("it.id == target.windowId && it.isFocused"))
         assertTrue(arm.contains("val root = it.root ?: return@runCatching RefocusFocus.UNKNOWN"))
         assertTrue(arm.contains("root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return@runCatching RefocusFocus.NONE"))
-        assertTrue(arm.contains("(if (focused == node) RefocusFocus.SAME else RefocusFocus.OTHER)"))
+        assertTrue(arm.contains("focused == node -> RefocusFocus.SAME"))
+        assertTrue(arm.contains("focused.isEditable -> RefocusFocus.OTHER"))
+        assertTrue(arm.contains("else -> RefocusFocus.PARKED"))
         assertTrue(arm.contains("}.getOrDefault(RefocusFocus.UNKNOWN)"))
         assertTrue(arm.contains("RefocusStart.CHECK_NOW -> rememberedRejection(target) == PIN_OK"))
         // The decision itself: back already pins after the full check, absent focus waits, anything else declines.
         assertEquals(RefocusStart.CHECK_NOW, refocusStart(true, RefocusFocus.SAME))
         assertEquals(RefocusStart.ARM, refocusStart(true, RefocusFocus.NONE))
+        // Telegram parks focus on its chat view during the blink (S26 build 343): wait, as for no focus; the pin needs proof.
+        assertEquals(RefocusStart.ARM, refocusStart(true, RefocusFocus.PARKED))
+        assertEquals(RefocusStart.DECLINE, refocusStart(false, RefocusFocus.PARKED))
+        // The proof: the move onto the parked node happened within the evidence window before the pin, by its own event
+        // time, even when the event is delivered after the pin; an older move (a button the user chose) never proves it.
+        assertTrue(parkedMoveIsBlink(movedAtUptimeMs = 9_950, pinAtUptimeMs = 10_000, evidenceMs = 250))
+        assertTrue(parkedMoveIsBlink(movedAtUptimeMs = 9_750, pinAtUptimeMs = 10_000, evidenceMs = 250))
+        // A button the user moved to 400 ms before the pin is their own move, not the blink.
+        assertFalse(parkedMoveIsBlink(movedAtUptimeMs = 9_600, pinAtUptimeMs = 10_000, evidenceMs = 250))
+        assertFalse(parkedMoveIsBlink(movedAtUptimeMs = 10_001, pinAtUptimeMs = 10_000, evidenceMs = 250))
+        assertEquals("parked_unproved", refocusAdoption(late = false, sameField = true, alreadyPinned = false, rejection = "ok", proved = false))
+        assertEquals(EditorRule.NOT_FOCUSED, refocusAdoption(late = false, sameField = true, alreadyPinned = false, rejection = EditorRule.NOT_FOCUSED, proved = false))
         assertEquals(RefocusStart.DECLINE, refocusStart(true, RefocusFocus.OTHER))
         assertEquals(RefocusStart.DECLINE, refocusStart(true, RefocusFocus.UNKNOWN))
         assertEquals(RefocusStart.DECLINE, refocusStart(false, RefocusFocus.SAME))
@@ -60,7 +74,7 @@ class PinRefocusWaitTest {
         val remember = PasteSources.slice(tracker, "fun rememberEditableTarget(event: AccessibilityEvent): Boolean {", "\n    }\n")
         assertTrue(remember.indexOf("adoptRefocus(snapshot)") in remember.indexOf("lastTarget = snapshot") until remember.indexOf("return true"))
         // A focus move to any other node, editor or not, ends the wait before the editor filter.
-        val moved = remember.indexOf("if (event.eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED && !(source.windowId == wait.windowId && source == wait.node)) {")
+        val moved = remember.indexOf("!focusEvent || waitedNode -> Unit")
         assertTrue(moved in 0 until remember.indexOf("val shouldTrack"))
         assertTrue(remember.indexOf("endRefocusWait()", moved) in moved until remember.indexOf("val shouldTrack"))
         val clear = PasteSources.slice(tracker, "fun clearPinnedTarget() {", "\n    }\n")
@@ -113,5 +127,21 @@ class PinRefocusWaitTest {
         val refocus = PasteSources.slice(tracker, "fun refocusPinnedNode(): RefocusResult {", "\n    }\n")
         val again = refocus.lastIndexOf("if (!isInFocusedWindow(expected.windowId)) return RefocusResult.DECLINED")
         assertTrue(again > refocus.indexOf("siblingHoldsFocus") && again < refocus.indexOf("performAction(AccessibilityNodeInfo.ACTION_FOCUS)"))
+    }
+
+    @Test
+    fun `a parked wait is proved by the parked node's own focus event, and any other focus move ends it`() {
+        val remember = PasteSources.slice(tracker, "fun rememberEditableTarget(event: AccessibilityEvent): Boolean {", "\n    }\n")
+        assertTrue(remember.contains("parkedFocusAtUptimeMs = event.eventTime"))
+        // Only the latest move counts, and a repeated blink event for the parked node never cancels a proved wait.
+        assertTrue(remember.contains("parkedFocusNode = if (source.isEditable) null else AccessibilityNodeInfo.obtain(source)"))
+        assertTrue(remember.contains("val parkedEvent = wait.parked != null && source.windowId == wait.windowId && source == wait.parked"))
+        assertTrue(remember.contains("parkedEvent && parkedMoveIsBlink(event.eventTime, wait.pinAtUptimeMs, PARKED_EVIDENCE_MS) -> {"))
+        assertTrue(remember.indexOf("endRefocusWait()") in 0 until remember.indexOf("val shouldTrack"))
+        val arm = PasteSources.slice(tracker, "private fun armRefocusWait(", "\n    }\n")
+        assertTrue(arm.contains("val proved = parked == null || (parked == parkedFocusNode && parkedMoveIsBlink(parkedFocusAtUptimeMs, pinAt, PARKED_EVIDENCE_MS))"))
+        val adopt = PasteSources.slice(tracker, "private fun adoptRefocus(", "\n    }\n")
+        assertTrue(adopt.contains("proved = wait.proved,"))
+        assertTrue(tracker.contains("const val PARKED_EVIDENCE_MS = 250L"))
     }
 }

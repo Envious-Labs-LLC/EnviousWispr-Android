@@ -32,24 +32,41 @@ internal object EditorRule {
  * very node the wait remembered, in the same window. [alreadyPinned]: something else pinned meanwhile. [rejection]:
  * the full editor rule plus window focus, read at the event, `"ok"` when it passes. Answers `"ok"` or why not.
  */
-/** What holds input focus in the remembered editor's window when the pin checks it (#589). */
-internal enum class RefocusFocus { UNKNOWN, NONE, SAME, OTHER }
+/**
+ * What holds input focus in the remembered editor's window when the pin checks it (#589). [PARKED]: a node that is not
+ * an editor (Telegram parks focus on its chat view during the blink, S26 build 343); [OTHER]: a different editor.
+ */
+internal enum class RefocusFocus { UNKNOWN, NONE, PARKED, SAME, OTHER }
 
 /** What the pin does with an editor that failed on focus alone (#589). */
 internal enum class RefocusStart { CHECK_NOW, ARM, DECLINE }
 
-/** The editor is back: check it now. Nothing focused: wait for its focus event. Anything else: no wait, no pin. */
+/**
+ * The editor is back: check it now. Nothing focused, or focus parked on a node that is not an editor: wait for the
+ * editor's own focus event. Another editor, or an unread window: no wait. A parked wait pins only once the move onto
+ * the parked node is proved to be the blink ([parkedMoveIsBlink]).
+ */
 internal fun refocusStart(eligible: Boolean, focus: RefocusFocus): RefocusStart = when {
     !eligible -> RefocusStart.DECLINE
     focus == RefocusFocus.SAME -> RefocusStart.CHECK_NOW
-    focus == RefocusFocus.NONE -> RefocusStart.ARM
+    focus == RefocusFocus.NONE || focus == RefocusFocus.PARKED -> RefocusStart.ARM
     else -> RefocusStart.DECLINE
 }
 
-internal fun refocusAdoption(late: Boolean, sameField: Boolean, alreadyPinned: Boolean, rejection: String): String = when {
+/**
+ * The blink's proof (#589, Codex reviews n1 and n2): focus moved onto the parked node no more than [evidenceMs] before
+ * the pin, by the focus event's own time, which may be delivered after the pin (events are batched 50 ms). A move
+ * older than that is a control the user went to on purpose: that wait never pins.
+ */
+internal fun parkedMoveIsBlink(movedAtUptimeMs: Long, pinAtUptimeMs: Long, evidenceMs: Long): Boolean =
+    movedAtUptimeMs <= pinAtUptimeMs && pinAtUptimeMs - movedAtUptimeMs <= evidenceMs
+
+internal fun refocusAdoption(late: Boolean, sameField: Boolean, alreadyPinned: Boolean, rejection: String, proved: Boolean = true): String = when {
     late -> "late"
     !sameField -> "other_field"
     alreadyPinned -> "already_pinned"
+    // Every check passed but the parked move was never shown to be the blink: no pin.
+    rejection == "ok" && !proved -> "parked_unproved"
     else -> rejection
 }
 
@@ -110,6 +127,12 @@ internal class EditorTargetTracker(
     private companion object {
         const val PIN_OK = "ok"
         const val REFOCUS_WAIT_MS = 300L
+        /**
+         * How recent a focus move onto a non-editor must be to count as the blink, not the user's own move (#589). The
+         * blink starts when the start window opens, moments before the pin (S26: the editor back 72 ms after the pin);
+         * a person cannot move focus and then press the side button and have its window open within this (Codex n4).
+         */
+        const val PARKED_EVIDENCE_MS = 250L
         const val TAG = "PasteService"
     }
 
@@ -162,8 +185,23 @@ internal class EditorTargetTracker(
     private var pinnedTarget: TargetToken? = null
 
     /** A take's start found its editor briefly unfocused (#589); the editor's own copy and the wait's deadline. */
-    private class RefocusWait(val node: AccessibilityNodeInfo, val windowId: Int, val startedMs: Long)
+    /**
+     * A wait for the editor to regain focus. [parked]: the non-editor focus sat on at the pin, or null when nothing
+     * was focused; [proved] is false for a parked wait until its move is shown to be the blink.
+     */
+    private class RefocusWait(
+        val node: AccessibilityNodeInfo,
+        val windowId: Int,
+        val startedMs: Long,
+        val pinAtUptimeMs: Long,
+        val parked: AccessibilityNodeInfo?,
+        var proved: Boolean,
+    )
     private var refocusWait: RefocusWait? = null
+
+    /** The last focus move onto a node that is not an editor: the node and its event time (uptime), #589. */
+    private var parkedFocusNode: AccessibilityNodeInfo? = null
+    private var parkedFocusAtUptimeMs = 0L
 
     val notesConnection: EditorInputSession.Captured? get() = pinnedTarget?.notes?.captured
 
@@ -218,12 +256,29 @@ internal class EditorTargetTracker(
 
         val source = event.source ?: return false
         try {
-            // Any other node taking focus during a refocus wait is a move, even a control that is not an editor (Codex
-            // review m10): the wait ends before the editor filter below can drop that event.
+            val focusEvent = event.eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED
+            if (focusEvent) {
+                parkedFocusNode?.recycle()
+                // Only the latest move counts: a move onto an editor clears an earlier park (Codex review n3).
+                parkedFocusNode = if (source.isEditable) null else AccessibilityNodeInfo.obtain(source)
+                parkedFocusAtUptimeMs = event.eventTime
+            }
             refocusWait?.let { wait ->
-                if (event.eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED && !(source.windowId == wait.windowId && source == wait.node)) {
-                    DebugLogger.log(TAG, "Pin refocus wait ended: check=focus_moved")
-                    endRefocusWait()
+                val waitedNode = source.windowId == wait.windowId && source == wait.node
+                // The parked node's own focus event, delivered after the pin, proves (or not) that the move was the blink.
+                val parkedEvent = wait.parked != null && source.windowId == wait.windowId && source == wait.parked
+                when {
+                    !focusEvent || waitedNode -> Unit
+                    parkedEvent && parkedMoveIsBlink(event.eventTime, wait.pinAtUptimeMs, PARKED_EVIDENCE_MS) -> {
+                        if (!wait.proved) DebugLogger.log(TAG, "Pin refocus wait proved: check=parked_blink agoMs=${wait.pinAtUptimeMs - event.eventTime}")
+                        wait.proved = true
+                    }
+                    // Any other node taking focus during a refocus wait is a move, even a control that is not an editor
+                    // (Codex review m10): the wait ends before the editor filter below can drop that event.
+                    else -> {
+                        DebugLogger.log(TAG, "Pin refocus wait ended: check=${if (parkedEvent) "parked_not_blink" else "focus_moved"}")
+                        endRefocusWait()
+                    }
                 }
             }
             // A raw Notes body click has no proof that the body owns this keyboard session.
@@ -677,6 +732,8 @@ internal class EditorTargetTracker(
     /** Releases both node copies: the pin, then the remembered editor. Safe to call twice. */
     fun close() {
         clearPinnedTarget()
+        parkedFocusNode?.recycle()
+        parkedFocusNode = null
         clearTarget()
         notifyObservedField()
     }
@@ -793,7 +850,8 @@ internal class EditorTargetTracker(
      * then gives it back to the same box in the same window (#589, S26 build 342: `last=not_focused`,
      * `active=8694:no_input_focus`, the box remembered again 68 ms later). The take starts unpinned and NEVER waits here
      * on main; this only arms a wait, when the remembered editor fails the editor rule on focus alone and its window
-     * still holds input focus with NO focused node in it (a sibling holding focus is a move, not a drop). The
+     * still holds input focus with no focused node, or with focus parked on a node that is not an editor (another
+     * editor holding focus is a move, not a drop). The
      * editor's own focus event ([adoptRefocus]) then pins it, so the window list and node are read after the event
      * was delivered, never from a cache a blocked main thread could not update (Codex review m2).
      */
@@ -803,24 +861,33 @@ internal class EditorTargetTracker(
             OwnFieldAdmission.accepts(service.packageName, node.packageName?.toString(), node.viewIdResourceName)) == null
         val window = runCatching { service.windows.firstOrNull { it.id == target.windowId && it.isFocused } }.getOrNull()
         // What holds input focus in the editor's window now: a missing root or a thrown read proves nothing.
+        var parked: AccessibilityNodeInfo? = null
         val focus = window?.let {
             runCatching {
                 val root = it.root ?: return@runCatching RefocusFocus.UNKNOWN
                 val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return@runCatching RefocusFocus.NONE
-                (if (focused == node) RefocusFocus.SAME else RefocusFocus.OTHER).also { focused.recycle() }
+                when {
+                    focused == node -> RefocusFocus.SAME.also { focused.recycle() }
+                    focused.isEditable -> RefocusFocus.OTHER.also { focused.recycle() }
+                    else -> RefocusFocus.PARKED.also { parked = focused }
+                }
             }.getOrDefault(RefocusFocus.UNKNOWN)
         } ?: RefocusFocus.UNKNOWN
+        val pinAt = SystemClock.uptimeMillis()
+        // A parked move already delivered before the pin proves the blink now; otherwise its late event may (above).
+        val proved = parked == null || (parked == parkedFocusNode && parkedMoveIsBlink(parkedFocusAtUptimeMs, pinAt, PARKED_EVIDENCE_MS))
         val step = refocusStart(eligible, focus)
-        DebugLogger.log(TAG, "Pin refocus check: step=$step eligible=$eligible focus=$focus")
+        DebugLogger.log(TAG, "Pin refocus check: step=$step eligible=$eligible focus=$focus proved=$proved")
         return when (step) {
             // Focus came back between the search and this read (Codex review m6): the whole rule decides, now.
             RefocusStart.CHECK_NOW -> rememberedRejection(target) == PIN_OK
             RefocusStart.ARM -> {
-                refocusWait = RefocusWait(AccessibilityNodeInfo.obtain(node), target.windowId, SystemClock.elapsedRealtime())
+                refocusWait = RefocusWait(AccessibilityNodeInfo.obtain(node), target.windowId, SystemClock.elapsedRealtime(), pinAt, parked, proved)
+                parked = null
                 false
             }
             RefocusStart.DECLINE -> false
-        }
+        }.also { parked?.recycle() }
     }
 
     /**
@@ -835,6 +902,7 @@ internal class EditorTargetTracker(
             sameField = snapshot.windowId == wait.windowId && snapshot.node == wait.node,
             alreadyPinned = pinnedTarget != null,
             rejection = rememberedRejection(snapshot),
+            proved = wait.proved,
         )
         if (outcome == EditorRule.NOT_FOCUSED) return
         endRefocusWait()
@@ -843,6 +911,7 @@ internal class EditorTargetTracker(
     }
 
     private fun endRefocusWait() {
+        refocusWait?.parked?.recycle()
         refocusWait?.node?.recycle()
         refocusWait = null
     }

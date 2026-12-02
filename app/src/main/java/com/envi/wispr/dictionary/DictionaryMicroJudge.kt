@@ -84,7 +84,7 @@ internal object DictionaryMicroJudge {
      * Builds the weight cache outside dictation: one full load into a staging folder; after the native model is unloaded
      * the folder is renamed into place, which publishes it, so a take never maps a partial cache. True when published.
      */
-    fun prepare(context: Context, lock: DictionaryModelLock, prepareId: Long, mayProceed: (commit: Boolean) -> Boolean = { true }): Boolean {
+    fun prepare(context: Context, lock: DictionaryModelLock, prepareId: Long, mayStart: () -> Boolean = { true }, commit: () -> Boolean = { commitStaged(context, lock) }): Boolean {
         if (cachePublished(context)) return true
         val config = config(context) ?: return false
         val target = cache(context)
@@ -103,7 +103,7 @@ internal object DictionaryMicroJudge {
         // Build under a shared lease: it only reads the installed base (B6-R9 r5 #1).
         val read = lock.shared(LEASE_BUILD_WAIT_MS) ?: run { removeFiles(staging); return false }
         // Rechecked immediately before the native load, after the reads and the lease (review r7 #2).
-        if (resident || prepareAborted(prepareId) || !mayProceed(false)) { read.release(); removeFiles(staging); return false }
+        if (resident || prepareAborted(prepareId) || !mayStart()) { read.release(); removeFiles(staging); return false }
         val built = try {
             try {
                 MnnNative.loadModel(config.path, "cpu", threads(context), staging.path, "").isEmpty()
@@ -114,17 +114,10 @@ internal object DictionaryMicroJudge {
             read.release()
         }
         if (prepareAborted(prepareId) || !built || !EgOneMnnRuntime.cacheBuilt(staging) || !writeManifest(staging, generation)) { removeFiles(staging); return false }
-        // Commit under a short exclusive lease, after rechecking the base it was built against (r6 #1).
-        val committed = lock.withExclusive(LEASE_COMMIT_WAIT_MS) {
-            // A base or checker reinstall, repair or removal since admission changes the stamps: never publish then.
-            // ...and this request is still authorized, rechecked under the lease right before the rename (review r6 #1).
-            // A leftover target that never verified (an interrupted earlier commit) is replaced, not kept.
-            if (target.exists() && !cachePublished(context)) removeFiles(target)
-            // The authorization check and the rename are one step against Off's abort (review r7 #3).
-            synchronized(abortGate) {
-                inputStamps(context) == inputs && !prepareAborted(prepareId) && mayProceed(true) && !target.exists() && staging.renameTo(target)
-            }
-        } == true
+        // The commit is authorized and performed by the main-process owner in one step ordered with Off (review r9 #1);
+        // the staging records the inputs it was built from, which the commit rechecks.
+        val committed = !prepareAborted(prepareId) && File(staging, INPUTS).runCatching { writeText("${inputs.first}\n${inputs.second}") }.isSuccess &&
+            runCatching { commit() }.getOrDefault(false)
         if (!committed) removeFiles(staging)
         return committed && cachePublished(context)
     }
@@ -137,9 +130,28 @@ internal object DictionaryMicroJudge {
         return base to checker
     }
 
+    private const val INPUTS = "built-from.txt"
+
+    /**
+     * Publishes the staged cache: under the exclusive lease, rechecks that the installed base and checker are the ones it
+     * was built from, replaces an unverified leftover target, and renames. Called by the main-process owner from inside its
+     * Off-ordered commit (review r9 #1); safe from any app process.
+     */
+    fun commitStaged(context: Context, lock: DictionaryModelLock): Boolean {
+        val target = cache(context)
+        val staging = File(target.parentFile, target.name + STAGING_SUFFIX)
+        val built = runCatching { File(staging, INPUTS).readLines() }.getOrNull() ?: return false
+        return lock.withExclusive(LEASE_COMMIT_WAIT_MS) {
+            val now = inputStamps(context)
+            if (now == null || built != listOf(now.first, now.second)) return@withExclusive false
+            if (target.exists() && !cachePublished(context)) removeFiles(target)
+            !target.exists() && staging.renameTo(target)
+        } == true && cachePublished(context)
+    }
+
     /** Every cache file's name and size, written last into staging; readiness requires all of them (r6 #3). */
     private fun writeManifest(folder: File, generation: String): Boolean = runCatching {
-        val files = folder.listFiles().orEmpty().filter { it.isFile && it.name != MANIFEST }.sortedBy { it.name }
+        val files = folder.listFiles().orEmpty().filter { it.isFile && it.name != MANIFEST && it.name != INPUTS }.sortedBy { it.name }
         val body = buildString {
             append(ModelManifest.eg1Micro.pinnedRevision).append(' ').append(generation).append('\n')
             files.forEach { append(it.name).append(' ').append(it.length()).append('\n') }

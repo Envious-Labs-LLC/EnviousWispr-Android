@@ -94,7 +94,8 @@ class DictionaryPipelineBench {
             check(threadsFile.parentFile!!.isDirectory || threadsFile.parentFile!!.mkdirs())
             args.getString("pipeMicroThreads")?.let { threadsFile.writeText(it) } ?: threadsFile.delete()
             val begin = SystemClock.elapsedRealtime()
-            val prepared = prepareDictionaryUse(context, ROUTE_MICRO, 180_000L, mayProceed = { true })
+            val prepared = prepareDictionaryUse(context, ROUTE_MICRO, 180_000L, mayStart = { true },
+                commit = { DictionaryMicroJudge.commitStaged(context, DictionaryModelLock.of(context)) })
             out.appendText(JSONObject().put("status", "prepare").put("ready", prepared ?: JSONObject.NULL)
                 .put("ms", SystemClock.elapsedRealtime() - begin).toString() + "\n")
             assertTrue("EG-1 Micro checker cache must be prepared", prepared == true)

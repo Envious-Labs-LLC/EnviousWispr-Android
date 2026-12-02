@@ -573,13 +573,19 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
          * The Dictionary switch's download (#574): KEEP, so a recheck never restarts an active transfer (review r1 #10), and
          * never over a pending Remove. Returns the id of the transfer now queued or running, for Off to cancel by id (F1).
          */
-        internal suspend fun enqueueDictionary(context: Context, model: ModelDescriptor, explicit: Boolean = false): java.util.UUID? {
+        internal suspend fun enqueueDictionary(
+            context: Context,
+            model: ModelDescriptor,
+            explicit: Boolean = false,
+            requirePaused: java.util.UUID? = null,
+        ): java.util.UUID? {
             require(model in ModelManifest.DICTIONARY)
             val anyNetwork = ModelDownloadPolicy.anyNetwork(context, model)
             return withContext(Dispatchers.IO) {
                 synchronized(dictionarySubmissions) {
                     val manager = WorkManager.getInstance(context)
                     if (removePending(manager, model)) return@withContext null
+                    if (requirePaused != null && !isPausedTransfer(context, model, requirePaused)) return@withContext null
                     val running = manager.getWorkInfosForUniqueWork(downloadWorkName(model)).get().firstOrNull { !it.state.isFinished }
                     // KEEP leaves a live transfer and its controls alone (refuter C3); only new work starts from a clear control.
                     if (running != null) return@withContext running.id

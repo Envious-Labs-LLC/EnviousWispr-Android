@@ -81,11 +81,11 @@ internal object DictionaryConsent {
         bindPrefs(context)
         val routeConfirmed = model == ModelManifest.dictionaryLearning ||
             confirmedRoute == (if (model == ModelManifest.dictionaryCheckMicro) ROUTE_MICRO else ROUTE_S1)
-        if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE && routeConfirmed &&
-            AppPreferences(context.applicationContext).dictionaryConsent.first() &&
-            withContext(Dispatchers.IO) { com.envi.wispr.models.ModelDeliveryWorker.isPausedTransfer(context, model, workId) }
+        if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE && routeConfirmed && workId != null &&
+            AppPreferences(context.applicationContext).dictionaryConsent.first()
         ) {
-            com.envi.wispr.models.ModelDeliveryWorker.enqueueDictionary(context, model, explicit = true)?.let { capturedTransfers += it }
+            // The paused-transfer check runs inside the same lock Cancel takes, with the enqueue (review r9 #3).
+            com.envi.wispr.models.ModelDeliveryWorker.enqueueDictionary(context, model, explicit = true, requirePaused = workId)?.let { capturedTransfers += it }
         }
     }
 
@@ -121,6 +121,7 @@ internal object DictionaryConsent {
     }
 
     @Volatile private var prepareInFlight = false
+    private val offGate = Any()
 
     /**
      * A take started: a Micro cache build that was requested but may not have begun loading is aborted (it stops before
@@ -186,7 +187,8 @@ internal object DictionaryConsent {
         if (!BuildConfig.DICTIONARY_LEARNING_AVAILABLE) return
         val app = context.applicationContext
         appScope.launch {
-            val ownRequest = ++request
+            // Off is ordered with a Micro cache commit running in this process (review r9 #1).
+            val ownRequest = synchronized(offGate) { ++request }
             publish(if (enabled) State.PREPARING else State.STOPPING)
             // Off: STOPPING (published above) has closed observation and later use; in-flight saves are invalidated.
             if (!enabled) {
@@ -269,9 +271,12 @@ internal object DictionaryConsent {
     /** Builds the EG-1 Micro private cache between takes, then turns Micro later use on if nothing changed meanwhile. */
     private val preparing = java.util.concurrent.atomic.AtomicBoolean(false)
 
+    // The newest preparation asked for while one runs; launched when the running one releases the slot (review r9 #2).
+    @Volatile private var pendingPrepare: Pair<Long, Long>? = null
+
     private fun prepareMicro(context: Context, ownRequest: Long, revision: Long) {
-        // One preparation at a time (review r8 #2): a Retry while one is outstanding does not start another.
-        if (!preparing.compareAndSet(false, true)) return
+        // One preparation at a time (review r8 #2); a newer request waits for the slot instead of being dropped.
+        if (!preparing.compareAndSet(false, true)) { pendingPrepare = ownRequest to revision; return }
         appScope.launch {
           try {
             repeat(PREPARE_ATTEMPTS) {
@@ -291,8 +296,10 @@ internal object DictionaryConsent {
                         context, ROUTE_MICRO, MICRO_PREPARE_WAIT_MS,
                         // Rechecked when the connection arrives, right before the request is sent (review r4 #4).
                         canSend = { stillWanted() && ModelSwapGate.main.idle && DictionaryMemoryAdmission.allowsWarmup(context) },
-                        // Asked by the worker right before loading (no take admitted, memory) and right before committing.
-                        mayProceed = { commit -> stillWanted() && (commit || (ModelSwapGate.main.idle && DictionaryMemoryAdmission.allowsWarmup(context))) },
+                        // Asked by the worker right before loading (no take admitted, memory).
+                        mayStart = { stillWanted() && ModelSwapGate.main.idle && DictionaryMemoryAdmission.allowsWarmup(context) },
+                        // Authorized and performed here, under the gate Off takes, so Off and the rename are ordered (r9 #1).
+                        commit = { synchronized(offGate) { stillWanted() && DictionaryMicroJudge.commitStaged(context, DictionaryModelLock.of(context)) } },
                     ) == true
                 } finally {
                     prepareInFlight = false
@@ -307,6 +314,10 @@ internal object DictionaryConsent {
             }
           } finally {
             preparing.set(false)
+            pendingPrepare?.let { (nextRequest, nextRevision) ->
+                pendingPrepare = null
+                if (nextRequest == request) prepareMicro(context, nextRequest, nextRevision)
+            }
           }
         }
     }

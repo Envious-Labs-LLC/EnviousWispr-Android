@@ -4,5 +4,9 @@ package com.envi.wispr.dictionary;
 // build starts its native load (commit = false) and right before it commits (commit = true), ordered against take admission
 // and Off in the main process.
 interface IDictionaryPrepareGate {
-    boolean mayProceed(boolean commit);
+    // Before the native load: true when no take is admitted and the request is still wanted.
+    boolean mayStart();
+    // After the build: the main-process owner authorizes AND performs the commit rename in one step ordered with Off
+    // (review r9 #1). True when the cache was published.
+    boolean commit();
 }

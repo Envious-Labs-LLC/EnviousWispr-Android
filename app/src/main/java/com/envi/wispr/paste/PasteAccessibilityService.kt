@@ -49,6 +49,9 @@ class PasteAccessibilityService : AccessibilityService() {
         /** Part of the 2 s edit budget for detecting the field's language (#574 D11). */
         private const val EDIT_LANGUAGE_BUDGET_MS = 300L
         private const val TAG = "PasteService"
+
+        /** This take pinned its editor late, when focus returned (#589); reset at each take's pin and at its delivery. */
+        @Volatile private var latePin: LatePin? = null
         private const val MAIN_CALL_TIMEOUT_MS = 1_000L
         private const val LIFECYCLE_PREFERENCES = "paste_service_lifecycle"
         private const val KEY_STOP_WAS_CLEAN = "stop_was_clean"
@@ -138,12 +141,18 @@ class PasteAccessibilityService : AccessibilityService() {
             takeId: String? = null,
             acceptedAtMs: Long = 0L,
         ): InsertionHandoff {
+            // Read and reset once per delivery: this take's late pin, if it had one (#589).
+            val late = latePin != null
+            latePin = null
             val service = instance ?: run {
                 DebugLogger.warn(TAG, "Accessibility service is not running; clipboard only")
                 return InsertionHandoff.SERVICE_NOT_RUNNING
             }
-            return service.callOnMain(InsertionHandoff.SERVICE_DID_NOT_ANSWER) {
+            val handoff = service.callOnMain(InsertionHandoff.SERVICE_DID_NOT_ANSWER) {
                 service.runner.requestInsertion(row, text, previousClipboard, policy, takeId, acceptedAtMs)
+            }
+            return InsertionJudgement.afterLatePin(late, handoff).also {
+                if (it != handoff) DebugLogger.log(TAG, "Late-pinned editor gone at delivery: handoff=${it.name}")
             }
         }
 
@@ -251,7 +260,11 @@ class PasteAccessibilityService : AccessibilityService() {
             service.dictionaryNotice?.close()
         }
 
+        /** This take's late pin (#589), one read of one value, for onboarding settlement before delivery resets it. */
+        internal fun latePin(): LatePin? = latePin
+
         internal fun pinTargetForDictation(): DictationTargetPin {
+            latePin = null
             val service = instance ?: return DictationTargetPin.SERVICE_NOT_RUNNING.also {
                 DebugLogger.log(TAG, "No editor pinned at start: result=${it.name}")
             }
@@ -304,7 +317,14 @@ class PasteAccessibilityService : AccessibilityService() {
     )
     /** The stop-marker read and the bubble's dock loads and saves; cancelled after the insertion's teardown. */
     private val historyScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val tracker = EditorTargetTracker(this) { traits ->
+    private val tracker = EditorTargetTracker(this, onLatePin = { pin ->
+        if (instance === this) {
+            latePin = pin
+            // Named for the take the recorder shows: every new pin ends the wait, so the wait is that take's (#589,
+            // Codex review m9: the practice lesson reads this name).
+            com.envi.wispr.shortcuts.RecordingOverlayState.nameTarget(pin.fieldId)
+        }
+    }) { traits ->
         if (instance === this) observedFieldState.value = traits
     }
     private var dictionaryTakeId: String? = null

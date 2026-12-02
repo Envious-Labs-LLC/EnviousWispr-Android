@@ -370,6 +370,21 @@ internal fun isExternalSettlementTarget(pin: DictationTargetPin, targetFieldId: 
     pin == DictationTargetPin.PINNED && targetFieldId != OnboardingViewModel.PRACTICE_FIELD_ID
 
 /**
+ * #589: the same rule for a take that started unpinned and pinned its editor when focus returned (Telegram): judged
+ * by [latePin], whose field id was read when it pinned, so pin and field are one record.
+ */
+internal fun isSettlementTargetAtDelivery(
+    startPin: DictationTargetPin,
+    startFieldId: String?,
+    latePin: com.envi.wispr.paste.LatePin?,
+): Boolean =
+    if (startPin == DictationTargetPin.NO_TARGET && latePin != null) {
+        isExternalSettlementTarget(DictationTargetPin.PINNED, latePin.fieldId)
+    } else {
+        isExternalSettlementTarget(startPin, startFieldId)
+    }
+
+/**
  * Settles `onboarding_complete = true` once an eligible external take actually lands (`COMMITTED` or
  * `PASTED`, #563), so `app.launched` stops reporting an active bubble user as never set up without
  * settling on a failed handoff or failed insertion. Application-owned (`ModelBootstrapApplication`),

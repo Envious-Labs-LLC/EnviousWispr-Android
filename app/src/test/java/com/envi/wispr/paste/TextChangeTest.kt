@@ -47,4 +47,13 @@ class TextChangeTest {
 
     @Test fun `missing indices are unknown`() =
         assertNull(TextChange.fromEvent("Tell John", "Tell Jo", -1, 0, 0))
+
+    @Test fun `a space-type swap read through the fold is no change, and a real undo still touches the fix`() {
+        val fold = AccessibilityInsertionRules::foldSpaces
+        val before = fold("Tell Mary Jane today")
+        val swap = change(before, fold("Tell Mary\u00a0Jane today"), 9, 1, 1)
+        // The watch's guard keeps the fix when the event's folded after-text equals its before-text.
+        assertEquals(before, swap.after)
+        assertTrue(change(before, fold("Tell Marry Jane today"), 8, 2, 1).touches(5, 14))
+    }
 }

@@ -207,5 +207,13 @@ class OnboardingPolicyTest {
         assertFalse(isExternalSettlementTarget(DictationTargetPin.PINNED, OnboardingViewModel.PRACTICE_FIELD_ID))
         assertFalse(isExternalSettlementTarget(DictationTargetPin.NO_TARGET, null))
         assertFalse(isExternalSettlementTarget(DictationTargetPin.INSERTION_BUSY, "com.whatsapp:id/entry"))
+        // #589: an unpinned start that pinned late is judged by the late pin and its field.
+        val telegram = com.envi.wispr.paste.LatePin("org.telegram.messenger:id/chat_input")
+        assertTrue(isSettlementTargetAtDelivery(DictationTargetPin.NO_TARGET, null, telegram))
+        assertTrue(isSettlementTargetAtDelivery(DictationTargetPin.NO_TARGET, null, com.envi.wispr.paste.LatePin(null)))
+        assertFalse(isSettlementTargetAtDelivery(DictationTargetPin.NO_TARGET, null, com.envi.wispr.paste.LatePin(OnboardingViewModel.PRACTICE_FIELD_ID)))
+        assertFalse(isSettlementTargetAtDelivery(DictationTargetPin.NO_TARGET, null, null))
+        assertTrue(isSettlementTargetAtDelivery(DictationTargetPin.PINNED, "com.whatsapp:id/entry", null))
+        assertFalse(isSettlementTargetAtDelivery(DictationTargetPin.INSERTION_BUSY, "x", telegram))
     }
 }

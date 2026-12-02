@@ -1,0 +1,117 @@
+package com.envi.wispr.paste
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** #589: Telegram gives input focus back to the same box ~70 ms after the side button's start window opens. */
+class PinRefocusWaitTest {
+    private val tracker = PasteSources.tracker
+
+    @Test
+    fun `the refocused editor is pinned only when it is the same field, in time, unpinned, and passes the whole rule`() {
+        assertEquals("ok", refocusAdoption(late = false, sameField = true, alreadyPinned = false, rejection = "ok"))
+        assertEquals("late", refocusAdoption(late = true, sameField = true, alreadyPinned = false, rejection = "ok"))
+        assertEquals("other_field", refocusAdoption(late = false, sameField = false, alreadyPinned = false, rejection = "ok"))
+        assertEquals("already_pinned", refocusAdoption(late = false, sameField = true, alreadyPinned = true, rejection = "ok"))
+        assertEquals("window_unfocused", refocusAdoption(late = false, sameField = true, alreadyPinned = false, rejection = "window_unfocused"))
+        assertEquals(EditorRule.NOT_FOCUSED, refocusAdoption(late = false, sameField = true, alreadyPinned = false, rejection = EditorRule.NOT_FOCUSED))
+    }
+
+    @Test
+    fun `the pin never waits on main, it only arms a wait after the search and the Notes exits`() {
+        val pin = PasteSources.slice(tracker, "fun pinTarget(insertionPending: Boolean): DictationTargetPin {", "\n    }\n")
+        assertFalse(tracker.contains("SystemClock.sleep("))
+        assertTrue(pin.indexOf("endRefocusWait()") in 0 until pin.indexOf("pinnedTarget?.let"))
+        assertTrue(pin.contains("if (target == null && lastRejection == EditorRule.NOT_FOCUSED) {"))
+        val arm = "lastTarget?.takeIf(::armRefocusWait)?.let { return pinResolvedTarget(it, \"refocused\") }"
+        assertTrue(pin.indexOf("searchedNotes) {") < pin.indexOf(arm))
+        assertTrue(pin.indexOf(arm) < pin.indexOf("clearTarget()"))
+    }
+
+    @Test
+    fun `a wait is armed only for an otherwise eligible editor in a focused window with no focused node`() {
+        val arm = PasteSources.slice(tracker, "private fun armRefocusWait(", "\n    }\n")
+        assertTrue(arm.contains("EditorRule.rejection(node.isEditable, true, node.isVisibleToUser,"))
+        assertTrue(arm.contains("it.id == target.windowId && it.isFocused"))
+        assertTrue(arm.contains("val root = it.root ?: return@runCatching RefocusFocus.UNKNOWN"))
+        assertTrue(arm.contains("root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return@runCatching RefocusFocus.NONE"))
+        assertTrue(arm.contains("(if (focused == node) RefocusFocus.SAME else RefocusFocus.OTHER)"))
+        assertTrue(arm.contains("}.getOrDefault(RefocusFocus.UNKNOWN)"))
+        assertTrue(arm.contains("RefocusStart.CHECK_NOW -> rememberedRejection(target) == PIN_OK"))
+        // The decision itself: back already pins after the full check, absent focus waits, anything else declines.
+        assertEquals(RefocusStart.CHECK_NOW, refocusStart(true, RefocusFocus.SAME))
+        assertEquals(RefocusStart.ARM, refocusStart(true, RefocusFocus.NONE))
+        assertEquals(RefocusStart.DECLINE, refocusStart(true, RefocusFocus.OTHER))
+        assertEquals(RefocusStart.DECLINE, refocusStart(true, RefocusFocus.UNKNOWN))
+        assertEquals(RefocusStart.DECLINE, refocusStart(false, RefocusFocus.SAME))
+        assertEquals(RefocusStart.DECLINE, refocusStart(false, RefocusFocus.NONE))
+    }
+
+    @Test
+    fun `the wait ends on the next remembered editor, on any new pin and on every pin release`() {
+        val adopt = PasteSources.slice(tracker, "private fun adoptRefocus(", "\n    }\n")
+        // Only the waited-for field, still unfocused in time, keeps the wait; every other answer ends it first.
+        assertTrue(adopt.indexOf("if (outcome == EditorRule.NOT_FOCUSED) return") in adopt.indexOf("refocusAdoption(") until adopt.indexOf("endRefocusWait()"))
+        assertTrue(adopt.indexOf("endRefocusWait()") < adopt.indexOf("pinResolvedTarget("))
+        assertTrue(adopt.contains("sameField = snapshot.windowId == wait.windowId && snapshot.node == wait.node"))
+        assertTrue(adopt.contains("rejection = rememberedRejection(snapshot)"))
+        val remember = PasteSources.slice(tracker, "fun rememberEditableTarget(event: AccessibilityEvent): Boolean {", "\n    }\n")
+        assertTrue(remember.indexOf("adoptRefocus(snapshot)") in remember.indexOf("lastTarget = snapshot") until remember.indexOf("return true"))
+        // A focus move to any other node, editor or not, ends the wait before the editor filter.
+        val moved = remember.indexOf("if (event.eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED && !(source.windowId == wait.windowId && source == wait.node)) {")
+        assertTrue(moved in 0 until remember.indexOf("val shouldTrack"))
+        assertTrue(remember.indexOf("endRefocusWait()", moved) in moved until remember.indexOf("val shouldTrack"))
+        val clear = PasteSources.slice(tracker, "fun clearPinnedTarget() {", "\n    }\n")
+        assertTrue(clear.contains("endRefocusWait()"))
+        assertTrue(tracker.contains("const val REFOCUS_WAIT_MS = 300L"))
+    }
+
+    @Test
+    fun `a late pin gone at delivery is the service-replaced case, and nothing else changes`() {
+        assertEquals(InsertionHandoff.SERVICE_NOT_RUNNING, InsertionJudgement.afterLatePin(true, InsertionHandoff.NO_PINNED_TARGET))
+        assertEquals(InsertionHandoff.NO_PINNED_TARGET, InsertionJudgement.afterLatePin(false, InsertionHandoff.NO_PINNED_TARGET))
+        assertEquals(InsertionHandoff.SCHEDULED, InsertionJudgement.afterLatePin(true, InsertionHandoff.SCHEDULED))
+        val service = java.io.File("src/main/java/com/envi/wispr/paste/PasteAccessibilityService.kt").readText()
+        val paste = service.substringAfter("internal fun pasteWhenTargetReturns(").substringBefore("\n        }\n")
+        assertTrue(paste.indexOf("val late = latePin != null\n            latePin = null") in 0 until paste.indexOf("val service = instance"))
+        assertTrue(paste.contains("return InsertionJudgement.afterLatePin(late, handoff)"))
+        val pin = service.substringAfter("internal fun pinTargetForDictation(): DictationTargetPin {").substringBefore("\n        }\n")
+        assertTrue(pin.trimStart().startsWith("latePin = null"))
+        val late = service.substringAfter("EditorTargetTracker(this, onLatePin = { pin ->").substringBefore("    })")
+        assertTrue(late.contains("if (instance === this) {"))
+        assertTrue(late.indexOf("latePin = pin") in 0 until late.indexOf("RecordingOverlayState.nameTarget(pin.fieldId)"))
+        assertTrue(tracker.contains("if (outcome == PIN_OK && pinResolvedTarget(snapshot, \"refocused\") == DictationTargetPin.PINNED) onLatePin(LatePin(snapshot.viewId))"))
+    }
+
+    @Test
+    fun `a late pin is read only while its window holds input focus`() {
+        val resolve = PasteSources.slice(tracker, "private fun pinResolvedTarget(", "\n    }\n")
+        assertTrue(resolve.contains("late = role == \"refocused\","))
+        val read = PasteSources.slice(tracker, "fun <T> withPinnedNode(", "\n    }\n")
+        assertTrue(read.contains("if ((requireWindowFocus || expected.late) && !isInFocusedWindow(expected.windowId)) return null"))
+        assertFalse(read.contains("if (requireWindowFocus && !isInFocusedWindow(expected.windowId)) return null"))
+    }
+
+    @Test
+    fun `a late pin's commit and paste prove window focus at the write`() {
+        val runner = java.io.File("src/main/java/com/envi/wispr/paste/AccessibilityInsertionRunner.kt").readText()
+        val commit = runner.substringAfter("override fun commit(payload: String): CommitOutcome {").substringBefore("\n        }\n")
+        assertTrue(commit.contains("if ((pending.recoveryTranscriptId != null || tracker.pinnedLate) &&"))
+        assertTrue(commit.indexOf("tracker.pinnedLate") < commit.indexOf("commitText("))
+        val last = commit.indexOf("if (tracker.pinnedLate && !tracker.pinnedWindowFocused()) return CommitOutcome.SESSION_CHANGED")
+        assertTrue(last > commit.indexOf("liveCommitSession()") && last < commit.indexOf("commitText("))
+        val paste = runner.substringAfter("override fun paste(").substringBefore("\n        }\n")
+        val guard = paste.indexOf("tracker.pinnedLate && !tracker.pinnedWindowFocused() -> PasteOutcome.TARGET_GONE")
+        assertTrue(guard > 0 && guard < paste.indexOf("asked = true"))
+        assertTrue(tracker.contains("val pinnedLate: Boolean get() = pinnedTarget?.late == true"))
+    }
+
+    @Test
+    fun `the refocus fallback asks for window focus again right before its focus action`() {
+        val refocus = PasteSources.slice(tracker, "fun refocusPinnedNode(): RefocusResult {", "\n    }\n")
+        val again = refocus.lastIndexOf("if (!isInFocusedWindow(expected.windowId)) return RefocusResult.DECLINED")
+        assertTrue(again > refocus.indexOf("siblingHoldsFocus") && again < refocus.indexOf("performAction(AccessibilityNodeInfo.ACTION_FOCUS)"))
+    }
+}

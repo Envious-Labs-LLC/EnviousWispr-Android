@@ -377,7 +377,7 @@ class PasteAccessibilityService : AccessibilityService() {
             if (!claim()) { outcome("Not learned: check=claim_refused"); return@launch }
             val repository = CustomTermRepository(applicationContext)
             val saved = runCatching {
-                DictionaryConsent.saveIfCurrent(saveToken) { repository.saveLearned(candidate.original, candidate.replacement) }
+                DictionaryConsent.saveIfCurrent(saveToken, owner) { repository.saveLearned(candidate.original, candidate.replacement, owner) }
             }
             // Cancellation says nothing about whether the write committed: let it end the job unlogged.
             saved.exceptionOrNull()?.let {

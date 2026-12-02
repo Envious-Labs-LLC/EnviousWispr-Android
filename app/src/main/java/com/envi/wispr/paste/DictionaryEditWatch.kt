@@ -184,8 +184,9 @@ internal class DictionaryEditWatch(
             return
         }
         current.text = read.second
-        current.candidate = FinishedEditCandidate.from(current.insertion, current.text)
-        current.candidate.let { note(current, if (it == null) "Edit seen: candidate=none" else "Edit seen: candidate originalChars=${it.original.length} replacementChars=${it.replacement.length}") }
+        var rejected = "unknown"
+        current.candidate = FinishedEditCandidate.from(current.insertion, current.text) { rejected = it }
+        current.candidate.let { note(current, if (it == null) "Edit seen: candidate=none check=$rejected" else "Edit seen: candidate originalChars=${it.original.length} replacementChars=${it.replacement.length}") }
         current.editTime = eventTime
         current.hadOverlappingComposition = false
         current.firstCaretOutside = null
@@ -263,7 +264,7 @@ internal class DictionaryEditWatch(
             current.hadOverlappingComposition -> "candidate_not_finished overlappingComposition=true"
             else -> "candidate_not_finished firstCaretOutside=${current.firstCaretOutside != null}"
         }
-        return "deadline_passed state=$state"
+        return "deadline_passed state=$state readPending=$sourceReadInFlight"
     }
 
     private fun note(current: Observation, message: String) = DebugLogger.log(TAG, message, current.takeId)

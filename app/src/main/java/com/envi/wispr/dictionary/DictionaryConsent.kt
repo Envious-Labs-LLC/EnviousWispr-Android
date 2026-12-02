@@ -170,10 +170,10 @@ internal object DictionaryConsent {
     fun currentSaveToken(): Long = saveToken.get()
 
     /** Runs [save] only while learning is allowed and [token] is still current, under the Off mutex. */
-    suspend fun <T> saveIfCurrent(token: Long, save: suspend () -> T?): T? = writeMutex.withLock {
+    suspend fun <T> saveIfCurrent(token: Long, takeId: String? = null, save: suspend () -> T?): T? = writeMutex.withLock {
         when {
-            token != saveToken.get() -> null.also { com.envi.wispr.debug.DebugLogger.log("DictionaryEdit", "Save refused: check=save_token_stale") }
-            !allowed -> null.also { com.envi.wispr.debug.DebugLogger.log("DictionaryEdit", "Save refused: check=learning_not_allowed") }
+            token != saveToken.get() -> null.also { com.envi.wispr.debug.DebugLogger.log("DictionaryEdit", "Save refused: check=save_token_stale", takeId) }
+            !allowed -> null.also { com.envi.wispr.debug.DebugLogger.log("DictionaryEdit", "Save refused: check=learning_not_allowed", takeId) }
             else -> save()
         }
     }

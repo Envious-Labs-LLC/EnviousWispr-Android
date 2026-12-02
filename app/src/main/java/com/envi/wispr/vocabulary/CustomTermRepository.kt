@@ -32,9 +32,9 @@ internal class CustomTermRepository(private val database: EnviousWisprDatabase) 
     }
 
     /** The caller has already claimed a judged edit. The write competes with current manual terms. */
-    suspend fun saveLearned(heard: String, replacement: String): LearnedDictionaryPair? {
-        // Each refusal names its check (no words), so a tester can tell why an approved fix was not saved.
-        fun refuse(check: String): LearnedDictionaryPair? = null.also { DebugLogger.log(LEARN_TAG, "Save refused: check=$check") }
+    suspend fun saveLearned(heard: String, replacement: String, takeId: String? = null): LearnedDictionaryPair? {
+        // Each refusal names its check (no words) with the take, so a tester can tell why an approved fix was not saved.
+        fun refuse(check: String): LearnedDictionaryPair? = null.also { DebugLogger.log(LEARN_TAG, "Save refused: check=$check", takeId) }
         val original = heard.trim()
         val corrected = replacement.trim()
         if (original.length !in 1..MAX_STRING_LENGTH || corrected.length !in 1..MAX_STRING_LENGTH) return refuse("length_out_of_range")

@@ -1,5 +1,12 @@
 package com.envi.wispr.ui
 
+import com.envi.wispr.BuildConfig
+import com.envi.wispr.dictionary.DictionaryConsent
+import com.envi.wispr.dictionary.DictionaryMemoryAdmission
+import com.envi.wispr.dictionary.DictionaryUseWarmup
+import com.envi.wispr.dictionary.LearnedUseRoute
+import com.envi.wispr.dictionary.checkDictionaryUse
+import com.envi.wispr.dictionary.learnedUseDispatchAllowed
 import android.app.Notification
 import android.app.Service
 import android.content.ClipData
@@ -261,6 +268,33 @@ class DictationSessionService : Service() {
             insertion = AccessibilityInsertionGateway,
             log = DebugSessionLog,
             preferences = preferences,
+            dictionaryReady = { DictionaryConsent.allowed },
+            loadLearnedInventory = if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) customTermRepository::learnedUseInventory else null,
+            checkLearnedUse = { proposal, original, deadline, canSend, use ->
+                // Only a checker its warm-up confirmed for this take, and only with the measured budget left; rechecked at
+                // bind and again at the Binder send (B6-R9, review r2 #9).
+                val allowed = { canSend() && learnedUseDispatchAllowed(use, deadline) }
+                if (allowed()) checkDictionaryUse(applicationContext, proposal.spelling, original, proposal.text, use, deadline, allowed) else null
+            },
+            chooseLearnedUse = if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) {
+                {
+                    // One take-start snapshot of the saved model, with its authorization token (null: no check this take).
+                    // The saved route cached off the take path; any saved-model write bumps the take's token first, so a stale
+                    // pairing abstains rather than mixing models (review r4 #5, r5 #5).
+                    DictionaryConsent.savedRoute?.let { route ->
+                        DictionaryConsent.useToken(route)?.let { token -> LearnedUseRoute(route, java.util.UUID.randomUUID().toString(), token) }
+                    }
+                }
+            } else null,
+            learnedUseAuthorized = { use -> DictionaryConsent.useTokenValid(use.route, use.token) },
+            onTakeAdmitted = { DictionaryConsent.onTakeStarted(applicationContext) },
+            prewarmLearnedUse = if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) {
+                { use ->
+                    if (DictionaryConsent.useAllowed(use.route) && DictionaryMemoryAdmission.allowsWarmup(applicationContext, use.route)) {
+                        DictionaryUseWarmup.start(applicationContext, use)
+                    } else null
+                }
+            } else null,
             historyWrites = ModelBootstrapApplication.historyWrites(applicationContext),
             historySaves = ModelBootstrapApplication.historySaves(applicationContext),
             rescuedWords = ModelBootstrapApplication.rescuedWords(applicationContext),

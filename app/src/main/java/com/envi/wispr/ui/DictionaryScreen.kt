@@ -1,5 +1,11 @@
 package com.envi.wispr.ui
 
+import com.envi.wispr.BuildConfig
+import com.envi.wispr.dictionary.DictionaryConsent
+import com.envi.wispr.R
+import com.envi.wispr.vocabulary.LearnedDictionaryPair
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.res.stringResource
 import android.Manifest
 import android.app.Activity
 import android.content.Intent
@@ -303,6 +309,101 @@ private fun DictionaryTermRow(
 }
 
 @Composable
+private fun DictionaryLearningControls(
+    state: DictionaryConsent.State,
+    useReady: Boolean,
+    autoPasteReady: Boolean,
+    setEnabled: (Boolean) -> Unit,
+    onRemoveFiles: (() -> Unit)? = null,
+    progress: Int? = null,
+    missingBase: String? = null,
+    onDownloadBase: (() -> Unit)? = null,
+    filesRetained: Boolean = false,
+    routeToConfirm: String? = null,
+    onConfirmRoute: (() -> Unit)? = null,
+    removal: String? = null,
+    onRetry: (() -> Unit)? = null,
+    onRemovalSettled: (() -> Unit)? = null,
+) {
+    // A finished Remove re-reads what is left on disk, so the button and the result always agree (review r5 #6).
+    androidx.compose.runtime.LaunchedEffect(removal) { if (removal == "removed" || removal == "failed") onRemovalSettled?.invoke() }
+    var showConsent by rememberSaveable { mutableStateOf(false) }
+    val status = when (state) {
+        DictionaryConsent.State.OFF -> R.string.dictionary_learning_off
+        DictionaryConsent.State.PREPARING -> R.string.dictionary_learning_preparing
+        DictionaryConsent.State.READY -> when {
+            !autoPasteReady -> R.string.dictionary_learning_needs_paste
+            !useReady -> R.string.dictionary_learning_ready_use_pending
+            else -> R.string.dictionary_learning_ready
+        }
+        DictionaryConsent.State.MODELS_MISSING -> R.string.dictionary_learning_missing
+        DictionaryConsent.State.STOPPING -> R.string.dictionary_learning_stopping
+        DictionaryConsent.State.SAVE_ON_FAILED, DictionaryConsent.State.SAVE_OFF_FAILED -> R.string.dictionary_setting_failed
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(stringResource(R.string.dictionary_learning_title), style = MaterialTheme.typography.titleMedium)
+            Text(stringResource(status), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (progress != null) {
+                Text(stringResource(R.string.dictionary_learning_progress, progress), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            when (removal) {
+                "removing" -> Text(stringResource(R.string.dictionary_learning_removing), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                "removed" -> Text(stringResource(R.string.dictionary_learning_removed), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                "failed" -> Text(stringResource(R.string.dictionary_learning_remove_failed), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (routeToConfirm != null && state == DictionaryConsent.State.READY) {
+                Text(stringResource(R.string.dictionary_learning_route_confirm, routeToConfirm), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (onConfirmRoute != null) TextButton(onClick = onConfirmRoute) { Text(stringResource(R.string.dictionary_learning_download_base)) }
+            }
+            if (missingBase != null && state != DictionaryConsent.State.OFF && state != DictionaryConsent.State.STOPPING) {
+                Text(stringResource(R.string.dictionary_learning_needs_base, missingBase), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (onDownloadBase != null) TextButton(onClick = onDownloadBase) { Text(stringResource(R.string.dictionary_learning_download_base)) }
+            }
+        }
+        when (state) {
+            DictionaryConsent.State.OFF, DictionaryConsent.State.SAVE_ON_FAILED -> Row {
+                // Available whenever files remain on disk, whatever an earlier Remove reported (review r4 #7).
+                if (onRemoveFiles != null && filesRetained && removal != "removing") {
+                    TextButton(onClick = onRemoveFiles) { Text(stringResource(R.string.dictionary_learning_remove_files)) }
+                }
+                TextButton(onClick = { showConsent = true }) { Text(stringResource(R.string.dictionary_learning_enable)) }
+            }
+            DictionaryConsent.State.STOPPING -> Unit
+            DictionaryConsent.State.READY -> Row {
+                if (!useReady && onRetry != null) TextButton(onClick = onRetry) { Text(stringResource(R.string.dictionary_learning_retry)) }
+                TextButton(onClick = { setEnabled(false) }) { Text(stringResource(R.string.dictionary_learning_disable)) }
+            }
+            DictionaryConsent.State.MODELS_MISSING -> Row {
+                if (onRetry != null) TextButton(onClick = onRetry) { Text(stringResource(R.string.dictionary_learning_retry)) }
+                TextButton(onClick = { setEnabled(false) }) { Text(stringResource(R.string.dictionary_learning_disable)) }
+            }
+            else -> TextButton(onClick = { setEnabled(false) }) {
+                Text(stringResource(R.string.dictionary_learning_disable))
+            }
+        }
+    }
+    if (showConsent) {
+        AlertDialog(
+            onDismissRequest = { showConsent = false },
+            title = { Text(stringResource(R.string.dictionary_learning_title)) },
+            text = { Text(stringResource(R.string.dictionary_learning_consent)) },
+            dismissButton = {
+                TextButton(onClick = { showConsent = false }) { Text(stringResource(R.string.dictionary_learning_decline)) }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    showConsent = false
+                    setEnabled(true)
+                }) {
+                    Text(stringResource(R.string.dictionary_learning_enable))
+                }
+            },
+        )
+    }
+}
+
+@Composable
 internal fun DictionaryScreen(
     terms: List<CustomTermRecord>,
     allTerms: List<CustomTermRecord>,
@@ -315,6 +416,23 @@ internal fun DictionaryScreen(
     onDelete: (CustomTermRecord) -> Unit,
     onBulkDelete: (Set<Long>) -> Unit,
     onImport: (String) -> Unit,
+    learned: List<LearnedDictionaryPair> = emptyList(),
+    learningState: DictionaryConsent.State = DictionaryConsent.State.OFF,
+    learningUseReady: Boolean = false,
+    learningAutoPasteReady: Boolean = false,
+    onRemoveLearningFiles: (() -> Unit)? = null,
+    learningProgress: Int? = null,
+    learningMissingBase: String? = null,
+    onDownloadLearningBase: (() -> Unit)? = null,
+    learningFilesRetained: Boolean = false,
+    learningRouteToConfirm: String? = null,
+    onConfirmLearningRoute: (() -> Unit)? = null,
+    learningRemoval: String? = null,
+    onRetryLearning: (() -> Unit)? = null,
+    onLearningRemovalSettled: (() -> Unit)? = null,
+    onSetLearningEnabled: (Boolean) -> Unit = {},
+    onRemoveLearned: (String) -> Unit = {},
+    onForgetDismissed: () -> Unit = {},
     onPreviewContacts: suspend () -> ContactsImportPlan = { ContactsImportPlan.EMPTY },
     onApplyContacts: (ContactsImportPlan) -> Unit = {},
 ) {
@@ -526,6 +644,29 @@ internal fun DictionaryScreen(
         }
         error?.let {
             Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+        }
+        if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) {
+            DictionaryLearningControls(learningState, learningUseReady, learningAutoPasteReady, onSetLearningEnabled, onRemoveLearningFiles, learningProgress, learningMissingBase, onDownloadLearningBase, learningFilesRetained, learningRouteToConfirm, onConfirmLearningRoute, learningRemoval, onRetryLearning, onLearningRemovalSettled)
+            Text(stringResource(R.string.dictionary_auto_learned), style = MaterialTheme.typography.titleMedium)
+            learned.forEach { pair ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(pair.replacement.orEmpty(), style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            stringResource(R.string.dictionary_learned_from, pair.heard.orEmpty()),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    TextButton(onClick = { onRemoveLearned(pair.revision) }) {
+                        Text(stringResource(R.string.dictionary_remove_learned))
+                    }
+                }
+            }
+            if (search.isBlank()) {
+                TextButton(onClick = onForgetDismissed) {
+                    Text(stringResource(R.string.dictionary_forget_dismissed))
+                }
+            }
         }
         if (terms.isEmpty()) {
             Card(

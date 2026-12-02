@@ -36,6 +36,10 @@ internal data class ModelWorkUiState(
     val speech: ModelUiState = ModelWorkViewModel.CHECKING,
     val polish: ModelUiState = ModelWorkViewModel.CHECKING,
     val eg1Micro: ModelUiState = ModelWorkViewModel.CHECKING,
+    /** #574: percent of the self-learning files downloaded while a transfer runs (Dictionary tab); null when none runs. */
+    val dictionaryProgress: Int? = null,
+    /** #574: the last self-learning Remove, from its own work's terminal state: "removing", "removed", "failed", or null. */
+    val dictionaryRemoval: String? = null,
 )
 
 /**
@@ -84,6 +88,32 @@ internal class ModelWorkViewModel(
     fun show(destination: AppDestination?) {
         activation?.cancel()
         activation = null
+        if (destination == AppDestination.Dictionary) {
+            activation = viewModelScope.launch {
+                combine(ModelManifest.DICTIONARY.map { work(ModelDeliveryWorker.downloadWorkName(it)) }) { lists ->
+                    val all = lists.flatMap { it }
+                    val running = all.filter { it.state == WorkInfo.State.RUNNING && (ModelDeliveryWorker.KIND_TAG_PREFIX + ModelDeliveryWorker.KIND_REMOVE) !in it.tags }
+                    val total = running.sumOf { it.progress.getLong(ModelDeliveryWorker.KEY_TOTAL, 0L) }
+                    val bytes = running.sumOf { it.progress.getLong(ModelDeliveryWorker.KEY_BYTES, 0L) }
+                    val progress = if (running.isEmpty()) null else if (total > 0L) ((bytes * 100) / total).toInt().coerceIn(0, 100) else 0
+                    // Removal is read from each descriptor's own latest work (review r3 #9, r4 #7): "removed" only when every
+                    // descriptor's latest work is a Remove that succeeded; a missing or failed one is not success.
+                    val removeTag = ModelDeliveryWorker.KIND_TAG_PREFIX + ModelDeliveryWorker.KIND_REMOVE
+                    val latest = lists.map { it.lastOrNull() }
+                    val removes = latest.filter { it != null && removeTag in it.tags }.filterNotNull()
+                    val removal = when {
+                        removes.isEmpty() -> null
+                        removes.any { !it.state.isFinished } -> "removing"
+                        removes.any { it.state != WorkInfo.State.SUCCEEDED } -> "failed"
+                        removes.size < latest.size -> "failed"
+                        else -> "removed"
+                    }
+                    progress to removal
+                }.catch { error -> if (error is CancellationException) throw error else emit(null to null) }
+                    .collect { (progress, removal) -> published.update { it.copy(dictionaryProgress = progress, dictionaryRemoval = removal) } }
+            }
+            return
+        }
         val observedModels = when (destination) {
             AppDestination.Polish -> listOf(ModelManifest.s1, ModelManifest.eg1Micro)
             AppDestination.Transcription -> listOf(ModelManifest.parakeet)

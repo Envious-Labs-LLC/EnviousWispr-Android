@@ -174,6 +174,9 @@ internal class DictationSessionRig {
         compileMatcher: (List<CustomTerm>) -> com.envi.wispr.vocabulary.StructuredTermRestorer.Matcher = com.envi.wispr.vocabulary.StructuredTermRestorer::compile,
         /** Production's bound by default; teardown-during-awaitRescue rows widen it to avoid CI wall-clock flake. */
         rescueWaitBoundMs: Long = RescuedWords.RESCUE_WRITE_BOUND_MS,
+        loadLearnedInventory: (suspend () -> com.envi.wispr.vocabulary.LearnedUseInventory?)? = null,
+        checkLearnedUse: (suspend (com.envi.wispr.vocabulary.LearnedUse, String, Long, () -> Boolean, com.envi.wispr.dictionary.LearnedUseRoute) -> Boolean?)? = null,
+        learnedUseAuthorized: (com.envi.wispr.dictionary.LearnedUseRoute) -> Boolean = { true },
     ): DictationSessionCoordinator = DictationSessionCoordinator(
         host = host,
         surface = surface,
@@ -181,6 +184,10 @@ internal class DictationSessionRig {
         insertion = insertion,
         log = log,
         preferences = preferences,
+        loadLearnedInventory = loadLearnedInventory,
+        checkLearnedUse = checkLearnedUse,
+        learnedUseAuthorized = learnedUseAuthorized,
+        chooseLearnedUse = checkLearnedUse?.let { { com.envi.wispr.dictionary.LearnedUseRoute(com.envi.wispr.dictionary.ROUTE_S1, "rig") } },
         historyWrites = historyWrites,
         historySaves = HistorySaveObserver(
             scope = historySaveScope,
@@ -374,7 +381,8 @@ internal class DictationSessionRig {
             events += "clipboard:$text"
             return clipboardWorks
         }
-        override fun autoPasteAvailability(): AutoPasteAvailability = autoPaste
+        @Volatile var onAutoPasteRead: (() -> Unit)? = null
+        override fun autoPasteAvailability(): AutoPasteAvailability = autoPaste.also { onAutoPasteRead?.invoke() }
         override fun removeForegroundAndDismiss() { events += "foreground-removed" }
         /** #37 calls, in order, kept apart from [events] so existing event-order assertions are unchanged. */
         val speechHold = mutableListOf<String>()
@@ -932,8 +940,8 @@ internal class DictationSessionRig {
             check(requested.await(10, TimeUnit.SECONDS)) { "the owner never asked the polish process. ${diagnostics()}" }
             return checkNotNull(listener)
         }
-        fun outcome(text: String, reason: com.envi.wispr.polish.PolishReason = com.envi.wispr.polish.PolishReason.POLISHED) =
-            PolishOutcome(requestId = requestId, text = text, engine = "Fake engine", reason = reason, statusCode = 0, latencyMs = 12L)
+        fun outcome(text: String, reason: com.envi.wispr.polish.PolishReason = com.envi.wispr.polish.PolishReason.POLISHED, languageCode: String? = null) =
+            PolishOutcome(requestId = requestId, text = text, engine = "Fake engine", reason = reason, statusCode = 0, latencyMs = 12L, processing = null, languageCode = languageCode)
     }
 
     /**

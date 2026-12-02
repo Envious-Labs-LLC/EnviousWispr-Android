@@ -2,6 +2,7 @@ package com.envi.wispr.paste
 
 import com.envi.wispr.feedback.FeedbackDeliveryWorker
 import com.envi.wispr.asr.AsrService
+import com.envi.wispr.dictionary.DictionaryEngineService
 import com.envi.wispr.audio.AudioCaptureService
 import com.envi.wispr.models.ModelBootstrapApplication
 import com.envi.wispr.models.ModelDeliveryCancelReceiver
@@ -47,7 +48,7 @@ import kotlin.reflect.jvm.javaSetter
  */
 class ComponentMemberVisibilityTest {
     private val components: List<Class<*>> = listOf(
-        AsrService::class.java, AudioCaptureService::class.java, ModelBootstrapApplication::class.java,
+        AsrService::class.java, AudioCaptureService::class.java, DictionaryEngineService::class.java, ModelBootstrapApplication::class.java,
         ModelDeliveryCancelReceiver::class.java, ModelDeliveryWorker::class.java, PasteAccessibilityService::class.java,
         PolishService::class.java, DictationTileService::class.java, AccessibilityGuideActivity::class.java,
         DictationSessionService::class.java, QuickAddWordActivity::class.java, SettingsActivity::class.java, VoiceInputActivity::class.java,

@@ -28,6 +28,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal sealed interface PreparedText {
     val text: String
     val context: PolishContext
+    /** The language the engine resolved for this answer (#574 D11: later use runs only on confident English); null if none. */
+    val languageCode: String? get() = null
 
     data class Polished(
         override val text: String,
@@ -40,6 +42,7 @@ internal sealed interface PreparedText {
         val requestId: Long = 0,
         val diagnostics: com.envi.wispr.polish.LocalPolishDiagnostics? = null,
         val waitMs: Long? = null,
+        override val languageCode: String? = null,
     ) : PreparedText
 
     data class Fallback(
@@ -47,6 +50,7 @@ internal sealed interface PreparedText {
         val reason: PolishReason,
         override val context: PolishContext,
         val waitMs: Long? = null,
+        override val languageCode: String? = null,
     ) : PreparedText
 }
 
@@ -365,6 +369,7 @@ internal class TakePolishController(
                     PolishContext.from(takePreferences.policy),
                     outcome.processing, outcome.requestId,
                     outcome.diagnostics, localWaitMs,
+                    languageCode = outcome.languageCode,
                 )
             }
         }
@@ -431,10 +436,14 @@ internal class TakePolishController(
      * and returns the text completed before that step (`kotlin-patterns.md` RULE:
      * fail-open-to-the-last-good-text), so the fallback always hands its words back.
      */
-    private fun preparedFallback(rawText: String, takePreferences: SessionPreferences, reason: PolishReason): PreparedText.Fallback =
-        PreparedText.Fallback(deterministic(rawText, takePreferences), reason, PolishContext.from(takePreferences.policy), localWaitMs)
+    private fun preparedFallback(rawText: String, takePreferences: SessionPreferences, reason: PolishReason): PreparedText.Fallback {
+        // The language deterministic cleanup resolved travels with the text (#574 D11, review r2 #8).
+        var language: String? = null
+        val text = deterministic(rawText, takePreferences) { language = it }
+        return PreparedText.Fallback(text, reason, PolishContext.from(takePreferences.policy), localWaitMs, languageCode = language)
+    }
 
-    private fun deterministic(rawText: String, takePreferences: SessionPreferences): String {
+    private fun deterministic(rawText: String, takePreferences: SessionPreferences, resolvedLanguage: (String?) -> Unit = {}): String {
         var outcome: PolishFallback.Outcome? = null
         return deterministicText(
             rawText,
@@ -443,6 +452,7 @@ internal class TakePolishController(
                 guarded(STEP_CLEANUP) { cleanup(prepared, takePreferences.cleanup.copy(casualMode = false), languageDetector) }
                     ?.also {
                         outcome = it
+                        resolvedLanguage(it.languageCode)
                         log.words(STEP_CLEANUP) { it.text }
                     }
                     ?.text

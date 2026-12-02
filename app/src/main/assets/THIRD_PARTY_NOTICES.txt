@@ -22,6 +22,28 @@ Pinned revision: eg1-micro-1.0-g3d-mnn-b32
 License: Envious Labs proprietary model weights; Apache-2.0 / MIT runtime dependencies
 Notes: Envious Labs fine-tuned Qwen3.5-0.8B (Apache License 2.0, reproduced in full below) and quantised the combined weights to 4-bit (blocks of 32, 8-bit output layer) in MNN's format, executed on-device with MNN (Apache License 2.0).
 
+"Learn from my edits" (edit judge and tokenizer) by "Envious Labs", fine-tuned from "mmBERT-small" by JHU CLSP (MIT License)
+Model ID: dictionary-learning
+Model host: https://models.enviouslabs.co/dictionary/fe87cdf8defeb5d242d7318ab5a6f4088dfd0ef5
+Base model: https://huggingface.co/jhu-clsp/mmBERT-small
+Pinned revision: fe87cdf8defeb5d242d7318ab5a6f4088dfd0ef5
+License: Envious Labs model weights on mmBERT-small (MIT)
+Notes: downloaded only when the user turns on Learn from my edits; the tokenizer is mmBERT-small's, unmodified. Redistributed only inside EnviousWispr.
+
+"Learned words for S1-mini" by "Envious Labs", an adapter on "S1-mini" by Superwhisper (Apache License 2.0)
+Model ID: dictionary-check-s1
+Model host: https://models.enviouslabs.co/dictionary-check-s1/0bb4dd4aa43c7ca37c8dd4e48be97842b143bcf6
+Pinned revision: 0bb4dd4aa43c7ca37c8dd4e48be97842b143bcf6
+License: Envious Labs adapter on S1-mini (Apache License 2.0)
+Notes: a LoRA adapter and its saved prompt state for S1-mini, downloaded only for Learn from my edits with S1-mini as the local polish model. Redistributed only inside EnviousWispr.
+
+"Learned words for EG-1 Micro" by "Envious Labs"
+Model ID: dictionary-check-micro
+Model host: https://models.enviouslabs.co/dictionary-check-micro/d370abf6eb9edd40bbab244620edc27025985be9
+Pinned revision: d370abf6eb9edd40bbab244620edc27025985be9
+License: Envious Labs proprietary model weights
+Notes: an MNN adapter on EG-1 Micro, downloaded only for Learn from my edits with EG-1 Micro as the local polish model.
+
 onnx-asr audio front end (nemo128.onnx)
 Source repository: https://github.com/istupakov/onnx-asr
 Version: 0.12.0, file taken unmodified from the package

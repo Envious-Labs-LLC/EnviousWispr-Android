@@ -17,6 +17,8 @@ internal object ModelDeliveryNotification {
     const val ACTION_RESUME = "com.envi.wispr.models.RESUME_DELIVERY"
     const val EXTRA_WORK_NAME = "work_name"
     const val EXTRA_MODEL_ID = "model_id"
+    /** The transfer the notification belongs to; a self-learning Pause or Cancel acts only on that transfer (Play route H3). */
+    const val EXTRA_WORK_ID = "work_id"
     internal const val CHANNEL_PREFIX = "model_delivery_"
     private const val NOTIFICATION_BASE = 43_000
 
@@ -36,6 +38,7 @@ internal object ModelDeliveryNotification {
         state: DownloadState = DownloadState.DOWNLOADING,
         reason: String? = null,
         workName: String = ModelDeliveryWorker.downloadWorkName(model),
+        workId: java.util.UUID? = null,
     ): Notification {
         val manager = context.getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(
@@ -60,18 +63,27 @@ internal object ModelDeliveryNotification {
             .setAction(action)
             .putExtra(EXTRA_WORK_NAME, workName)
             .putExtra(EXTRA_MODEL_ID, model.id)
+            .apply {
+                workId?.let {
+                    putExtra(EXTRA_WORK_ID, it.toString())
+                    // The full transfer id in the intent identity (filterEquals compares data), so two transfers' actions
+                    // can never share a PendingIntent (review r3 #5).
+                    data = android.net.Uri.parse("envi-transfer://$it/$action")
+                }
+            }
         fun actionPendingIntent(action: String, requestCode: Int) = PendingIntent.getBroadcast(
             context,
             requestCode,
             actionIntent(action),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val cancelPendingIntent = actionPendingIntent(ACTION_CANCEL, notificationId(model) + 10)
+        val idCode = 0
+        val cancelPendingIntent = actionPendingIntent(ACTION_CANCEL, notificationId(model) + 10 + idCode)
         val transferAction = when (state) {
-            DownloadState.PAUSED -> "Resume" to actionPendingIntent(ACTION_RESUME, notificationId(model) + 11)
+            DownloadState.PAUSED -> "Resume" to actionPendingIntent(ACTION_RESUME, notificationId(model) + 11 + idCode)
             DownloadState.DOWNLOADING, DownloadState.VERIFYING ->
                 if (com.envi.wispr.polish.LocalPolishModel.entries.any { it.descriptorId == model.id }) null
-                else "Pause" to actionPendingIntent(ACTION_PAUSE, notificationId(model) + 11)
+                else "Pause" to actionPendingIntent(ACTION_PAUSE, notificationId(model) + 11 + idCode)
             DownloadState.READY, DownloadState.FAILED, DownloadState.CANCELLED, DownloadState.REPAIR_NEEDED, DownloadState.STAGED -> null
         }
         return NotificationCompat.Builder(context, channelId(model))
@@ -98,17 +110,32 @@ internal object ModelDeliveryNotification {
         state: DownloadState = DownloadState.DOWNLOADING,
         reason: String? = null,
         workName: String = ModelDeliveryWorker.downloadWorkName(model),
+        workId: java.util.UUID? = null,
     ) {
         runCatching {
             context.getSystemService(NotificationManager::class.java).notify(
                 notificationId(model),
-                build(context, model, bytes, total, state, reason, workName),
+                build(context, model, bytes, total, state, reason, workName, workId),
             )
         }
     }
 
     fun clear(context: Context, model: ModelDescriptor) {
         runCatching { context.getSystemService(NotificationManager::class.java).cancel(notificationId(model)) }
+    }
+
+    /** A self-learning transfer's paused card has its own id, so WorkManager ending the worker never removes it (r7 #4). */
+    fun pausedId(model: ModelDescriptor): Int = notificationId(model) + 5_000
+
+    fun notifyPaused(context: Context, model: ModelDescriptor, workId: java.util.UUID?) {
+        runCatching {
+            context.getSystemService(NotificationManager::class.java)
+                .notify(pausedId(model), build(context, model, 0, 0, DownloadState.PAUSED, null, ModelDeliveryWorker.downloadWorkName(model), workId))
+        }
+    }
+
+    fun clearPaused(context: Context, model: ModelDescriptor) {
+        runCatching { context.getSystemService(NotificationManager::class.java).cancel(pausedId(model)) }
     }
 
     private fun formatBytes(bytes: Long): String {
@@ -123,6 +150,7 @@ class ModelDeliveryCancelReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val modelId = intent.getStringExtra(ModelDeliveryNotification.EXTRA_MODEL_ID)
         val model = ModelManifest.all.firstOrNull { it.id == modelId } ?: return
+        val workId = intent.getStringExtra(ModelDeliveryNotification.EXTRA_WORK_ID)?.let { runCatching { java.util.UUID.fromString(it) }.getOrNull() }
         val action = intent.action
         val failure = when (action) {
             ModelDeliveryNotification.ACTION_PAUSE -> "Could not pause the download."
@@ -143,9 +171,9 @@ class ModelDeliveryCancelReceiver : BroadcastReceiver() {
             },
         ) {
             when (action) {
-                ModelDeliveryNotification.ACTION_PAUSE -> ModelDeliveryWorker.pause(context, model)
-                ModelDeliveryNotification.ACTION_RESUME -> ModelDeliveryWorker.resume(context, model)
-                ModelDeliveryNotification.ACTION_CANCEL -> ModelDeliveryWorker.cancel(context, model)
+                ModelDeliveryNotification.ACTION_PAUSE -> ModelDeliveryWorker.pause(context, model, workId)
+                ModelDeliveryNotification.ACTION_RESUME -> ModelDeliveryWorker.resume(context, model, workId = workId)
+                ModelDeliveryNotification.ACTION_CANCEL -> ModelDeliveryWorker.cancel(context, model, workId)
             }
         }.invokeOnCompletion { pending.finish() }
     }

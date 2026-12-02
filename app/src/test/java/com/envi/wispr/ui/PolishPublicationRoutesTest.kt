@@ -33,9 +33,9 @@ class PolishPublicationRoutesTest {
 
     @Test fun publishResultIsCalledFromExactlyTheTwoRoutes() {
         val calls = Regex("""(^|[^A-Za-z0-9_.])publishResult\(""").findAll(SessionSources.all).count()
-        // The declaration plus the two branches of `publishPrepared`, the owner's one door for the controller.
+        // The declaration plus the two branches of `publishPreparedText`, the owner's one door for the controller.
         assertEquals(3, calls)
-        val prepared = section("private fun publishPrepared(", "\n\n")
+        val prepared = section("private fun publishPreparedText(", "\n\n")
         assertEquals(2, Regex("""\bpublishResult\(""").findAll(prepared).count())
         // The controller hands text back through ONE main-thread door, `handBack` (#253), reached from exactly
         // the outcome callback and its fallback.
@@ -59,7 +59,7 @@ class PolishPublicationRoutesTest {
         // one recorder call on the owner's side (#329), and inside it the three in their order.
         val order = listOf(
             "current.outcome.polishDone(",
-            "val payload = Publication(",
+            "fun payloadFor(selectedText: String) = Publication(",
             "synchronized(publishLock)",
         ).map { publication.indexOf(it) }
         assertTrue("polishDone < payload < reservation: $order", order.all { it >= 0 } && order == order.sorted())
@@ -76,9 +76,9 @@ class PolishPublicationRoutesTest {
         // publish lock, so it precedes the notice in the source; the notice still precedes the owner's
         // continuation coroutine, which is where the save's result is consumed. Since #216 the write is the
         // finalizer's, asked for inside the owner's lock, and it must still BE the finalize enqueue.
-        val head = "val publication = synchronized(publishLock) {"
+        val head = "synchronized(publishLock) {"
         assertTrue(publication.contains(head))
-        val locked = publication.substringAfter(head).substringBefore("\n        }\n")
+        val locked = publication.substringAfter(head).substringBefore("\n            }\n")
         assertTrue(
             "the reservation and the save are one operation under the lock",
             locked.contains("current.arbiter.reserve(Claimants.PUBLICATION)") &&

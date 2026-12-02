@@ -381,7 +381,7 @@ class PasteAccessibilityService : AccessibilityService() {
             val saved = runCatching {
                 DictionaryConsent.saveIfCurrent(saveToken, owner) { repository.saveLearned(candidate.original, candidate.replacement, owner) }
             }
-            // Cancellation says nothing about whether the write committed: let it end the job unlogged.
+            // Cancellation says nothing about whether the write committed: log it as unknown, then let it end the job.
             saved.exceptionOrNull()?.let {
                 if (it is kotlinx.coroutines.CancellationException) {
                     outcome("Save interrupted: check=save_cancelled result=unknown")

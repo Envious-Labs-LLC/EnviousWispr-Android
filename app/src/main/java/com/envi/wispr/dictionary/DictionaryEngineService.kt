@@ -143,6 +143,11 @@ class DictionaryEngineService : Service() {
             if (route != ROUTE_MICRO) { warmS1(key, callback); return }
             if (!BuildConfig.DICTIONARY_LEARNING_AVAILABLE || !inEngineProcess() || key.isNullOrBlank()) { publish(callback, null); return }
             val queued = microSubmit {
+                // Headroom is rechecked on the worker right before a cold load (review r13 #1): ASR or polish can use it
+                // while this warm-up binds or waits in the queue.
+                if (!DictionaryMicroJudge.resident &&
+                    !DictionaryMemoryAdmission.allowsWarmup(this@DictionaryEngineService, ROUTE_MICRO)
+                ) { publish(callback, false); return@microSubmit }
                 val bound = deadline.arm(MICRO_WARM_BOUND_MS, ::stopOwnProcess)
                 val primed = try {
                     val lease = microLease ?: modelLock.shared(LEASE_WAIT_MS)
@@ -224,6 +229,10 @@ class DictionaryEngineService : Service() {
         val queued = s1Submit {
             // Another take's warm state is that take's to retire, never this one's (refuter C4).
             if (s1WarmKey != null && s1WarmKey != key) { publish(callback, false); return@s1Submit }
+            // Headroom is rechecked on the worker right before a cold load (review r13 #1).
+            if (s1WarmKey == null && !DictionaryMemoryAdmission.allowsWarmup(this@DictionaryEngineService, ROUTE_S1)) {
+                publish(callback, false); return@s1Submit
+            }
             val bound = deadline.arm(S1_WARM_BOUND_MS, ::stopOwnProcess)
             val warmed = try {
                 val lease = s1Lease ?: modelLock.shared(LEASE_WAIT_MS)

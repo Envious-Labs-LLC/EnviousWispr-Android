@@ -372,7 +372,7 @@ internal class AccessibilityInsertionRunner(
 
         override fun locateTarget(): TargetState? =
             tracker.withPinnedNode(requireWindowFocus = pending.recoveryTranscriptId != null) { node ->
-                val hint = node.isShowingHintText
+                val hint = showsHint(node)
                 val snapshot = snapshotOf(node)
                 TargetState(
                     read = AccessibilityInsertionRules.EditorRead(node.text?.toString(), hint),
@@ -555,7 +555,7 @@ internal class AccessibilityInsertionRunner(
 
         override fun readTarget(): AccessibilityInsertionRules.EditorRead? =
             tracker.withPinnedNode(requireWindowFocus = pending.recoveryTranscriptId != null) { node ->
-                AccessibilityInsertionRules.EditorRead(node.text?.toString(), node.isShowingHintText)
+                AccessibilityInsertionRules.EditorRead(node.text?.toString(), showsHint(node))
             }
 
         override fun now(): Long = SystemClock.elapsedRealtime()
@@ -565,10 +565,14 @@ internal class AccessibilityInsertionRunner(
     private fun snapshotOf(node: AccessibilityNodeInfo): AccessibilityInsertionRules.Snapshot =
         AccessibilityInsertionRules.snapshot(
             node.text,
-            node.isShowingHintText,
+            showsHint(node),
             node.textSelectionStart,
             node.textSelectionEnd,
         )
+
+    /** The one hint test for every read of the pinned field; see [AccessibilityInsertionRules.showsHint]. */
+    private fun showsHint(node: AccessibilityNodeInfo): Boolean =
+        AccessibilityInsertionRules.showsHint(node.text, node.isShowingHintText, node.hintText)
 
     private fun restorePreviousClipboardIfSafe(pending: PendingInsertion) {
         if (!pending.clipboardOverwritten) return

@@ -30,79 +30,14 @@ class DictionaryObservationTest {
         assertNull(FinishedEditCandidate.from(observation, "Note: I met Arvindd."))
     }
 
-    private fun window(before: String, after: String = "", offset: Int = 0) =
-        AccessibilityInsertionRules.SurroundingWindow(before, "", after, offset)
-
-    private fun commit(nodeBaseline: String?, beforeWindow: AccessibilityInsertionRules.SurroundingWindow, inserted: String) =
-        AccessibilityInsertionRules.Verification(
-            AccessibilityInsertionRules.Action.COMMIT, nodeBaseline, false,
-            nodeBaseline?.let { AccessibilityInsertionRules.EditorSelection(it.length, it.length) }, inserted, beforeWindow,
-        )
-
-    /** WhatsApp (build 339): the empty compose box gave the node unflagged text; the connection said empty. */
+    /** WhatsApp (build 339): the empty compose box put its placeholder in the node text without the hint flag. */
     @Test
-    fun anEmptyFieldOnTheConnectionOutranksUnflaggedNodeText() {
-        val inserted = "I spoke to Kairov today."
-        val observation = checkNotNull(
-            AccessibilityInsertionRules.windowObservation(commit("Message", window(""), inserted), window(inserted)),
-        )
-        assertEquals(inserted, observation.text)
-        assertEquals(0, observation.start)
-        assertEquals(inserted.length, observation.end)
-    }
-
-    @Test
-    fun anEmptyConnectionReadStillNeedsTheSecondReadToHoldOnlyTheWrite() {
-        val inserted = "I spoke to Kairov today."
-        val rejected = mutableListOf<String>()
-        assertNull(
-            AccessibilityInsertionRules.windowObservation(
-                commit("Message", window(""), inserted), window("Earlier text. $inserted"),
-            ) { rejected += it },
-        )
-        assertEquals(listOf("length_delta_mismatch"), rejected)
-    }
-
-    /** Codex review: a stale empty read over a draft equal to the words, with the write ignored. */
-    @Test
-    fun anEmptyConnectionReadOverAnUnchangedDraftIsNotAWrite() {
-        val draft = "I spoke to Arvindd yesterday about the project."
-        val rejected = mutableListOf<String>()
-        assertNull(AccessibilityInsertionRules.windowObservation(commit(draft, window(""), draft), window(draft)) { rejected += it })
-        assertEquals(listOf("node_text_survives_write"), rejected)
-    }
-
-    /** Codex review: a clipped write appended to a draft can read back exactly as the full dictation. */
-    @Test
-    fun anEmptyConnectionReadOverADraftThatSurvivesTheWriteIsNotAWrite() {
-        val draft = "I spoke to Arvindd. "
-        val words = "I spoke to Arvindd. I spoke to Arvindd."
-        val rejected = mutableListOf<String>()
-        assertNull(AccessibilityInsertionRules.windowObservation(commit(draft, window(""), words), window(words)) { rejected += it })
-        assertEquals(listOf("node_text_survives_write"), rejected)
-    }
-
-    @Test
-    fun anEmptyConnectionReadAwayFromTheDocumentStartProvesNothing() {
-        val rejected = mutableListOf<String>()
-        assertNull(
-            AccessibilityInsertionRules.windowObservation(commit("Message", window("", offset = 12), "Hi."), window("Hi.")) { rejected += it },
-        )
-        assertEquals(listOf("window_does_not_cover_field"), rejected)
-    }
-
-    @Test
-    fun aNonEmptyFieldStillNeedsTheNodeLengthToProveTheWholeField() {
-        val rejected = mutableListOf<String>()
-        assertNull(
-            AccessibilityInsertionRules.windowObservation(
-                commit("Draft: and more text the window missed", window("Draft: "), "Hi."), window("Draft: Hi."),
-            ) { rejected += it },
-        )
-        assertEquals(listOf("window_does_not_cover_field"), rejected)
-        val observation = checkNotNull(
-            AccessibilityInsertionRules.windowObservation(commit("Draft: ", window("Draft: "), "Hi."), window("Draft: Hi.")),
-        )
-        assertEquals("Draft: Hi.", observation.text)
+    fun textThatIsTheFieldsOwnHintIsThePlaceholder() {
+        assertEquals(true, AccessibilityInsertionRules.showsHint("Message", false, "Message"))
+        assertEquals(true, AccessibilityInsertionRules.showsHint("Message", true, null))
+        assertEquals(false, AccessibilityInsertionRules.showsHint("Message me later", false, "Message"))
+        assertEquals(false, AccessibilityInsertionRules.showsHint("Message", false, null))
+        assertEquals(false, AccessibilityInsertionRules.showsHint("", false, ""))
+        assertEquals(false, AccessibilityInsertionRules.showsHint(null, false, "Message"))
     }
 }

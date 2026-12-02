@@ -124,6 +124,16 @@ internal object AccessibilityInsertionRules {
         if (isShowingHintText) "" else text?.toString().orEmpty()
 
     /** The baseline a pre-write read establishes: `""` for a hint, the text otherwise, null when unread. */
+    /**
+     * Whether the field is showing its placeholder. Some editors put the placeholder in the node's text without
+     * the hint flag (WhatsApp's compose box, build 339: an empty box read as non-empty text, so no edit there was
+     * ever watched). Text that is exactly the field's own declared hint is that placeholder. A field whose real text
+     * is exactly its own hint word is read as empty: that take composes as a sentence start, and a node-judged
+     * write there misses and keeps the clipboard fallback.
+     */
+    fun showsHint(text: CharSequence?, isShowingHintText: Boolean, hintText: CharSequence?): Boolean =
+        isShowingHintText || (!text.isNullOrEmpty() && !hintText.isNullOrEmpty() && text.toString() == hintText.toString())
+
     fun baseline(read: EditorRead): String? = if (read.isShowingHintText) "" else read.text
 
     /**
@@ -267,36 +277,15 @@ internal object AccessibilityInsertionRules {
         return ObservedInsertion(actual, first, first + inserted.length)
     }
 
-    /**
-     * Reuse the commit proof only when the read includes the entire known field.
-     *
-     * An input connection that reports an empty document from its start is the field's own answer, and it
-     * outranks the node: WhatsApp's empty compose box gave the node a non-empty text without flagging it as
-     * a hint, so the node length never matched and no edit there was ever watched (build 339 log,
-     * `window_does_not_cover_field`). That baseline is then the empty field, and the length check in
-     * [observation] proves the second read holds only what was written. If the node really held other
-     * text, that text is still in the second read, and nothing is learned from it.
-     */
+    /** Reuse the commit proof only when the read includes the entire known field. */
     fun windowObservation(verification: Verification, after: SurroundingWindow, onReject: (String) -> Unit = {}): ObservedInsertion? {
         val before = verification.beforeWindow ?: return null.also { onReject("before_window_unknown") }
-        if (!before.atDocumentStart || !after.atDocumentStart) return null.also { onReject("window_does_not_cover_field") }
-        val fieldWasEmpty = before.before.isEmpty() && before.selected.isEmpty() && before.after.isEmpty()
-        val judged = if (fieldWasEmpty) {
-            // The node's text is trusted to be a placeholder only if it is gone after the write. Real text a stale
-            // empty read missed survives the write (an ignored write leaves it whole, a clipped or appended one
-            // keeps it beside the new words), so any trace of it refuses the observation.
-            val nodeText = verification.beforeText ?: return null.also { onReject("before_text_unknown") }
-            if (nodeText.isNotEmpty() && foldSpaces(after.before + after.after).contains(foldSpaces(nodeText))) {
-                return null.also { onReject("node_text_survives_write") }
-            }
-            verification.copy(beforeText = "", selection = null)
-        } else {
-            val baseline = verification.beforeText ?: return null.also { onReject("before_text_unknown") }
-            if (!before.coversDocumentEnd(baseline.length)) return null.also { onReject("window_does_not_cover_field") }
-            verification
+        val baseline = verification.beforeText ?: return null.also { onReject("before_text_unknown") }
+        if (!before.atDocumentStart || !after.atDocumentStart || !before.coversDocumentEnd(baseline.length)) {
+            return null.also { onReject("window_does_not_cover_field") }
         }
         if (after.before.length + after.after.length > FinishedEditCandidate.MAX_FIELD_CHARS) return null.also { onReject("field_over_limit") }
-        return observation(judged, EditorRead(after.before + after.after, isShowingHintText = false), onReject)
+        return observation(verification, EditorRead(after.before + after.after, isShowingHintText = false), onReject)
     }
 
     /**

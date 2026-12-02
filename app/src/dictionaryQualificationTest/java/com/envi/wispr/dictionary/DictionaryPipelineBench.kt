@@ -170,7 +170,7 @@ class DictionaryPipelineBench {
                 .put("check_ms", checkMs).put("stop_to_prepared_ms", preparedAt - stop)
                 .put("warmup_started", warmup != null).put("checker", checkerRoute)
                 .put("process_pss_kb", JSONObject(processMemoryKb() as Map<*, *>))
-                .put("process_pss_kb_warm", warmPss ?: JSONObject.NULL).put("timing_eligible", !measureWarmMemory)
+                .put("process_pss_kb_warm", warmPss ?: JSONObject.NULL).put("timing_eligible", !measureWarmMemory && gapMs == 0L)
         } finally {
             warmup?.close()
             instrumentation.runOnMainSync { runCatching { context.unbindService(polish.first) } }

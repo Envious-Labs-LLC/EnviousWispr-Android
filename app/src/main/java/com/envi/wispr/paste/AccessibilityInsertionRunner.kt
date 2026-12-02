@@ -133,15 +133,23 @@ internal class AccessibilityInsertionRunner(
     ): InsertionHandoff {
         // Three separate refusals. Merging them into one answer is what made a crashed service and
         // a back-to-back dictation indistinguishable from the log and from the History row.
+        fun refusedNoWatch(check: String) {
+            if (onObservedInsertion != null && takeId != null && recoveryTranscriptId == null) {
+                DebugLogger.log("DictionaryEdit", "Not watching: check=$check", takeId)
+            }
+        }
         if (text.isBlank()) {
+            refusedNoWatch("insertion_refused_empty_text")
             DebugLogger.warn(TAG, "Nothing to insert; clipboard only")
             return InsertionHandoff.EMPTY_TEXT
         }
         if (pendingInsertion != null) {
+            refusedNoWatch("insertion_refused_already_pending")
             DebugLogger.warn(TAG, "An insertion is already pending; refusing replacement")
             return InsertionHandoff.INSERTION_ALREADY_PENDING
         }
         if (tracker.pinnedPackage == null) {
+            refusedNoWatch("insertion_refused_no_pinned_editor")
             DebugLogger.warn(TAG, "No editor was pinned for this dictation; clipboard only")
             return InsertionHandoff.NO_PINNED_TARGET
         }

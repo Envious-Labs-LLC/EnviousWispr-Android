@@ -232,19 +232,19 @@ internal class DictionaryEditWatch(
             current.firstCaretOutside == oldStart && start != oldStart
         if (!current.hadOverlappingComposition && !corroborated) {
             // Which completion condition this update failed, kept for the expiry line (state only, no text).
+            // The same predicate decides both the saved position and the label, so they cannot disagree.
+            val recordsMove = caretOutside && oldStart == oldEnd && oldStart in candidate.start..candidate.end
             current.lastSelectionCheck = when {
+                recordsMove -> "outside_move_recorded_awaiting_confirmation"
                 composingStart != -1 -> "composing_active"
                 start != end -> "selection_is_range"
                 start in candidate.start..candidate.end -> "caret_inside_fix"
                 oldStart != oldEnd -> "previous_selection_was_range"
-                current.firstCaretOutside == null && oldStart in candidate.start..candidate.end -> "first_outside_move_recorded"
                 current.firstCaretOutside == null -> "outside_move_not_from_inside_fix"
-                current.firstCaretOutside != oldStart -> "move_not_from_first_outside_position"
+                current.firstCaretOutside != oldStart -> "move_not_from_recorded_position"
                 else -> "caret_did_not_move"
             }
-            current.firstCaretOutside = start.takeIf {
-                caretOutside && oldStart == oldEnd && oldStart in candidate.start..candidate.end
-            }
+            current.firstCaretOutside = start.takeIf { recordsMove }
             return
         }
         current.deciding = true

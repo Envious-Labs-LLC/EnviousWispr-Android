@@ -356,7 +356,11 @@ class PasteAccessibilityService : AccessibilityService() {
                 }
             }
             if (language != com.envi.wispr.cleanup.CleanupLanguage.Known("en")) {
-                outcome(if (language == null) "Not learned: check=language_timeout" else "Not learned: check=language_not_english")
+                outcome(when (language) {
+                    null -> "Not learned: check=language_timeout"
+                    com.envi.wispr.cleanup.CleanupLanguage.Unknown -> "Not learned: check=language_unknown"
+                    else -> "Not learned: check=language_not_english"
+                })
                 return@launch
             }
             if (!canSend()) { outcome("Not learned: check=cannot_send_before_judge"); return@launch }
@@ -403,7 +407,7 @@ class PasteAccessibilityService : AccessibilityService() {
         captured: EditorInputSession.Captured,
     ) {
         fun skip(check: String) = DebugLogger.log("DictionaryEdit", "Not watching: check=$check", takeId)
-        if (!DictionaryConsent.allowed) return skip("consent_not_allowed")
+        if (!DictionaryConsent.allowed) return skip("learning_not_allowed")
         if (dictionaryTakeId != takeId) return skip("take_not_registered_or_superseded")
         val target = tracker.pinnedObservationTarget() ?: return skip("no_observation_target")
         val packageName = target.node.packageName?.toString() ?: return skip("no_package_name")

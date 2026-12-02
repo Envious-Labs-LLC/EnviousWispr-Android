@@ -254,7 +254,7 @@ internal class AccessibilityInsertionRunner(
                     }
                     DebugLogger.log("DictionaryEdit", "Not watching: check=$missing", owner)
                 } else if (onObservedInsertion != null && owner != null && pending.recoveryTranscriptId == null) {
-                    DebugLogger.log("DictionaryEdit", "Not watching: check=consent_not_allowed_at_queue", owner)
+                    DebugLogger.log("DictionaryEdit", "Not watching: check=learning_not_allowed_at_queue", owner)
                 }
                 finish(pending, InsertionOutcomeLine.Outcome.VERIFIED)
                 if (pending.policy.restoreClipboardAfterPaste) {

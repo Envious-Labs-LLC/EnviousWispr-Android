@@ -120,9 +120,6 @@ internal class DictionaryEditWatch(
                     main.post { sourceReadInFlight = false; if (watch === current) cancel(why) }
                     return@launch
                 }
-                // An ordinary field's unreadable event is still ignored (behavior unchanged); it is logged so an expiry
-                // with no candidate can be traced to it.
-                if (source == null) main.post { if (watch === current) note(current, "Ignored text event: check=event_source_unavailable") }
                 var missing = "not_authorized"
                 val read = if (isTarget && authorized()) {
                     val before = snapshot.beforeText?.toString()
@@ -135,7 +132,7 @@ internal class DictionaryEditWatch(
                         else -> before to after
                     }
                 } else null
-                main.post { accept(current, revision, isTarget, snapshot.eventTime, read, missing) }
+                main.post { accept(current, revision, isTarget, snapshot.eventTime, read, missing, sourceUnavailable = source == null) }
             } catch (_: Exception) {
                 main.post { accept(current, revision, true, 0, null, missing = "source_read_threw") }
             }
@@ -149,11 +146,14 @@ internal class DictionaryEditWatch(
         eventTime: Long,
         read: Pair<String, String>?,
         missing: String,
+        sourceUnavailable: Boolean = false,
     ) {
         sourceReadInFlight = false
         if (watch !== current || revision != current.eventRevision) return
         if (!current.target.isCurrent()) { cancel("target_not_current"); return }
-        if (!isTarget) return
+        // An ordinary field's unreadable event is still ignored (behavior unchanged); logged here, in the one completion
+        // callback, so an expiry with no candidate can be traced to it without a second post.
+        if (!isTarget) { if (sourceUnavailable) note(current, "Ignored text event: check=event_source_unavailable"); return }
         val why = when {
             SystemClock.uptimeMillis() >= current.deadline -> "deadline_passed"
             read == null -> missing

@@ -243,6 +243,15 @@ internal class AccessibilityInsertionRunner(
                 val verifiedSession = pending.commitSession?.takeIf { tick.route == InsertionRoute.COMMIT }
                 if (observed != null && owner != null && verifiedSession != null) {
                     runCatching { onObservedInsertion?.invoke(owner, observed, verifiedSession) }
+                } else if (onObservedInsertion != null && attempt.captureObservation) {
+                    // Content-free: which piece of field evidence was missing, so a tester can see why no watch began.
+                    val missing = when {
+                        tick.route != InsertionRoute.COMMIT -> "the words went in by ${tick.route}, not a direct commit"
+                        verifiedSession == null -> "the direct commit had no verified keyboard session"
+                        observed == null -> "the field text after insertion could not be read"
+                        else -> "the take has no owner"
+                    }
+                    DebugLogger.log("DictionaryEdit", "Not watching: $missing")
                 }
                 finish(pending, InsertionOutcomeLine.Outcome.VERIFIED)
                 if (pending.policy.restoreClipboardAfterPaste) {

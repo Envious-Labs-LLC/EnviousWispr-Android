@@ -357,14 +357,18 @@ class PasteAccessibilityService : AccessibilityService() {
             if (!canSend()) { DebugLogger.log("DictionaryEdit", "Not learned: learning was turned off or a new take started"); return@launch }
             val verdict = judgeDictionaryEdit(this@PasteAccessibilityService, candidate, canSend, editDeadline)
             if (verdict != true) {
-                DebugLogger.log("DictionaryEdit", if (verdict == false) "Not learned: the judge declined the fix" else "Not learned: the judge gave no answer in time")
+                DebugLogger.log("DictionaryEdit", if (verdict == false) "Not learned: the judge declined the fix" else "Not learned: the judge returned no decision")
                 return@launch
             }
             if (!canSend() || !claim()) { DebugLogger.log("DictionaryEdit", "Not learned: the field or learning changed before saving"); return@launch }
             val repository = CustomTermRepository(applicationContext)
             val learned = runCatching {
                 DictionaryConsent.saveIfCurrent(saveToken) { repository.saveLearned(candidate.original, candidate.replacement) }
-            }.getOrNull() ?: return@launch
+            }.getOrNull()
+            if (learned == null) {
+                DebugLogger.log("DictionaryEdit", "Not learned: the judge approved but the pair was not saved (learning changed, or the word conflicts with the dictionary)")
+                return@launch
+            }
             DebugLogger.log("DictionaryEdit", "Learned one pair")
             if (!DictionaryConsent.allowed || owner == null || owner != dictionaryTakeId ||
                 instance !== this@PasteAccessibilityService

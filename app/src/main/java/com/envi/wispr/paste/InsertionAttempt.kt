@@ -140,7 +140,7 @@ internal class InsertionAttempt(
     private val text: String,
     private val smartInsertion: Boolean,
     private var deadlineMs: Long,
-    private val captureObservation: Boolean = false,
+    internal val captureObservation: Boolean = false,
 ) {
     /** Raises the deadline up to [newDeadlineMs] when a UI fallback switches from auto-return to manual switch (#17). */
     fun extendDeadline(newDeadlineMs: Long) {

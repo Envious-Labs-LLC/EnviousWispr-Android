@@ -205,9 +205,10 @@ internal class DictionaryEditWatch(
         val current = watch ?: return "the watch window ended"
         val candidate = current.candidate
         return when {
+            current.deciding -> "the watch window ended while the fix was being checked"
             candidate == null -> "the watch window ended with no fix seen"
-            current.hadOverlappingComposition -> "the watch window ended while the keyboard was still composing the fixed word"
-            else -> "the watch window ended before the cursor left the fixed word"
+            current.hadOverlappingComposition -> "the watch window ended after the keyboard composed over the fixed word, with no later cursor move away from it"
+            else -> "the watch window ended without the cursor moving away from the fixed word twice"
         }
     }
 

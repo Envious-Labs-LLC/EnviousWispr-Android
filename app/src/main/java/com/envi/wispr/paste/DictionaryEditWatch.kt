@@ -196,6 +196,7 @@ internal class DictionaryEditWatch(
         current.editTime = eventTime
         current.hadOverlappingComposition = false
         current.firstCaretOutside = null
+        current.lastSelectionCheck = "none"
     }
 
     fun onSelection(generation: Long, oldStart: Int, oldEnd: Int, start: Int, end: Int, composingStart: Int, composingEnd: Int) {

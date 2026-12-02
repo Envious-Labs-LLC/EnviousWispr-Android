@@ -262,7 +262,7 @@ internal class AccessibilityInsertionRunner(
                     val missing = when {
                         tick.route != InsertionRoute.COMMIT -> "route_not_commit route=${tick.route}"
                         verifiedSession == null -> "no_verified_commit_session"
-                        observed == null -> "no_observation reason=${attempt.observationRejection ?: "not_attempted"}"
+                        observed == null -> "no_observation reason=${attempt.observationRejection ?: "not_attempted"} evidence=${attempt.evidence}"
                         else -> "no_take_owner"
                     }
                     DebugLogger.log("DictionaryEdit", "Not watching: check=$missing", owner)
@@ -294,7 +294,7 @@ internal class AccessibilityInsertionRunner(
                 recordAndAnnounce(ServiceFallbackReason.NO_INSERTION_ACTION, pending)
             }
             is InsertionAttempt.Tick.Expired -> {
-                logNoWatch(pending, if (tick.written) "insertion_unverified" else "insertion_not_written outcome=EXPIRED")
+                logNoWatch(pending, if (tick.written) "insertion_unverified" else "insertion_ended_unwritten")
                 DebugLogger.warn(
                     TAG,
                     if (tick.written) {

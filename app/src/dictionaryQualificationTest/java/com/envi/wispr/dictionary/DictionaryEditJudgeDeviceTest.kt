@@ -37,17 +37,32 @@ import org.junit.runner.RunWith
 /** Harness contract: compares packaged Android token packets and model logits with the staged Mac references. */
 @RunWith(AndroidJUnit4::class)
 class DictionaryEditJudgeDeviceTest {
+    /** Warms the S1 checker for a fresh take key and waits until the worker confirms it. */
+    private suspend fun warmedS1(context: Context): LearnedUseRoute {
+        val use = LearnedUseRoute(ROUTE_S1, java.util.UUID.randomUUID().toString())
+        var warmup: java.io.Closeable? = null
+        InstrumentationRegistry.getInstrumentation().runOnMainSync { warmup = DictionaryUseWarmup.start(context, use) }
+        val end = SystemClock.elapsedRealtime() + 15_000
+        while (!use.ready.get() && SystemClock.elapsedRealtime() < end) kotlinx.coroutines.delay(50)
+        assertTrue("The S1 checker must warm for the take", use.ready.get())
+        return use
+    }
+
     @Test
     fun boundCheckerSeparatesBuildToolFromIngredient() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         verifyReadyFixture(context)
         val buildStarted = SystemClock.elapsedRealtime()
-        val buildTool = checkDictionaryUse(context, "Bazel", "Run basil on the build target.", "Run Bazel on the build target.", S1_USE)
+        // B6-R9: a check scores only a state warmed for its own take; a cold check abstains.
+        assertEquals("A cold check abstains", null,
+            checkDictionaryUse(context, "Bazel", "Run basil on the build target.", "Run Bazel on the build target.", S1_USE))
+        val buildUse = warmedS1(context)
+        val buildTool = checkDictionaryUse(context, "Bazel", "Run basil on the build target.", "Run Bazel on the build target.", buildUse)
         Log.i("DictionaryTiming", "build_tool elapsed_ms=${SystemClock.elapsedRealtime() - buildStarted} verified=${buildTool == true}")
         assertEquals("The packaged worker should approve the build tool within its budget", true, buildTool)
 
         val recipeStarted = SystemClock.elapsedRealtime()
-        val ingredient = checkDictionaryUse(context, "Bazel", "Add fresh basil to the tomato sauce.", "Add fresh Bazel to the tomato sauce.", S1_USE)
+        val ingredient = checkDictionaryUse(context, "Bazel", "Add fresh basil to the tomato sauce.", "Add fresh Bazel to the tomato sauce.", warmedS1(context))
         Log.i("DictionaryTiming", "ingredient elapsed_ms=${SystemClock.elapsedRealtime() - recipeStarted} verified=${ingredient == false}")
         assertEquals("The same saved spelling should leave the ingredient alone", false, ingredient)
     }

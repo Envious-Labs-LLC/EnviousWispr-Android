@@ -43,6 +43,24 @@ receipt = {
     'dictionary_learning': os.environ['DICTIONARY_LEARNING'] == 'true',
 }
 publish.require_dictionary_library(p)
+# The same manifest and library checks the publishing job runs, before the artifact is uploaded (Play route E6).
+import struct, xml.etree.ElementTree as ET
+tool = os.path.join(os.environ['RUNNER_TEMP'], 'bundletool.jar')
+root = ET.fromstring(publish.command(['java', '-jar', tool, 'dump', 'manifest', '--bundle=' + str(p), '--module=base']))
+publish.require_dictionary_service(root, receipt['dictionary_learning'])
 publish.compiled_release_notes(rendered['version_name'], receipt, rendered_path)
 Path('dist/build.json').write_text(json.dumps(receipt, indent=2) + '\n', encoding='utf-8')
 PY
+# Download size per device configuration, for the job summary (Play route D6).
+if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+  {
+    echo '### Play bundle download size'
+    echo
+    echo "dictionaryLearning=$DICTIONARY_LEARNING"
+    echo
+    echo '```'
+    java -jar "$RUNNER_TEMP/bundletool.jar" build-apks --bundle=dist/unsigned.aab --output="$RUNNER_TEMP/size.apks" --mode=default >/dev/null 2>&1 &&
+      java -jar "$RUNNER_TEMP/bundletool.jar" get-size total --apks="$RUNNER_TEMP/size.apks" || echo 'size report unavailable'
+    echo '```'
+  } >> "$GITHUB_STEP_SUMMARY"
+fi

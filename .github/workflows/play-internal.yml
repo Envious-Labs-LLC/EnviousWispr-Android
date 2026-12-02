@@ -35,6 +35,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: native/dictionary-tokenizer -> ../../app/build/dictionary-cargo-target
+      - name: Install bundletool for the pre-upload bundle check
+        run: curl --fail --location --silent --show-error --retry 3 https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar -o "$RUNNER_TEMP/bundletool.jar"
       - name: Assign increasing Play version
         run: echo "PLAY_VERSION_CODE=$((GITHUB_RUN_NUMBER + 100))" >> "$GITHUB_ENV"
       - name: Build and test the pushed source

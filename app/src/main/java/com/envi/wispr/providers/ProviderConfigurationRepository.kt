@@ -68,6 +68,12 @@ internal class ProviderConfigurationRepository internal constructor(
     /** Asked before any cloud key is written (#61); the production checker is the cloud client itself. */
     private val keyCheck: ProviderKeyChecker,
 ) {
+    /**
+     * #574 review r2 #4: called BEFORE the saved local model is written, so a later-use approval taken for the previous
+     * model fails its publication recheck (the dictionary authorization advances first). Set by the production constructor.
+     */
+    private var beforeSavedModelChange: () -> Unit = {}
+
     /** Production: the app's own preference file, the Keystore-backed store and the live key check. */
     constructor(
         context: Context,
@@ -77,7 +83,9 @@ internal class ProviderConfigurationRepository internal constructor(
         context.applicationContext.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE),
         secrets,
         keyCheck,
-    )
+    ) {
+        beforeSavedModelChange = { com.envi.wispr.dictionary.DictionaryConsent.sharedModelChanged(context.applicationContext) }
+    }
 
     /**
      * The engine the user was on before turning polish off (#67). Written in the SAME editor batch as
@@ -288,6 +296,7 @@ internal class ProviderConfigurationRepository internal constructor(
     }
     /** SharedPreferences changes memory even when commit fails. Roll back before releasing our readers. */
     private fun writeProcessing(values: Map<String, String>, stillCurrent: () -> Boolean = { true }): Boolean {
+        if (KEY_LOCAL_POLISH_MODEL in values) beforeSavedModelChange()
         val previous = preferences.all
         val editor = preferences.edit()
         values.forEach { (key, value) -> editor.putString(key, value) }

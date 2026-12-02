@@ -562,7 +562,7 @@ internal class AccessibilityInsertionRunner(
 
         override fun readTarget(): AccessibilityInsertionRules.EditorRead? =
             tracker.withPinnedNode(requireWindowFocus = pending.recoveryTranscriptId != null) { node ->
-                AccessibilityInsertionRules.EditorRead(node.text?.toString(), node.isShowingHintText)
+                AccessibilityInsertionRules.EditorRead(node.text?.toString(), node.isShowingHintText, node.hintText?.toString())
             }
 
         override fun now(): Long = SystemClock.elapsedRealtime()

@@ -747,6 +747,9 @@ def tree(refresh=True):
             "parent": parent,
             "window": window["id"] if window else None,
             "hint": attrs.get("showing-hint") == "true",
+            # WhatsApp's empty compose box reports "Message" as unflagged text with no caret (-1,-1) and no hint-text.
+            "hint_text": attrs.get("hint-text") or "",
+            "selection": attrs.get("selection") or "",
         })
         for child in element:
             visit(child, here, window)

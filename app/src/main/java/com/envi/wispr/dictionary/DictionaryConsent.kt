@@ -48,6 +48,27 @@ internal object DictionaryConsent {
     /** The saved model's base when later use needs it and it is not installed (offered, never queued, by Dictionary). */
     val missingBase = missingBaseState.asStateFlow()
 
+    // The route whose checker download the user confirmed (the switch confirms the route saved at that moment). A later
+    // saved-model change asks again before downloading the other checker (Play route I2, review r2 #10).
+    @Volatile private var confirmedRoute: String? = null
+    private val routeToConfirmState = MutableStateFlow<com.envi.wispr.models.ModelDescriptor?>(null)
+    /** The checker descriptor waiting for the user's download confirmation after a saved-model change, or null. */
+    val routeToConfirm = routeToConfirmState.asStateFlow()
+
+    /** Confirms downloading the pending route's checker and re-verifies. */
+    fun confirmRouteDownload(context: Context) {
+        val app = context.applicationContext
+        appScope.launch {
+            confirmedRoute = if (routeToConfirmState.value == ModelManifest.dictionaryCheckMicro) ROUTE_MICRO else ROUTE_S1
+            routeToConfirmState.value = null
+            if (current.value == State.READY || current.value == State.MODELS_MISSING) verify(app, request)
+        }
+    }
+
+    /** True when any self-learning file is still on this phone (Off keeps them until Remove). */
+    fun filesRetained(context: Context): Boolean =
+        ModelManifest.DICTIONARY.any { ModelStorage.directory(context, it).exists() } || DictionaryMicroJudge.cacheBytes(context) > 0L
+
     /** The verified later-use route, for the Dictionary screen (null while that route's files download or prepare). */
     val useReady = useRouteState.asStateFlow()
 
@@ -107,6 +128,11 @@ internal object DictionaryConsent {
             publish(if (enabled) State.PREPARING else State.STOPPING)
             // Off: STOPPING (published above) has closed observation and later use; in-flight saves are invalidated.
             if (!enabled) writeMutex.withLock { saveToken.incrementAndGet() }
+            // The switch confirms the route saved now; Off forgets it.
+            confirmedRoute = if (enabled) LearnedUseRoute.routeFor(
+                com.envi.wispr.providers.ProviderConfigurationRepository(app).loadLocalPolishModel(),
+            ) else null
+            if (!enabled) routeToConfirmState.value = null
             try {
                 preferenceWrites.withLock {
                     if (request == ownRequest) AppPreferences(app).setDictionaryConsent(enabled, NOTICE_VERSION)
@@ -141,9 +167,13 @@ internal object DictionaryConsent {
                 val base = if (route == ROUTE_MICRO) ModelManifest.eg1Micro else ModelManifest.s1
                 missingBaseState.value = base.takeUnless { withContext(Dispatchers.IO) { ModelStorage.isReady(context, it) } }
                 if (request != ownRequest) return
-                // Queue whatever the switch owes and is missing, ordered against Off by [submissions] so no id escapes Off.
+                // Queue whatever the switch owes and is missing, ordered against Off by [submissions] so no id escapes Off. A
+                // checker for a route the user has not confirmed is offered instead (saved model changed after the switch).
+                if (confirmedRoute == null) confirmedRoute = route
                 DictionaryFiles.downloadsFor(route).forEach { model ->
+                    val unconfirmedChecker = model != ModelManifest.dictionaryLearning && route != confirmedRoute
                     if (!withContext(Dispatchers.IO) { ModelStorage.isReady(context, model) }) {
+                        if (unconfirmedChecker) { routeToConfirmState.value = model; return@forEach }
                         submissions.withLock {
                             if (request == ownRequest) {
                                 runCatching { withContext(Dispatchers.IO) { com.envi.wispr.models.ModelDeliveryWorker.enqueueDictionary(context, model) } }

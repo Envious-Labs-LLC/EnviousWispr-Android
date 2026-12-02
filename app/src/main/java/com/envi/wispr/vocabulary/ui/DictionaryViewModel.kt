@@ -37,6 +37,12 @@ internal data class DictionaryUiState(
     val learningUseReady: Boolean = false,
     /** The polish model later use needs and the phone lacks (its display name and size), or null. */
     val learningMissingBase: String? = null,
+    /** Self-learning files still on this phone (Off keeps them); drives the Remove button. */
+    val learningFilesRetained: Boolean = false,
+    /** A newly needed checker download waiting for the user's confirmation (name and size), or null. */
+    val learningRouteToConfirm: String? = null,
+    /** The last Remove's outcome, or null. */
+    val learningRemoveResult: String? = null,
     val terms: List<CustomTermRecord> = emptyList(),
     val totalCount: Int = 0,
     val search: String = "",
@@ -45,6 +51,8 @@ internal data class DictionaryUiState(
 )
 
 /** Owns the Dictionary tab (#218): the terms, the search, the six term actions, and the legacy migration. */
+private const val REMOVE_WAIT_MS = 90_000L
+
 internal class DictionaryViewModel(
     private val customTermRepository: CustomTermRepository,
     private val appContext: Context,
@@ -52,6 +60,8 @@ internal class DictionaryViewModel(
     private val customTermSearch = MutableStateFlow("")
     private val customTermMessage = MutableStateFlow("")
     private val customTermError = MutableStateFlow<String?>(null)
+    // (files retained, last Remove result), refreshed from disk, never from WorkManager (the model work owner observes that).
+    private val learningFiles = MutableStateFlow(false to (null as String?))
 
     val state: StateFlow<DictionaryUiState> = combine(
         customTermRepository.observe(),
@@ -82,6 +92,10 @@ internal class DictionaryViewModel(
         common.copy(learningState = learning)
     }.combine(DictionaryConsent.useReady) { common, route ->
         common.copy(learningUseReady = route != null)
+    }.combine(learningFiles) { common, files ->
+        common.copy(learningFilesRetained = files.first, learningRemoveResult = files.second)
+    }.combine(DictionaryConsent.routeToConfirm) { common, model ->
+        common.copy(learningRouteToConfirm = model?.let { "${it.displayName} (${com.envi.wispr.ui.formatModelBytes(it.files.sumOf { f -> f.expectedBytes })})" })
     }.combine(DictionaryConsent.missingBase) { common, base ->
         common.copy(learningMissingBase = base?.let { "${it.displayName} (${com.envi.wispr.ui.formatModelBytes(it.files.sumOf { f -> f.expectedBytes })})" })
     }.stateIn(
@@ -91,6 +105,8 @@ internal class DictionaryViewModel(
     )
 
     init {
+        refreshLearningFiles()
+        viewModelScope.launch { DictionaryConsent.state.collect { refreshLearningFiles() } }
         viewModelScope.launch {
             runCatching { customTermRepository.migrateLegacySharedPreferences(appContext) }
                 .onSuccess { imported ->
@@ -116,6 +132,26 @@ internal class DictionaryViewModel(
             com.envi.wispr.models.ModelManifest.DICTIONARY.forEach { model ->
                 com.envi.wispr.models.ModelDeliveryWorker.enqueueRemove(appContext, model)
             }
+        }
+        // Shown complete only once the files are actually gone (Play route F2/G1): the disk is the result.
+        viewModelScope.launch {
+            learningFiles.value = true to null
+            val gone = withContext(Dispatchers.IO) {
+                kotlinx.coroutines.withTimeoutOrNull(REMOVE_WAIT_MS) {
+                    while (DictionaryConsent.filesRetained(appContext)) kotlinx.coroutines.delay(500)
+                    true
+                } == true
+            }
+            learningFiles.value = !gone to if (gone) "Learning files removed." else "Couldn't remove the learning files yet. Try again."
+        }
+    }
+
+    fun confirmLearningRoute() = DictionaryConsent.confirmRouteDownload(appContext)
+
+    private fun refreshLearningFiles() {
+        viewModelScope.launch {
+            val retained = withContext(Dispatchers.IO) { DictionaryConsent.filesRetained(appContext) }
+            learningFiles.value = retained to learningFiles.value.second
         }
     }
 

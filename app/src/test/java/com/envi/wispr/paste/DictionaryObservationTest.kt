@@ -63,6 +63,15 @@ class DictionaryObservationTest {
         assertEquals(listOf("length_delta_mismatch"), rejected)
     }
 
+    /** Codex review: a stale empty read over a draft equal to the words, with the write ignored. */
+    @Test
+    fun anEmptyConnectionReadOverAnUnchangedDraftIsNotAWrite() {
+        val draft = "I spoke to Arvindd yesterday about the project."
+        val rejected = mutableListOf<String>()
+        assertNull(AccessibilityInsertionRules.windowObservation(commit(draft, window(""), draft), window(draft)) { rejected += it })
+        assertEquals(listOf("field_unchanged"), rejected)
+    }
+
     @Test
     fun anEmptyConnectionReadAwayFromTheDocumentStartProvesNothing() {
         val rejected = mutableListOf<String>()

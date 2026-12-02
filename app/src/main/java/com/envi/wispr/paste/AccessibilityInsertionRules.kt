@@ -275,14 +275,18 @@ internal object AccessibilityInsertionRules {
      * a hint, so the node length never matched and no edit there was ever watched (build 339 log,
      * `window_does_not_cover_field`). That baseline is then the empty field, and the length check in
      * [observation] proves the second read holds only what was written. If the node really held other
-     * text, the edit watch's own read of the node no longer chains to this observation, so nothing is
-     * learned from it.
+     * text, either the second read holds more than the write (the length check refuses it) or it equals
+     * that text unchanged (refused here), so nothing is learned from it.
      */
     fun windowObservation(verification: Verification, after: SurroundingWindow, onReject: (String) -> Unit = {}): ObservedInsertion? {
         val before = verification.beforeWindow ?: return null.also { onReject("before_window_unknown") }
         if (!before.atDocumentStart || !after.atDocumentStart) return null.also { onReject("window_does_not_cover_field") }
         val fieldWasEmpty = before.before.isEmpty() && before.selected.isEmpty() && before.after.isEmpty()
         val judged = if (fieldWasEmpty) {
+            // A stale empty read over a draft that already equals the dictated words, with the write ignored,
+            // reads back unchanged: the node's own text is what proves the field changed.
+            val nodeText = verification.beforeText ?: return null.also { onReject("before_text_unknown") }
+            if (foldSpaces(nodeText) == foldSpaces(after.before + after.after)) return null.also { onReject("field_unchanged") }
             verification.copy(beforeText = "", selection = null)
         } else {
             val baseline = verification.beforeText ?: return null.also { onReject("before_text_unknown") }

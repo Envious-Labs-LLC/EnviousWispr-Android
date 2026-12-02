@@ -111,7 +111,9 @@ internal class DictionaryEditWatch(
             try {
                 fun authorized() = watch === current && DictionaryConsent.allowed && SystemClock.uptimeMillis() < current.deadline
                 if (!authorized()) {
-                    main.post { sourceReadInFlight = false; if (watch === current) once(current, "Ignored text event: check=not_authorized_before_read") }
+                    // Logged where observed: a post could land after expiry clears the watch and be suppressed.
+                    DebugLogger.log(TAG, "Ignored text event: check=not_authorized_before_read", current.takeId)
+                    main.post { sourceReadInFlight = false }
                     return@launch
                 }
                 val source = runCatching { snapshot.getSource(0) }.getOrNull()

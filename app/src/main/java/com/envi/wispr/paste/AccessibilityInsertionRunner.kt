@@ -215,10 +215,10 @@ internal class AccessibilityInsertionRunner(
         finalizePending(ServiceFallbackReason.SERVICE_DESTROYED, InsertionOutcomeLine.Outcome.DESTROYED)
     }
 
-    /** Written but never verified (timeout or teardown): the one place that says why no edit watch began. */
-    private fun logUnverifiedSkip(pending: PendingInsertion) {
+    /** An insertion that ended without verification: the one place that says why no edit watch began. */
+    private fun logNoWatch(pending: PendingInsertion, check: String) {
         if (onObservedInsertion != null && pending.attempt.captureObservation) {
-            DebugLogger.log("DictionaryEdit", "Not watching: check=insertion_unverified", pending.takeId)
+            DebugLogger.log("DictionaryEdit", "Not watching: check=$check", pending.takeId)
         }
     }
 
@@ -227,9 +227,10 @@ internal class AccessibilityInsertionRunner(
             pending.targetPackage = tracker.pinnedPackage
             logOutcome(pending, outcome, tracker.pinnedPackage)
             if (pending.attempt.written) {
-                logUnverifiedSkip(pending)
+                logNoWatch(pending, "insertion_unverified")
                 recordAndAnnounce(ServiceFallbackReason.UNVERIFIED, pending)
             } else {
+                logNoWatch(pending, "insertion_not_written outcome=$outcome")
                 recordAndAnnounce(reason, pending)
             }
         }
@@ -279,17 +280,19 @@ internal class AccessibilityInsertionRunner(
                 performResultHaptic(success = true)
             }
             InsertionAttempt.Tick.Rejected -> {
+                logNoWatch(pending, "insertion_not_written outcome=REJECTED")
                 DebugLogger.warn(TAG, "The editor refused the paste; clipboard only")
                 finish(pending, InsertionOutcomeLine.Outcome.REJECTED)
                 recordAndAnnounce(ServiceFallbackReason.NO_INSERTION_ACTION, pending)
             }
             InsertionAttempt.Tick.StagingFailed -> {
+                logNoWatch(pending, "insertion_not_written outcome=STAGING_FAILED")
                 DebugLogger.warn(TAG, "The clipboard could not be staged; nothing written")
                 finish(pending, InsertionOutcomeLine.Outcome.STAGING_FAILED)
                 recordAndAnnounce(ServiceFallbackReason.NO_INSERTION_ACTION, pending)
             }
             is InsertionAttempt.Tick.Expired -> {
-                if (tick.written) logUnverifiedSkip(pending)
+                logNoWatch(pending, if (tick.written) "insertion_unverified" else "insertion_not_written outcome=EXPIRED")
                 DebugLogger.warn(
                     TAG,
                     if (tick.written) {

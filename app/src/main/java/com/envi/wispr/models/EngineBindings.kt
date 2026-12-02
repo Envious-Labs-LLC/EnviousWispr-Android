@@ -20,6 +20,7 @@ internal object EngineBindings {
         SPEECH(AsrService::class.java, ":asr"),
         POLISH(PolishService::class.java, ":polish"),
         DICTIONARY(com.envi.wispr.dictionary.DictionaryEngineService::class.java, ":dictionary"),
+        DICTIONARY_EDIT(com.envi.wispr.dictionary.DictionaryEditService::class.java, ":dictionaryEdit"),
     }
 
     private class Held(val context: Context, val wrapper: ServiceConnection, val onRevoked: () -> Unit) {

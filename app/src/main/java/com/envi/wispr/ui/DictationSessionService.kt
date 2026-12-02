@@ -270,9 +270,13 @@ class DictationSessionService : Service() {
             dictionaryReady = { DictionaryConsent.allowed },
             loadLearnedInventory = if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) customTermRepository::learnedUseInventory else null,
             checkLearnedUse = { proposal, original, deadline, canSend, use ->
-                val allowed = { canSend() && DictionaryConsent.useTokenValid(use.route, use.token) }
-                // Only a checker its warm-up confirmed for this take, and only with the measured budget left (B6-R9).
-                if (allowed() && use.ready.get() && deadline - android.os.SystemClock.elapsedRealtime() >= use.dispatchFloorMs) checkDictionaryUse(applicationContext, proposal.spelling, original, proposal.text, use, deadline, allowed) else null
+                // Only a checker its warm-up confirmed for this take, and only with the measured budget left; rechecked at
+                // bind and again at the Binder send (B6-R9, review r2 #9).
+                val allowed = {
+                    canSend() && DictionaryConsent.useTokenValid(use.route, use.token) && use.ready.get() &&
+                        deadline - android.os.SystemClock.elapsedRealtime() >= use.dispatchFloorMs
+                }
+                if (allowed()) checkDictionaryUse(applicationContext, proposal.spelling, original, proposal.text, use, deadline, allowed) else null
             },
             chooseLearnedUse = if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) {
                 {

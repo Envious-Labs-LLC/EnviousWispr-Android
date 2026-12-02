@@ -29,6 +29,8 @@ internal object DictionaryMicroJudge {
     @Volatile private var loadedKey: String? = null
     @Volatile private var loadedThreads = 0
     @Volatile private var ownerKey: String? = null
+    // True from the first native load attempt until unload, so a half-loaded base is never forgotten.
+    @Volatile private var nativeLoaded = false
     /** The cache generation the last warm could not load; [retireFailedGeneration] removes exactly that one. */
     @Volatile private var failedGeneration: String? = null
 
@@ -183,12 +185,13 @@ internal object DictionaryMicroJudge {
      */
     fun warm(context: Context, adapter: File, key: String): Boolean {
         primedKey = null
-        ownerKey = key
         if (!adapter.isFile || !cachePublished(context)) return false
         val config = config(context) ?: return false
         val base = config.path + "|" + adapter.path
         if (loadedKey != base) {
             unload()
+            // Native residency is tracked as each step succeeds (review r2 #2): from here a base may be loaded.
+            nativeLoaded = true
             DictionaryStageClock.mark("micro_load_begin")
             val threads = takeThreads(context)
             loadedThreads = threads
@@ -202,6 +205,8 @@ internal object DictionaryMicroJudge {
             loadedKey = base
             DictionaryStageClock.mark("micro_loaded")
         }
+        // Set after any unload above, so a take's own retire can always free what it loaded.
+        ownerKey = key
         val primeStart = android.os.SystemClock.elapsedRealtimeNanos()
         val primed = MnnNative.checkerPrime(MicroCheckPrompt.full("x", "x", "y"), MicroCheckPrompt.HEAD.length)
         if (primed) {
@@ -228,7 +233,7 @@ internal object DictionaryMicroJudge {
     }
 
     /** True while a base or child is loaded in this process. */
-    val resident: Boolean get() = loadedKey != null
+    val resident: Boolean get() = nativeLoaded || loadedKey != null
 
     /** True when the resident state was loaded for [key] (primed or not), so its retire may free it (review r1 #9). */
     fun ownedBy(key: String): Boolean = ownerKey == key
@@ -237,10 +242,11 @@ internal object DictionaryMicroJudge {
     fun unload() {
         primedKey = null
         ownerKey = null
-        if (loadedKey != null) {
+        if (nativeLoaded || loadedKey != null) {
             MnnNative.checkerUnload()
             MnnNative.unload()
         }
+        nativeLoaded = false
         loadedKey = null
     }
 

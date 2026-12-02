@@ -24,6 +24,9 @@ private const val MICRO_WARM_BOUND_MS = 10_000L
 private const val MICRO_CLEANUP_BOUND_MS = 2_000L
 private const val LEASE_WAIT_MS = 300L
 private const val S1_WARM_BOUND_MS = 5_000L
+// Least time left for a check to start on the worker: measured p95 work plus margin (B6-R9 receipts).
+private const val MICRO_WORKER_FLOOR_MS = 550L
+private const val S1_WORKER_FLOOR_MS = 520L
 
 /** The qualification engine runs in its own process and keeps no model resident between calls. */
 class DictionaryEngineService : Service() {
@@ -155,7 +158,8 @@ class DictionaryEngineService : Service() {
             }
             DictionaryStageClock.mark("micro_received")
             val remaining = deadlineElapsedMs - SystemClock.elapsedRealtime()
-            if (remaining !in 1..DICTIONARY_USE_BUDGET_MS || !microActive.compareAndSet(false, true)) { publish(callback, null); return }
+            // Worker admission floor: the measured p95 score plus margin; less abstains instead of risking a deadline kill.
+            if (remaining !in MICRO_WORKER_FLOOR_MS..DICTIONARY_USE_BUDGET_MS || !microActive.compareAndSet(false, true)) { publish(callback, null); return }
             val bound = deadline.arm(remaining, ::stopOwnProcess)
             fun finish(result: Boolean?) {
                 if (bound.cancel()) {
@@ -212,6 +216,7 @@ class DictionaryEngineService : Service() {
             return
         }
         DictionaryStageClock.mark("use_received")
+        if (deadlineElapsedMs - SystemClock.elapsedRealtime() < S1_WORKER_FLOOR_MS) { publish(callback, null); return }
         runDecision(deadlineElapsedMs, DICTIONARY_USE_BUDGET_MS, callback) {
             if (s1WarmKey != key) return@runDecision null
             val lease = s1Lease

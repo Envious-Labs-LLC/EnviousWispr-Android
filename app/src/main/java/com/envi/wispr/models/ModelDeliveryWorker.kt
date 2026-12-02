@@ -103,7 +103,7 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
                 val staged = store.stagedBytes(model).coerceAtMost(total)
                 val status = DownloadStatus(DownloadState.PAUSED, staged, total)
                 setProgressAsync(Data.Builder().putString(KEY_STATE, status.state.name).putLong(KEY_BYTES, status.bytes).putLong(KEY_TOTAL, status.total).build())
-                ModelDeliveryNotification.notify(applicationContext, model, status.bytes, status.total, status.state)
+                ModelDeliveryNotification.notify(applicationContext, model, status.bytes, status.total, status.state, workId = id)
                 return@withContext Result.success(Data.Builder().putString(KEY_STATE, status.state.name).putLong(KEY_BYTES, status.bytes).putLong(KEY_TOTAL, status.total).build())
             }
             ModelDeliveryControlState.CANCELLED -> {
@@ -176,7 +176,7 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
                         .putString(KEY_REASON, status.message.orEmpty())
                         .build(),
                 )
-                ModelDeliveryNotification.notify(applicationContext, model, progressBytes, totalBytes, status.state, status.message)
+                ModelDeliveryNotification.notify(applicationContext, model, progressBytes, totalBytes, status.state, status.message, workId = id)
             }
         }, onSource = { file, host ->
             // Which roof served the bytes (#168). The log, never the screen: a user does not choose hosts.
@@ -196,7 +196,7 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
             DownloadState.READY -> {
                 if (!completePolishDownload(model, controls)) return@withContext Result.retry()
                 controls.clear(model)
-                ModelDeliveryNotification.notify(applicationContext, model, totalBytes, totalBytes, DownloadState.READY)
+                ModelDeliveryNotification.notify(applicationContext, model, totalBytes, totalBytes, DownloadState.READY, workId = id)
                 Result.success(
                     Data.Builder()
                         .putString(KEY_STATE, result.state.name)
@@ -206,7 +206,7 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
                 )
             }
             DownloadState.PAUSED -> {
-                ModelDeliveryNotification.notify(applicationContext, model, reportedBytes, totalBytes, result.state)
+                ModelDeliveryNotification.notify(applicationContext, model, reportedBytes, totalBytes, result.state, workId = id)
                 Result.success(
                     Data.Builder()
                         .putString(KEY_STATE, result.state.name)
@@ -216,15 +216,15 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
                 )
             }
             DownloadState.CANCELLED -> {
-                ModelDeliveryNotification.notify(applicationContext, model, reportedBytes, totalBytes, result.state, "cancelled")
+                ModelDeliveryNotification.notify(applicationContext, model, reportedBytes, totalBytes, result.state, "cancelled", workId = id)
                 failure("cancelled", result.state, reportedBytes, totalBytes)
             }
             DownloadState.REPAIR_NEEDED -> {
-                ModelDeliveryNotification.notify(applicationContext, model, reportedBytes, totalBytes, result.state, result.message)
+                ModelDeliveryNotification.notify(applicationContext, model, reportedBytes, totalBytes, result.state, result.message, workId = id)
                 failure(result.message ?: "model integrity check failed", result.state, reportedBytes, totalBytes)
             }
             DownloadState.FAILED -> {
-                ModelDeliveryNotification.notify(applicationContext, model, reportedBytes, totalBytes, result.state, result.message)
+                ModelDeliveryNotification.notify(applicationContext, model, reportedBytes, totalBytes, result.state, result.message, workId = id)
                 failure(result.message ?: "model download failed", result.state, reportedBytes, totalBytes)
             }
             DownloadState.DOWNLOADING, DownloadState.VERIFYING, DownloadState.STAGED ->
@@ -291,7 +291,7 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
             setForeground(
                 androidx.work.ForegroundInfo(
                     ModelDeliveryNotification.notificationId(model),
-                    ModelDeliveryNotification.build(applicationContext, model, bytes, total, workName = workName),
+                    ModelDeliveryNotification.build(applicationContext, model, bytes, total, workName = workName, workId = id),
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
                 ),
             )
@@ -299,9 +299,9 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
             // Android 13 can hide notifications when POST_NOTIFICATIONS is denied. Work
             // still proceeds, and the notification is available in the task manager when
             // the platform permits it.
-            ModelDeliveryNotification.notify(applicationContext, model, bytes, total, workName = workName)
+            ModelDeliveryNotification.notify(applicationContext, model, bytes, total, workName = workName, workId = id)
         } catch (_: IllegalStateException) {
-            ModelDeliveryNotification.notify(applicationContext, model, bytes, total, workName = workName)
+            ModelDeliveryNotification.notify(applicationContext, model, bytes, total, workName = workName, workId = id)
         }
     }
 
@@ -559,6 +559,13 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
         /** Serializes dictionary download submissions against Remove (Play route G1). */
         private val dictionarySubmissions = Any()
 
+        /** True when [workId] is the dictionary model's active transfer (not a Remove); a missing id never matches. */
+        private fun ownsActiveTransfer(manager: WorkManager, model: ModelDescriptor, workId: java.util.UUID?): Boolean {
+            if (workId == null) return false
+            val active = manager.getWorkInfosForUniqueWork(downloadWorkName(model)).get().firstOrNull { !it.state.isFinished } ?: return false
+            return active.id == workId && (KIND_TAG_PREFIX + KIND_REMOVE) !in active.tags
+        }
+
         private fun removePending(manager: WorkManager, model: ModelDescriptor): Boolean =
             manager.getWorkInfosForUniqueWork(downloadWorkName(model)).get().any { info ->
                 (KIND_TAG_PREFIX + KIND_REMOVE) in info.tags && !info.state.isFinished
@@ -616,9 +623,9 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
             localPolishModel(model)?.let { ProviderConfigurationRepository(context).cancelLocalPolishDownload(it) }
         }
 
-        internal fun cancel(context: Context, model: ModelDescriptor) = synchronized(dictionarySubmissions) {
-            // A stale notification never cancels a queued Remove (Play route H3).
-            if (model in ModelManifest.DICTIONARY && removePending(WorkManager.getInstance(context), model)) return@synchronized
+        internal fun cancel(context: Context, model: ModelDescriptor, workId: java.util.UUID? = null) = synchronized(dictionarySubmissions) {
+            // A stale notification never cancels a queued Remove or a newer transfer (Play route H3).
+            if (model in ModelManifest.DICTIONARY && !ownsActiveTransfer(WorkManager.getInstance(context), model, workId)) return@synchronized
             ModelDeliveryControlStore(ModelStorage.root(context)).write(model, ModelDeliveryControlState.CANCELLED)
             val manager = WorkManager.getInstance(context)
             manager.cancelUniqueWork(downloadWorkName(model)).result.get()
@@ -626,8 +633,8 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
             localPolishModel(model)?.let { ProviderConfigurationRepository(context).cancelLocalPolishDownload(it) }
         }
 
-        internal fun pause(context: Context, model: ModelDescriptor) = synchronized(dictionarySubmissions) {
-            if (model in ModelManifest.DICTIONARY && removePending(WorkManager.getInstance(context), model)) return@synchronized
+        internal fun pause(context: Context, model: ModelDescriptor, workId: java.util.UUID? = null) = synchronized(dictionarySubmissions) {
+            if (model in ModelManifest.DICTIONARY && !ownsActiveTransfer(WorkManager.getInstance(context), model, workId)) return@synchronized
             ModelDeliveryControlStore(ModelStorage.root(context)).write(model, ModelDeliveryControlState.PAUSED)
             val manager = WorkManager.getInstance(context)
             manager.cancelUniqueWork(downloadWorkName(model))

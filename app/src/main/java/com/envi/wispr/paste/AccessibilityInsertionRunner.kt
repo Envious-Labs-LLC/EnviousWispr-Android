@@ -372,12 +372,11 @@ internal class AccessibilityInsertionRunner(
 
         override fun locateTarget(): TargetState? =
             tracker.withPinnedNode(requireWindowFocus = pending.recoveryTranscriptId != null) { node ->
-                val hint = showsHint(node)
+                val hint = node.isShowingHintText
                 val snapshot = snapshotOf(node)
                 TargetState(
                     read = AccessibilityInsertionRules.EditorRead(node.text?.toString(), hint),
                     selection = snapshot.selection,
-                    placeholderText = node.text?.toString()?.takeIf { hint && !node.isShowingHintText },
                 )
             }
 
@@ -556,9 +555,6 @@ internal class AccessibilityInsertionRunner(
 
         override fun readTarget(): AccessibilityInsertionRules.EditorRead? =
             tracker.withPinnedNode(requireWindowFocus = pending.recoveryTranscriptId != null) { node ->
-                // The post-write judge keeps the editor's own flag: a dropped write that leaves the placeholder text
-                // must still read as unchanged (a MISS, so the clipboard fallback stays), and dictated words that
-                // equal the hint must still verify.
                 AccessibilityInsertionRules.EditorRead(node.text?.toString(), node.isShowingHintText)
             }
 
@@ -569,14 +565,10 @@ internal class AccessibilityInsertionRunner(
     private fun snapshotOf(node: AccessibilityNodeInfo): AccessibilityInsertionRules.Snapshot =
         AccessibilityInsertionRules.snapshot(
             node.text,
-            showsHint(node),
+            node.isShowingHintText,
             node.textSelectionStart,
             node.textSelectionEnd,
         )
-
-    /** The hint test for the pre-write reads of the pinned field; see [AccessibilityInsertionRules.showsHint]. */
-    private fun showsHint(node: AccessibilityNodeInfo): Boolean =
-        AccessibilityInsertionRules.showsHint(node.text, node.isShowingHintText, node.hintText)
 
     private fun restorePreviousClipboardIfSafe(pending: PendingInsertion) {
         if (!pending.clipboardOverwritten) return

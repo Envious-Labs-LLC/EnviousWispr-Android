@@ -30,17 +30,6 @@ class DictionaryObservationTest {
         assertNull(FinishedEditCandidate.from(observation, "Note: I met Arvindd."))
     }
 
-    /** WhatsApp (build 339): the empty compose box put its placeholder in the node text without the hint flag. */
-    @Test
-    fun textThatIsTheFieldsOwnHintIsThePlaceholder() {
-        assertEquals(true, AccessibilityInsertionRules.showsHint("Message", false, "Message"))
-        assertEquals(true, AccessibilityInsertionRules.showsHint("Message", true, null))
-        assertEquals(false, AccessibilityInsertionRules.showsHint("Message me later", false, "Message"))
-        assertEquals(false, AccessibilityInsertionRules.showsHint("Message", false, null))
-        assertEquals(false, AccessibilityInsertionRules.showsHint("", false, ""))
-        assertEquals(false, AccessibilityInsertionRules.showsHint(null, false, "Message"))
-    }
-
     /** Codex review: after a placeholder read by its text, the same text after the write proves nothing. */
     @Test
     fun theSamePlaceholderTextAfterTheWriteIsNeverAWrite() {
@@ -55,5 +44,9 @@ class DictionaryObservationTest {
         val landed = AccessibilityInsertionRules.EditorRead("Message me later", false)
         val longer = write.copy(insertedText = "Message me later")
         assertEquals(AccessibilityInsertionRules.Judgement.VERIFIED, AccessibilityInsertionRules.judge(longer, landed))
+        rejected.clear()
+        // Any trace of the placeholder text refuses the observation: it could be real text a stale read missed.
+        assertNull(AccessibilityInsertionRules.observation(longer, landed) { rejected += it })
+        assertEquals(listOf("field_still_shows_placeholder"), rejected)
     }
 }

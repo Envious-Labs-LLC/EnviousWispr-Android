@@ -17,8 +17,6 @@ import com.envi.wispr.paste.AccessibilityInsertionRules.WINDOW_CHARS
 internal data class TargetState(
     val read: EditorRead,
     val selection: EditorSelection?,
-    /** The node's text when it was read as the hint only because it equals the field's declared hint. */
-    val placeholderText: String? = null,
 )
 
 /** What the editor's paste call reported, classified by the port that made it. */
@@ -248,6 +246,7 @@ internal class InsertionAttempt(
                 // window the composer cannot use falls back to the node read, as the paste route.
                 val window = readSurrounding()?.takeIf { it.composable }
                 if (expired()) return Tick.Expired(false)
+                val placeholder = AccessibilityInsertionRules.placeholderOf(target.read, target.selection, window)
                 val plan = if (window != null) {
                     payloadFor(
                         window.before + window.selected + window.after,
@@ -256,7 +255,7 @@ internal class InsertionAttempt(
                 } else {
                     payloadFor(baseline, target.selection)
                 }
-                writeCommit(target, baseline, plan.text, window)
+                writeCommit(target, baseline, plan.text, window, placeholder)
             }
             InsertionRoute.PASTE -> writePaste(target, baseline, payloadFor(baseline, target.selection))
         }
@@ -267,15 +266,16 @@ internal class InsertionAttempt(
         baseline: String?,
         payload: String,
         window: SurroundingWindow?,
+        placeholder: String?,
     ): Tick {
         val record = Verification(
             action = AccessibilityInsertionRules.Action.COMMIT,
-            beforeText = baseline,
+            beforeText = if (placeholder != null) "" else baseline,
             beforeWasHint = located.read.isShowingHintText,
-            placeholderText = located.placeholderText,
             selection = located.selection,
             insertedText = payload,
             beforeWindow = window,
+            placeholderText = placeholder,
         )
         if (expired()) return Tick.Expired(false)
         verification = record
@@ -317,7 +317,6 @@ internal class InsertionAttempt(
             action = AccessibilityInsertionRules.Action.PASTE,
             beforeText = baseline,
             beforeWasHint = located.read.isShowingHintText,
-            placeholderText = located.placeholderText,
             selection = located.selection,
             insertedText = plan.text,
         )
@@ -369,6 +368,11 @@ internal class InsertionAttempt(
             evidence = Evidence.SURROUNDING
             if (captureObservation && byWindow == Judgement.VERIFIED) {
                 observation = AccessibilityInsertionRules.windowObservation(record, window) { observationRejection = it }
+                // A placeholder baseline came from the connection alone, so the node must agree with what it read after.
+                if (observation != null && record.placeholderText != null && !nodeMatches(window.before + window.after)) {
+                    observation = null
+                    observationRejection = "node_disagrees_after_write"
+                }
             }
             lastMissShape = when (byWindow) {
                 Judgement.VERIFIED -> null
@@ -425,6 +429,17 @@ internal class InsertionAttempt(
         if (captureObservation) observation = nodeObservation(record, read)
         lastMissShape = null
         return verdict(Judgement.VERIFIED)
+    }
+
+    /** Whether the pinned node, read now, holds exactly [text] (spaces folded as the judge folds them). */
+    private fun nodeMatches(text: String): Boolean {
+        val read = try {
+            editor.readTarget()
+        } catch (error: Exception) {
+            null
+        } ?: return false
+        val actual = read.text?.takeUnless { read.isShowingHintText } ?: return false
+        return AccessibilityInsertionRules.sameText(actual, text)
     }
 
     // Samsung Notes can end an appended dictation with a paragraph break instead of our seam space.

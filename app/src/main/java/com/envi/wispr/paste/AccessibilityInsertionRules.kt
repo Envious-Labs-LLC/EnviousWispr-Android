@@ -52,8 +52,9 @@ internal object AccessibilityInsertionRules {
         /** The commit route's pre-write read off the input connection; null on the paste route. */
         val beforeWindow: SurroundingWindow? = null,
         /**
-         * The pre-write node text that [showsHint] read as the placeholder by matching the declared hint. Reading
-         * that same text after the write cannot tell the placeholder from a write, so it is never proof of one.
+         * The pre-write node text that [placeholderOf] read as an empty field's placeholder ([beforeText] is then
+         * `""`). Reading that same text after the write cannot tell the placeholder from a write, so it is never
+         * proof of one, and any trace of it keeps the write from seeding a dictionary observation.
          */
         val placeholderText: String? = null,
     )
@@ -130,15 +131,18 @@ internal object AccessibilityInsertionRules {
 
     /** The baseline a pre-write read establishes: `""` for a hint, the text otherwise, null when unread. */
     /**
-     * Whether the field is showing its placeholder. Some editors put the placeholder in the node's text without
-     * the hint flag (WhatsApp's compose box, build 339: an empty box read as non-empty text, so no edit there was
-     * ever watched). Text that is exactly the field's own declared hint is that placeholder. Only the reads BEFORE a
-     * write use it; the post-write judge keeps the editor's flag, so a dropped write is still a miss. A field whose
-     * real text is exactly its own hint word is read as empty before the write: that take composes as a sentence
-     * start, and a node judge sees more text than the write added, so that write misses and keeps the clipboard fallback.
+     * The node text that is only the placeholder of an empty field, or null. WhatsApp's empty compose box puts
+     * "Message" in the node's text with neither the hint flag nor a declared hint (build 339, read on the S26),
+     * so its baseline never matched and no edit there was ever watched. What marks it: the node reports no caret
+     * at all (real text in that box always reports one), and the input connection, read at the same write,
+     * reports an empty document from its start. Both must hold; either alone keeps the node's text.
      */
-    fun showsHint(text: CharSequence?, isShowingHintText: Boolean, hintText: CharSequence?): Boolean =
-        isShowingHintText || (!text.isNullOrEmpty() && !hintText.isNullOrEmpty() && text.toString() == hintText.toString())
+    fun placeholderOf(read: EditorRead, selection: EditorSelection?, window: SurroundingWindow?): String? {
+        if (read.isShowingHintText || selection != null || window == null) return null
+        val text = read.text?.takeIf { it.isNotEmpty() } ?: return null
+        val empty = window.atDocumentStart && window.before.isEmpty() && window.selected.isEmpty() && window.after.isEmpty()
+        return if (empty) text else null
+    }
 
     fun baseline(read: EditorRead): String? = if (read.isShowingHintText) "" else read.text
 
@@ -266,7 +270,8 @@ internal object AccessibilityInsertionRules {
         val foldedBefore = foldSpaces(before)
         val foldedActual = foldSpaces(actual)
         if (foldedBefore == foldedActual) return reject("field_unchanged")
-        if (verification.placeholderText?.let(::foldSpaces) == foldedActual) return reject("field_still_shows_placeholder")
+        // Real text a stale empty read missed survives the write (ignored, clipped or appended), so any trace refuses it.
+        if (verification.placeholderText?.let { foldedActual.contains(foldSpaces(it)) } == true) return reject("field_still_shows_placeholder")
         val selection = verification.selection
         if (selection != null && selection.start != selection.end) {
             if (!isSingleInsertion(foldedBefore, selection, inserted, foldedActual)) return reject("selection_not_single_insertion")
@@ -305,6 +310,8 @@ internal object AccessibilityInsertionRules {
      * side of the comparison. Nothing else is normalised: a word, a quote or a full stop the editor
      * changed is still a MISS, because those are content.
      */
+    fun sameText(a: String, b: String): Boolean = foldSpaces(a) == foldSpaces(b)
+
     private fun foldSpaces(text: String): String =
         if (text.indexOf(' ') < 0) text else text.replace(' ', ' ')
 

@@ -55,6 +55,10 @@ class InsertionAttemptTest {
         /** The captured input session is still the pipe's live one; false models focus leaving the field. */
         var commitSessionLive: Boolean = true,
         var readCostMs: Long = 0L,
+        /** WhatsApp's empty compose box: the node reports this text, unflagged and with no caret, while the field is empty. */
+        var emptyNodeText: String? = null,
+        /** The node, read after the write, shows this instead of the field (a node that disagrees with the connection). */
+        var nodeAfterWrite: String? = null,
         override val requiresVerifiedCommit: Boolean = false,
     ) : EditorWrites {
         var clock: Long = 0L
@@ -78,6 +82,7 @@ class InsertionAttemptTest {
                 throw IllegalStateException("node went away")
             }
             if (!present) return null
+            if (emptyNodeText != null && field.isNullOrEmpty()) return TargetState(EditorRead(emptyNodeText, false), null)
             return TargetState(EditorRead(field, hint), selection)
         }
 
@@ -147,6 +152,8 @@ class InsertionAttemptTest {
             clock += readCostMs
             if (readThrowsAfterWrite && written) throw IllegalStateException("stale node")
             if (!present) return null
+            if (emptyNodeText != null && field.isNullOrEmpty()) return EditorRead(emptyNodeText, false)
+            if (written) nodeAfterWrite?.let { return EditorRead(it, false) }
             return EditorRead(field, hint)
         }
 
@@ -173,6 +180,39 @@ class InsertionAttemptTest {
 
     private fun attempt(editor: FakeEditor, text: String = "and I will", deadline: Long = 2_500L) =
         InsertionAttempt(editor, text, smartInsertion = false, deadlineMs = deadline)
+
+    // ---- WhatsApp: an empty compose box whose node reports its placeholder as caret-less text ----------
+
+    private fun whatsApp(text: String, nodeAfterWrite: String? = null): Pair<FakeEditor, InsertionAttempt> {
+        val editor = FakeEditor(field = "", commitEligible = true, emptyNodeText = "Message", nodeAfterWrite = nodeAfterWrite)
+        return editor to InsertionAttempt(editor, text, smartInsertion = false, deadlineMs = 2_500L, captureObservation = true)
+    }
+
+    @Test fun anEmptyWhatsAppBoxIsObservedAsEmpty() {
+        val (editor, attempt) = whatsApp("I spoke to Kairov today.")
+        assertTrue(attempt.tick() is InsertionAttempt.Tick.Verified)
+        assertEquals("I spoke to Kairov today.", editor.field)
+        val observation = checkNotNull(attempt.observation)
+        assertEquals("I spoke to Kairov today.", observation.text)
+        assertEquals(0, observation.start)
+    }
+
+    @Test fun aWhatsAppWriteTheNodeDoesNotShowIsNotObserved() {
+        val (_, attempt) = whatsApp("I spoke to Kairov today.", nodeAfterWrite = "I spoke to Kairov today. Older paragraph.")
+        assertTrue(attempt.tick() is InsertionAttempt.Tick.Verified)
+        assertNull(attempt.observation)
+        assertEquals("node_disagrees_after_write", attempt.observationRejection)
+    }
+
+    @Test fun aCaretOnTheNodeKeepsItsTextAsTheBaseline() {
+        val editor = FakeEditor(field = "", commitEligible = true, emptyNodeText = "Message")
+        assertNull(AccessibilityInsertionRules.placeholderOf(EditorRead("Message", false), EditorSelection(7, 7), AccessibilityInsertionRules.SurroundingWindow("", "", "", 0)))
+        assertNull(AccessibilityInsertionRules.placeholderOf(EditorRead("Message", false), null, AccessibilityInsertionRules.SurroundingWindow("Hi", "", "", 0)))
+        assertNull(AccessibilityInsertionRules.placeholderOf(EditorRead("Message", false), null, AccessibilityInsertionRules.SurroundingWindow("", "", "", 5)))
+        assertNull(AccessibilityInsertionRules.placeholderOf(EditorRead("Message", true), null, AccessibilityInsertionRules.SurroundingWindow("", "", "", 0)))
+        assertEquals("Message", AccessibilityInsertionRules.placeholderOf(EditorRead("Message", false), null, AccessibilityInsertionRules.SurroundingWindow("", "", "", 0)))
+        assertEquals("", editor.field)
+    }
 
     // ---- #201: a sibling field in the same window holds input focus when the take stops ----------------
 

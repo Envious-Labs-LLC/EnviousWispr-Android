@@ -306,6 +306,8 @@ public final class Main {
         flag(xml, "password", node.isPassword());
         flag(xml, "selected", node.isSelected());
         flag(xml, "showing-hint", node.isShowingHintText());
+        attr(xml, "hint-text", node.getHintText());
+        xml.append(" selection=\"").append(node.getTextSelectionStart()).append(',').append(node.getTextSelectionEnd()).append('"');
         xml.append(" bounds=\"[").append(r.left).append(',').append(r.top).append("][")
                 .append(r.right).append(',').append(r.bottom).append("]\">");
         int count = node.getChildCount();

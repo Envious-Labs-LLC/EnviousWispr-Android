@@ -35,7 +35,12 @@ internal object AccessibilityInsertionRules {
      * A raw editor read. `text == null` is what the node gave back, not a folded empty string, so the
      * judge can tell an unknown baseline from an empty field.
      */
-    data class EditorRead(val text: String?, val isShowingHintText: Boolean)
+    data class EditorRead(
+        val text: String?,
+        val isShowingHintText: Boolean,
+        /** The field's declared hint; read only to confirm a caret-less placeholder after a write ([placeholderOf]). */
+        val hintText: String? = null,
+    )
 
     /**
      * What the field looked like immediately before the write, and what was written.
@@ -51,6 +56,12 @@ internal object AccessibilityInsertionRules {
         val insertedText: String,
         /** The commit route's pre-write read off the input connection; null on the paste route. */
         val beforeWindow: SurroundingWindow? = null,
+        /**
+         * The pre-write node text that [placeholderOf] read as an empty field's placeholder. Delivery never uses it:
+         * [beforeText] stays the node's text, so verification is exactly as before. Only [windowObservation] reads
+         * it, to watch an edit in a field the connection showed empty.
+         */
+        val placeholderText: String? = null,
     )
 
     /**
@@ -124,6 +135,22 @@ internal object AccessibilityInsertionRules {
         if (isShowingHintText) "" else text?.toString().orEmpty()
 
     /** The baseline a pre-write read establishes: `""` for a hint, the text otherwise, null when unread. */
+    /**
+     * The node text that is only the placeholder of an empty field, or null. WhatsApp's empty compose box puts
+     * "Message" in the node's text with neither the hint flag nor a declared hint (build 339, read on the S26),
+     * so its baseline never matched and no edit there was ever watched. What marks it: the node reports no caret
+     * at all (real text in that box always reports one), and the input connection, read at the same write,
+     * reports an empty document from its start. Both must hold, and after the write the node must declare that
+     * same text as its hint (WhatsApp does, once the box holds text); real draft text is never its field's hint.
+     * It only lets [windowObservation] watch an edit there; delivery keeps judging against the node's text.
+     */
+    fun placeholderOf(read: EditorRead, selection: EditorSelection?, window: SurroundingWindow?): String? {
+        if (read.isShowingHintText || selection != null || window == null) return null
+        val text = read.text?.takeIf { it.isNotEmpty() } ?: return null
+        val empty = window.atDocumentStart && window.before.isEmpty() && window.selected.isEmpty() && window.after.isEmpty()
+        return if (empty) text else null
+    }
+
     fun baseline(read: EditorRead): String? = if (read.isShowingHintText) "" else read.text
 
     /**
@@ -270,12 +297,26 @@ internal object AccessibilityInsertionRules {
     /** Reuse the commit proof only when the read includes the entire known field. */
     fun windowObservation(verification: Verification, after: SurroundingWindow, onReject: (String) -> Unit = {}): ObservedInsertion? {
         val before = verification.beforeWindow ?: return null.also { onReject("before_window_unknown") }
-        val baseline = verification.beforeText ?: return null.also { onReject("before_text_unknown") }
-        if (!before.atDocumentStart || !after.atDocumentStart || !before.coversDocumentEnd(baseline.length)) {
-            return null.also { onReject("window_does_not_cover_field") }
+        val placeholder = verification.placeholderText
+        val judged = if (placeholder != null) {
+            // The connection showed an empty field. The node's old text is proved to be the placeholder only by the
+            // node itself after the write (it then declares that text as its hint: [InsertionAttempt] checks it).
+            // Here: the whole placeholder still in the field is ambiguous, so a dictated placeholder word only costs
+            // that take its observation.
+            if (!after.atDocumentStart) return null.also { onReject("window_does_not_cover_field") }
+            if (foldSpaces(after.before + after.after).contains(foldSpaces(placeholder))) {
+                return null.also { onReject("after_text_contains_placeholder") }
+            }
+            verification.copy(beforeText = "", selection = null)
+        } else {
+            val baseline = verification.beforeText ?: return null.also { onReject("before_text_unknown") }
+            if (!before.atDocumentStart || !after.atDocumentStart || !before.coversDocumentEnd(baseline.length)) {
+                return null.also { onReject("window_does_not_cover_field") }
+            }
+            verification
         }
         if (after.before.length + after.after.length > FinishedEditCandidate.MAX_FIELD_CHARS) return null.also { onReject("field_over_limit") }
-        return observation(verification, EditorRead(after.before + after.after, isShowingHintText = false), onReject)
+        return observation(judged, EditorRead(after.before + after.after, isShowingHintText = false), onReject)
     }
 
     /**
@@ -287,6 +328,9 @@ internal object AccessibilityInsertionRules {
      * side of the comparison. Nothing else is normalised: a word, a quote or a full stop the editor
      * changed is still a MISS, because those are content.
      */
+
+    fun sameText(a: String, b: String): Boolean = foldSpaces(a) == foldSpaces(b)
+
     private fun foldSpaces(text: String): String =
         if (text.indexOf(' ') < 0) text else text.replace(' ', ' ')
 

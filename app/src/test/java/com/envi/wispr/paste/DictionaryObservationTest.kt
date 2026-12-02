@@ -29,4 +29,37 @@ class DictionaryObservationTest {
         assertEquals("Arvind", "Draft: I met Arvind.".substring(edit.start, edit.end))
         assertNull(FinishedEditCandidate.from(observation, "Note: I met Arvindd."))
     }
+
+    private val emptyWindow = AccessibilityInsertionRules.SurroundingWindow("", "", "", 0)
+
+    private fun whatsAppWrite(words: String, nodeText: String = "Message") = AccessibilityInsertionRules.Verification(
+        AccessibilityInsertionRules.Action.COMMIT, nodeText, false, null, words, emptyWindow, placeholderText = nodeText,
+    )
+
+    private fun after(text: String) = AccessibilityInsertionRules.SurroundingWindow(text, "", "", 0)
+
+    @Test
+    fun aWhatsAppPlaceholderBaselineIsObservedAsAnEmptyField() {
+        val words = "I spoke to Kerav about the launch today. "
+        val observation = checkNotNull(AccessibilityInsertionRules.windowObservation(whatsAppWrite(words), after(words)))
+        assertEquals(0, observation.start)
+        assertEquals(words.length, observation.end)
+    }
+
+    @Test
+    fun theWholePlaceholderStillInTheFieldRefusesTheObservation() {
+        val rejected = mutableListOf<String>()
+        assertNull(AccessibilityInsertionRules.windowObservation(whatsAppWrite("Message me later."), after("Message me later.")) { rejected += it })
+        assertEquals(listOf("after_text_contains_placeholder"), rejected)
+    }
+
+    /** Codex review: delivery keeps the node's text, so a real caret-less draft still verifies its append. */
+    @Test
+    fun deliveryStillJudgesAgainstTheNodeText() {
+        val write = whatsAppWrite("I met Kairov today.", nodeText = "Draft: ")
+        assertEquals(
+            AccessibilityInsertionRules.Judgement.VERIFIED,
+            AccessibilityInsertionRules.judge(write, AccessibilityInsertionRules.EditorRead("Draft: I met Kairov today.", false)),
+        )
+    }
 }

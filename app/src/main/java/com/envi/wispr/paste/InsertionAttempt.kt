@@ -246,6 +246,7 @@ internal class InsertionAttempt(
                 // window the composer cannot use falls back to the node read, as the paste route.
                 val window = readSurrounding()?.takeIf { it.composable }
                 if (expired()) return Tick.Expired(false)
+                val placeholder = AccessibilityInsertionRules.placeholderOf(target.read, target.selection, window)
                 val plan = if (window != null) {
                     payloadFor(
                         window.before + window.selected + window.after,
@@ -254,7 +255,7 @@ internal class InsertionAttempt(
                 } else {
                     payloadFor(baseline, target.selection)
                 }
-                writeCommit(target, baseline, plan.text, window)
+                writeCommit(target, baseline, plan.text, window, placeholder)
             }
             InsertionRoute.PASTE -> writePaste(target, baseline, payloadFor(baseline, target.selection))
         }
@@ -265,6 +266,7 @@ internal class InsertionAttempt(
         baseline: String?,
         payload: String,
         window: SurroundingWindow?,
+        placeholder: String?,
     ): Tick {
         val record = Verification(
             action = AccessibilityInsertionRules.Action.COMMIT,
@@ -273,6 +275,7 @@ internal class InsertionAttempt(
             selection = located.selection,
             insertedText = payload,
             beforeWindow = window,
+            placeholderText = placeholder,
         )
         if (expired()) return Tick.Expired(false)
         verification = record
@@ -365,6 +368,15 @@ internal class InsertionAttempt(
             evidence = Evidence.SURROUNDING
             if (captureObservation && byWindow == Judgement.VERIFIED) {
                 observation = AccessibilityInsertionRules.windowObservation(record, window) { observationRejection = it }
+                // A placeholder baseline came from the connection alone: the node, read after the write, must show what
+                // the connection read and declare the old text as its hint, the proof that the old text was no draft.
+                val placeholder = record.placeholderText
+                if (observation != null && placeholder != null) {
+                    nodeConfirmsPlaceholder(window.before + window.after, placeholder)?.let {
+                        observation = null
+                        observationRejection = it
+                    }
+                }
             }
             lastMissShape = when (byWindow) {
                 Judgement.VERIFIED -> null
@@ -421,6 +433,19 @@ internal class InsertionAttempt(
         if (captureObservation) observation = nodeObservation(record, read)
         lastMissShape = null
         return verdict(Judgement.VERIFIED)
+    }
+
+    /** Null when the pinned node, read now, holds exactly [text] and declares [placeholder] as its hint; else the failed check. */
+    private fun nodeConfirmsPlaceholder(text: String, placeholder: String): String? {
+        val read = try {
+            editor.readTarget()
+        } catch (error: Exception) {
+            null
+        } ?: return "node_unreadable_after_write"
+        val actual = read.text?.takeUnless { read.isShowingHintText } ?: return "node_unreadable_after_write"
+        if (!AccessibilityInsertionRules.sameText(actual, text)) return "node_disagrees_after_write"
+        if (read.hintText != placeholder) return "placeholder_not_declared_hint"
+        return null
     }
 
     // Samsung Notes can end an appended dictation with a paragraph break instead of our seam space.

@@ -59,6 +59,8 @@ class InsertionAttemptTest {
         var emptyNodeText: String? = null,
         /** The node, read after the write, shows this instead of the field (a node that disagrees with the connection). */
         var nodeAfterWrite: String? = null,
+        /** The hint the node declares once it holds text (WhatsApp declares "Message" then). */
+        var declaredHint: String? = null,
         override val requiresVerifiedCommit: Boolean = false,
     ) : EditorWrites {
         var clock: Long = 0L
@@ -153,8 +155,8 @@ class InsertionAttemptTest {
             if (readThrowsAfterWrite && written) throw IllegalStateException("stale node")
             if (!present) return null
             if (emptyNodeText != null && field.isNullOrEmpty()) return EditorRead(emptyNodeText, false)
-            if (written) nodeAfterWrite?.let { return EditorRead(it, false) }
-            return EditorRead(field, hint)
+            if (written) nodeAfterWrite?.let { return EditorRead(it, false, declaredHint) }
+            return EditorRead(field, hint, declaredHint)
         }
 
         override fun commitSessionLive(): Boolean = commitSessionLive
@@ -183,8 +185,8 @@ class InsertionAttemptTest {
 
     // ---- WhatsApp: an empty compose box whose node reports its placeholder as caret-less text ----------
 
-    private fun whatsApp(text: String, nodeAfterWrite: String? = null): Pair<FakeEditor, InsertionAttempt> {
-        val editor = FakeEditor(field = "", commitEligible = true, emptyNodeText = "Message", nodeAfterWrite = nodeAfterWrite)
+    private fun whatsApp(text: String, nodeAfterWrite: String? = null, declaredHint: String? = "Message"): Pair<FakeEditor, InsertionAttempt> {
+        val editor = FakeEditor(field = "", commitEligible = true, emptyNodeText = "Message", nodeAfterWrite = nodeAfterWrite, declaredHint = declaredHint)
         return editor to InsertionAttempt(editor, text, smartInsertion = false, deadlineMs = 2_500L, captureObservation = true)
     }
 
@@ -202,6 +204,14 @@ class InsertionAttemptTest {
         assertTrue(attempt.tick() is InsertionAttempt.Tick.Verified)
         assertNull(attempt.observation)
         assertEquals("node_disagrees_after_write", attempt.observationRejection)
+    }
+
+    /** Codex review: caret-less draft text the connection missed is never the field's declared hint. */
+    @Test fun aCaretLessDraftThatIsNotTheDeclaredHintIsNotObserved() {
+        val (_, attempt) = whatsApp("go go", declaredHint = "Type here")
+        assertTrue(attempt.tick() is InsertionAttempt.Tick.Verified)
+        assertNull(attempt.observation)
+        assertEquals("placeholder_not_declared_hint", attempt.observationRejection)
     }
 
     @Test fun aCaretOnTheNodeKeepsItsTextAsTheBaseline() {

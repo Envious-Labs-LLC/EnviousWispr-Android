@@ -46,22 +46,11 @@ class DictionaryObservationTest {
         assertEquals(words.length, observation.end)
     }
 
-    /** Codex review: an old draft the empty read missed survives the write in part, so it shares words. */
     @Test
-    fun oldDraftWordsAfterAPlaceholderWriteRefuseTheObservation() {
-        for ((node, field) in listOf(
-            "I met Kairov today. X" to "I met Kairov today.",
-            "old Kairov today." to "I met Kairov today.",
-            "Message" to "Message me later.",
-            "mur" to "murmur",
-            "Kairovs" to "Kairov",
-            "!" to "I met Kairov today.",
-            "Message" to "This is messy.",
-        )) {
-            val rejected = mutableListOf<String>()
-            assertNull(AccessibilityInsertionRules.windowObservation(whatsAppWrite(field, node), after(field)) { rejected += it })
-            assertEquals(node, listOf("after_text_overlaps_placeholder"), rejected)
-        }
+    fun theWholePlaceholderStillInTheFieldRefusesTheObservation() {
+        val rejected = mutableListOf<String>()
+        assertNull(AccessibilityInsertionRules.windowObservation(whatsAppWrite("Message me later."), after("Message me later.")) { rejected += it })
+        assertEquals(listOf("after_text_contains_placeholder"), rejected)
     }
 
     /** Codex review: delivery keeps the node's text, so a real caret-less draft still verifies its append. */

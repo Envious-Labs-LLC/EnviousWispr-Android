@@ -253,7 +253,7 @@ internal class AccessibilityInsertionRunner(
                     }
                     DebugLogger.log("DictionaryEdit", "Not watching: $missing")
                 } else if (onObservedInsertion != null && owner != null && pending.recoveryTranscriptId == null) {
-                    DebugLogger.log("DictionaryEdit", "Not watching: learning was not ready when the words went in")
+                    DebugLogger.log("DictionaryEdit", "Not watching: learning was not ready when the insertion was queued")
                 }
                 finish(pending, InsertionOutcomeLine.Outcome.VERIFIED)
                 if (pending.policy.restoreClipboardAfterPaste) {

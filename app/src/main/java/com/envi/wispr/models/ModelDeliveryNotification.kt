@@ -70,12 +70,14 @@ internal object ModelDeliveryNotification {
             actionIntent(action),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val cancelPendingIntent = actionPendingIntent(ACTION_CANCEL, notificationId(model) + 10)
+        // A request code per transfer, so a newer notification never rewrites an older one's transfer id (refuter C3).
+        val idCode = workId?.let { (it.hashCode() and 0xfff) shl 8 } ?: 0
+        val cancelPendingIntent = actionPendingIntent(ACTION_CANCEL, notificationId(model) + 10 + idCode)
         val transferAction = when (state) {
-            DownloadState.PAUSED -> "Resume" to actionPendingIntent(ACTION_RESUME, notificationId(model) + 11)
+            DownloadState.PAUSED -> "Resume" to actionPendingIntent(ACTION_RESUME, notificationId(model) + 11 + idCode)
             DownloadState.DOWNLOADING, DownloadState.VERIFYING ->
                 if (com.envi.wispr.polish.LocalPolishModel.entries.any { it.descriptorId == model.id }) null
-                else "Pause" to actionPendingIntent(ACTION_PAUSE, notificationId(model) + 11)
+                else "Pause" to actionPendingIntent(ACTION_PAUSE, notificationId(model) + 11 + idCode)
             DownloadState.READY, DownloadState.FAILED, DownloadState.CANCELLED, DownloadState.REPAIR_NEEDED, DownloadState.STAGED -> null
         }
         return NotificationCompat.Builder(context, channelId(model))

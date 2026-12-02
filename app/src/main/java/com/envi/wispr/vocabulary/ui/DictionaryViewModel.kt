@@ -123,7 +123,7 @@ internal class DictionaryViewModel(
     /** Downloads the missing polish model for later use without selecting it for polish (Play route D1). */
     fun downloadMissingBase() {
         val base = DictionaryConsent.missingBase.value ?: return
-        com.envi.wispr.models.ModelDeliveryWorker.launch { com.envi.wispr.models.ModelDeliveryWorker.enqueue(appContext, base) }
+        com.envi.wispr.models.ModelDeliveryWorker.launch { com.envi.wispr.models.ModelDeliveryWorker.enqueueSetup(appContext, base) }
     }
 
     /** Off keeps the downloaded learning files; this deletes them through the shared installer (Play route D2/G1). */
@@ -142,7 +142,8 @@ internal class DictionaryViewModel(
                     true
                 } == true
             }
-            learningFiles.value = !gone to if (gone) "Learning files removed." else "Couldn't remove the learning files yet. Try again."
+            // Removal waits for dictation to be idle, so a slow answer is "still removing", not a failure.
+            learningFiles.value = !gone to if (gone) "Learning files removed." else "Still removing the learning files; they go once dictation is idle."
         }
     }
 

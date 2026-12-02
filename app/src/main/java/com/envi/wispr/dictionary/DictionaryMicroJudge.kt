@@ -89,8 +89,10 @@ internal object DictionaryMicroJudge {
         val config = config(context) ?: return false
         val target = cache(context)
         val staging = File(target.parentFile, target.name + STAGING_SUFFIX)
-        // Abandoned staging (and any stale generation) goes before the space check (B6-R9 r5 #3).
-        root(context).listFiles().orEmpty().filter { it != target }.forEach { removeFiles(it) }
+        // Abandoned staging (and any stale generation) goes before the space check (B6-R9 r5 #3), under the exclusive lease
+        // like every other change to this folder (refuter C1).
+        lock.withExclusive(LEASE_COMMIT_WAIT_MS) { root(context).listFiles().orEmpty().filter { it != target }.forEach { removeFiles(it) } }
+            ?: return false
         if (!staging.mkdirs()) return false
         if (StatFs(staging.path).availableBytes < WEIGHT_CACHE_BYTES + SPACE_MARGIN_BYTES) {
             removeFiles(staging)
@@ -100,8 +102,8 @@ internal object DictionaryMicroJudge {
         val inputs = inputStamps(context) ?: run { removeFiles(staging); return false }
         // Build under a shared lease: it only reads the installed base (B6-R9 r5 #1).
         val read = lock.shared(LEASE_BUILD_WAIT_MS) ?: run { removeFiles(staging); return false }
+        if (resident) return false
         val built = try {
-            unload()
             try {
                 MnnNative.loadModel(config.path, "cpu", threads(context), staging.path, "").isEmpty()
             } finally {

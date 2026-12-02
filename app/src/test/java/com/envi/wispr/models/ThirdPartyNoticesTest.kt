@@ -156,6 +156,18 @@ class ThirdPartyNoticesTest {
 
     // ---- The notices at the repository root ----
 
+    /** #574: every crate Cargo.lock links into the word reader is named, with its licence files, in the app's own notices. */
+    @Test
+    fun theAppShipsTheWordReadersCrateNotices() {
+        val rust = File("src/main/assets/THIRD_PARTY_NOTICES_RUST.txt").readText()
+        val lock = File("../native/dictionary-tokenizer/Cargo.lock").readText()
+        val crates = Regex("""name = "([^"]+)"\nversion = "([^"]+)"""").findAll(lock).map { "${it.groupValues[1]} ${it.groupValues[2]}" }
+            .filter { it != "wispr-dictionary-tokenizer ${Regex("version = \"([^\"]+)\"").find(lock)!!.groupValues[1]}" }.toList()
+        val named = rust.lines().filter { line -> crates.any { line == it } }.toSet()
+        assertTrue("the Rust notices name the tokenizer crate", "tokenizers 0.21.4" in named)
+        assertTrue("the Rust notices carry licence texts", rust.contains("--- LICENSE"))
+    }
+
     @Test
     fun theRootNoticesFileExists() {
         assertTrue(

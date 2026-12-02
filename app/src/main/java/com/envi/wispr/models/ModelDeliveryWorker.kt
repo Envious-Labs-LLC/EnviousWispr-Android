@@ -238,10 +238,11 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
 
     /** The final-folder renames, with dictation paused; never for work WorkManager stopped or the user paused or cancelled. */
     private fun gatedAdmission(model: ModelDescriptor, controls: ModelDeliveryControlStore, mutation: () -> Boolean): Boolean? =
-        // Off since the transfer began: never enter the swap; the staged files wait and the next run ends as finished (F1).
-        if (model in ModelManifest.DICTIONARY && !kotlinx.coroutines.runBlocking { dictionaryDownloadAllowed() }) null
-        else guardedSwap(model) {
-            if (isStopped || controls.read(model) != ModelDeliveryControlState.ACTIVE) false else mutation()
+        guardedSwap(model) {
+            // Off since the transfer began, read after the gate and the file lock are held (refuter C2): no rename; the
+            // staged files wait and the next run ends as finished (F1).
+            if (model in ModelManifest.DICTIONARY && !kotlinx.coroutines.runBlocking { dictionaryDownloadAllowed() }) null
+            else if (isStopped || controls.read(model) != ModelDeliveryControlState.ACTIVE) false else mutation()
         }
 
     /**
@@ -550,9 +551,13 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
                 synchronized(dictionarySubmissions) {
                     val manager = WorkManager.getInstance(context)
                     if (removePending(manager, model)) return@withContext null
+                    val running = manager.getWorkInfosForUniqueWork(downloadWorkName(model)).get().firstOrNull { !it.state.isFinished }
+                    // KEEP leaves a live transfer and its controls alone (refuter C3); only new work starts from a clear control.
+                    if (running != null) return@withContext running.id
                     ModelDeliveryControlStore(ModelStorage.root(context)).clear(model)
-                    manager.enqueueUniqueWork(downloadWorkName(model), ExistingWorkPolicy.KEEP, request(model, KIND_DOWNLOAD, anyNetwork)).result.get()
-                    manager.getWorkInfosForUniqueWork(downloadWorkName(model)).get().firstOrNull { !it.state.isFinished }?.id
+                    val next = request(model, KIND_DOWNLOAD, anyNetwork)
+                    manager.enqueueUniqueWork(downloadWorkName(model), ExistingWorkPolicy.KEEP, next).result.get()
+                    next.id
                 }
             }
         }
@@ -653,7 +658,7 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
             if (model in ModelManifest.DICTIONARY) {
                 if (com.envi.wispr.BuildConfig.DICTIONARY_LEARNING_AVAILABLE &&
                     com.envi.wispr.settings.AppPreferences(context).dictionaryConsent.first()
-                ) enqueueDictionary(context, model)
+                ) enqueueDictionary(context, model)?.let { com.envi.wispr.dictionary.DictionaryConsent.captureTransfer(it) }
                 return
             }
             enqueue(context, model, activateForPolish)

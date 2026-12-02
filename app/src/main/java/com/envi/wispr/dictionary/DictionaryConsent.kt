@@ -55,11 +55,15 @@ internal object DictionaryConsent {
     /** The checker descriptor waiting for the user's download confirmation after a saved-model change, or null. */
     val routeToConfirm = routeToConfirmState.asStateFlow()
 
-    /** Confirms downloading the pending route's checker and re-verifies. */
+    /** A transfer queued outside the switch (a notification Resume), so Off cancels it too (refuter C2). */
+    suspend fun captureTransfer(id: java.util.UUID) = submissions.withLock { capturedTransfers += id }
+
+    /** Confirms downloading the pending route's checker (the one shown at the click) and re-verifies. */
     fun confirmRouteDownload(context: Context) {
         val app = context.applicationContext
+        val shown = routeToConfirmState.value ?: return
         appScope.launch {
-            confirmedRoute = if (routeToConfirmState.value == ModelManifest.dictionaryCheckMicro) ROUTE_MICRO else ROUTE_S1
+            confirmedRoute = if (shown == ModelManifest.dictionaryCheckMicro) ROUTE_MICRO else ROUTE_S1
             routeToConfirmState.value = null
             if (current.value == State.READY || current.value == State.MODELS_MISSING) verify(app, request)
         }

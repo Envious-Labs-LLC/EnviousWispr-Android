@@ -202,7 +202,12 @@ class ModelBootstrapApplication : Application() {
                         if (!com.envi.wispr.dictionary.DictionaryModelLock.covers(model)) modelStore.reconcile(model)
                         // Store monitor first, then the non-blocking file-lock try (G2 order under the closed startup gate).
                         else modelStore.withModelLock(model) {
-                            com.envi.wispr.dictionary.DictionaryModelLock.of(app).withExclusive(0L) { modelStore.reconcile(model) } ?: false
+                            com.envi.wispr.dictionary.DictionaryModelLock.of(app).withExclusive(0L) { modelStore.reconcile(model) }
+                        } ?: run {
+                            // The lock was held (a previous process's engine): the delivery worker settles it under the
+                            // full store, gate and lock order on its next run, queued now (refuter C1).
+                            runCatching { ModelDeliveryWorker.enqueueOwedUpdate(app, model) }
+                            false
                         }
                     }
                         .onSuccess { if (it) com.envi.wispr.debug.DebugLogger.log("ModelDelivery", "Recovered an interrupted model admission (${model.id})") }

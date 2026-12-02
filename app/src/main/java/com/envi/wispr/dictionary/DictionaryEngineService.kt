@@ -26,6 +26,7 @@ private const val LEASE_WAIT_MS = 300L
 private const val S1_WARM_BOUND_MS = 5_000L
 // Least time left for a check to start on the worker: measured p95 work plus margin (B6-R9 receipts).
 private const val MICRO_WORKER_FLOOR_MS = 550L
+private const val EDIT_WORKER_FLOOR_MS = 500L
 private const val S1_WORKER_FLOOR_MS = 520L
 
 /** The qualification engine runs in its own process and keeps no model resident between calls. */
@@ -34,8 +35,6 @@ class DictionaryEngineService : Service() {
     private val scheduler = Executors.newSingleThreadScheduledExecutor()
     private val deadline = EngineDeadline(scheduler)
     private val active = AtomicBoolean(false)
-    // A warm-up or retire running native work (#574 B1); onDestroy kills the process rather than leave it loading.
-    private val warming = AtomicBoolean(false)
     // #574 B6-R9: EG-1 Micro native work (prepare, warm, score, cleanup) on its own worker, so a cache build never delays
     // the edit judge. Every operation is counted before it is queued; onDestroy ends the process while any is pending or
     // Micro native state is resident, so no later service instance can reach the JNI globals.
@@ -69,7 +68,7 @@ class DictionaryEngineService : Service() {
                 publish(callback, null)
                 return
             }
-            runDecision(deadlineElapsedMs, DICTIONARY_EDIT_BUDGET_MS, callback) {
+            runDecision(deadlineElapsedMs, DICTIONARY_EDIT_BUDGET_MS, callback, EDIT_WORKER_FLOOR_MS) {
                 val lease = modelLock.shared(LEASE_WAIT_MS) ?: return@runDecision null
                 try {
                 val packet = DictionaryTokenizer(DictionaryFiles.tokenizer(this@DictionaryEngineService)).use { tokenizer ->
@@ -104,6 +103,8 @@ class DictionaryEngineService : Service() {
             if (!BuildConfig.DICTIONARY_LEARNING_AVAILABLE || !inEngineProcess()) { publish(callback, null); return }
             if (route != ROUTE_MICRO) { publish(callback, true); return }
             val queued = microSubmit {
+                // A take's warm state is never unloaded by a cache build (refuter C4).
+                if (DictionaryMicroJudge.resident) { publish(callback, false); return@microSubmit }
                 val bound = deadline.arm(MICRO_PREPARE_BOUND_MS, ::stopOwnProcess)
                 val ready = try {
                     runCatching { DictionaryMicroJudge.prepare(this@DictionaryEngineService, modelLock) }.getOrDefault(false)
@@ -158,22 +159,27 @@ class DictionaryEngineService : Service() {
             }
             DictionaryStageClock.mark("micro_received")
             val remaining = deadlineElapsedMs - SystemClock.elapsedRealtime()
-            // Worker admission floor: the measured p95 score plus margin; less abstains instead of risking a deadline kill.
+            // Worker admission floor (measured p95 score plus margin), on receipt and again when the task starts, since it
+            // can wait behind a warm-up or a cache build; the deadline kill is armed only when scoring starts (refuter C2).
             if (remaining !in MICRO_WORKER_FLOOR_MS..DICTIONARY_USE_BUDGET_MS || !microActive.compareAndSet(false, true)) { publish(callback, null); return }
-            val bound = deadline.arm(remaining, ::stopOwnProcess)
-            fun finish(result: Boolean?) {
+            val queued = microSubmit {
+                val left = deadlineElapsedMs - SystemClock.elapsedRealtime()
+                if (left < MICRO_WORKER_FLOOR_MS || !DictionaryMicroJudge.ownedBy(key)) {
+                    microActive.set(false)
+                    publish(callback, null)
+                    return@microSubmit
+                }
+                val bound = deadline.arm(left, ::stopOwnProcess)
+                val result = runCatching { DictionaryMicroJudge.decide(this@DictionaryEngineService, key, word, original, rewritten) }.getOrNull()
                 if (bound.cancel()) {
                     microActive.set(false)
                     publish(callback, result)
                 }
-            }
-            val queued = microSubmit {
-                finish(runCatching { DictionaryMicroJudge.decide(this@DictionaryEngineService, key, word, original, rewritten) }.getOrNull())
-                // The decision is published; cleanup follows with its own bound.
+                // The decision is published; the state it used (its own take's, checked above) is freed with its own bound.
                 val cleanup = deadline.arm(MICRO_CLEANUP_BOUND_MS, ::stopOwnProcess)
                 try { DictionaryMicroJudge.unload() } finally { cleanup.cancel(); microLease?.release(); microLease = null }
             }
-            if (!queued) finish(null)
+            if (!queued) { microActive.set(false); publish(callback, null) }
         }
 
         override fun retireWarmFor(route: String?, key: String?) {
@@ -192,6 +198,8 @@ class DictionaryEngineService : Service() {
     private fun warmS1(key: String?, callback: IDictionaryEditResult) {
         if (!BuildConfig.DICTIONARY_LEARNING_AVAILABLE || !inEngineProcess() || key.isNullOrBlank()) { publish(callback, null); return }
         val queued = s1Submit {
+            // Another take's warm state is that take's to retire, never this one's (refuter C4).
+            if (s1WarmKey != null && s1WarmKey != key) { publish(callback, false); return@s1Submit }
             val bound = deadline.arm(S1_WARM_BOUND_MS, ::stopOwnProcess)
             val warmed = try {
                 val lease = s1Lease ?: modelLock.shared(LEASE_WAIT_MS)
@@ -216,8 +224,7 @@ class DictionaryEngineService : Service() {
             return
         }
         DictionaryStageClock.mark("use_received")
-        if (deadlineElapsedMs - SystemClock.elapsedRealtime() < S1_WORKER_FLOOR_MS) { publish(callback, null); return }
-        runDecision(deadlineElapsedMs, DICTIONARY_USE_BUDGET_MS, callback) {
+        runDecision(deadlineElapsedMs, DICTIONARY_USE_BUDGET_MS, callback, S1_WORKER_FLOOR_MS) {
             if (s1WarmKey != key) return@runDecision null
             val lease = s1Lease
             s1Lease = null
@@ -266,30 +273,40 @@ class DictionaryEngineService : Service() {
         }
     }
 
+    /**
+     * One decision on the S1 and edit worker. Admission happens twice (refuter C2): on receipt, and again when the task
+     * STARTS, since it can wait behind a warm-up; the deadline kill is armed only once the decision actually runs.
+     */
     private fun runDecision(
         deadlineElapsedMs: Long,
         budgetMs: Long,
         callback: IDictionaryEditResult,
+        floorMs: Long,
         decide: () -> Boolean?,
     ) {
         val remaining = deadlineElapsedMs - SystemClock.elapsedRealtime()
-        if (remaining !in 1..budgetMs || !active.compareAndSet(false, true)) {
+        if (remaining !in floorMs..budgetMs || !active.compareAndSet(false, true)) {
             publish(callback, null)
             return
         }
-        val bound = deadline.arm(remaining, ::stopOwnProcess)
-        fun finish(result: Boolean?) {
-            if (bound.cancel()) {
-                active.set(false)
-                publish(callback, result)
-            }
-        }
         try {
             worker.execute {
-                finish(runCatching { decide() }.getOrNull())
+                val left = deadlineElapsedMs - SystemClock.elapsedRealtime()
+                if (left < floorMs) {
+                    active.set(false)
+                    publish(callback, null)
+                    return@execute
+                }
+                val bound = deadline.arm(left, ::stopOwnProcess)
+                val result = runCatching { decide() }.getOrNull()
+                if (bound.cancel()) {
+                    active.set(false)
+                    publish(callback, result)
+                }
             }
         } catch (_: RejectedExecutionException) {
-            finish(null)
+            active.set(false)
+            publish(callback, null)
         }
     }
 
@@ -307,7 +324,7 @@ class DictionaryEngineService : Service() {
             microPending > 0 || s1Pending > 0 || DictionaryMicroJudge.resident || s1WarmKey != null
         }
         // Native state or a queued operation is never cleaned up here: end the process instead (B6-R9, review r1 #3).
-        if (busy || active.get() || warming.get() || microActive.get()) stopOwnProcess()
+        if (busy || active.get() || microActive.get()) stopOwnProcess()
         microWorker.shutdownNow()
         worker.shutdownNow()
         scheduler.shutdownNow()

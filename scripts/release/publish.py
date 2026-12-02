@@ -127,6 +127,7 @@ def read_api(session, method, url, attempts=3, **kwargs):
 DICTIONARY_LIBRARY = 'base/lib/arm64-v8a/libwispr_dictionary_tokenizer.so'
 DICTIONARY_EXPORTS = tuple(f'Java_com_envi_wispr_dictionary_DictionaryTokenizer_{name}Native' for name in ('open', 'encode', 'close'))
 DICTIONARY_SERVICE = 'com.envi.wispr.dictionary.DictionaryEngineService'
+RUST_NOTICES = 'base/assets/THIRD_PARTY_NOTICES_RUST.txt'
 
 
 def require_dictionary_library(source):
@@ -134,6 +135,8 @@ def require_dictionary_library(source):
     with zipfile.ZipFile(source) as bundle:
         if DICTIONARY_LIBRARY not in bundle.namelist():
             raise RuntimeError('The dictionary word reader is missing from the bundle')
+        if RUST_NOTICES not in bundle.namelist() or b'tokenizers ' not in bundle.read(RUST_NOTICES):
+            raise RuntimeError('The word reader ships without its Rust crate notices')
         data = bundle.read(DICTIONARY_LIBRARY)
     missing = [name for name in DICTIONARY_EXPORTS if name.encode() + b'\0' not in data]
     if missing:

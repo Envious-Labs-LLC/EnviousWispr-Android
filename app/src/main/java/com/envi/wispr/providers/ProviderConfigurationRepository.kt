@@ -320,6 +320,8 @@ internal class ProviderConfigurationRepository internal constructor(
             }
             check(restore.commit()) { "Could not confirm processing settings restoration" }
         }
+        // Bumped again after the commit, so a re-verification that ran in between and read the old model is superseded.
+        if (KEY_LOCAL_POLISH_MODEL in values) beforeSavedModelChange()
         commit.exceptionOrNull()?.let { throw it }
         check(committed) { "Could not save processing settings" }
         return accepted

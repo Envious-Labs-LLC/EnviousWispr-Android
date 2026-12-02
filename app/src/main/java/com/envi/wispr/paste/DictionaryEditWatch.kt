@@ -65,7 +65,7 @@ internal class DictionaryEditWatch(
     }
 
     /** Ends the watch. [reason] is a fixed phrase with counts only, never field text, so a tester can see where it stopped. */
-    fun cancel(reason: String = "stopped") {
+    fun cancel(reason: String) {
         val current = watch ?: return
         watch = null
         if (!current.claimed) note("Stopped watching: $reason")
@@ -82,7 +82,7 @@ internal class DictionaryEditWatch(
             event.packageName?.toString() != current.target.node.packageName?.toString()
         ) return
         if (current.deciding) {
-            cancel("the field changed after the fix was handed to the check")
+            cancel("a text change arrived in the same window after the fix was handed to the check")
             return
         }
         val revision = ++current.eventRevision
@@ -195,7 +195,7 @@ internal class DictionaryEditWatch(
                 false
             } else {
                 current.claimed = true
-                cancel()
+                cancel("claimed for saving")
                 true
             }
         }
@@ -208,8 +208,8 @@ internal class DictionaryEditWatch(
             current.deciding && current.job?.isActive == true -> "the watch window ended while the fix was being checked"
             current.deciding -> "the watch window ended after the fix check finished without learning"
             candidate == null -> "the watch window ended with no learnable fix seen"
-            current.hadOverlappingComposition -> "the watch window ended after the keyboard composed over the fixed word, with no later cursor move away from it"
-            else -> "the watch window ended without the cursor moving away from the fixed word twice"
+            current.hadOverlappingComposition -> "the watch window ended without a qualifying completion signal after the keyboard composed over the fixed word"
+            else -> "the watch window ended without a qualifying completion signal (two matching cursor positions outside the fixed word)"
         }
     }
 

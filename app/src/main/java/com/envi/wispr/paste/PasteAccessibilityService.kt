@@ -233,7 +233,7 @@ class PasteAccessibilityService : AccessibilityService() {
         internal fun stopDictionaryObservation() {
             val service = instance ?: return
             service.dictionaryTakeId = null
-            service.dictionaryWatch?.cancel()
+            service.dictionaryWatch?.cancel("learning is no longer ready")
             service.dictionaryNotice?.close()
         }
 
@@ -241,7 +241,7 @@ class PasteAccessibilityService : AccessibilityService() {
             if (!BuildConfig.DICTIONARY_LEARNING_AVAILABLE) return
             val service = instance ?: return
             service.dictionaryTakeId = takeId.takeIf { DictionaryConsent.allowed }
-            service.dictionaryWatch?.cancel()
+            service.dictionaryWatch?.cancel("a new take started")
             service.dictionaryNotice?.close()
         }
 
@@ -348,12 +348,16 @@ class PasteAccessibilityService : AccessibilityService() {
             // One absolute edit deadline covers detection and judging (review r2 #8).
             val editDeadline = android.os.SystemClock.elapsedRealtime() + com.envi.wispr.dictionary.DICTIONARY_EDIT_BUDGET_MS
             // D11: learn only from confident English context, detected off main inside the edit budget.
-            val english = withContext(Dispatchers.Default) {
+            val language = withContext(Dispatchers.Default) {
                 withTimeoutOrNull(EDIT_LANGUAGE_BUDGET_MS) {
                     com.envi.wispr.cleanup.CleanupLanguagePolicy.resolve(editLanguage.detect(candidate.context))
                 }
-            } == com.envi.wispr.cleanup.CleanupLanguage.Known("en")
-            if (!english) { DebugLogger.log("DictionaryEdit", "Not learned: the text around the fix is not confidently English"); return@launch }
+            }
+            if (language != com.envi.wispr.cleanup.CleanupLanguage.Known("en")) {
+                DebugLogger.log("DictionaryEdit", if (language == null) "Not learned: the language check ran past its time budget"
+                    else "Not learned: the language check did not confirm English")
+                return@launch
+            }
             if (!canSend()) { DebugLogger.log("DictionaryEdit", "Not learned: learning or the take changed before checking"); return@launch }
             val verdict = judgeDictionaryEdit(this@PasteAccessibilityService, candidate, canSend, editDeadline)
             if (verdict != true) {
@@ -460,7 +464,7 @@ class PasteAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
-        dictionaryWatch?.cancel()
+        dictionaryWatch?.cancel("the accessibility service was interrupted")
         dictionaryNotice?.close()
         DebugLogger.warn(TAG, "Accessibility insertion service interrupted")
         // The surface goes; the session owner's phase does NOT. It alone publishes to the bus, so a
@@ -479,7 +483,7 @@ class PasteAccessibilityService : AccessibilityService() {
      * outgoing instance kill a replacement Android had already connected.
      */
     override fun onUnbind(intent: Intent?): Boolean {
-        dictionaryWatch?.cancel()
+        dictionaryWatch?.cancel("the accessibility service was turned off")
         dictionaryNotice?.close()
         if (instance === this) publishBinding(null)
         markStopWasClean()
@@ -488,7 +492,7 @@ class PasteAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
-        dictionaryWatch?.cancel()
+        dictionaryWatch?.cancel("the accessibility service stopped")
         dictionaryNotice?.close()
         // Retract the publication FIRST, so no reader sees a healthy binding on a dying service.
         if (instance === this) publishBinding(null)

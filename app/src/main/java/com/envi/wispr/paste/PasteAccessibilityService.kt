@@ -252,10 +252,12 @@ class PasteAccessibilityService : AccessibilityService() {
         }
 
         internal fun pinTargetForDictation(): DictationTargetPin {
-            val service = instance ?: return DictationTargetPin.SERVICE_NOT_RUNNING
+            val service = instance ?: return DictationTargetPin.SERVICE_NOT_RUNNING.also {
+                DebugLogger.log(TAG, "No editor pinned at start: result=${it.name}")
+            }
             return service.callOnMain(DictationTargetPin.SERVICE_DID_NOT_ANSWER) {
                 service.tracker.pinTarget(insertionPending = service.runner.isPending)
-            }
+            }.also { pin -> if (pin != DictationTargetPin.PINNED) DebugLogger.log(TAG, "No editor pinned at start: result=${pin.name}") }
         }
 
         internal fun releasePinnedTarget() {

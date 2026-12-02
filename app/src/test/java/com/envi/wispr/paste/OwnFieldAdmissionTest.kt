@@ -54,12 +54,23 @@ class OwnFieldAdmissionTest {
         assertTrue(bareComparisons.single().contains("tracker.pinnedPackage == service.packageName"))
         listOf(
             "fun rememberEditableTarget(" to "\n    }\n",
-            "private fun findFocusedEditableTarget(root" to "\n    }\n",
-            "private fun isSafeFocusedEditor(" to "\n\n",
+            "private fun findFocusedEditableTarget(\n        root:" to "\n    }\n",
         ).forEach { (site, end) ->
             val body = PasteSources.slice(PasteSources.tracker, site, end)
             assertTrue(site, body.contains("OwnFieldAdmission."))
         }
+        // One editor rule, no wrapper: every judging site calls it directly, and it reads all four facts off the node.
+        assertFalse(PasteSources.tracker.contains("isSafeFocusedEditor"))
+        val read = PasteSources.slice(PasteSources.tracker, "private fun editorRejection(", "\n    )\n")
+        listOf(
+            "editable = node.isEditable,",
+            "focused = node.isFocused,",
+            "visible = node.isVisibleToUser,",
+            "admitted = OwnFieldAdmission.accepts(service.packageName, node.packageName?.toString(), node.viewIdResourceName),",
+        ).forEach { assertTrue(it, read.contains(it)) }
+        val search = PasteSources.slice(PasteSources.tracker, "private fun findFocusedEditableTarget(\n        root:", "\n    }\n")
+        assertTrue(search.contains("val rejection = editorRejection(focused)"))
+        assertTrue(search.contains("rejection == null -> focused"))
         val screen = File("src/main/java/com/envi/wispr/ui/OnboardingScreen.kt").readText()
         assertTrue(screen.contains("testTagsAsResourceId = true"))
         assertTrue(screen.contains("testTag(OnboardingViewModel.PRACTICE_FIELD_ID)"))

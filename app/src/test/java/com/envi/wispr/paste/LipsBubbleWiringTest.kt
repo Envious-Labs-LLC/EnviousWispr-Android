@@ -210,7 +210,7 @@ class LipsBubbleWiringTest {
         val stillFocusedExpr = PasteSources.slice(body, "val stillFocused =", "\n            // Still focused:")
         assertTrue(stillFocusedExpr.contains("inSnapshotFocus(remembered.windowId)"))
         assertTrue(stillFocusedExpr.indexOf("remembered.node.refresh()") in 0 until stillFocusedExpr.indexOf("isInFocusedWindow(remembered.windowId)"))
-        assertTrue(stillFocusedExpr.contains("isSafeFocusedEditor(remembered.node)"))
+        assertTrue(stillFocusedExpr.contains("(editorRejection(remembered.node) == null)"))
         assertTrue(body.contains("findFocusedEditableTarget({ windows }, inSnapshotFocus)"))
         assertTrue(body.contains("if (isInFocusedWindow(candidate.windowId)) {"))
         // A still-focused editor's refreshed copy goes to main, so its traits are fresh (#561 review).
@@ -320,7 +320,7 @@ class LipsBubbleWiringTest {
         // Since #561 the search takes its window list and focus question: live reads for the pin.
         assertTrue(tracker.contains("private fun findFocusedEditableTarget(): TargetSnapshot? = findFocusedEditableTarget({ service.windows }, ::isInFocusedWindow, allowNotesBody = false)"))
         val body = PasteSources.slice(tracker, "private fun findFocusedEditableTarget(\n        windows:", "\n    }\n")
-        assertTrue(body.contains("activeRoot?.takeIf { inFocusedWindow(it.windowId) }"))
+        assertTrue(body.contains("if (inFocusedWindow(root.windowId)) {"))
         assertTrue(body.contains("if (!window.isFocused) continue"))
     }
 
@@ -330,8 +330,13 @@ class LipsBubbleWiringTest {
         // would pin the departed field and the words would land there. Both reuse checks in pinTarget
         // require the target's window to still own input focus (Codex review, BUG 1, 2026-09-13).
         val body = PasteSources.slice(tracker, "fun pinTarget(insertionPending: Boolean): DictationTargetPin {", "\n    }\n")
-        assertTrue(body.contains("existing.node.refresh() && isSafeFocusedEditor(existing.node) && isInFocusedWindow(existing.windowId)"))
-        assertTrue(body.contains("!isSafeFocusedEditor(target.node) || !isInFocusedWindow(target.windowId)"))
+        assertTrue(body.contains("existing.node.refresh() && (editorRejection(existing.node) == null) && isInFocusedWindow(existing.windowId)"))
+        assertTrue(body.contains("val lastRejection = target?.let(::rememberedRejection) ?: \"none\""))
+        assertTrue(body.contains("if (lastRejection != PIN_OK) {"))
+        val remembered = PasteSources.slice(tracker, "private fun rememberedRejection(", "\n    }\n")
+        assertTrue(remembered.contains("if (!target.node.refresh()) return \"refresh_failed\""))
+        assertTrue(remembered.contains("editorRejection(target.node)?.let { return it }"))
+        assertTrue(remembered.contains("return if (isInFocusedWindow(target.windowId)) PIN_OK else \"window_unfocused\""))
     }
 
     @Test

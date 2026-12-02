@@ -311,7 +311,12 @@ internal object AccessibilityInsertionRules {
         } else {
             val baseline = verification.beforeText ?: return null.also { onReject("before_text_unknown") }
             if (!before.atDocumentStart || !after.atDocumentStart || !before.coversDocumentEnd(baseline.length)) {
-                return null.also { onReject("window_does_not_cover_field") }
+                // Counts only (#589): which side of the read fell short, and what the node showed before the write.
+                val counts = "nodeChars=${baseline.length} nodeCaret=${verification.selection != null} " +
+                    "hintFlag=${verification.beforeWasHint} beforeStart=${before.atDocumentStart} " +
+                    "beforeChars=${before.before.length}+${before.selected.length}+${before.after.length} " +
+                    "afterStart=${after.atDocumentStart} afterChars=${after.before.length + after.after.length}"
+                return null.also { onReject("window_does_not_cover_field $counts") }
             }
             verification
         }

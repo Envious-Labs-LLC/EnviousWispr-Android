@@ -177,6 +177,10 @@ internal class ModelDeliveryStore(
      * behind, or a staging or adoption folder holds a receipt (written only once every file verified), which recovery
      * may admit.
      */
+    /** An admission's renames were interrupted (`.old` present); staged transfers are normal delivery's to finish or repair. */
+    fun interruptedRename(model: ModelDescriptor): Boolean =
+        Files.exists(File(root, ".${model.id}.old").toPath(), LinkOption.NOFOLLOW_LINKS)
+
     fun interruptedAdmission(model: ModelDescriptor): Boolean =
         listOf(".${model.id}.old", ".${model.id}.download/$RECEIPT", ".${model.id}.adopt/$RECEIPT")
             .any { Files.exists(File(root, it).toPath(), LinkOption.NOFOLLOW_LINKS) }

@@ -179,6 +179,7 @@ class SettingsActivity : ComponentActivity() {
                             onRemoveLearningFiles = dictionaryViewModel::removeLearningFiles,
                             onDownloadLearningBase = dictionaryViewModel::downloadMissingBase,
                             onConfirmLearningRoute = dictionaryViewModel::confirmLearningRoute,
+                            onRetryLearning = dictionaryViewModel::retryLearning,
                             onRemoveLearned = dictionaryViewModel::removeLearned,
                             onForgetDismissed = dictionaryViewModel::forgetDismissed,
                             onPreviewContacts = dictionaryViewModel::previewContactsImport,

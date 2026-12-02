@@ -281,7 +281,9 @@ class DictationSessionService : Service() {
             chooseLearnedUse = if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) {
                 {
                     // One take-start snapshot of the saved model, with its authorization token (null: no check this take).
-                    val saved = providerConfiguration.loadLocalPolishModel()
+                    // One settings source: the policy this process last read, when it names a local model (review r3 #7).
+                    val saved = (ProviderConfigurationRepository.lastProcessRead() as? com.envi.wispr.polish.PolishPolicy.LocalS1)?.model
+                        ?: providerConfiguration.loadLocalPolishModel()
                     DictionaryConsent.useToken(LearnedUseRoute.routeFor(saved))?.let { LearnedUseRoute.forTake(saved, it) }
                 }
             } else null,

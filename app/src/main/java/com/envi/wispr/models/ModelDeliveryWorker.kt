@@ -188,6 +188,8 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
             null
         } } ?: run {
             ModelDeliveryNotification.clear(applicationContext, model)
+            // Learning switched off before admission: finished, not contention, so nothing retries (review r3 #3).
+            if (dictionaryOffAtAdmission) return@withContext Result.success()
             return@withContext Result.retry()
         }
         val reportedBytes = result.bytes.coerceIn(0L, totalBytes)
@@ -237,11 +239,19 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
             runCatching { com.envi.wispr.settings.AppPreferences(applicationContext).dictionaryConsent.first() }.getOrDefault(false)
 
     /** The final-folder renames, with dictation paused; never for work WorkManager stopped or the user paused or cancelled. */
+    /** Set when an admission found learning switched off; the run then ends as finished, never as contention (r3 #3). */
+    @Volatile private var dictionaryOffAtAdmission = false
+
+    private fun dictionaryAdmissionAllowed(model: ModelDescriptor): Boolean =
+        (model !in ModelManifest.DICTIONARY || kotlinx.coroutines.runBlocking { dictionaryDownloadAllowed() })
+            .also { if (!it) dictionaryOffAtAdmission = true }
+
     private fun gatedAdmission(model: ModelDescriptor, controls: ModelDeliveryControlStore, mutation: () -> Boolean): Boolean? =
-        guardedSwap(model) {
+        // Checked before the swap (no engine stop for Off) and again inside it, after the locks.
+        if (!dictionaryAdmissionAllowed(model)) null else guardedSwap(model) {
             // Off since the transfer began, read after the gate and the file lock are held (refuter C2): no rename; the
             // staged files wait and the next run ends as finished (F1).
-            if (model in ModelManifest.DICTIONARY && !kotlinx.coroutines.runBlocking { dictionaryDownloadAllowed() }) null
+            if (!dictionaryAdmissionAllowed(model)) null
             else if (isStopped || controls.read(model) != ModelDeliveryControlState.ACTIVE) false else mutation()
         }
 
@@ -256,8 +266,10 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
         // caller proceeds only when nothing interrupted is left, so the store's own early settle has nothing to move.
         return whenIdle {
             store.withModelLock(model) {
-                if (!store.interruptedAdmission(model)) true
-                else guardedSwap(model) { store.reconcile(model); !store.interruptedAdmission(model) }?.takeIf { it }
+                // Only interrupted renames must be settled here; staged bytes, verified or not, are normal delivery's
+                // to finish, repair or discard (review r3 #1).
+                if (!store.interruptedRename(model)) true
+                else guardedSwap(model) { store.reconcile(model); !store.interruptedRename(model) }?.takeIf { it }
             }
         } == true
     }
@@ -656,9 +668,7 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
         internal suspend fun resume(context: Context, model: ModelDescriptor, activateForPolish: Boolean = false) {
             // A notification Resume never restarts a self-learning transfer after Off (review r2 #6).
             if (model in ModelManifest.DICTIONARY) {
-                if (com.envi.wispr.BuildConfig.DICTIONARY_LEARNING_AVAILABLE &&
-                    com.envi.wispr.settings.AppPreferences(context).dictionaryConsent.first()
-                ) enqueueDictionary(context, model)?.let { com.envi.wispr.dictionary.DictionaryConsent.captureTransfer(it) }
+                com.envi.wispr.dictionary.DictionaryConsent.resumeTransfer(context, model)
                 return
             }
             enqueue(context, model, activateForPolish)

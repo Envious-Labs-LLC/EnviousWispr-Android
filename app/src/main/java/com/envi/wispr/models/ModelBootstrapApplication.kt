@@ -206,7 +206,7 @@ class ModelBootstrapApplication : Application() {
                         } ?: run {
                             // The lock was held (a previous process's engine): the delivery worker settles it under the
                             // full store, gate and lock order on its next run, queued now (refuter C1).
-                            runCatching { ModelDeliveryWorker.enqueueOwedUpdate(app, model) }
+                            if (modelStore.interruptedRename(model)) runCatching { ModelDeliveryWorker.enqueueOwedUpdate(app, model) }
                             false
                         }
                     }

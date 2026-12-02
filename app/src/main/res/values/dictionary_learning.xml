@@ -18,6 +18,9 @@
     <string name="dictionary_learning_progress">Downloading learning files: %1$d%%</string>
     <string name="dictionary_learning_needs_base">Applying learned words needs %1$s.</string>
     <string name="dictionary_learning_download_base">Download it</string>
+    <string name="dictionary_learning_removing">Removing the learning files. This finishes once dictation is idle.</string>
+    <string name="dictionary_learning_removed">Learning files removed.</string>
+    <string name="dictionary_learning_remove_failed">Could not remove the learning files. Try again.</string>
     <string name="dictionary_learning_route_confirm">Your polish model changed. Applying learned words with it needs %1$s.</string>
     <string name="dictionary_learning_ready_use_pending">Learning from your fixes. Getting ready to apply them to new dictation.</string>
     <string name="dictionary_learning_enable">Turn on</string>

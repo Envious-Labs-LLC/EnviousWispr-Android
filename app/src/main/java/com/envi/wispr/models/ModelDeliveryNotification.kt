@@ -63,15 +63,21 @@ internal object ModelDeliveryNotification {
             .setAction(action)
             .putExtra(EXTRA_WORK_NAME, workName)
             .putExtra(EXTRA_MODEL_ID, model.id)
-            .apply { workId?.let { putExtra(EXTRA_WORK_ID, it.toString()) } }
+            .apply {
+                workId?.let {
+                    putExtra(EXTRA_WORK_ID, it.toString())
+                    // The full transfer id in the intent identity (filterEquals compares data), so two transfers' actions
+                    // can never share a PendingIntent (review r3 #5).
+                    data = android.net.Uri.parse("envi-transfer://$it/$action")
+                }
+            }
         fun actionPendingIntent(action: String, requestCode: Int) = PendingIntent.getBroadcast(
             context,
             requestCode,
             actionIntent(action),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        // A request code per transfer, so a newer notification never rewrites an older one's transfer id (refuter C3).
-        val idCode = workId?.let { (it.hashCode() and 0xfff) shl 8 } ?: 0
+        val idCode = 0
         val cancelPendingIntent = actionPendingIntent(ACTION_CANCEL, notificationId(model) + 10 + idCode)
         val transferAction = when (state) {
             DownloadState.PAUSED -> "Resume" to actionPendingIntent(ACTION_RESUME, notificationId(model) + 11 + idCode)

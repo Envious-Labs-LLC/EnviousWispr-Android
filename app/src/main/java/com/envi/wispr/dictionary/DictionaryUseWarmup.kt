@@ -32,7 +32,8 @@ internal class DictionaryUseWarmup private constructor(private val context: Cont
 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
-            if (closed.get()) return
+            // The take's authorization is rechecked at the moment the request would be sent (review r3 #6).
+            if (closed.get() || !DictionaryConsent.useTokenValid(use.route, use.token)) { close(); return }
             val bound = IDictionaryEngine.Stub.asInterface(binder)
             engine = bound
             runCatching { bound.warmUseFor(use.route, use.key, callback) }
@@ -52,6 +53,7 @@ internal class DictionaryUseWarmup private constructor(private val context: Cont
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
+        open.remove(this)
         main.post {
             engine?.let { runCatching { it.retireWarmFor(use.route, use.key) } }
             engine = null
@@ -62,8 +64,13 @@ internal class DictionaryUseWarmup private constructor(private val context: Cont
 
     companion object {
         /** Starts a warm-up on the main thread; null when the worker cannot be bound. */
+        private val open = java.util.concurrent.CopyOnWriteArraySet<DictionaryUseWarmup>()
+
+        /** Off, or any authorization change: every take's warm binding retires its state and unbinds (review r3 #6). */
+        fun closeAll() = open.forEach { it.close() }
+
         fun start(context: Context, use: LearnedUseRoute): Closeable? {
-            val warmup = DictionaryUseWarmup(context.applicationContext, use)
+            val warmup = DictionaryUseWarmup(context.applicationContext, use).also { open.add(it) }
             return warmup.takeIf { it.open() } ?: run {
                 warmup.close()
                 null

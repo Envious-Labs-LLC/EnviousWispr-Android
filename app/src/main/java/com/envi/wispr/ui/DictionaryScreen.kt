@@ -321,7 +321,8 @@ private fun DictionaryLearningControls(
     filesRetained: Boolean = false,
     routeToConfirm: String? = null,
     onConfirmRoute: (() -> Unit)? = null,
-    removeResult: String? = null,
+    removal: String? = null,
+    onRetry: (() -> Unit)? = null,
 ) {
     var showConsent by rememberSaveable { mutableStateOf(false) }
     val status = when (state) {
@@ -343,7 +344,11 @@ private fun DictionaryLearningControls(
             if (progress != null) {
                 Text(stringResource(R.string.dictionary_learning_progress, progress), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            if (removeResult != null) Text(removeResult, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            when (removal) {
+                "removing" -> Text(stringResource(R.string.dictionary_learning_removing), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                "removed" -> Text(stringResource(R.string.dictionary_learning_removed), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                "failed" -> Text(stringResource(R.string.dictionary_learning_remove_failed), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             if (routeToConfirm != null && state == DictionaryConsent.State.READY) {
                 Text(stringResource(R.string.dictionary_learning_route_confirm, routeToConfirm), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (onConfirmRoute != null) TextButton(onClick = onConfirmRoute) { Text(stringResource(R.string.dictionary_learning_download_base)) }
@@ -355,18 +360,18 @@ private fun DictionaryLearningControls(
         }
         when (state) {
             DictionaryConsent.State.OFF, DictionaryConsent.State.SAVE_ON_FAILED -> Row {
-                if (onRemoveFiles != null && filesRetained) {
+                if (onRemoveFiles != null && filesRetained && removal != "removing" && removal != "removed") {
                     TextButton(onClick = onRemoveFiles) { Text(stringResource(R.string.dictionary_learning_remove_files)) }
                 }
                 TextButton(onClick = { showConsent = true }) { Text(stringResource(R.string.dictionary_learning_enable)) }
             }
             DictionaryConsent.State.STOPPING -> Unit
             DictionaryConsent.State.READY -> Row {
-                if (!useReady) TextButton(onClick = { setEnabled(true) }) { Text(stringResource(R.string.dictionary_learning_retry)) }
+                if (!useReady && onRetry != null) TextButton(onClick = onRetry) { Text(stringResource(R.string.dictionary_learning_retry)) }
                 TextButton(onClick = { setEnabled(false) }) { Text(stringResource(R.string.dictionary_learning_disable)) }
             }
             DictionaryConsent.State.MODELS_MISSING -> Row {
-                TextButton(onClick = { setEnabled(true) }) { Text(stringResource(R.string.dictionary_learning_retry)) }
+                if (onRetry != null) TextButton(onClick = onRetry) { Text(stringResource(R.string.dictionary_learning_retry)) }
                 TextButton(onClick = { setEnabled(false) }) { Text(stringResource(R.string.dictionary_learning_disable)) }
             }
             else -> TextButton(onClick = { setEnabled(false) }) {
@@ -418,7 +423,8 @@ internal fun DictionaryScreen(
     learningFilesRetained: Boolean = false,
     learningRouteToConfirm: String? = null,
     onConfirmLearningRoute: (() -> Unit)? = null,
-    learningRemoveResult: String? = null,
+    learningRemoval: String? = null,
+    onRetryLearning: (() -> Unit)? = null,
     onSetLearningEnabled: (Boolean) -> Unit = {},
     onRemoveLearned: (String) -> Unit = {},
     onForgetDismissed: () -> Unit = {},
@@ -635,7 +641,7 @@ internal fun DictionaryScreen(
             Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
         }
         if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) {
-            DictionaryLearningControls(learningState, learningUseReady, learningAutoPasteReady, onSetLearningEnabled, onRemoveLearningFiles, learningProgress, learningMissingBase, onDownloadLearningBase, learningFilesRetained, learningRouteToConfirm, onConfirmLearningRoute, learningRemoveResult)
+            DictionaryLearningControls(learningState, learningUseReady, learningAutoPasteReady, onSetLearningEnabled, onRemoveLearningFiles, learningProgress, learningMissingBase, onDownloadLearningBase, learningFilesRetained, learningRouteToConfirm, onConfirmLearningRoute, learningRemoval, onRetryLearning)
             Text(stringResource(R.string.dictionary_auto_learned), style = MaterialTheme.typography.titleMedium)
             learned.forEach { pair ->
                 Row(verticalAlignment = Alignment.CenterVertically) {

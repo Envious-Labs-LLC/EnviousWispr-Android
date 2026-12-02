@@ -105,6 +105,8 @@ class DictionaryEngineService : Service() {
             val queued = microSubmit {
                 // A take's warm state is never unloaded by a cache build (refuter C4).
                 if (DictionaryMicroJudge.resident) { publish(callback, false); return@microSubmit }
+                // Memory is rechecked when the build actually starts, not only when it was asked for (review r3 #4).
+                if (!DictionaryMemoryAdmission.allowsWarmup(this@DictionaryEngineService)) { publish(callback, false); return@microSubmit }
                 val bound = deadline.arm(MICRO_PREPARE_BOUND_MS, ::stopOwnProcess)
                 val ready = try {
                     runCatching { DictionaryMicroJudge.prepare(this@DictionaryEngineService, modelLock) }.getOrDefault(false)

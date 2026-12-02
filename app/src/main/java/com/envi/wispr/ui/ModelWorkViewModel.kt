@@ -38,6 +38,8 @@ internal data class ModelWorkUiState(
     val eg1Micro: ModelUiState = ModelWorkViewModel.CHECKING,
     /** #574: percent of the self-learning files downloaded while a transfer runs (Dictionary tab); null when none runs. */
     val dictionaryProgress: Int? = null,
+    /** #574: the last self-learning Remove, from its own work's terminal state: "removing", "removed", "failed", or null. */
+    val dictionaryRemoval: String? = null,
 )
 
 /**
@@ -89,12 +91,22 @@ internal class ModelWorkViewModel(
         if (destination == AppDestination.Dictionary) {
             activation = viewModelScope.launch {
                 combine(ModelManifest.DICTIONARY.map { work(ModelDeliveryWorker.downloadWorkName(it)) }) { lists ->
-                    val running = lists.flatMap { it }.filter { it.state == WorkInfo.State.RUNNING }
+                    val all = lists.flatMap { it }
+                    val running = all.filter { it.state == WorkInfo.State.RUNNING && (ModelDeliveryWorker.KIND_TAG_PREFIX + ModelDeliveryWorker.KIND_REMOVE) !in it.tags }
                     val total = running.sumOf { it.progress.getLong(ModelDeliveryWorker.KEY_TOTAL, 0L) }
                     val bytes = running.sumOf { it.progress.getLong(ModelDeliveryWorker.KEY_BYTES, 0L) }
-                    if (running.isEmpty()) null else if (total > 0L) ((bytes * 100) / total).toInt().coerceIn(0, 100) else 0
-                }.catch { error -> if (error is CancellationException) throw error else emit(null) }
-                    .collect { progress -> published.update { it.copy(dictionaryProgress = progress) } }
+                    val progress = if (running.isEmpty()) null else if (total > 0L) ((bytes * 100) / total).toInt().coerceIn(0, 100) else 0
+                    // Removal is read from the Remove work's own terminal state, per descriptor (review r3 #9).
+                    val removes = all.filter { (ModelDeliveryWorker.KIND_TAG_PREFIX + ModelDeliveryWorker.KIND_REMOVE) in it.tags }
+                    val removal = when {
+                        removes.isEmpty() -> null
+                        removes.any { !it.state.isFinished } -> "removing"
+                        removes.any { it.state == WorkInfo.State.FAILED || it.state == WorkInfo.State.CANCELLED } -> "failed"
+                        else -> "removed"
+                    }
+                    progress to removal
+                }.catch { error -> if (error is CancellationException) throw error else emit(null to null) }
+                    .collect { (progress, removal) -> published.update { it.copy(dictionaryProgress = progress, dictionaryRemoval = removal) } }
             }
             return
         }

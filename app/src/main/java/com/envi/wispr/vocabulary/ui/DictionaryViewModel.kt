@@ -41,8 +41,6 @@ internal data class DictionaryUiState(
     val learningFilesRetained: Boolean = false,
     /** A newly needed checker download waiting for the user's confirmation (name and size), or null. */
     val learningRouteToConfirm: String? = null,
-    /** The last Remove's outcome, or null. */
-    val learningRemoveResult: String? = null,
     val terms: List<CustomTermRecord> = emptyList(),
     val totalCount: Int = 0,
     val search: String = "",
@@ -51,8 +49,6 @@ internal data class DictionaryUiState(
 )
 
 /** Owns the Dictionary tab (#218): the terms, the search, the six term actions, and the legacy migration. */
-private const val REMOVE_WAIT_MS = 90_000L
-
 internal class DictionaryViewModel(
     private val customTermRepository: CustomTermRepository,
     private val appContext: Context,
@@ -93,7 +89,7 @@ internal class DictionaryViewModel(
     }.combine(DictionaryConsent.useReady) { common, route ->
         common.copy(learningUseReady = route != null)
     }.combine(learningFiles) { common, files ->
-        common.copy(learningFilesRetained = files.first, learningRemoveResult = files.second)
+        common.copy(learningFilesRetained = files.first)
     }.combine(DictionaryConsent.routeToConfirm) { common, model ->
         common.copy(learningRouteToConfirm = model?.let { "${it.displayName} (${com.envi.wispr.ui.formatModelBytes(it.files.sumOf { f -> f.expectedBytes })})" })
     }.combine(DictionaryConsent.missingBase) { common, base ->
@@ -133,19 +129,14 @@ internal class DictionaryViewModel(
                 com.envi.wispr.models.ModelDeliveryWorker.enqueueRemove(appContext, model)
             }
         }
-        // Shown complete only once the files are actually gone (Play route F2/G1): the disk is the result.
-        viewModelScope.launch {
-            learningFiles.value = true to null
-            val gone = withContext(Dispatchers.IO) {
-                kotlinx.coroutines.withTimeoutOrNull(REMOVE_WAIT_MS) {
-                    while (DictionaryConsent.filesRetained(appContext)) kotlinx.coroutines.delay(500)
-                    true
-                } == true
-            }
-            // Removal waits for dictation to be idle, so a slow answer is "still removing", not a failure.
-            learningFiles.value = !gone to if (gone) "Learning files removed." else "Still removing the learning files; they go once dictation is idle."
-        }
+        // The outcome is the Remove work's own terminal state (ModelWorkViewModel.dictionaryRemoval); retained files are
+        // re-read from disk when the screen next refreshes.
     }
+
+    fun retryLearning() = DictionaryConsent.retry(appContext)
+
+    /** Re-reads which learning files are still on the phone (after a removal finishes). */
+    fun refreshRetainedFiles() = refreshLearningFiles()
 
     fun confirmLearningRoute() = DictionaryConsent.confirmRouteDownload(appContext)
 

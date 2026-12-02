@@ -69,7 +69,17 @@ class DictionaryObservationTest {
         val draft = "I spoke to Arvindd yesterday about the project."
         val rejected = mutableListOf<String>()
         assertNull(AccessibilityInsertionRules.windowObservation(commit(draft, window(""), draft), window(draft)) { rejected += it })
-        assertEquals(listOf("field_unchanged"), rejected)
+        assertEquals(listOf("node_text_survives_write"), rejected)
+    }
+
+    /** Codex review: a clipped write appended to a draft can read back exactly as the full dictation. */
+    @Test
+    fun anEmptyConnectionReadOverADraftThatSurvivesTheWriteIsNotAWrite() {
+        val draft = "I spoke to Arvindd. "
+        val words = "I spoke to Arvindd. I spoke to Arvindd."
+        val rejected = mutableListOf<String>()
+        assertNull(AccessibilityInsertionRules.windowObservation(commit(draft, window(""), words), window(words)) { rejected += it })
+        assertEquals(listOf("node_text_survives_write"), rejected)
     }
 
     @Test

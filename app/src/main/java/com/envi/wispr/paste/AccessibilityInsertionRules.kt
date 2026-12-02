@@ -275,18 +275,20 @@ internal object AccessibilityInsertionRules {
      * a hint, so the node length never matched and no edit there was ever watched (build 339 log,
      * `window_does_not_cover_field`). That baseline is then the empty field, and the length check in
      * [observation] proves the second read holds only what was written. If the node really held other
-     * text, either the second read holds more than the write (the length check refuses it) or it equals
-     * that text unchanged (refused here), so nothing is learned from it.
+     * text, that text is still in the second read, and nothing is learned from it.
      */
     fun windowObservation(verification: Verification, after: SurroundingWindow, onReject: (String) -> Unit = {}): ObservedInsertion? {
         val before = verification.beforeWindow ?: return null.also { onReject("before_window_unknown") }
         if (!before.atDocumentStart || !after.atDocumentStart) return null.also { onReject("window_does_not_cover_field") }
         val fieldWasEmpty = before.before.isEmpty() && before.selected.isEmpty() && before.after.isEmpty()
         val judged = if (fieldWasEmpty) {
-            // A stale empty read over a draft that already equals the dictated words, with the write ignored,
-            // reads back unchanged: the node's own text is what proves the field changed.
+            // The node's text is trusted to be a placeholder only if it is gone after the write. Real text a stale
+            // empty read missed survives the write (an ignored write leaves it whole, a clipped or appended one
+            // keeps it beside the new words), so any trace of it refuses the observation.
             val nodeText = verification.beforeText ?: return null.also { onReject("before_text_unknown") }
-            if (foldSpaces(nodeText) == foldSpaces(after.before + after.after)) return null.also { onReject("field_unchanged") }
+            if (nodeText.isNotEmpty() && foldSpaces(after.before + after.after).contains(foldSpaces(nodeText))) {
+                return null.also { onReject("node_text_survives_write") }
+            }
             verification.copy(beforeText = "", selection = null)
         } else {
             val baseline = verification.beforeText ?: return null.also { onReject("before_text_unknown") }

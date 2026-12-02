@@ -171,7 +171,7 @@ internal class DictionaryEditWatch(
         // callback, so an expiry with no candidate can be traced to it without a second post.
         if (!isTarget) { ignored?.let { note(current, "Ignored text event: check=$it") }; return }
         val why = when {
-            SystemClock.uptimeMillis() >= current.deadline -> "deadline_passed"
+            SystemClock.uptimeMillis() >= current.deadline -> expiryReason()
             read == null -> missing
             read.first != current.text -> "before_text_mismatch beforeChars=${read.first.length} knownChars=${current.text.length}"
             read.second.length > FinishedEditCandidate.MAX_FIELD_CHARS -> "field_over_limit"
@@ -194,7 +194,7 @@ internal class DictionaryEditWatch(
         val why = when {
             generation != current.inputGeneration -> "input_generation_changed"
             !current.target.isCurrent() -> "target_not_current"
-            SystemClock.uptimeMillis() >= current.deadline -> "deadline_passed"
+            SystemClock.uptimeMillis() >= current.deadline -> expiryReason()
             else -> null
         }
         if (why != null) {

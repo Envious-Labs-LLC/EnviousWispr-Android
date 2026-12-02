@@ -366,6 +366,7 @@ class PasteAccessibilityService : AccessibilityService() {
                 })
                 return@launch
             }
+            outcome("Language check passed elapsedMs=$languageMs")
             if (!canSend()) { outcome("Not learned: check=cannot_send_before_judge"); return@launch }
             val verdict = judgeDictionaryEdit(this@PasteAccessibilityService, candidate, canSend, editDeadline)
             if (verdict != true) {

@@ -17,6 +17,8 @@ import com.envi.wispr.paste.AccessibilityInsertionRules.WINDOW_CHARS
 internal data class TargetState(
     val read: EditorRead,
     val selection: EditorSelection?,
+    /** The node's text when it was read as the hint only because it equals the field's declared hint. */
+    val placeholderText: String? = null,
 )
 
 /** What the editor's paste call reported, classified by the port that made it. */
@@ -270,6 +272,7 @@ internal class InsertionAttempt(
             action = AccessibilityInsertionRules.Action.COMMIT,
             beforeText = baseline,
             beforeWasHint = located.read.isShowingHintText,
+            placeholderText = located.placeholderText,
             selection = located.selection,
             insertedText = payload,
             beforeWindow = window,
@@ -314,6 +317,7 @@ internal class InsertionAttempt(
             action = AccessibilityInsertionRules.Action.PASTE,
             beforeText = baseline,
             beforeWasHint = located.read.isShowingHintText,
+            placeholderText = located.placeholderText,
             selection = located.selection,
             insertedText = plan.text,
         )

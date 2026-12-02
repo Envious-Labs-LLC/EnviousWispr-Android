@@ -377,6 +377,7 @@ internal class AccessibilityInsertionRunner(
                 TargetState(
                     read = AccessibilityInsertionRules.EditorRead(node.text?.toString(), hint),
                     selection = snapshot.selection,
+                    placeholderText = node.text?.toString()?.takeIf { hint && !node.isShowingHintText },
                 )
             }
 

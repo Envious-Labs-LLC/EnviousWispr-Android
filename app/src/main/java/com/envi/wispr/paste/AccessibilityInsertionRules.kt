@@ -51,6 +51,11 @@ internal object AccessibilityInsertionRules {
         val insertedText: String,
         /** The commit route's pre-write read off the input connection; null on the paste route. */
         val beforeWindow: SurroundingWindow? = null,
+        /**
+         * The pre-write node text that [showsHint] read as the placeholder by matching the declared hint. Reading
+         * that same text after the write cannot tell the placeholder from a write, so it is never proof of one.
+         */
+        val placeholderText: String? = null,
     )
 
     /**
@@ -178,6 +183,7 @@ internal object AccessibilityInsertionRules {
         val before = verification.beforeText?.let(::foldSpaces) ?: return Judgement.UNREADABLE
         val actual = after.text?.let(::foldSpaces) ?: return Judgement.UNREADABLE
         if (after.isShowingHintText) return Judgement.UNREADABLE
+        if (verification.placeholderText?.let(::foldSpaces) == actual) return Judgement.MISS
         val inserted = foldSpaces(verification.insertedText)
         val selection = verification.selection
         if (selection != null && selection.start != selection.end &&
@@ -260,6 +266,7 @@ internal object AccessibilityInsertionRules {
         val foldedBefore = foldSpaces(before)
         val foldedActual = foldSpaces(actual)
         if (foldedBefore == foldedActual) return reject("field_unchanged")
+        if (verification.placeholderText?.let(::foldSpaces) == foldedActual) return reject("field_still_shows_placeholder")
         val selection = verification.selection
         if (selection != null && selection.start != selection.end) {
             if (!isSingleInsertion(foldedBefore, selection, inserted, foldedActual)) return reject("selection_not_single_insertion")

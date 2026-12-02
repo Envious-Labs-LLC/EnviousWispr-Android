@@ -40,4 +40,20 @@ class DictionaryObservationTest {
         assertEquals(false, AccessibilityInsertionRules.showsHint("", false, ""))
         assertEquals(false, AccessibilityInsertionRules.showsHint(null, false, "Message"))
     }
+
+    /** Codex review: after a placeholder read by its text, the same text after the write proves nothing. */
+    @Test
+    fun theSamePlaceholderTextAfterTheWriteIsNeverAWrite() {
+        val write = AccessibilityInsertionRules.Verification(
+            AccessibilityInsertionRules.Action.COMMIT, "", true, null, "Message", placeholderText = "Message",
+        )
+        val unchanged = AccessibilityInsertionRules.EditorRead("Message", false)
+        assertEquals(AccessibilityInsertionRules.Judgement.MISS, AccessibilityInsertionRules.judge(write, unchanged))
+        val rejected = mutableListOf<String>()
+        assertNull(AccessibilityInsertionRules.observation(write, unchanged) { rejected += it })
+        assertEquals(listOf("field_still_shows_placeholder"), rejected)
+        val landed = AccessibilityInsertionRules.EditorRead("Message me later", false)
+        val longer = write.copy(insertedText = "Message me later")
+        assertEquals(AccessibilityInsertionRules.Judgement.VERIFIED, AccessibilityInsertionRules.judge(longer, landed))
+    }
 }

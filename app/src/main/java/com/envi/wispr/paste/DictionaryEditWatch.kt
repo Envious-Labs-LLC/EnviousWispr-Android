@@ -92,7 +92,7 @@ internal class DictionaryEditWatch(
         }
         if (early != null) {
             // Ignored as before; logged once per check per watch so a no_candidate expiry can be traced.
-            if (current.earlyRejections.add(early)) note(current, "Ignored text event: check=$early")
+            once(current, "Ignored text event: check=$early")
             return
         }
         if (current.deciding) {
@@ -203,17 +203,18 @@ internal class DictionaryEditWatch(
         }
         val candidate = current.candidate ?: return
         if (current.deciding) return
-        if (sourceReadInFlight || SystemClock.uptimeMillis() <= current.editTime) return
+        if (sourceReadInFlight) { once(current, "Ignored selection: check=source_read_in_flight"); return }
+        if (SystemClock.uptimeMillis() <= current.editTime) { once(current, "Ignored selection: check=not_after_edit_time"); return }
         if (candidate.overlaps(composingStart, composingEnd)) {
             current.hadOverlappingComposition = true
             current.firstCaretOutside = null
             return
         }
         val validSelection = start in 0..current.text.length && end in start..current.text.length
-        if (!validSelection) return
+        if (!validSelection) { once(current, "Ignored selection: check=selection_out_of_bounds"); return }
         val composingBoundsKnown = (composingStart == -1 && composingEnd == -1) ||
             (composingStart in 0..current.text.length && composingEnd in composingStart..current.text.length)
-        if (!composingBoundsKnown) return
+        if (!composingBoundsKnown) { once(current, "Ignored selection: check=composing_bounds_unknown"); return }
         val caretOutside = composingStart == -1 && start == end && start !in candidate.start..candidate.end
         val corroborated = caretOutside && oldStart == oldEnd &&
             current.firstCaretOutside == oldStart && start != oldStart
@@ -254,6 +255,11 @@ internal class DictionaryEditWatch(
     }
 
     private fun note(current: Observation, message: String) = DebugLogger.log(TAG, message, current.takeId)
+
+    /** A dropped event's check, logged at most once per watch so a busy field cannot flood the log. */
+    private fun once(current: Observation, message: String) {
+        if (current.earlyRejections.add(message)) note(current, message)
+    }
 
     private companion object {
         const val TAG = "DictionaryEdit"

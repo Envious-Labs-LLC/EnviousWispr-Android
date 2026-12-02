@@ -91,7 +91,7 @@ class DictionaryPipelineBench {
         } else File(context.filesDir, "dictionary-bench")
         check(outDir.isDirectory || outDir.mkdirs())
         val out = File(outDir, "pipeline-$route-$arm-take$takeMs" + (if (gapMs > 0) "-gap$gapMs" else "") +
-            (if (checker == "micro") "-microcheck" else "") + ".jsonl")
+            (if (checker == "micro") "-microcheck" else "") + (if (measureWarmMemory) "-memory" else "") + ".jsonl")
         if (checker == "micro") {
             // Lab override for the Micro checker's MNN threads (absent: the shipped polish rule decides).
             val threadsFile = File(context.filesDir, "dictionary-bench/micro-threads")
@@ -155,8 +155,11 @@ class DictionaryPipelineBench {
                 manualMatcher = StructuredTermRestorer.compile(emptyList()),
             )
             val proposal = inventory.propose(prepared)
-            val decision = proposal?.let {
-                checkDictionaryUse(context, it.spelling, prepared, it.text, use, preparedAt + DICTIONARY_USE_BUDGET_MS)
+            // The app's own dispatch rule, before binding and at the Binder send; a skip counts as a miss (review r17 #1).
+            val deadline = preparedAt + DICTIONARY_USE_BUDGET_MS
+            val allowed = { learnedUseDispatchAllowed(use, deadline) }
+            val decision = proposal?.takeIf { allowed() }?.let {
+                checkDictionaryUse(context, it.spelling, prepared, it.text, use, deadline, allowed)
             }
             val checkMs = SystemClock.elapsedRealtime() - preparedAt
             DictionaryStageClock.mark("decision", "route=$route arm=$arm approved=$decision elapsed_ms=$checkMs")
@@ -167,7 +170,7 @@ class DictionaryPipelineBench {
                 .put("check_ms", checkMs).put("stop_to_prepared_ms", preparedAt - stop)
                 .put("warmup_started", warmup != null).put("checker", checkerRoute)
                 .put("process_pss_kb", JSONObject(processMemoryKb() as Map<*, *>))
-                .put("process_pss_kb_warm", warmPss ?: JSONObject.NULL)
+                .put("process_pss_kb_warm", warmPss ?: JSONObject.NULL).put("timing_eligible", !measureWarmMemory)
         } finally {
             warmup?.close()
             instrumentation.runOnMainSync { runCatching { context.unbindService(polish.first) } }

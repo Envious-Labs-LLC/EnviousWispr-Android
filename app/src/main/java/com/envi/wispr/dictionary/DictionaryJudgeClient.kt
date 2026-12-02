@@ -35,6 +35,15 @@ internal suspend fun checkDictionaryUse(
         engine.checkUseFor(use.route, use.key, word, original, rewritten, deadline, callback)
     }
 
+/**
+ * The app's dispatch rule for a later-use check: only a checker its warm-up confirmed for this take, with the take's
+ * authorization still valid and the measured budget left (B6-R9, review r2 #9). Checked before binding and again at the
+ * Binder send; the replayed-take bench applies the same rule (review r17 #1).
+ */
+internal fun learnedUseDispatchAllowed(use: LearnedUseRoute, deadline: Long): Boolean =
+    DictionaryConsent.useTokenValid(use.route, use.token) && use.ready.get() &&
+        deadline - SystemClock.elapsedRealtime() >= use.dispatchFloorMs
+
 /** Asks `:dictionary` to build the route's private engine cache (EG-1 Micro), outside dictation. True when ready. */
 internal suspend fun prepareDictionaryUse(
     context: Context,

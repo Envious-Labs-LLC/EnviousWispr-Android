@@ -6,6 +6,7 @@ import com.envi.wispr.dictionary.DictionaryMemoryAdmission
 import com.envi.wispr.dictionary.DictionaryUseWarmup
 import com.envi.wispr.dictionary.LearnedUseRoute
 import com.envi.wispr.dictionary.checkDictionaryUse
+import com.envi.wispr.dictionary.learnedUseDispatchAllowed
 import android.app.Notification
 import android.app.Service
 import android.content.ClipData
@@ -272,10 +273,7 @@ class DictationSessionService : Service() {
             checkLearnedUse = { proposal, original, deadline, canSend, use ->
                 // Only a checker its warm-up confirmed for this take, and only with the measured budget left; rechecked at
                 // bind and again at the Binder send (B6-R9, review r2 #9).
-                val allowed = {
-                    canSend() && DictionaryConsent.useTokenValid(use.route, use.token) && use.ready.get() &&
-                        deadline - android.os.SystemClock.elapsedRealtime() >= use.dispatchFloorMs
-                }
+                val allowed = { canSend() && learnedUseDispatchAllowed(use, deadline) }
                 if (allowed()) checkDictionaryUse(applicationContext, proposal.spelling, original, proposal.text, use, deadline, allowed) else null
             },
             chooseLearnedUse = if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) {

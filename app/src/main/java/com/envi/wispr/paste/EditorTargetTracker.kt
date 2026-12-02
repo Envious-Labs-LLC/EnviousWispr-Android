@@ -15,13 +15,42 @@ internal data class FieldTraits(val packageName: String, val passwordField: Bool
  * ([OwnFieldAdmission]). Answers the first check that fails, as a fixed code for the pin's log line, or null.
  */
 internal object EditorRule {
+    const val NOT_FOCUSED = "not_focused"
+
     fun rejection(editable: Boolean, focused: Boolean, visible: Boolean, admitted: Boolean): String? = when {
         !editable -> "not_editable"
-        !focused -> "not_focused"
+        !focused -> NOT_FOCUSED
         !visible -> "not_visible"
         !admitted -> "not_admitted"
         else -> null
     }
+}
+
+/**
+ * Whether a take that started with its editor briefly unfocused may pin that editor when it reports focus again
+ * (#589, Telegram). [late]: the focus came back after the wait's deadline. [sameField]: the newly focused editor is the
+ * very node the wait remembered, in the same window. [alreadyPinned]: something else pinned meanwhile. [rejection]:
+ * the full editor rule plus window focus, read at the event, `"ok"` when it passes. Answers `"ok"` or why not.
+ */
+/** What holds input focus in the remembered editor's window when the pin checks it (#589). */
+internal enum class RefocusFocus { UNKNOWN, NONE, SAME, OTHER }
+
+/** What the pin does with an editor that failed on focus alone (#589). */
+internal enum class RefocusStart { CHECK_NOW, ARM, DECLINE }
+
+/** The editor is back: check it now. Nothing focused: wait for its focus event. Anything else: no wait, no pin. */
+internal fun refocusStart(eligible: Boolean, focus: RefocusFocus): RefocusStart = when {
+    !eligible -> RefocusStart.DECLINE
+    focus == RefocusFocus.SAME -> RefocusStart.CHECK_NOW
+    focus == RefocusFocus.NONE -> RefocusStart.ARM
+    else -> RefocusStart.DECLINE
+}
+
+internal fun refocusAdoption(late: Boolean, sameField: Boolean, alreadyPinned: Boolean, rejection: String): String = when {
+    late -> "late"
+    !sameField -> "other_field"
+    alreadyPinned -> "already_pinned"
+    else -> rejection
 }
 
 /**
@@ -73,11 +102,14 @@ internal fun fieldAdoptionStep(epochCurrent: Boolean, candidateAdmitted: Boolean
  */
 internal class EditorTargetTracker(
     private val service: AccessibilityService,
+    /** A take that started unpinned pinned its editor when focus returned (#589): told on main, once per adoption. */
+    private val onLatePin: (LatePin) -> Unit = {},
     private val onFieldObserved: (FieldTraits?) -> Unit = {},
 ) {
 
     private companion object {
         const val PIN_OK = "ok"
+        const val REFOCUS_WAIT_MS = 300L
         const val TAG = "PasteService"
     }
 
@@ -99,6 +131,8 @@ internal class EditorTargetTracker(
         val className: String,
         val viewId: String?,
         val notes: NotesPin?,
+        /** Pinned when focus returned, not at the take's start (#589): every read of it needs its window focused. */
+        val late: Boolean = false,
     )
 
     private data class NotesPin(
@@ -127,10 +161,20 @@ internal class EditorTargetTracker(
     private val offeredTarget: TargetSnapshot? get() = notesOffer ?: lastTarget
     private var pinnedTarget: TargetToken? = null
 
+    /** A take's start found its editor briefly unfocused (#589); the editor's own copy and the wait's deadline. */
+    private class RefocusWait(val node: AccessibilityNodeInfo, val windowId: Int, val startedMs: Long)
+    private var refocusWait: RefocusWait? = null
+
     val notesConnection: EditorInputSession.Captured? get() = pinnedTarget?.notes?.captured
 
     /** The pinned editor's package, or null when nothing is pinned. */
     val pinnedPackage: String? get() = pinnedTarget?.packageName
+
+    /** The pin was made when focus returned, not at the take's start (#589): its writes need its window focused. */
+    val pinnedLate: Boolean get() = pinnedTarget?.late == true
+
+    /** The pinned editor's window holds input focus now; false when nothing is pinned. */
+    fun pinnedWindowFocused(): Boolean = pinnedTarget?.let { isInFocusedWindow(it.windowId) } == true
 
     /** The pinned editor's window, or null when nothing is pinned. */
     val pinnedWindowId: Int? get() = pinnedTarget?.windowId
@@ -174,6 +218,14 @@ internal class EditorTargetTracker(
 
         val source = event.source ?: return false
         try {
+            // Any other node taking focus during a refocus wait is a move, even a control that is not an editor (Codex
+            // review m10): the wait ends before the editor filter below can drop that event.
+            refocusWait?.let { wait ->
+                if (event.eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED && !(source.windowId == wait.windowId && source == wait.node)) {
+                    DebugLogger.log(TAG, "Pin refocus wait ended: check=focus_moved")
+                    endRefocusWait()
+                }
+            }
             // A raw Notes body click has no proof that the body owns this keyboard session.
             if (eventPackage == SamsungNotesBody.PACKAGE && !source.isFocused) return false
             val shouldTrack = source.isEditable &&
@@ -199,6 +251,7 @@ internal class EditorTargetTracker(
                 "Remembered editable target package=${snapshot.packageName} " +
                     "window=${snapshot.windowId} class=${source.className}",
             )
+            adoptRefocus(snapshot)
             return true
         } finally {
             source.recycle()
@@ -220,6 +273,7 @@ internal class EditorTargetTracker(
      */
     fun pinTarget(insertionPending: Boolean): DictationTargetPin {
         if (insertionPending) return DictationTargetPin.INSERTION_BUSY
+        endRefocusWait()
         pinnedTarget?.let { existing ->
             if (existing.notes == null && existing.node.refresh() && (editorRejection(existing.node) == null) && isInFocusedWindow(existing.windowId)) {
                 return DictationTargetPin.PINNED
@@ -258,6 +312,9 @@ internal class EditorTargetTracker(
             if (target?.notesHost != null) return pinResolvedTarget(target, "original")
             if (target == null && searchedNotes) {
                 return DictationTargetPin.NO_TARGET
+            }
+            if (target == null && lastRejection == EditorRule.NOT_FOCUSED) {
+                lastTarget?.takeIf(::armRefocusWait)?.let { return pinResolvedTarget(it, "refocused") }
             }
             clearTarget()
             lastTarget = target
@@ -316,6 +373,7 @@ internal class EditorTargetTracker(
             className = target.className,
             viewId = target.viewId,
             notes = notes,
+            late = role == "refocused",
         )
         DebugLogger.log(TAG, "Pinned $role editor package=${target.packageName} window=${target.windowId}")
         return DictationTargetPin.PINNED
@@ -447,7 +505,9 @@ internal class EditorTargetTracker(
             // retried against the exact same node. Session/window departure is latched separately.
             return body?.let(block)
         }
-        if (requireWindowFocus && !isInFocusedWindow(expected.windowId)) return null
+        // A late pin never had the start's window-focus proof, so every read, the paste fallback included, asks again
+        // (Codex review m12: the editor keeps its own focus flag in a window that lost input focus).
+        if ((requireWindowFocus || expected.late) && !isInFocusedWindow(expected.windowId)) return null
         val pinnedWindowRoot = findPinnedWindowRoot(expected) ?: return null
         var reacquiredNode: AccessibilityNodeInfo? = null
         try {
@@ -520,6 +580,8 @@ internal class EditorTargetTracker(
             sibling?.recycle()
             windowRoot?.recycle()
         }
+        // Asked again right before the action: a pane switch during the reads above must not be undone by it (Codex m15).
+        if (!isInFocusedWindow(expected.windowId)) return RefocusResult.DECLINED
         // The one focus action. A throw here may have moved focus, so it is its own result.
         return try {
             if (pinnedNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)) RefocusResult.ACCEPTED else RefocusResult.REJECTED
@@ -607,6 +669,7 @@ internal class EditorTargetTracker(
     }
 
     fun clearPinnedTarget() {
+        endRefocusWait()
         pinnedTarget?.node?.recycle()
         pinnedTarget = null
     }
@@ -724,6 +787,65 @@ internal class EditorTargetTracker(
 
     private fun keyboardVisible(): Boolean =
         service.windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+
+    /**
+     * Telegram drops input focus from its message box for about 70 ms when the side button's start window opens, and
+     * then gives it back to the same box in the same window (#589, S26 build 342: `last=not_focused`,
+     * `active=8694:no_input_focus`, the box remembered again 68 ms later). The take starts unpinned and NEVER waits here
+     * on main; this only arms a wait, when the remembered editor fails the editor rule on focus alone and its window
+     * still holds input focus with NO focused node in it (a sibling holding focus is a move, not a drop). The
+     * editor's own focus event ([adoptRefocus]) then pins it, so the window list and node are read after the event
+     * was delivered, never from a cache a blocked main thread could not update (Codex review m2).
+     */
+    private fun armRefocusWait(target: TargetSnapshot): Boolean {
+        val node = target.node
+        val eligible = EditorRule.rejection(node.isEditable, true, node.isVisibleToUser,
+            OwnFieldAdmission.accepts(service.packageName, node.packageName?.toString(), node.viewIdResourceName)) == null
+        val window = runCatching { service.windows.firstOrNull { it.id == target.windowId && it.isFocused } }.getOrNull()
+        // What holds input focus in the editor's window now: a missing root or a thrown read proves nothing.
+        val focus = window?.let {
+            runCatching {
+                val root = it.root ?: return@runCatching RefocusFocus.UNKNOWN
+                val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return@runCatching RefocusFocus.NONE
+                (if (focused == node) RefocusFocus.SAME else RefocusFocus.OTHER).also { focused.recycle() }
+            }.getOrDefault(RefocusFocus.UNKNOWN)
+        } ?: RefocusFocus.UNKNOWN
+        val step = refocusStart(eligible, focus)
+        DebugLogger.log(TAG, "Pin refocus check: step=$step eligible=$eligible focus=$focus")
+        return when (step) {
+            // Focus came back between the search and this read (Codex review m6): the whole rule decides, now.
+            RefocusStart.CHECK_NOW -> rememberedRejection(target) == PIN_OK
+            RefocusStart.ARM -> {
+                refocusWait = RefocusWait(AccessibilityNodeInfo.obtain(node), target.windowId, SystemClock.elapsedRealtime())
+                false
+            }
+            RefocusStart.DECLINE -> false
+        }
+    }
+
+    /**
+     * On main, for every editor remembered: pins the editor when [refocusAdoption] allows, and otherwise ends the wait,
+     * except for the waited-for field itself still unfocused in time (a click before its focus event, Codex review m3).
+     */
+    private fun adoptRefocus(snapshot: TargetSnapshot) {
+        val wait = refocusWait ?: return
+        val elapsedMs = SystemClock.elapsedRealtime() - wait.startedMs
+        val outcome = refocusAdoption(
+            late = elapsedMs > REFOCUS_WAIT_MS,
+            sameField = snapshot.windowId == wait.windowId && snapshot.node == wait.node,
+            alreadyPinned = pinnedTarget != null,
+            rejection = rememberedRejection(snapshot),
+        )
+        if (outcome == EditorRule.NOT_FOCUSED) return
+        endRefocusWait()
+        DebugLogger.log(TAG, "Pin refocus wait ended: check=$outcome elapsedMs=$elapsedMs")
+        if (outcome == PIN_OK && pinResolvedTarget(snapshot, "refocused") == DictationTargetPin.PINNED) onLatePin(LatePin(snapshot.viewId))
+    }
+
+    private fun endRefocusWait() {
+        refocusWait?.node?.recycle()
+        refocusWait = null
+    }
 
     /** [PIN_OK] when the remembered editor may be reused as is, else why not; refreshes it once. */
     private fun rememberedRejection(target: TargetSnapshot): String {

@@ -32,8 +32,19 @@ internal enum class DictationTargetPin {
     SERVICE_DID_NOT_ANSWER,
 }
 
+/** A take's late pin (#589): the editor pinned when its focus returned, with its view id read at that moment. */
+internal data class LatePin(val fieldId: String?)
+
 /** Reconciles what the START of a dictation saw with what INSERTION found. */
 internal object InsertionJudgement {
+    /**
+     * A take that started unpinned and pinned its editor when focus returned (#589, Telegram) is judged like one pinned
+     * at the start: finding no pin at delivery means the service was replaced meanwhile, issue #16, never the designed
+     * no-field case (Codex review m5). [latePinned] is recorded in the service's companion, which outlives an instance.
+     */
+    fun afterLatePin(latePinned: Boolean, handoff: InsertionHandoff): InsertionHandoff =
+        if (latePinned && handoff == InsertionHandoff.NO_PINNED_TARGET) InsertionHandoff.SERVICE_NOT_RUNNING else handoff
+
     /**
      * The handoff this dictation must be judged by, which is not always the one insertion returned.
      *

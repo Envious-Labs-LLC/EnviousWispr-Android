@@ -457,12 +457,15 @@ internal class AccessibilityInsertionRunner(
         }
 
         override fun commit(payload: String): CommitOutcome {
-            if (pending.recoveryTranscriptId != null &&
+            // A History recovery and a late pin (#589) both prove window focus again at the write.
+            if ((pending.recoveryTranscriptId != null || tracker.pinnedLate) &&
                 tracker.withPinnedNode(requireWindowFocus = true) { it.isFocused } != true
             ) {
                 return CommitOutcome.SESSION_CHANGED
             }
             val captured = liveCommitSession() ?: return CommitOutcome.SESSION_CHANGED
+            // The last read before the write: a late pin's window may have lost focus during the node reads above.
+            if (tracker.pinnedLate && !tracker.pinnedWindowFocused()) return CommitOutcome.SESSION_CHANGED
             if (requiresVerifiedCommit && !tracker.beginNotesCommit(captured)) return CommitOutcome.SESSION_CHANGED
             captured.connection.commitText(payload, 1, null)
             return CommitOutcome.SENT
@@ -537,6 +540,9 @@ internal class AccessibilityInsertionRunner(
                         // while the clipboard holds something.
                         node.actionList.none { it.id == AccessibilityNodeInfo.ACTION_PASTE } ->
                             PasteOutcome.REFUSED
+                        // A late pin (#589) proves its window still holds input focus after the reads, right before the
+                        // paste: the editor keeps its own focus flag in a window that lost it (Codex review m13).
+                        tracker.pinnedLate && !tracker.pinnedWindowFocused() -> PasteOutcome.TARGET_GONE
                         else -> {
                             asked = true
                             if (node.performAction(AccessibilityNodeInfo.ACTION_PASTE)) {

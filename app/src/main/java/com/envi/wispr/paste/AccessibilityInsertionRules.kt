@@ -336,7 +336,8 @@ internal object AccessibilityInsertionRules {
 
     fun sameText(a: String, b: String): Boolean = foldSpaces(a) == foldSpaces(b)
 
-    private fun foldSpaces(text: String): String =
+    /** Gmail stores a typed space as U+00A0; every editor read is compared with it folded to U+0020. */
+    internal fun foldSpaces(text: String): String =
         if (text.indexOf(' ') < 0) text else text.replace(' ', ' ')
 
     /**

@@ -29,6 +29,7 @@ internal object DictionaryConsent {
     private const val MICRO_PREPARE_WAIT_MS = 180_000L
     private const val PREPARE_ADMISSION_WAIT_MS = 10L * 60_000L
     private const val PREPARE_ADMISSION_POLL_MS = 15_000L
+    private const val PREPARE_ATTEMPTS = 8
 
     enum class State { OFF, PREPARING, READY, MODELS_MISSING, STOPPING, SAVE_ON_FAILED, SAVE_OFF_FAILED }
 
@@ -117,6 +118,16 @@ internal object DictionaryConsent {
                 runCatching { LearnedUseRoute.routeFor(com.envi.wispr.providers.ProviderConfigurationRepository(context.applicationContext).loadLocalPolishModel()) }.getOrNull()
             }
         }
+    }
+
+    @Volatile private var prepareInFlight = false
+
+    /**
+     * A take started: a Micro cache build that was requested but may not have begun loading is aborted (it stops before
+     * loading, or drops its result before committing), and preparation retries between takes (review r6 #2).
+     */
+    fun onTakeStarted(context: Context) {
+        if (prepareInFlight) abortDictionaryPrepare(context.applicationContext)
     }
 
     /** The verified later-use route, for the Dictionary screen (null while that route's files download or prepare). */
@@ -258,22 +269,33 @@ internal object DictionaryConsent {
     /** Builds the EG-1 Micro private cache between takes, then turns Micro later use on if nothing changed meanwhile. */
     private fun prepareMicro(context: Context, ownRequest: Long, revision: Long) {
         appScope.launch {
-            var waited = 0L
-            while (request == ownRequest && waited < PREPARE_ADMISSION_WAIT_MS &&
-                !(ModelSwapGate.main.idle && DictionaryMemoryAdmission.allowsWarmup(context))
-            ) {
+            repeat(PREPARE_ATTEMPTS) {
+                var waited = 0L
+                while (request == ownRequest && waited < PREPARE_ADMISSION_WAIT_MS &&
+                    !(ModelSwapGate.main.idle && DictionaryMemoryAdmission.allowsWarmup(context))
+                ) {
+                    kotlinx.coroutines.delay(PREPARE_ADMISSION_POLL_MS)
+                    waited += PREPARE_ADMISSION_POLL_MS
+                }
+                if (request != ownRequest || revision != sharedModelRevision.get()) return@launch
+                if (!(ModelSwapGate.main.idle && DictionaryMemoryAdmission.allowsWarmup(context))) return@launch
+                prepareInFlight = true
+                val ready = try {
+                    prepareDictionaryUse(context, ROUTE_MICRO, MICRO_PREPARE_WAIT_MS) {
+                        // Rechecked when the connection arrives, right before the request is sent (review r4 #4).
+                        request == ownRequest && revision == sharedModelRevision.get() && current.value == State.READY &&
+                            ModelSwapGate.main.idle && DictionaryMemoryAdmission.allowsWarmup(context)
+                    } == true
+                } finally {
+                    prepareInFlight = false
+                }
+                // Publish only if this request and the model revision it verified are still current.
+                if (ready && request == ownRequest && revision == sharedModelRevision.get() && current.value == State.READY) {
+                    useRoute = ROUTE_MICRO
+                    return@launch
+                }
+                // Not ready (a take started, memory, or a contended lease): wait for the next quiet moment and try again.
                 kotlinx.coroutines.delay(PREPARE_ADMISSION_POLL_MS)
-                waited += PREPARE_ADMISSION_POLL_MS
-            }
-            if (request != ownRequest || !(ModelSwapGate.main.idle && DictionaryMemoryAdmission.allowsWarmup(context))) return@launch
-            val ready = prepareDictionaryUse(context, ROUTE_MICRO, MICRO_PREPARE_WAIT_MS) {
-                // Rechecked when the connection arrives, right before the request is sent (review r4 #4).
-                request == ownRequest && revision == sharedModelRevision.get() && current.value == State.READY &&
-                    ModelSwapGate.main.idle && DictionaryMemoryAdmission.allowsWarmup(context)
-            } == true
-            // Publish only if this request and the model revision it verified are still current.
-            if (ready && request == ownRequest && revision == sharedModelRevision.get() && current.value == State.READY) {
-                useRoute = ROUTE_MICRO
             }
         }
     }

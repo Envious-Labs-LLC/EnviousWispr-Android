@@ -206,6 +206,8 @@ class ModelBootstrapApplication : Application() {
                             !com.envi.wispr.dictionary.DictionaryModelLock.covers(model) -> modelStore.reconcile(model)
                             // Self-learning files: only an interrupted rename is undone at startup; a staged download is
                             // never promoted here, since consent may be off (review r4 #1). Delivery finishes it later.
+                            // Preselected without the monitor, so an unrelated transfer holding it never delays startup (r6 #3).
+                            model in ModelManifest.DICTIONARY && !modelStore.interruptedRename(model) -> false
                             model in ModelManifest.DICTIONARY -> modelStore.withModelLock(model) {
                                 if (!modelStore.interruptedRename(model)) false
                                 else com.envi.wispr.dictionary.DictionaryModelLock.of(app).withExclusive(0L) { modelStore.restoreOnly(model) } ?: false

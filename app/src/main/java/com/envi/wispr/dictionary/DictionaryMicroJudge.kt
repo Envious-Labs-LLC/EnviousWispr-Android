@@ -84,7 +84,7 @@ internal object DictionaryMicroJudge {
      * Builds the weight cache outside dictation: one full load into a staging folder; after the native model is unloaded
      * the folder is renamed into place, which publishes it, so a take never maps a partial cache. True when published.
      */
-    fun prepare(context: Context, lock: DictionaryModelLock): Boolean {
+    fun prepare(context: Context, lock: DictionaryModelLock, prepareId: Long): Boolean {
         if (cachePublished(context)) return true
         val config = config(context) ?: return false
         val target = cache(context)
@@ -112,11 +112,12 @@ internal object DictionaryMicroJudge {
         } finally {
             read.release()
         }
-        if (aborted.get() || !built || !EgOneMnnRuntime.cacheBuilt(staging) || !writeManifest(staging, generation)) { removeFiles(staging); return false }
+        if (prepareAborted(prepareId) || !built || !EgOneMnnRuntime.cacheBuilt(staging) || !writeManifest(staging, generation)) { removeFiles(staging); return false }
         // Commit under a short exclusive lease, after rechecking the base it was built against (r6 #1).
         val committed = lock.withExclusive(LEASE_COMMIT_WAIT_MS) {
             // A base or checker reinstall, repair or removal since admission changes the stamps: never publish then.
-            val sameInputs = inputStamps(context) == inputs
+            // ...and this request is still authorized, rechecked under the lease right before the rename (review r6 #1).
+            val sameInputs = inputStamps(context) == inputs && !prepareAborted(prepareId)
             // A leftover target that never verified (an interrupted earlier commit) is replaced, not kept.
             if (sameInputs && target.exists() && !cachePublished(context)) removeFiles(target)
             sameInputs && !target.exists() && staging.renameTo(target)
@@ -165,10 +166,13 @@ internal object DictionaryMicroJudge {
         }
     }
 
-    private val aborted = java.util.concurrent.atomic.AtomicBoolean(false)
-    fun abortPrepare() = aborted.set(true)
-    fun clearAbort() = aborted.set(false)
-    fun prepareAborted(): Boolean = aborted.get()
+    // Each prepare request gets its own id; Off aborts every id issued so far, so a newer request never un-aborts an older
+    // build (review r6 #1).
+    private val issued = java.util.concurrent.atomic.AtomicLong()
+    private val abortedThrough = java.util.concurrent.atomic.AtomicLong()
+    fun newPrepareId(): Long = issued.incrementAndGet()
+    fun abortPrepare() { abortedThrough.set(issued.get()) }
+    fun prepareAborted(id: Long): Boolean = id <= abortedThrough.get()
 
     /** Bytes the private cache holds now (every generation and staging), for the Storage page. */
     fun cacheBytes(context: Context): Long =

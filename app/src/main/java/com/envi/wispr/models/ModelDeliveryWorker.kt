@@ -221,7 +221,10 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
                 )
             }
             DownloadState.CANCELLED -> {
-                ModelDeliveryNotification.notify(applicationContext, model, reportedBytes, totalBytes, result.state, "cancelled", workId = id)
+                // A Pause that landed as a cancellation keeps its paused card and Resume (review r6 #5).
+                if (controls.read(model) == ModelDeliveryControlState.PAUSED) {
+                    ModelDeliveryNotification.notify(applicationContext, model, reportedBytes, totalBytes, DownloadState.PAUSED, workId = id)
+                } else ModelDeliveryNotification.notify(applicationContext, model, reportedBytes, totalBytes, result.state, "cancelled", workId = id)
                 failure("cancelled", result.state, reportedBytes, totalBytes)
             }
             DownloadState.REPAIR_NEEDED -> {
@@ -581,7 +584,11 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
                     // KEEP leaves a live transfer and its controls alone (refuter C3); only new work starts from a clear control.
                     if (running != null) return@withContext running.id
                     // A user's Pause holds until an explicit Resume or Retry, never an automatic re-verification (r5 #4).
-                    if (!explicit && ModelDeliveryControlStore(ModelStorage.root(context)).read(model) == ModelDeliveryControlState.PAUSED) return@withContext null
+                    // ...and so does a Cancel (review r6 #4).
+                    if (!explicit && ModelDeliveryControlStore(ModelStorage.root(context)).read(model).let {
+                            it == ModelDeliveryControlState.PAUSED || it == ModelDeliveryControlState.CANCELLED
+                        }
+                    ) return@withContext null
                     ModelDeliveryControlStore(ModelStorage.root(context)).clear(model)
                     val next = request(model, KIND_DOWNLOAD, anyNetwork)
                     manager.enqueueUniqueWork(downloadWorkName(model), ExistingWorkPolicy.KEEP, next).result.get()
@@ -689,6 +696,8 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
         internal fun pause(context: Context, model: ModelDescriptor, workId: java.util.UUID? = null) = synchronized(dictionarySubmissions) {
             if (model in ModelManifest.DICTIONARY && !ownsActiveTransfer(WorkManager.getInstance(context), model, workId)) return@synchronized
             ModelDeliveryControlStore(ModelStorage.root(context)).write(model, ModelDeliveryControlState.PAUSED)
+            // The paused card with Resume, for this transfer, before the worker stops (review r6 #5).
+            if (model in ModelManifest.DICTIONARY) ModelDeliveryNotification.notify(context, model, 0, 0, DownloadState.PAUSED, workId = workId)
             val manager = WorkManager.getInstance(context)
             manager.cancelUniqueWork(downloadWorkName(model))
             manager.cancelUniqueWork(adoptionWorkName(model))

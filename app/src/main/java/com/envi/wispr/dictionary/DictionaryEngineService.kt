@@ -109,18 +109,18 @@ class DictionaryEngineService : Service() {
             if (!BuildConfig.DICTIONARY_LEARNING_AVAILABLE || !inEngineProcess()) { publish(callback, null); return }
             if (route != ROUTE_MICRO) { publish(callback, true); return }
             val received = android.os.SystemClock.elapsedRealtime()
-            DictionaryMicroJudge.clearAbort()
+            val prepareId = DictionaryMicroJudge.newPrepareId()
             val queued = microSubmit {
                 // A take's warm state is never unloaded by a cache build (refuter C4).
                 // Revalidated when the build starts (review r5 #3): stale requests and aborted ones never load.
                 if (DictionaryMicroJudge.resident || android.os.SystemClock.elapsedRealtime() - received > PREPARE_START_WINDOW_MS ||
-                    DictionaryMicroJudge.prepareAborted()
+                    DictionaryMicroJudge.prepareAborted(prepareId)
                 ) { publish(callback, false); return@microSubmit }
                 // Memory is rechecked when the build actually starts, not only when it was asked for (review r3 #4).
                 if (!DictionaryMemoryAdmission.allowsWarmup(this@DictionaryEngineService)) { publish(callback, false); return@microSubmit }
                 val bound = deadline.arm(MICRO_PREPARE_BOUND_MS, ::stopOwnProcess)
                 val ready = try {
-                    runCatching { DictionaryMicroJudge.prepare(this@DictionaryEngineService, modelLock) }.getOrDefault(false)
+                    runCatching { DictionaryMicroJudge.prepare(this@DictionaryEngineService, modelLock, prepareId) }.getOrDefault(false)
                 } finally { bound.cancel() }
                 publish(callback, ready)
             }

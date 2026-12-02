@@ -123,7 +123,10 @@ class DictionaryPipelineBench {
         route: String, arm: String, takeMs: Long, policy: PolishPolicy, asr: IAsrService, speech: File,
     ): JSONObject {
         killWorker()
-        val use = LearnedUseRoute(checkerRoute, java.util.UUID.randomUUID().toString())
+        // The warm-up and the check recheck the take's authorization (review r3 #6), so the bench takes the token the app
+        // would hold after consent verified this route.
+        val token = checkNotNull(DictionaryConsent.authorizeForLab(checkerRoute)) { "lab authorization unavailable" }
+        val use = LearnedUseRoute(checkerRoute, java.util.UUID.randomUUID().toString(), token)
         DictionaryStageClock.mark("take_start", "route=$route arm=$arm checker=$checkerRoute")
         val polish = bindPolish()
         var warmup: Closeable? = null
@@ -138,6 +141,9 @@ class DictionaryPipelineBench {
             val raw = transcribe(asr, speech)
             val prepared = if (policy is PolishPolicy.Off) raw else polishText(polish.second, raw, policy)
             if (gapMs > 0) delay(gapMs)
+            // B3: every app process's PSS with the checker warm, taken before the timed window starts (a dumpsys read of
+            // every process takes ~190 ms and is not part of the take).
+            val warmPss = JSONObject(processMemoryKb() as Map<*, *>)
             DictionaryStageClock.mark("prepared_text", "route=$route arm=$arm gap_ms=$gapMs")
             val preparedAt = SystemClock.elapsedRealtime()
             val inventory = LearnedUseInventory(
@@ -145,8 +151,6 @@ class DictionaryPipelineBench {
                 pairs = listOf(LearnedDictionaryPair("heard", "replacement", "fixture", "basil", "Bazel")),
                 manualMatcher = StructuredTermRestorer.compile(emptyList()),
             )
-            // B3: every app process's PSS with the checker warm (before the check), next to the after-decision snapshot.
-            val warmPss = JSONObject(processMemoryKb() as Map<*, *>)
             val proposal = inventory.propose(prepared)
             val decision = proposal?.let {
                 checkDictionaryUse(context, it.spelling, prepared, it.text, use, preparedAt + DICTIONARY_USE_BUDGET_MS)

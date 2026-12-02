@@ -359,6 +359,20 @@ internal object DictionaryConsent {
         }
     }
 
+    /**
+     * Qualification builds only: the replayed-take bench installs its own fixture files, so it marks later use on [route]
+     * verified at the current revision and gets the take token, as the app does after [verify]. Null in every other build.
+     */
+    internal fun authorizeForLab(route: String): Long? {
+        if (!com.envi.wispr.BuildConfig.DICTIONARY_LAB) return null
+        synchronized(offGate) {
+            verifiedRevision = sharedModelRevision.get()
+            useRoute = route
+            current.value = State.READY
+            return verifiedRevision
+        }
+    }
+
     private fun publish(value: State) {
         if (value != State.READY) useRoute = null
         if (current.value == value) return

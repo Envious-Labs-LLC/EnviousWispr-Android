@@ -215,11 +215,19 @@ internal class AccessibilityInsertionRunner(
         finalizePending(ServiceFallbackReason.SERVICE_DESTROYED, InsertionOutcomeLine.Outcome.DESTROYED)
     }
 
+    /** Written but never verified (timeout or teardown): the one place that says why no edit watch began. */
+    private fun logUnverifiedSkip(pending: PendingInsertion) {
+        if (onObservedInsertion != null && pending.attempt.captureObservation) {
+            DebugLogger.log("DictionaryEdit", "Not watching: check=insertion_unverified", pending.takeId)
+        }
+    }
+
     private fun finalizePending(reason: ServiceFallbackReason, outcome: InsertionOutcomeLine.Outcome) {
         pendingInsertion?.let { pending ->
             pending.targetPackage = tracker.pinnedPackage
             logOutcome(pending, outcome, tracker.pinnedPackage)
             if (pending.attempt.written) {
+                logUnverifiedSkip(pending)
                 recordAndAnnounce(ServiceFallbackReason.UNVERIFIED, pending)
             } else {
                 recordAndAnnounce(reason, pending)
@@ -281,9 +289,7 @@ internal class AccessibilityInsertionRunner(
                 recordAndAnnounce(ServiceFallbackReason.NO_INSERTION_ACTION, pending)
             }
             is InsertionAttempt.Tick.Expired -> {
-                if (tick.written && onObservedInsertion != null && attempt.captureObservation) {
-                    DebugLogger.log("DictionaryEdit", "Not watching: check=insertion_unverified", pending.takeId)
-                }
+                if (tick.written) logUnverifiedSkip(pending)
                 DebugLogger.warn(
                     TAG,
                     if (tick.written) {

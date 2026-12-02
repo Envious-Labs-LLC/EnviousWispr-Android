@@ -118,12 +118,14 @@ internal class DictionaryEditWatch(
                 val eventProtected = snapshot.isPassword ||
                     (android.os.Build.VERSION.SDK_INT >= 34 && snapshot.isAccessibilityDataSensitive)
                 val protected = sameNode && (eventProtected || checkNotNull(source).isLearningProtected())
-                val isTarget = sameNode && !protected && authorized() && current.target.acceptsSource(checkNotNull(source), ::authorized)
+                // Same predicates and order as before, kept apart so a rejection names the check that made it.
+                val authorizedAtCheck = sameNode && !protected && authorized()
+                val isTarget = authorizedAtCheck && current.target.acceptsSource(checkNotNull(source), ::authorized)
                 if (protected || current.target.eventHost != null && (source == null || sameNode && !isTarget)) {
                     val why = when {
                         protected -> "protected_field"
                         source == null -> "delegated_event_source_unavailable"
-                        !authorized() -> "not_authorized"
+                        !authorizedAtCheck -> "not_authorized"
                         else -> "delegated_source_not_accepted"
                     }
                     main.post { sourceReadInFlight = false; if (watch === current) cancel(why) }
@@ -145,7 +147,7 @@ internal class DictionaryEditWatch(
                     isTarget -> null
                     source == null -> "event_source_unavailable"
                     !sameNode -> "event_from_other_node"
-                    !authorized() -> "not_authorized"
+                    !authorizedAtCheck -> "not_authorized"
                     else -> "source_not_accepted"
                 }
                 main.post { accept(current, revision, isTarget, snapshot.eventTime, read, missing, ignored) }

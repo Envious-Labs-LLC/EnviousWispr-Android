@@ -61,6 +61,7 @@ internal object DictionaryConsent {
     // either lands before the check (the save is dropped) or after the commit (the pair is the user's last action before
     // Off and stays visible with Undo and Remove).
     private val writeMutex = Mutex()
+    private val capturedTransfers = mutableSetOf<java.util.UUID>()
     private val saveToken = java.util.concurrent.atomic.AtomicLong()
 
     /** The token an edit captures at dispatch. */
@@ -90,8 +91,13 @@ internal object DictionaryConsent {
         appScope.launch {
             val ownRequest = ++request
             publish(if (enabled) State.PREPARING else State.STOPPING)
-            // Off: STOPPING (published above) has closed observation and later use; then invalidate in-flight saves.
-            if (!enabled) writeMutex.withLock { saveToken.incrementAndGet() }
+            // Off: STOPPING (published above) has closed observation and later use; then invalidate in-flight saves and
+            // cancel the transfers this switch queued, by their ids (Play route F1).
+            if (!enabled) {
+                writeMutex.withLock { saveToken.incrementAndGet() }
+                val ids = synchronized(capturedTransfers) { capturedTransfers.toList().also { capturedTransfers.clear() } }
+                withContext(Dispatchers.IO) { runCatching { com.envi.wispr.models.ModelDeliveryWorker.cancelCaptured(app, ids) } }
+            }
             try {
                 preferenceWrites.withLock {
                     if (request == ownRequest) AppPreferences(app).setDictionaryConsent(enabled, NOTICE_VERSION)
@@ -120,7 +126,8 @@ internal object DictionaryConsent {
                 // Queue whatever the switch owes and is missing; bases are offered by their own screens, never here.
                 DictionaryFiles.downloadsFor(route).forEach { model ->
                     if (request == ownRequest && !withContext(Dispatchers.IO) { ModelStorage.isReady(context, model) }) {
-                        runCatching { com.envi.wispr.models.ModelDeliveryWorker.enqueue(context, model) }
+                        runCatching { com.envi.wispr.models.ModelDeliveryWorker.enqueueDictionary(context, model) }
+                            .getOrNull()?.let { synchronized(capturedTransfers) { capturedTransfers += it } }
                     }
                 }
                 // EG-1 Micro: the private engine cache is built once, outside dictation, by `:dictionary` (B6-R9).

@@ -169,6 +169,9 @@ internal class ModelDeliveryStore(
      */
     fun reconcile(model: ModelDescriptor): Boolean = synchronized(lock(model)) { reconcileLocked(model, admitFinished = true) }
 
+    /** Runs [block] holding this model's store monitor, so a mutation can take it before the swap gate (Play route G2). */
+    fun <T> withModelLock(model: ModelDescriptor, block: () -> T): T = synchronized(lock(model)) { block() }
+
     /**
      * Whether start-up must recover [model] before the swap gate opens (cheap, no hashing): an admission left `.old`
      * behind, or a staging or adoption folder holds a receipt (written only once every file verified), which recovery

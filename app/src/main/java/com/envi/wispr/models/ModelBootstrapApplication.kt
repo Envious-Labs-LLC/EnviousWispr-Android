@@ -196,7 +196,12 @@ class ModelBootstrapApplication : Application() {
             // model is missing. Never throws; serialized with the worker by the store's per-model lock.
             if (interrupted) {
                 ModelManifest.all.forEach { model ->
-                    runCatching { modelStore.reconcile(model) }
+                    // Files the `:dictionary` engine may still hold from the previous process: a non-blocking try of the
+                    // dictionary file lock, else left for the delivery worker (Play route E3/G2).
+                    runCatching {
+                        if (!com.envi.wispr.dictionary.DictionaryModelLock.covers(model)) modelStore.reconcile(model)
+                        else com.envi.wispr.dictionary.DictionaryModelLock.of(app).withExclusive(0L) { modelStore.reconcile(model) } ?: false
+                    }
                         .onSuccess { if (it) com.envi.wispr.debug.DebugLogger.log("ModelDelivery", "Recovered an interrupted model admission (${model.id})") }
                 }
                 ModelSwapGate.main.recovered()

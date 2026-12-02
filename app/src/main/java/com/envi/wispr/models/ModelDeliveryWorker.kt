@@ -41,10 +41,12 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
             // With dictation paused and the engines stopped (#108); a take in progress finishes first.
             // #531: the engine cache goes with the model, inside the same exclusive section (engines stopped).
             val removed = whenIdle {
-                guardedSwap(model) {
+                // Play route G2: store monitor, then the swap gate, then the dictionary file lock. A cancelled transfer still
+                // holding the monitor delays only this Remove, never a new take.
+                store.withModelLock(model) { guardedSwap(model) {
                     store.remove(model) && EngineCache.removeAll(applicationContext, model) &&
                         (model != ModelManifest.dictionaryCheckMicro && model != ModelManifest.eg1Micro || com.envi.wispr.dictionary.DictionaryMicroJudge.removeCache(applicationContext))
-                }
+                } }
             } ?: return@withContext Result.retry()
             val removedPolish = localPolishModel(model)
             if (removedPolish != null && ModelStorage.usable(applicationContext, model) == null) {
@@ -120,6 +122,7 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
                 ModelDeliveryNotification.clear(applicationContext, model)
                 return@withContext failure("not enough storage to adopt ${model.displayName}")
             }
+            if (!settleInterruptedAdmission(model, store)) return@withContext Result.retry()
             val adopted = whenIdle {
                 store.adoptExisting(model, legacy, admission = { mutation -> gatedAdmission(model, controls, mutation) })
                     .takeUnless { it.state == DownloadState.STAGED }
@@ -151,6 +154,7 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
             }
         } else network
         if (model in ModelManifest.DICTIONARY && !dictionaryDownloadAllowed()) return@withContext Result.success()
+        if (!settleInterruptedAdmission(model, store)) return@withContext Result.retry()
         val transport = HttpsRangeTransport(transferNetwork)
         // A finished download is applied with dictation paused and the engines stopped (#108). While a take runs it
         // ends STAGED, the complete revision waits in staging, and the next idle moment applies it without a refetch.
@@ -234,9 +238,21 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
 
     /** The final-folder renames, with dictation paused; never for work WorkManager stopped or the user paused or cancelled. */
     private fun gatedAdmission(model: ModelDescriptor, controls: ModelDeliveryControlStore, mutation: () -> Boolean): Boolean? =
-        guardedSwap(model) {
+        // Off since the transfer began: never enter the swap; the staged files wait and the next run ends as finished (F1).
+        if (model in ModelManifest.DICTIONARY && !kotlinx.coroutines.runBlocking { dictionaryDownloadAllowed() }) null
+        else guardedSwap(model) {
             if (isStopped || controls.read(model) != ModelDeliveryControlState.ACTIVE) false else mutation()
         }
+
+    /**
+     * For files the `:dictionary` engine reads, an admission a process death interrupted is settled here, under the swap
+     * gate and the dictionary file lock, before the store's own early settle could move them unguarded (review r1 #2).
+     * False when the gate or the lock is busy; the caller retries.
+     */
+    private suspend fun settleInterruptedAdmission(model: ModelDescriptor, store: ModelDeliveryStore): Boolean {
+        if (!com.envi.wispr.dictionary.DictionaryModelLock.covers(model) || !store.interruptedAdmission(model)) return true
+        return whenIdle { store.withModelLock(model) { guardedSwap(model) { store.reconcile(model); true } } } != null
+    }
 
     /**
      * `ModelSwap.exclusive` plus, for files the `:dictionary` engine reads, `DictionaryModelLock` exclusive (#574 Play route
@@ -516,6 +532,30 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
             }
         }
 
+        /**
+         * The Dictionary switch's download (#574): KEEP, so a recheck never restarts an active transfer (review r1 #10), and
+         * never over a pending Remove. Returns the id of the transfer now queued or running, for Off to cancel by id (F1).
+         */
+        internal suspend fun enqueueDictionary(context: Context, model: ModelDescriptor): java.util.UUID? {
+            require(model in ModelManifest.DICTIONARY)
+            val anyNetwork = ModelDownloadPolicy.anyNetwork(context, model)
+            return withContext(Dispatchers.IO) {
+                synchronized(dictionarySubmissions) {
+                    val manager = WorkManager.getInstance(context)
+                    if (removePending(manager, model)) return@withContext null
+                    ModelDeliveryControlStore(ModelStorage.root(context)).clear(model)
+                    manager.enqueueUniqueWork(downloadWorkName(model), ExistingWorkPolicy.KEEP, request(model, KIND_DOWNLOAD, anyNetwork)).result.get()
+                    manager.getWorkInfosForUniqueWork(downloadWorkName(model)).get().firstOrNull { !it.state.isFinished }?.id
+                }
+            }
+        }
+
+        /** Off: cancels exactly the transfers it captured, never by the shared name, so a newer request survives (F1). */
+        internal fun cancelCaptured(context: Context, ids: Collection<java.util.UUID>) = synchronized(dictionarySubmissions) {
+            val manager = WorkManager.getInstance(context)
+            ids.forEach { id -> runCatching { manager.cancelWorkById(id).result.get() } }
+        }
+
         /** Serializes dictionary download submissions against Remove (Play route G1). */
         private val dictionarySubmissions = Any()
 
@@ -576,7 +616,9 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
             localPolishModel(model)?.let { ProviderConfigurationRepository(context).cancelLocalPolishDownload(it) }
         }
 
-        internal fun cancel(context: Context, model: ModelDescriptor) {
+        internal fun cancel(context: Context, model: ModelDescriptor) = synchronized(dictionarySubmissions) {
+            // A stale notification never cancels a queued Remove (Play route H3).
+            if (model in ModelManifest.DICTIONARY && removePending(WorkManager.getInstance(context), model)) return@synchronized
             ModelDeliveryControlStore(ModelStorage.root(context)).write(model, ModelDeliveryControlState.CANCELLED)
             val manager = WorkManager.getInstance(context)
             manager.cancelUniqueWork(downloadWorkName(model)).result.get()
@@ -584,7 +626,8 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
             localPolishModel(model)?.let { ProviderConfigurationRepository(context).cancelLocalPolishDownload(it) }
         }
 
-        internal fun pause(context: Context, model: ModelDescriptor) {
+        internal fun pause(context: Context, model: ModelDescriptor) = synchronized(dictionarySubmissions) {
+            if (model in ModelManifest.DICTIONARY && removePending(WorkManager.getInstance(context), model)) return@synchronized
             ModelDeliveryControlStore(ModelStorage.root(context)).write(model, ModelDeliveryControlState.PAUSED)
             val manager = WorkManager.getInstance(context)
             manager.cancelUniqueWork(downloadWorkName(model))

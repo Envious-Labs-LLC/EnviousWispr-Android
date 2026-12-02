@@ -25,14 +25,17 @@ internal class FinishedEditCandidate(
         private const val MAX_CONTEXT_SIDE_CHARS = 160
 
         /** Compare against the original insertion, not an intermediate half-typed word. */
-        fun from(insertion: ObservedInsertion, edited: String): FinishedEditCandidate? {
-            if (edited.length > MAX_FIELD_CHARS || edited == insertion.text) return null
+        /** [onReject] receives the name of the check that refused (no text), for diagnostics only. */
+        fun from(insertion: ObservedInsertion, edited: String, onReject: (String) -> Unit = {}): FinishedEditCandidate? {
+            fun reject(check: String): FinishedEditCandidate? = null.also { onReject(check) }
+            if (edited.length > MAX_FIELD_CHARS) return reject("field_over_limit")
+            if (edited == insertion.text) return reject("text_unchanged")
             val original = insertion.text
             val prefix = original.commonPrefixWith(edited).length
             val suffix = original.substring(prefix).commonSuffixWith(edited.substring(prefix)).length
             val originalEnd = original.length - suffix
             val editedEnd = edited.length - suffix
-            if (prefix < insertion.start || originalEnd > insertion.end) return null
+            if (prefix < insertion.start || originalEnd > insertion.end) return reject("change_outside_dictated_span")
 
             var start = prefix
             while (start > insertion.start && wordPart(original[start - 1])) start--
@@ -42,11 +45,12 @@ internal class FinishedEditCandidate(
                 oldEnd++
                 newEnd++
             }
-            if (start >= oldEnd || start >= newEnd) return null
+            if (start >= oldEnd || start >= newEnd) return reject("empty_word_span")
             val heard = original.substring(start, oldEnd).trim()
             val corrected = edited.substring(start, newEnd).trim()
-            if (!isPossibleTerm(heard) || !isPossibleTerm(corrected)) return null
-            if (comparisonForm(heard) == comparisonForm(corrected)) return null
+            if (!isPossibleTerm(heard)) return reject("heard_not_a_term")
+            if (!isPossibleTerm(corrected)) return reject("correction_not_a_term")
+            if (comparisonForm(heard) == comparisonForm(corrected)) return reject("case_or_form_only_change")
             val contentStart = start + edited.substring(start, newEnd).indexOf(corrected)
             val contextStart = maxOf(0, start - MAX_CONTEXT_SIDE_CHARS)
             val contextEnd = minOf(original.length, oldEnd + MAX_CONTEXT_SIDE_CHARS)

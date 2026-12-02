@@ -233,7 +233,7 @@ class PasteAccessibilityService : AccessibilityService() {
         internal fun stopDictionaryObservation() {
             val service = instance ?: return
             service.dictionaryTakeId = null
-            service.dictionaryWatch?.cancel()
+            service.dictionaryWatch?.cancel("learning_not_ready")
             service.dictionaryNotice?.close()
         }
 
@@ -241,7 +241,7 @@ class PasteAccessibilityService : AccessibilityService() {
             if (!BuildConfig.DICTIONARY_LEARNING_AVAILABLE) return
             val service = instance ?: return
             service.dictionaryTakeId = takeId.takeIf { DictionaryConsent.allowed }
-            service.dictionaryWatch?.cancel()
+            service.dictionaryWatch?.cancel("new_take")
             service.dictionaryNotice?.close()
         }
 
@@ -340,7 +340,9 @@ class PasteAccessibilityService : AccessibilityService() {
         historyScope.launch(Dispatchers.Main.immediate) {
             val owner = dictionaryTakeId
             val saveToken = DictionaryConsent.currentSaveToken()
-            DebugLogger.log("DictionaryEdit", "Finished candidate originalChars=${candidate.original.length} replacementChars=${candidate.replacement.length}")
+            // Each outcome names the check that decided it, with the take it belongs to and counts only.
+            fun outcome(message: String) = DebugLogger.log("DictionaryEdit", message, owner)
+            outcome("Finished candidate originalChars=${candidate.original.length} replacementChars=${candidate.replacement.length}")
             val canSend = {
                 DictionaryConsent.allowed && owner != null && owner == dictionaryTakeId &&
                     instance === this@PasteAccessibilityService
@@ -348,20 +350,51 @@ class PasteAccessibilityService : AccessibilityService() {
             // One absolute edit deadline covers detection and judging (review r2 #8).
             val editDeadline = android.os.SystemClock.elapsedRealtime() + com.envi.wispr.dictionary.DICTIONARY_EDIT_BUDGET_MS
             // D11: learn only from confident English context, detected off main inside the edit budget.
-            val english = withContext(Dispatchers.Default) {
+            // Timed inside the worker, around the timed block only, so dispatcher waits are not counted as detector time.
+            var languageMs = 0L
+            val language = withContext(Dispatchers.Default) {
+                val languageStart = android.os.SystemClock.elapsedRealtime()
                 withTimeoutOrNull(EDIT_LANGUAGE_BUDGET_MS) {
                     com.envi.wispr.cleanup.CleanupLanguagePolicy.resolve(editLanguage.detect(candidate.context))
-                }
-            } == com.envi.wispr.cleanup.CleanupLanguage.Known("en")
-            if (!english || !canSend()) return@launch
-            if (judgeDictionaryEdit(this@PasteAccessibilityService, candidate, canSend, editDeadline) != true || !canSend() || !claim()) {
+                }.also { languageMs = android.os.SystemClock.elapsedRealtime() - languageStart }
+            }
+            // The detector blocks, so the timeout cannot cut it short: the measured time is logged with every outcome.
+            val languageTiming = "elapsedMs=$languageMs overBudget=${languageMs > EDIT_LANGUAGE_BUDGET_MS}"
+            if (language != com.envi.wispr.cleanup.CleanupLanguage.Known("en")) {
+                outcome(when (language) {
+                    null -> "Not learned: check=language_timeout_null $languageTiming"
+                    com.envi.wispr.cleanup.CleanupLanguage.Unknown -> "Not learned: check=language_unknown $languageTiming"
+                    is com.envi.wispr.cleanup.CleanupLanguage.Known -> "Not learned: check=language_not_english $languageTiming"
+                })
                 return@launch
             }
+            outcome("Language check passed $languageTiming")
+            if (!canSend()) { outcome("Not learned: check=cannot_send_before_judge"); return@launch }
+            val verdict = judgeDictionaryEdit(this@PasteAccessibilityService, candidate, canSend, editDeadline)
+            if (verdict != true) {
+                outcome(if (verdict == false) "Not learned: check=judge_declined" else "Not learned: check=judge_no_decision")
+                return@launch
+            }
+            if (!canSend()) { outcome("Not learned: check=cannot_send_before_save"); return@launch }
+            if (!claim()) { outcome("Not learned: check=claim_refused"); return@launch }
             val repository = CustomTermRepository(applicationContext)
-            val learned = runCatching {
-                DictionaryConsent.saveIfCurrent(saveToken) { repository.saveLearned(candidate.original, candidate.replacement) }
-            }.getOrNull() ?: return@launch
-            DebugLogger.log("DictionaryEdit", "Learned one pair")
+            val saved = runCatching {
+                DictionaryConsent.saveIfCurrent(saveToken, owner) { repository.saveLearned(candidate.original, candidate.replacement, owner) }
+            }
+            // Cancellation says nothing about whether the write committed: log it as unknown, then let it end the job.
+            saved.exceptionOrNull()?.let {
+                if (it is kotlinx.coroutines.CancellationException) {
+                    outcome("Save interrupted: check=save_cancelled result=unknown")
+                    throw it
+                }
+            }
+            val learned = saved.getOrNull()
+            if (learned == null) {
+                // Content-free: the exception class only, never its message.
+                outcome(saved.exceptionOrNull()?.let { "Not learned: check=save_threw type=${it.javaClass.simpleName}" } ?: "Not learned: check=save_returned_null")
+                return@launch
+            }
+            outcome("Learned one pair")
             if (!DictionaryConsent.allowed || owner == null || owner != dictionaryTakeId ||
                 instance !== this@PasteAccessibilityService
             ) return@launch
@@ -384,12 +417,15 @@ class PasteAccessibilityService : AccessibilityService() {
         evidence: ObservedInsertion,
         captured: EditorInputSession.Captured,
     ) {
-        if (!DictionaryConsent.allowed || dictionaryTakeId != takeId) return
-        val target = tracker.pinnedObservationTarget() ?: return
-        val packageName = target.node.packageName?.toString() ?: return
-        if (packageName == this.packageName) return
-        val generation = editorInputSession?.observationGeneration(packageName, captured) ?: return
-        dictionaryWatch?.arm(evidence, target, generation)
+        fun skip(check: String) = DebugLogger.log("DictionaryEdit", "Not watching: check=$check", takeId)
+        if (!DictionaryConsent.allowed) return skip("learning_not_allowed")
+        if (dictionaryTakeId != takeId) return skip("take_not_registered_or_superseded")
+        val target = tracker.pinnedObservationTarget() ?: return skip("no_observation_target")
+        val packageName = target.node.packageName?.toString() ?: return skip("no_package_name")
+        if (packageName == this.packageName) return skip("own_app_field")
+        val generation = editorInputSession?.observationGeneration(packageName, captured)
+            ?: return skip("no_input_generation")
+        dictionaryWatch?.arm(evidence, target, generation, takeId)
     }
 
     private fun configureEventMode(includeContentChanges: Boolean) {
@@ -447,7 +483,7 @@ class PasteAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
-        dictionaryWatch?.cancel()
+        dictionaryWatch?.cancel("service_interrupted")
         dictionaryNotice?.close()
         DebugLogger.warn(TAG, "Accessibility insertion service interrupted")
         // The surface goes; the session owner's phase does NOT. It alone publishes to the bus, so a
@@ -466,7 +502,7 @@ class PasteAccessibilityService : AccessibilityService() {
      * outgoing instance kill a replacement Android had already connected.
      */
     override fun onUnbind(intent: Intent?): Boolean {
-        dictionaryWatch?.cancel()
+        dictionaryWatch?.cancel("service_unbound")
         dictionaryNotice?.close()
         if (instance === this) publishBinding(null)
         markStopWasClean()
@@ -475,7 +511,7 @@ class PasteAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
-        dictionaryWatch?.cancel()
+        dictionaryWatch?.cancel("service_destroyed")
         dictionaryNotice?.close()
         // Retract the publication FIRST, so no reader sees a healthy binding on a dying service.
         if (instance === this) publishBinding(null)

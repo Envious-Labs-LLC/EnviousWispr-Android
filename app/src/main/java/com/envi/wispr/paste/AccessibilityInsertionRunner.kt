@@ -243,7 +243,7 @@ internal class AccessibilityInsertionRunner(
                 val verifiedSession = pending.commitSession?.takeIf { tick.route == InsertionRoute.COMMIT }
                 if (observed != null && owner != null && verifiedSession != null) {
                     runCatching { onObservedInsertion?.invoke(owner, observed, verifiedSession) }
-                        .onFailure { DebugLogger.log("DictionaryEdit", "Not watching: check=arm_threw type=${it.javaClass.simpleName}", owner) }
+                        .onFailure { DebugLogger.log("DictionaryEdit", "Arming threw: check=arm_threw type=${it.javaClass.simpleName}", owner) }
                 } else if (onObservedInsertion != null && attempt.captureObservation) {
                     // Content-free: the check that withheld the watch, by the condition the code tested.
                     val missing = when {

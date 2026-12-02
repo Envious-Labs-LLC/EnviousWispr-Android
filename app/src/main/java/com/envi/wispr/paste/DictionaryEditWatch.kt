@@ -201,9 +201,11 @@ internal class DictionaryEditWatch(
             cancel(why)
             return
         }
+        // Every branch below returns exactly as before; the in-flight check is logged first so an update dropped while
+        // the first edit is still being read is visible too.
+        if (sourceReadInFlight && !current.deciding) { once(current, "Ignored selection: check=source_read_in_flight"); return }
         val candidate = current.candidate ?: return
         if (current.deciding) return
-        if (sourceReadInFlight) { once(current, "Ignored selection: check=source_read_in_flight"); return }
         if (SystemClock.uptimeMillis() <= current.editTime) { once(current, "Ignored selection: check=not_after_edit_time"); return }
         if (candidate.overlaps(composingStart, composingEnd)) {
             current.hadOverlappingComposition = true

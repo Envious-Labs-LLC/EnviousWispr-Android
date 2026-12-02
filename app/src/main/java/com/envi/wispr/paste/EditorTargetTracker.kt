@@ -11,6 +11,20 @@ import com.envi.wispr.debug.DebugLogger
 internal data class FieldTraits(val packageName: String, val passwordField: Boolean)
 
 /**
+ * The one rule for an editor the service may write into: editable, holding input focus, visible, and admitted
+ * ([OwnFieldAdmission]). Answers the first check that fails, as a fixed code for the pin's log line, or null.
+ */
+internal object EditorRule {
+    fun rejection(editable: Boolean, focused: Boolean, visible: Boolean, admitted: Boolean): String? = when {
+        !editable -> "not_editable"
+        !focused -> "not_focused"
+        !visible -> "not_visible"
+        !admitted -> "not_admitted"
+        else -> null
+    }
+}
+
+/**
  * The blocking half of the bubble's field check ([EditorTargetTracker.fieldProbe]): run it OFF the main thread.
  * [windows] is the check's one window-list read, reused for every window-focus question but the last.
  */
@@ -63,6 +77,7 @@ internal class EditorTargetTracker(
 ) {
 
     private companion object {
+        const val PIN_OK = "ok"
         const val TAG = "PasteService"
     }
 
@@ -206,7 +221,7 @@ internal class EditorTargetTracker(
     fun pinTarget(insertionPending: Boolean): DictationTargetPin {
         if (insertionPending) return DictationTargetPin.INSERTION_BUSY
         pinnedTarget?.let { existing ->
-            if (existing.notes == null && existing.node.refresh() && isSafeFocusedEditor(existing.node) && isInFocusedWindow(existing.windowId)) {
+            if (existing.notes == null && existing.node.refresh() && (editorRejection(existing.node) == null) && isInFocusedWindow(existing.windowId)) {
                 return DictationTargetPin.PINNED
             }
             clearPinnedTarget()
@@ -221,12 +236,24 @@ internal class EditorTargetTracker(
             if (result == DictationTargetPin.PINNED || isInFocusedWindow(offer.windowId)) return result
         }
         var target = lastTarget
-        if (target == null || !target.node.refresh() || !isSafeFocusedEditor(target.node) || !isInFocusedWindow(target.windowId)) {
+        val startedMs = SystemClock.elapsedRealtime()
+        val lastRejection = target?.let(::rememberedRejection) ?: "none"
+        if (lastRejection != PIN_OK) {
             // A shortcut can start before the bubble worker publishes its first offer. The existing
             // focused-window lookup can recognize Notes with bounded direct-child reads.
             var searchedNotes = false
-            target = findFocusedEditableTarget({ service.windows }, ::isInFocusedWindow) { root ->
+            // Content-free codes from these same reads, logged when nothing is pinned (#589: Gmail and Telegram
+            // started from the side button found no editor while the bubble's start found one).
+            val trace = StringBuilder()
+            target = findFocusedEditableTarget({ service.windows }, ::isInFocusedWindow, trace = trace) { root ->
                 if (root.packageName == SamsungNotesBody.PACKAGE) searchedNotes = true
+            }
+            if (target == null) {
+                DebugLogger.log(
+                    TAG,
+                    "Pin search found no editor last=$lastRejection search=[$trace] " +
+                        "elapsedMs=${SystemClock.elapsedRealtime() - startedMs}",
+                )
             }
             if (target?.notesHost != null) return pinResolvedTarget(target, "original")
             if (target == null && searchedNotes) {
@@ -339,7 +366,7 @@ internal class EditorTargetTracker(
                     inSnapshotFocus(remembered.windowId) &&
                         (if (remembered.notesHost != null) {
                             currentNotesBody(remembered) != null
-                        } else remembered.node.refresh() && isSafeFocusedEditor(remembered.node)) &&
+                        } else remembered.node.refresh() && (editorRejection(remembered.node) == null)) &&
                         isInFocusedWindow(remembered.windowId)
                 }.getOrDefault(false)
             // Still focused: the refreshed copy goes to main to replace the remembered node, so the traits read
@@ -603,6 +630,7 @@ internal class EditorTargetTracker(
         windows: () -> List<AccessibilityWindowInfo>,
         inFocusedWindow: (Int) -> Boolean,
         allowNotesBody: Boolean = true,
+        trace: StringBuilder? = null,
         onFocusedRoot: (AccessibilityNodeInfo) -> Unit = {},
     ): TargetSnapshot? {
         // Only the window that currently holds input focus may supply the pin. An editor in a background
@@ -611,40 +639,67 @@ internal class EditorTargetTracker(
         // BUG 1 fast-follow, 2026-09-13). The filter is applied DURING the search, not after, so a match
         // in the focused window is never overlooked because an unfocused one answered first.
         val activeRoot = service.rootInActiveWindow
-        activeRoot?.takeIf { inFocusedWindow(it.windowId) }?.let { root ->
-            onFocusedRoot(root)
-            findFocusedEditableTarget(root, allowNotesBody)?.let { target ->
-                activeRoot.recycle()
-                return target
+        if (activeRoot == null) trace?.append("active=null ")
+        activeRoot?.let { root ->
+            if (inFocusedWindow(root.windowId)) {
+                onFocusedRoot(root)
+                trace?.append("active=${root.windowId}:")
+                findFocusedEditableTarget(root, allowNotesBody, trace)?.let { target ->
+                    activeRoot.recycle()
+                    return target
+                }
+            } else {
+                trace?.append("active=${root.windowId}:window_unfocused ")
             }
         }
         val activeWindowId = activeRoot?.windowId
         activeRoot?.recycle()
 
+        var focusedWindows = 0
         for (window in windows()) {
             if (!window.isFocused) continue
-            if (window.id == activeWindowId) continue
-            val root = window.root ?: continue
+            focusedWindows++
+            if (window.id == activeWindowId) {
+                trace?.append("w${window.id}:skipped_as_active ")
+                continue
+            }
+            val root = window.root
+            if (root == null) {
+                trace?.append("w${window.id}:root_null ")
+                continue
+            }
             onFocusedRoot(root)
-            val target = findFocusedEditableTarget(root, allowNotesBody)
+            trace?.append("w${window.id}:")
+            val target = findFocusedEditableTarget(root, allowNotesBody, trace)
             root.recycle()
             if (target != null) return target
         }
+        trace?.append("focusedWindows=$focusedWindows")
         return null
     }
 
-    private fun findFocusedEditableTarget(root: AccessibilityNodeInfo?, allowNotesBody: Boolean): TargetSnapshot? {
-        root ?: return null
+    private fun findFocusedEditableTarget(
+        root: AccessibilityNodeInfo?,
+        allowNotesBody: Boolean,
+        trace: StringBuilder? = null,
+    ): TargetSnapshot? {
+        fun miss(code: String): TargetSnapshot? = null.also { trace?.append("$code ") }
+        root ?: return miss("root_null")
         val rootPackage = root.packageName?.toString().orEmpty()
-        if (!OwnFieldAdmission.searches(service.packageName, rootPackage)) return null
-        val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return null
+        if (!OwnFieldAdmission.searches(service.packageName, rootPackage)) {
+            return miss(if (rootPackage.isBlank()) "root_package_missing" else "own_window_not_admitted")
+        }
+        val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return miss("no_input_focus")
         return try {
             val focusedPackage = focused.packageName?.toString().orEmpty()
-            if (focusedPackage != rootPackage || focused.windowId != root.windowId) return null
+            if (focusedPackage != rootPackage) return miss("focus_other_package")
+            if (focused.windowId != root.windowId) return miss("focus_other_window")
+            val rejection = editorRejection(focused)
             val node = when {
-                isSafeFocusedEditor(focused) -> focused
-                allowNotesBody && focusedPackage == SamsungNotesBody.PACKAGE && keyboardVisible() -> SamsungNotesBody.find(focused) ?: return null
-                else -> return null
+                rejection == null -> focused
+                allowNotesBody && focusedPackage == SamsungNotesBody.PACKAGE && keyboardVisible() ->
+                    SamsungNotesBody.find(focused) ?: return miss("notes_body_missing")
+                else -> return miss("focus_$rejection")
             }
             TargetSnapshot(
                 node = AccessibilityNodeInfo.obtain(node),
@@ -670,9 +725,20 @@ internal class EditorTargetTracker(
     private fun keyboardVisible(): Boolean =
         service.windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
 
-    private fun isSafeFocusedEditor(node: AccessibilityNodeInfo): Boolean =
-        node.isEditable && node.isFocused && node.isVisibleToUser &&
-            OwnFieldAdmission.accepts(service.packageName, node.packageName?.toString(), node.viewIdResourceName)
+    /** [PIN_OK] when the remembered editor may be reused as is, else why not; refreshes it once. */
+    private fun rememberedRejection(target: TargetSnapshot): String {
+        if (!target.node.refresh()) return "refresh_failed"
+        editorRejection(target.node)?.let { return it }
+        return if (isInFocusedWindow(target.windowId)) PIN_OK else "window_unfocused"
+    }
+
+    /** [EditorRule] read off [node]. */
+    private fun editorRejection(node: AccessibilityNodeInfo): String? = EditorRule.rejection(
+        editable = node.isEditable,
+        focused = node.isFocused,
+        visible = node.isVisibleToUser,
+        admitted = OwnFieldAdmission.accepts(service.packageName, node.packageName?.toString(), node.viewIdResourceName),
+    )
 
     /**
      * Does the window holding the editor have input focus right now? In split screen an editor in

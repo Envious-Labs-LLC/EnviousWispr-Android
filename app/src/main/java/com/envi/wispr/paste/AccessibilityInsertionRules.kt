@@ -130,7 +130,7 @@ internal object AccessibilityInsertionRules {
      * ever watched). Text that is exactly the field's own declared hint is that placeholder. Only the reads BEFORE a
      * write use it; the post-write judge keeps the editor's flag, so a dropped write is still a miss. A field whose
      * real text is exactly its own hint word is read as empty before the write: that take composes as a sentence
-     * start, and its judge sees more text than the write added, so it misses and keeps the clipboard fallback.
+     * start, and a node judge sees more text than the write added, so that write misses and keeps the clipboard fallback.
      */
     fun showsHint(text: CharSequence?, isShowingHintText: Boolean, hintText: CharSequence?): Boolean =
         isShowingHintText || (!text.isNullOrEmpty() && !hintText.isNullOrEmpty() && text.toString() == hintText.toString())

@@ -110,7 +110,10 @@ internal class DictionaryEditWatch(
         sourceScope.launch {
             try {
                 fun authorized() = watch === current && DictionaryConsent.allowed && SystemClock.uptimeMillis() < current.deadline
-                if (!authorized()) { main.post { sourceReadInFlight = false }; return@launch }
+                if (!authorized()) {
+                    main.post { sourceReadInFlight = false; if (watch === current) once(current, "Ignored text event: check=not_authorized_before_read") }
+                    return@launch
+                }
                 val source = runCatching { snapshot.getSource(0) }.getOrNull()
                 // Another known field provides no edit evidence. A lost original source cannot
                 // continue a previous candidate chain in a delegated Notes editor.

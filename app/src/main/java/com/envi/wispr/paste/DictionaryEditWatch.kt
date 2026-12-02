@@ -233,9 +233,17 @@ internal class DictionaryEditWatch(
             fun eligible() = watch === current && DictionaryConsent.allowed &&
                 current.target.isCurrent() && SystemClock.uptimeMillis() < current.deadline
             val verify = current.target.verifyForSave
-            if (!eligible() || (verify != null && !withContext(Dispatchers.IO) {
+            // Same checks in the same order; each refusal names the one that failed.
+            val refused = when {
+                !eligible() -> "watch_ineligible_before_verify"
+                verify != null && !withContext(Dispatchers.IO) {
                     runCatching { verify { watch === current && DictionaryConsent.allowed && SystemClock.uptimeMillis() < current.deadline } }.getOrDefault(false)
-                }) || !eligible()) {
+                } -> "editor_verification_failed"
+                !eligible() -> "watch_ineligible_after_verify"
+                else -> null
+            }
+            if (refused != null) {
+                note(current, "Claim refused: check=$refused")
                 false
             } else {
                 current.claimed = true

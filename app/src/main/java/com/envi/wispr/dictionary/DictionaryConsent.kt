@@ -50,6 +50,14 @@ internal object DictionaryConsent {
     /** Later use on [route]: learning allowed and that route's checker verified under the same model revision. */
     fun useAllowed(route: String): Boolean = allowed && useRoute == route
 
+    /**
+     * A take's later-use authorization (B6-R9, review r1 #5): the model revision at take start, or null when [route] is not
+     * allowed. Any consent, route, file or cache change bumps the revision first, so [useTokenValid] then fails.
+     */
+    fun useToken(route: String): Long? = sharedModelRevision.get().takeIf { useAllowed(route) && verifiedRevision == it }
+
+    fun useTokenValid(route: String, token: Long): Boolean = useAllowed(route) && sharedModelRevision.get() == token
+
     /** The route whose later-use check verified, for the Dictionary screen; null while it is missing or preparing. */
     val readyUseRoute: String? get() = useRoute?.takeIf { allowed }
     private val appScope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) }
@@ -116,9 +124,9 @@ internal object DictionaryConsent {
         modelChecks.withLock {
             while (request == ownRequest) {
                 val revision = sharedModelRevision.get()
-                val route = LearnedUseRoute.forTake(
+                val route = LearnedUseRoute.routeFor(
                     com.envi.wispr.providers.ProviderConfigurationRepository(context).loadLocalPolishModel(),
-                ).route
+                )
                 val learning = withContext(Dispatchers.IO) { DictionaryFiles.learningReady(context) }
                 if (request != ownRequest) return
                 var useFiles = withContext(Dispatchers.IO) { DictionaryFiles.useFilesReady(context, route) }

@@ -270,13 +270,18 @@ class DictationSessionService : Service() {
             dictionaryReady = { DictionaryConsent.allowed },
             loadLearnedInventory = if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) customTermRepository::learnedUseInventory else null,
             checkLearnedUse = { proposal, original, deadline, canSend, use ->
-                val allowed = { canSend() && DictionaryConsent.useAllowed(use.route) }
+                val allowed = { canSend() && DictionaryConsent.useTokenValid(use.route, use.token) }
                 // Only a checker its warm-up confirmed for this take, and only with the measured budget left (B6-R9).
                 if (allowed() && use.ready.get() && deadline - android.os.SystemClock.elapsedRealtime() >= use.dispatchFloorMs) checkDictionaryUse(applicationContext, proposal.spelling, original, proposal.text, use, deadline, allowed) else null
             },
             chooseLearnedUse = if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) {
-                { LearnedUseRoute.forTake(providerConfiguration.loadLocalPolishModel()) }
+                {
+                    // One take-start snapshot of the saved model, with its authorization token (null: no check this take).
+                    val saved = providerConfiguration.loadLocalPolishModel()
+                    DictionaryConsent.useToken(LearnedUseRoute.routeFor(saved))?.let { LearnedUseRoute.forTake(saved, it) }
+                }
             } else null,
+            learnedUseAuthorized = { use -> DictionaryConsent.useTokenValid(use.route, use.token) },
             prewarmLearnedUse = if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) {
                 { use ->
                     if (DictionaryConsent.useAllowed(use.route) && DictionaryMemoryAdmission.allowsWarmup(applicationContext)) {

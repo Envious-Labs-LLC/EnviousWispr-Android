@@ -127,7 +127,9 @@ internal class DictationSessionCoordinator(
     private val checkLearnedUse: (suspend (LearnedUse, original: String, deadline: Long, canSend: () -> Boolean, route: LearnedUseRoute) -> Boolean?)? = null,
     /** #574 B1: starts a text-free warm-up of the later-use checker for one take; closed when the take finishes. */
     // #574 B6-R9: the take's later-use checker route, chosen once at take start; the warm-up and the check both use it.
-    private val chooseLearnedUse: (() -> LearnedUseRoute)? = null,
+    private val chooseLearnedUse: (() -> LearnedUseRoute?)? = null,
+    // Rechecked under the publication reservation: the take's authorization still holds (B6-R9, review r1 #5).
+    private val learnedUseAuthorized: (LearnedUseRoute) -> Boolean = { true },
     private val prewarmLearnedUse: ((LearnedUseRoute) -> java.io.Closeable?)? = null,
 ) : PipelineController.Listener {
     companion object {
@@ -1105,7 +1107,7 @@ internal class DictationSessionCoordinator(
         checkNotNull(polish).prepare(rawText, sessionPreferences)
     }
 
-    private data class ApprovedLearnedUse(val use: LearnedUse, val deadline: Long)
+    private data class ApprovedLearnedUse(val use: LearnedUse, val deadline: Long, val route: LearnedUseRoute)
 
     /** The optional check gets one chance above the existing publication reservation. */
     private fun publishPrepared(prepared: PreparedText) {
@@ -1153,7 +1155,7 @@ internal class DictationSessionCoordinator(
                 decision.cancel()
             }
             if (!destroyed.get() && current === take && current.arbiter.isOpen) {
-                publishPreparedText(prepared, approved?.let { ApprovedLearnedUse(it, deadline) })
+                publishPreparedText(prepared, approved?.let { ApprovedLearnedUse(it, deadline, route) })
             }
         }
     }
@@ -1220,7 +1222,7 @@ internal class DictationSessionCoordinator(
                 val reserved = current.arbiter.reserve(Claimants.PUBLICATION) ?: return@synchronized null
                 val applied = application?.takeIf {
                     it.use.revision == revision && host.autoPasteAvailability() == AutoPasteAvailability.LIVE &&
-                        host.elapsedRealtimeMs() < it.deadline
+                        host.elapsedRealtimeMs() < it.deadline && learnedUseAuthorized(it.route)
                 }
                 val payload = payloadFor(applied?.use?.text ?: text)
                 if (payload.finalText.isNotBlank()) {

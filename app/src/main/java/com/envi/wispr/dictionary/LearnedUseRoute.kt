@@ -7,7 +7,7 @@ import java.util.UUID
  * #574 B6-R9: which later-use checker a take uses, chosen once at take start from the saved local polish model, and the
  * key that ties the take's warm-up to its one check. A saved-model change applies from the next take.
  */
-internal data class LearnedUseRoute(val route: String, val key: String) {
+internal data class LearnedUseRoute(val route: String, val key: String, val token: Long = 0L) {
     /** Set when the take's warm-up confirmed a ready checker for this key; the check is dispatched only then. */
     val ready = java.util.concurrent.atomic.AtomicBoolean(false)
 
@@ -15,9 +15,9 @@ internal data class LearnedUseRoute(val route: String, val key: String) {
     val dispatchFloorMs: Long get() = if (route == ROUTE_MICRO) 650L else 600L
 
     companion object {
-        fun forTake(saved: LocalPolishModel): LearnedUseRoute = LearnedUseRoute(
-            route = if (saved == LocalPolishModel.EG1_MICRO) ROUTE_MICRO else ROUTE_S1,
-            key = UUID.randomUUID().toString(),
-        )
+        fun routeFor(saved: LocalPolishModel): String = if (saved == LocalPolishModel.EG1_MICRO) ROUTE_MICRO else ROUTE_S1
+
+        fun forTake(saved: LocalPolishModel, token: Long = 0L): LearnedUseRoute =
+            LearnedUseRoute(route = routeFor(saved), key = UUID.randomUUID().toString(), token = token)
     }
 }

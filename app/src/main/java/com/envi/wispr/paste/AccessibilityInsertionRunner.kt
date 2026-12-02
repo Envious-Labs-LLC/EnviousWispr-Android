@@ -555,7 +555,10 @@ internal class AccessibilityInsertionRunner(
 
         override fun readTarget(): AccessibilityInsertionRules.EditorRead? =
             tracker.withPinnedNode(requireWindowFocus = pending.recoveryTranscriptId != null) { node ->
-                AccessibilityInsertionRules.EditorRead(node.text?.toString(), showsHint(node))
+                // The post-write judge keeps the editor's own flag: a dropped write that leaves the placeholder text
+                // must still read as unchanged (a MISS, so the clipboard fallback stays), and dictated words that
+                // equal the hint must still verify.
+                AccessibilityInsertionRules.EditorRead(node.text?.toString(), node.isShowingHintText)
             }
 
         override fun now(): Long = SystemClock.elapsedRealtime()
@@ -570,7 +573,7 @@ internal class AccessibilityInsertionRunner(
             node.textSelectionEnd,
         )
 
-    /** The one hint test for every read of the pinned field; see [AccessibilityInsertionRules.showsHint]. */
+    /** The hint test for the pre-write reads of the pinned field; see [AccessibilityInsertionRules.showsHint]. */
     private fun showsHint(node: AccessibilityNodeInfo): Boolean =
         AccessibilityInsertionRules.showsHint(node.text, node.isShowingHintText, node.hintText)
 

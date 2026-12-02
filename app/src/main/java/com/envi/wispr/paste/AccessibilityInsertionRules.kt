@@ -127,9 +127,10 @@ internal object AccessibilityInsertionRules {
     /**
      * Whether the field is showing its placeholder. Some editors put the placeholder in the node's text without
      * the hint flag (WhatsApp's compose box, build 339: an empty box read as non-empty text, so no edit there was
-     * ever watched). Text that is exactly the field's own declared hint is that placeholder. A field whose real text
-     * is exactly its own hint word is read as empty: that take composes as a sentence start, and a node-judged
-     * write there misses and keeps the clipboard fallback.
+     * ever watched). Text that is exactly the field's own declared hint is that placeholder. Only the reads BEFORE a
+     * write use it; the post-write judge keeps the editor's flag, so a dropped write is still a miss. A field whose
+     * real text is exactly its own hint word is read as empty before the write: that take composes as a sentence
+     * start, and its judge sees more text than the write added, so it misses and keeps the clipboard fallback.
      */
     fun showsHint(text: CharSequence?, isShowingHintText: Boolean, hintText: CharSequence?): Boolean =
         isShowingHintText || (!text.isNullOrEmpty() && !hintText.isNullOrEmpty() && text.toString() == hintText.toString())

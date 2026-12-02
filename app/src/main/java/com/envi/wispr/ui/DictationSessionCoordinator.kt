@@ -1112,7 +1112,9 @@ internal class DictationSessionCoordinator(
         val inventory = learnedInventory
         val check = checkLearnedUse
         val route = learnedUseRoute
-        if (inventory == null || !inventory.isCompleted || check == null || route == null) {
+        // D11: later use runs only on confident English; the fallback carries no resolved language, so it abstains.
+        val english = prepared.languageCode?.substringBefore('-')?.lowercase() == "en"
+        if (inventory == null || !inventory.isCompleted || check == null || route == null || !english) {
             publishPreparedText(prepared)
             return
         }

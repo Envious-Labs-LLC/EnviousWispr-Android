@@ -29,6 +29,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -42,6 +44,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 class PasteAccessibilityService : AccessibilityService() {
 
     companion object {
+        /** Part of the 2 s edit budget for detecting the field's language (#574 D11). */
+        private const val EDIT_LANGUAGE_BUDGET_MS = 300L
         private const val TAG = "PasteService"
         private const val MAIN_CALL_TIMEOUT_MS = 1_000L
         private const val LIFECYCLE_PREFERENCES = "paste_service_lifecycle"
@@ -330,6 +334,8 @@ class PasteAccessibilityService : AccessibilityService() {
         }
     }
 
+    private val editLanguage by lazy { com.envi.wispr.polish.MlKitLanguageDetector(applicationContext) }
+
     private fun learnDictionaryEdit(candidate: FinishedEditCandidate, claim: suspend () -> Boolean) =
         historyScope.launch(Dispatchers.Main.immediate) {
             val owner = dictionaryTakeId
@@ -339,6 +345,13 @@ class PasteAccessibilityService : AccessibilityService() {
                 DictionaryConsent.allowed && owner != null && owner == dictionaryTakeId &&
                     instance === this@PasteAccessibilityService
             }
+            // D11: learn only from confident English context, detected off main inside the edit budget.
+            val english = withContext(Dispatchers.Default) {
+                withTimeoutOrNull(EDIT_LANGUAGE_BUDGET_MS) {
+                    com.envi.wispr.cleanup.CleanupLanguagePolicy.resolve(editLanguage.detect(candidate.context))
+                }
+            } == com.envi.wispr.cleanup.CleanupLanguage.Known("en")
+            if (!english || !canSend()) return@launch
             if (judgeDictionaryEdit(this@PasteAccessibilityService, candidate, canSend) != true || !canSend() || !claim()) {
                 return@launch
             }

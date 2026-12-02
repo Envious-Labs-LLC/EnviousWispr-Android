@@ -1237,12 +1237,37 @@ class DictationSessionCoordinatorTest {
         startAndGoLive(coordinator)
         assertTrue("The take captured the learned inventory", captured.await(5, TimeUnit.SECONDS))
         val polish = stopAndTranscribe(coordinator, "run basil on the build target")
-        polish.listener!!.onOutcome(polish.outcome("Run basil on the build target."))
+        polish.listener!!.onOutcome(polish.outcome("Run basil on the build target.", languageCode = "en"))
 
         assertEquals(TerminalReason.COMPLETED, rig.endings.awaitOne())
         rig.host.awaitStopped()
         assertEquals(listOf(1L to "Run Bazel on the build target."), rig.insertion.pastes.toList())
         assertEquals("Run Bazel on the build target.", theOnlyRow().finalText)
+    }
+
+    /** #574 D11: later use runs only on confident English; a French answer lands unchanged and the checker is never asked. */
+    @Test
+    fun aNonEnglishAnswerIsNeverChecked() {
+        val captured = CountDownLatch(1)
+        val inventory = LearnedUseInventory(
+            checkNotNull(DictionaryVocabularyRevision.readable()),
+            listOf(LearnedDictionaryPair("heard", "spelling", "lesson", "basil", "Bazel")),
+            StructuredTermRestorer.compile(emptyList()),
+        )
+        var asked = false
+        val coordinator = rig.coordinator(
+            loadLearnedInventory = { inventory.also { captured.countDown() } },
+            checkLearnedUse = { _, _, _, _, _ -> asked = true; true },
+        )
+        startAndGoLive(coordinator)
+        assertTrue("The take captured the learned inventory", captured.await(5, TimeUnit.SECONDS))
+        val polish = stopAndTranscribe(coordinator, "run basil on the build target")
+        polish.listener!!.onOutcome(polish.outcome("Run basil on the build target.", languageCode = "fr"))
+
+        assertEquals(TerminalReason.COMPLETED, rig.endings.awaitOne())
+        rig.host.awaitStopped()
+        assertFalse("the checker is never asked about non-English text", asked)
+        assertEquals(listOf(1L to "Run basil on the build target."), rig.insertion.pastes.toList())
     }
 
     /** #574 B6-R9 r1 #7: a checker-side cancellation is an abstention; the prepared text still lands exactly once. */
@@ -1261,7 +1286,7 @@ class DictationSessionCoordinatorTest {
         startAndGoLive(coordinator)
         assertTrue("The take captured the learned inventory", captured.await(5, TimeUnit.SECONDS))
         val polish = stopAndTranscribe(coordinator, "run basil on the build target")
-        polish.listener!!.onOutcome(polish.outcome("Run basil on the build target."))
+        polish.listener!!.onOutcome(polish.outcome("Run basil on the build target.", languageCode = "en"))
 
         assertEquals(TerminalReason.COMPLETED, rig.endings.awaitOne())
         rig.host.awaitStopped()
@@ -1291,7 +1316,7 @@ class DictationSessionCoordinatorTest {
         startAndGoLive(coordinator)
         assertTrue("The take captured the learned inventory", captured.await(5, TimeUnit.SECONDS))
         val polish = stopAndTranscribe(coordinator, "run basil on the build target")
-        polish.listener!!.onOutcome(polish.outcome("Run basil on the build target."))
+        polish.listener!!.onOutcome(polish.outcome("Run basil on the build target.", languageCode = "en"))
 
         assertEquals(TerminalReason.COMPLETED, rig.endings.awaitOne())
         rig.host.awaitStopped()

@@ -938,8 +938,8 @@ internal class DictationSessionRig {
             check(requested.await(10, TimeUnit.SECONDS)) { "the owner never asked the polish process. ${diagnostics()}" }
             return checkNotNull(listener)
         }
-        fun outcome(text: String, reason: com.envi.wispr.polish.PolishReason = com.envi.wispr.polish.PolishReason.POLISHED) =
-            PolishOutcome(requestId = requestId, text = text, engine = "Fake engine", reason = reason, statusCode = 0, latencyMs = 12L)
+        fun outcome(text: String, reason: com.envi.wispr.polish.PolishReason = com.envi.wispr.polish.PolishReason.POLISHED, languageCode: String? = null) =
+            PolishOutcome(requestId = requestId, text = text, engine = "Fake engine", reason = reason, statusCode = 0, latencyMs = 12L, processing = null, languageCode = languageCode)
     }
 
     /**

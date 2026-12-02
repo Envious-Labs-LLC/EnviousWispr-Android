@@ -28,6 +28,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal sealed interface PreparedText {
     val text: String
     val context: PolishContext
+    /** The language the engine resolved for this answer (#574 D11: later use runs only on confident English); null if none. */
+    val languageCode: String? get() = null
 
     data class Polished(
         override val text: String,
@@ -40,6 +42,7 @@ internal sealed interface PreparedText {
         val requestId: Long = 0,
         val diagnostics: com.envi.wispr.polish.LocalPolishDiagnostics? = null,
         val waitMs: Long? = null,
+        override val languageCode: String? = null,
     ) : PreparedText
 
     data class Fallback(
@@ -365,6 +368,7 @@ internal class TakePolishController(
                     PolishContext.from(takePreferences.policy),
                     outcome.processing, outcome.requestId,
                     outcome.diagnostics, localWaitMs,
+                    languageCode = outcome.languageCode,
                 )
             }
         }

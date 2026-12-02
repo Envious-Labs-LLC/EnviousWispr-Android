@@ -217,13 +217,16 @@ internal object DictionaryMicroJudge {
     /**
      * Take start: load the base from the published cache, create the checker child from [adapter] and read the
      * instruction tokens. [key] names the take and its authorization; a later [decide] must present the same key.
+     * Null when [headroom] refuses the cold load (an abstention, not a cache failure: review r14 #1/#2).
      */
-    fun warm(context: Context, adapter: File, key: String): Boolean {
+    fun warm(context: Context, adapter: File, key: String, headroom: () -> Boolean): Boolean? {
         primedKey = null
         if (!adapter.isFile || !cachePublished(context)) return false
         val config = config(context) ?: return false
         val base = config.path + "|" + adapter.path
         if (loadedKey != base) {
+            // Memory is checked after verification, immediately before the native load (review r14 #1).
+            if (!headroom()) return null
             unload()
             // Native residency is tracked as each step succeeds (review r2 #2): from here a base may be loaded.
             nativeLoaded = true

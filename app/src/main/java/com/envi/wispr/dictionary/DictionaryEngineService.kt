@@ -143,17 +143,16 @@ class DictionaryEngineService : Service() {
             if (route != ROUTE_MICRO) { warmS1(key, callback); return }
             if (!BuildConfig.DICTIONARY_LEARNING_AVAILABLE || !inEngineProcess() || key.isNullOrBlank()) { publish(callback, null); return }
             val queued = microSubmit {
-                // Headroom is rechecked on the worker right before a cold load (review r13 #1): ASR or polish can use it
-                // while this warm-up binds or waits in the queue.
-                if (!DictionaryMicroJudge.resident &&
-                    !DictionaryMemoryAdmission.allowsWarmup(this@DictionaryEngineService, ROUTE_MICRO)
-                ) { publish(callback, false); return@microSubmit }
                 val bound = deadline.arm(MICRO_WARM_BOUND_MS, ::stopOwnProcess)
                 val primed = try {
                     val lease = microLease ?: modelLock.shared(LEASE_WAIT_MS)
                     microLease = lease
-                    lease != null && runCatching {
-                        DictionaryMicroJudge.warm(this@DictionaryEngineService, DictionaryFiles.microAdapter(this@DictionaryEngineService), key)
+                    // Headroom is rechecked inside the cold-load branch, after verification (review r13 #1, r14 #1); a
+                    // memory refusal is an abstention (null), never a cache failure (false) that re-verifies (r14 #2).
+                    if (lease == null) false else runCatching {
+                        DictionaryMicroJudge.warm(this@DictionaryEngineService, DictionaryFiles.microAdapter(this@DictionaryEngineService), key) {
+                            DictionaryMemoryAdmission.allowsWarmup(this@DictionaryEngineService, ROUTE_MICRO)
+                        }
                     }.getOrDefault(false)
                 } finally {
                     bound.cancel()
@@ -229,16 +228,18 @@ class DictionaryEngineService : Service() {
         val queued = s1Submit {
             // Another take's warm state is that take's to retire, never this one's (refuter C4).
             if (s1WarmKey != null && s1WarmKey != key) { publish(callback, false); return@s1Submit }
-            // Headroom is rechecked on the worker right before a cold load (review r13 #1).
-            if (s1WarmKey == null && !DictionaryMemoryAdmission.allowsWarmup(this@DictionaryEngineService, ROUTE_S1)) {
-                publish(callback, false); return@s1Submit
-            }
             val bound = deadline.arm(S1_WARM_BOUND_MS, ::stopOwnProcess)
             val warmed = try {
                 val lease = s1Lease ?: modelLock.shared(LEASE_WAIT_MS)
                 s1Lease = lease
-                (lease != null && runCatching { DictionaryUseJudge.warm(this@DictionaryEngineService) }.getOrDefault(false)).also { ok ->
-                    if (ok) s1WarmKey = key else { runCatching { DictionaryUseJudge.retire() }; lease?.release(); s1Lease = null; s1WarmKey = null }
+                // Headroom is rechecked inside the cold-load branch, after verification (review r13 #1, r14 #1).
+                val result: Boolean? = if (lease == null) false else runCatching {
+                    DictionaryUseJudge.warm(this@DictionaryEngineService) {
+                        DictionaryMemoryAdmission.allowsWarmup(this@DictionaryEngineService, ROUTE_S1)
+                    }
+                }.getOrDefault(false)
+                result.also { ok ->
+                    if (ok == true) s1WarmKey = key else { runCatching { DictionaryUseJudge.retire() }; lease?.release(); s1Lease = null; s1WarmKey = null }
                 }
             } finally { bound.cancel() }
             publish(callback, warmed)

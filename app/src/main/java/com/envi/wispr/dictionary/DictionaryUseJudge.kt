@@ -23,11 +23,14 @@ internal object DictionaryUseJudge {
     @Volatile private var warmedKey: String? = null
 
     /** Loads the base and the later-use adapter now; the next [decide] reuses them and still unloads afterwards. */
-    fun warm(context: Context): Boolean {
+    /** Null when [headroom] refuses the cold load (an abstention: review r14 #1). */
+    fun warm(context: Context, headroom: () -> Boolean): Boolean? {
         val base = baseFile(context) ?: return false
         val adapter = DictionaryFiles.s1Adapter(context).takeIf { it.isFile } ?: return false
         val key = base.path + "|" + adapter.path
         if (warmedKey == key) return true
+        // Memory is checked after verification, immediately before the native load (review r14 #1).
+        if (!headroom()) return null
         DictionaryStageClock.mark("warm_begin")
         if (S1Native.initialize(context.applicationInfo.nativeLibraryDir).startsWith("ERROR:")) return false
         val loaded = !S1Native.loadDictionaryBase(base.path).startsWith("ERROR:") && S1Native.dictionaryWarmAdapter(adapter.path)

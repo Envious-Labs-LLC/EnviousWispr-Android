@@ -44,6 +44,10 @@ internal object DictionaryConsent {
     private var useRoute: String?
         get() = useRouteState.value
         set(value) { useRouteState.value = value }
+    private val missingBaseState = MutableStateFlow<com.envi.wispr.models.ModelDescriptor?>(null)
+    /** The saved model's base when later use needs it and it is not installed (offered, never queued, by Dictionary). */
+    val missingBase = missingBaseState.asStateFlow()
+
     /** The verified later-use route, for the Dictionary screen (null while that route's files download or prepare). */
     val useReady = useRouteState.asStateFlow()
 
@@ -130,6 +134,8 @@ internal object DictionaryConsent {
                 val learning = withContext(Dispatchers.IO) { DictionaryFiles.learningReady(context) }
                 if (request != ownRequest) return
                 var useFiles = withContext(Dispatchers.IO) { DictionaryFiles.useFilesReady(context, route) }
+                val base = if (route == ROUTE_MICRO) ModelManifest.eg1Micro else ModelManifest.s1
+                missingBaseState.value = base.takeUnless { withContext(Dispatchers.IO) { ModelStorage.isReady(context, it) } }
                 if (request != ownRequest) return
                 // Queue whatever the switch owes and is missing; bases are offered by their own screens, never here.
                 DictionaryFiles.downloadsFor(route).forEach { model ->

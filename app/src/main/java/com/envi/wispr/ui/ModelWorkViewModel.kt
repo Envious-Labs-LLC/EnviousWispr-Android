@@ -36,6 +36,8 @@ internal data class ModelWorkUiState(
     val speech: ModelUiState = ModelWorkViewModel.CHECKING,
     val polish: ModelUiState = ModelWorkViewModel.CHECKING,
     val eg1Micro: ModelUiState = ModelWorkViewModel.CHECKING,
+    /** #574: percent of the self-learning files downloaded while a transfer runs (Dictionary tab); null when none runs. */
+    val dictionaryProgress: Int? = null,
 )
 
 /**
@@ -84,6 +86,18 @@ internal class ModelWorkViewModel(
     fun show(destination: AppDestination?) {
         activation?.cancel()
         activation = null
+        if (destination == AppDestination.Dictionary) {
+            activation = viewModelScope.launch {
+                combine(ModelManifest.DICTIONARY.map { work(ModelDeliveryWorker.downloadWorkName(it)) }) { lists ->
+                    val running = lists.flatMap { it }.filter { it.state == WorkInfo.State.RUNNING }
+                    val total = running.sumOf { it.progress.getLong(ModelDeliveryWorker.KEY_TOTAL, 0L) }
+                    val bytes = running.sumOf { it.progress.getLong(ModelDeliveryWorker.KEY_BYTES, 0L) }
+                    if (running.isEmpty()) null else if (total > 0L) ((bytes * 100) / total).toInt().coerceIn(0, 100) else 0
+                }.catch { error -> if (error is CancellationException) throw error else emit(null) }
+                    .collect { progress -> published.update { it.copy(dictionaryProgress = progress) } }
+            }
+            return
+        }
         val observedModels = when (destination) {
             AppDestination.Polish -> listOf(ModelManifest.s1, ModelManifest.eg1Micro)
             AppDestination.Transcription -> listOf(ModelManifest.parakeet)

@@ -35,6 +35,8 @@ internal data class DictionaryUiState(
     val learningState: DictionaryConsent.State = DictionaryConsent.State.OFF,
     /** Learned words can be applied to new dictation (the take route's checker verified). */
     val learningUseReady: Boolean = false,
+    /** The polish model later use needs and the phone lacks (its display name and size), or null. */
+    val learningMissingBase: String? = null,
     val terms: List<CustomTermRecord> = emptyList(),
     val totalCount: Int = 0,
     val search: String = "",
@@ -80,6 +82,8 @@ internal class DictionaryViewModel(
         common.copy(learningState = learning)
     }.combine(DictionaryConsent.useReady) { common, route ->
         common.copy(learningUseReady = route != null)
+    }.combine(DictionaryConsent.missingBase) { common, base ->
+        common.copy(learningMissingBase = base?.let { "${it.displayName} (${com.envi.wispr.ui.formatModelBytes(it.files.sumOf { f -> f.expectedBytes })})" })
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
@@ -99,6 +103,12 @@ internal class DictionaryViewModel(
     }
 
     fun setLearningEnabled(enabled: Boolean) = DictionaryConsent.setRequested(appContext, enabled)
+
+    /** Downloads the missing polish model for later use without selecting it for polish (Play route D1). */
+    fun downloadMissingBase() {
+        val base = DictionaryConsent.missingBase.value ?: return
+        com.envi.wispr.models.ModelDeliveryWorker.launch { com.envi.wispr.models.ModelDeliveryWorker.enqueue(appContext, base) }
+    }
 
     /** Off keeps the downloaded learning files; this deletes them through the shared installer (Play route D2/G1). */
     fun removeLearningFiles() {

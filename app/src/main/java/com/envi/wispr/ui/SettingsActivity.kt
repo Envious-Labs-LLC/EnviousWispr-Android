@@ -174,6 +174,7 @@ class SettingsActivity : ComponentActivity() {
                             onImport = dictionaryViewModel::importCustomTerms,
                             onSetLearningEnabled = dictionaryViewModel::setLearningEnabled,
                             onRemoveLearningFiles = dictionaryViewModel::removeLearningFiles,
+                            onDownloadLearningBase = dictionaryViewModel::downloadMissingBase,
                             onRemoveLearned = dictionaryViewModel::removeLearned,
                             onForgetDismissed = dictionaryViewModel::forgetDismissed,
                             onPreviewContacts = dictionaryViewModel::previewContactsImport,

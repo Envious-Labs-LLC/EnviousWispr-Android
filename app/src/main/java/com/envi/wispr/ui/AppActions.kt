@@ -85,6 +85,7 @@ internal class DictionaryActions(
     val onImport: (String) -> Unit,
     val onSetLearningEnabled: (Boolean) -> Unit = {},
     val onRemoveLearningFiles: (() -> Unit)? = null,
+    val onDownloadLearningBase: (() -> Unit)? = null,
     val onRemoveLearned: (String) -> Unit = {},
     val onForgetDismissed: () -> Unit = {},
     val onPreviewContacts: suspend () -> ContactsImportPlan = { ContactsImportPlan.EMPTY },

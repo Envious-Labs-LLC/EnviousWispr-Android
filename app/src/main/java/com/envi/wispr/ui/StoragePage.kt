@@ -56,7 +56,10 @@ internal fun StoragePage() {
                 try {
                     StorageReading.Measured(
                         ModelFootprint.measureFolder(ModelStorage.root(context), ModelManifest.all)
-                            .withEngineCaches { model -> EngineCache.bytes(context, model) },
+                            .withEngineCaches { model ->
+                                EngineCache.bytes(context, model) +
+                                    if (model == ModelManifest.dictionaryCheckMicro) com.envi.wispr.dictionary.DictionaryMicroJudge.cacheBytes(context) else 0L
+                            },
                     )
                 } catch (cancellation: CancellationException) {
                     // Cancellation is the page going away, not a measurement failure. Rethrowing keeps

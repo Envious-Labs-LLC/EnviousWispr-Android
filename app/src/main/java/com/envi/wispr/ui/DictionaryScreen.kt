@@ -315,6 +315,9 @@ private fun DictionaryLearningControls(
     autoPasteReady: Boolean,
     setEnabled: (Boolean) -> Unit,
     onRemoveFiles: (() -> Unit)? = null,
+    progress: Int? = null,
+    missingBase: String? = null,
+    onDownloadBase: (() -> Unit)? = null,
 ) {
     var showConsent by rememberSaveable { mutableStateOf(false) }
     val status = when (state) {
@@ -333,6 +336,13 @@ private fun DictionaryLearningControls(
         Column(Modifier.weight(1f)) {
             Text(stringResource(R.string.dictionary_learning_title), style = MaterialTheme.typography.titleMedium)
             Text(stringResource(status), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (progress != null) {
+                Text(stringResource(R.string.dictionary_learning_progress, progress), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (missingBase != null && state != DictionaryConsent.State.OFF && state != DictionaryConsent.State.STOPPING) {
+                Text(stringResource(R.string.dictionary_learning_needs_base, missingBase), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (onDownloadBase != null) TextButton(onClick = onDownloadBase) { Text(stringResource(R.string.dictionary_learning_download_base)) }
+            }
         }
         when (state) {
             DictionaryConsent.State.OFF, DictionaryConsent.State.SAVE_ON_FAILED -> Row {
@@ -342,6 +352,10 @@ private fun DictionaryLearningControls(
                 TextButton(onClick = { showConsent = true }) { Text(stringResource(R.string.dictionary_learning_enable)) }
             }
             DictionaryConsent.State.STOPPING -> Unit
+            DictionaryConsent.State.READY -> Row {
+                if (!useReady) TextButton(onClick = { setEnabled(true) }) { Text(stringResource(R.string.dictionary_learning_retry)) }
+                TextButton(onClick = { setEnabled(false) }) { Text(stringResource(R.string.dictionary_learning_disable)) }
+            }
             DictionaryConsent.State.MODELS_MISSING -> Row {
                 TextButton(onClick = { setEnabled(true) }) { Text(stringResource(R.string.dictionary_learning_retry)) }
                 TextButton(onClick = { setEnabled(false) }) { Text(stringResource(R.string.dictionary_learning_disable)) }
@@ -389,6 +403,9 @@ internal fun DictionaryScreen(
     learningUseReady: Boolean = false,
     learningAutoPasteReady: Boolean = false,
     onRemoveLearningFiles: (() -> Unit)? = null,
+    learningProgress: Int? = null,
+    learningMissingBase: String? = null,
+    onDownloadLearningBase: (() -> Unit)? = null,
     onSetLearningEnabled: (Boolean) -> Unit = {},
     onRemoveLearned: (String) -> Unit = {},
     onForgetDismissed: () -> Unit = {},
@@ -605,7 +622,7 @@ internal fun DictionaryScreen(
             Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
         }
         if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) {
-            DictionaryLearningControls(learningState, learningUseReady, learningAutoPasteReady, onSetLearningEnabled, onRemoveLearningFiles)
+            DictionaryLearningControls(learningState, learningUseReady, learningAutoPasteReady, onSetLearningEnabled, onRemoveLearningFiles, learningProgress, learningMissingBase, onDownloadLearningBase)
             Text(stringResource(R.string.dictionary_auto_learned), style = MaterialTheme.typography.titleMedium)
             learned.forEach { pair ->
                 Row(verticalAlignment = Alignment.CenterVertically) {

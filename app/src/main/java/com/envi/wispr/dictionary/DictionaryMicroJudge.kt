@@ -161,6 +161,10 @@ internal object DictionaryMicroJudge {
         }
     }
 
+    /** Bytes the private cache holds now (every generation and staging), for the Storage page. */
+    fun cacheBytes(context: Context): Long =
+        root(context).listFiles().orEmpty().sumOf { folder -> folder.listFiles().orEmpty().filter { it.isFile }.sumOf { it.length() } }
+
     /** Removes every generation of the private cache (Remove of the Micro checker); the caller holds the exclusive lease. */
     fun removeCache(context: Context): Boolean =
         root(context).listFiles().orEmpty().map { removeFiles(it) }.all { it } && (!root(context).exists() || root(context).delete())

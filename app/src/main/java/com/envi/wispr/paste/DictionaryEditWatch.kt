@@ -209,7 +209,7 @@ internal class DictionaryEditWatch(
             current.deciding -> "the watch window ended after the fix check finished without learning"
             candidate == null -> "the watch window ended with no learnable fix seen"
             current.hadOverlappingComposition -> "the watch window ended without a qualifying completion signal after the keyboard composed over the fixed word"
-            else -> "the watch window ended without a qualifying completion signal (two matching cursor positions outside the fixed word)"
+            else -> "the watch window ended without a qualifying completion signal (a cursor move from inside the fixed word to outside it, then a second move to a different place outside it)"
         }
     }
 

@@ -361,10 +361,11 @@ class PasteAccessibilityService : AccessibilityService() {
             if (!canSend()) { DebugLogger.log("DictionaryEdit", "Not learned: learning or the take changed before checking"); return@launch }
             val verdict = judgeDictionaryEdit(this@PasteAccessibilityService, candidate, canSend, editDeadline)
             if (verdict != true) {
-                DebugLogger.log("DictionaryEdit", if (verdict == false) "Not learned: the judge declined the fix" else "Not learned: the judge returned no decision")
+                DebugLogger.log("DictionaryEdit", if (verdict == false) "Not learned: the judge declined the fix" else "Not learned: no judge decision was received (service unavailable, busy, or out of time)")
                 return@launch
             }
-            if (!canSend() || !claim()) { DebugLogger.log("DictionaryEdit", "Not learned: the field or learning changed before saving"); return@launch }
+            if (!canSend()) { DebugLogger.log("DictionaryEdit", "Not learned: learning or the take changed before saving"); return@launch }
+            if (!claim()) { DebugLogger.log("DictionaryEdit", "Not learned: the save claim failed (the field check failed, the watch ended, or learning changed)"); return@launch }
             val repository = CustomTermRepository(applicationContext)
             val saved = runCatching {
                 DictionaryConsent.saveIfCurrent(saveToken) { repository.saveLearned(candidate.original, candidate.replacement) }
@@ -399,11 +400,12 @@ class PasteAccessibilityService : AccessibilityService() {
         evidence: ObservedInsertion,
         captured: EditorInputSession.Captured,
     ) {
-        if (!DictionaryConsent.allowed || dictionaryTakeId != takeId) return
         fun skip(reason: String) = DebugLogger.log("DictionaryEdit", "Not watching: $reason")
+        if (!DictionaryConsent.allowed) return skip("learning is not ready")
+        if (dictionaryTakeId != takeId) return skip("this take was not registered for learning, or a newer take started")
         val target = tracker.pinnedObservationTarget() ?: return skip("no eligible field (none pinned, or the field is protected)")
         val packageName = target.node.packageName?.toString() ?: return skip("the field has no app name")
-        if (packageName == this.packageName) return
+        if (packageName == this.packageName) return skip("the field belongs to EnviousWispr itself")
         val generation = editorInputSession?.observationGeneration(packageName, captured)
             ?: return skip("the keyboard session could not be matched to the insertion")
         dictionaryWatch?.arm(evidence, target, generation)

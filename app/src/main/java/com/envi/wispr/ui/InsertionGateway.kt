@@ -27,11 +27,6 @@ internal object AccessibilityInsertionGateway : InsertionGateway {
     override fun pinnedFieldId(): String? = PasteAccessibilityService.pinnedFieldId()
     override fun releasePinnedTarget() = PasteAccessibilityService.releasePinnedTarget()
     override fun pasteWhenTargetReturns(row: HistoryRow, text: String, policy: ClipboardInsertionPolicy, takeId: String, acceptedAtMs: Long): InsertionHandoff =
-        PasteAccessibilityService.pasteWhenTargetReturns(row, text, policy = policy, takeId = takeId, acceptedAtMs = acceptedAtMs).also { handoff ->
-            // The final handoff is the one owner of admission refusals, whichever layer refused (service or runner).
-            if (com.envi.wispr.BuildConfig.DICTIONARY_LEARNING_AVAILABLE && handoff != InsertionHandoff.SCHEDULED) {
-                com.envi.wispr.debug.DebugLogger.log("DictionaryEdit", "Not watching: check=insertion_handoff_refused handoff=${handoff.name}", takeId)
-            }
-        }
+        PasteAccessibilityService.pasteWhenTargetReturns(row, text, policy = policy, takeId = takeId, acceptedAtMs = acceptedAtMs)
     override fun isBound(): Boolean = PasteAccessibilityService.isBound.value
 }

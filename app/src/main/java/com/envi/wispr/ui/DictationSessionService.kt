@@ -281,10 +281,11 @@ class DictationSessionService : Service() {
             chooseLearnedUse = if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) {
                 {
                     // One take-start snapshot of the saved model, with its authorization token (null: no check this take).
-                    // The saved local model from storage now; any later write bumps the take's token (r4 #5), so a stale
-                    // pairing abstains rather than mixing models.
-                    val saved = providerConfiguration.loadLocalPolishModel()
-                    DictionaryConsent.useToken(LearnedUseRoute.routeFor(saved))?.let { LearnedUseRoute.forTake(saved, it) }
+                    // The saved route cached off the take path; any saved-model write bumps the take's token first, so a stale
+                    // pairing abstains rather than mixing models (review r4 #5, r5 #5).
+                    DictionaryConsent.savedRoute?.let { route ->
+                        DictionaryConsent.useToken(route)?.let { token -> LearnedUseRoute(route, java.util.UUID.randomUUID().toString(), token) }
+                    }
                 }
             } else null,
             learnedUseAuthorized = { use -> DictionaryConsent.useTokenValid(use.route, use.token) },

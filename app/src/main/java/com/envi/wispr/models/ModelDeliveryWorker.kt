@@ -279,7 +279,11 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
                 // Only interrupted renames must be settled here; staged bytes, verified or not, are normal delivery's
                 // to finish, repair or discard (review r3 #1).
                 if (!store.interruptedRename(model)) true
-                else guardedSwap(model) { store.reconcile(model); !store.interruptedRename(model) }?.takeIf { it }
+                // Self-learning files: restore only; any promotion goes through the guarded admission (r5 #2).
+                else guardedSwap(model) {
+                    if (model in ModelManifest.DICTIONARY) store.restoreOnly(model) else store.reconcile(model)
+                    !store.interruptedRename(model)
+                }?.takeIf { it }
             }
         } == true
     }
@@ -566,7 +570,7 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
          * The Dictionary switch's download (#574): KEEP, so a recheck never restarts an active transfer (review r1 #10), and
          * never over a pending Remove. Returns the id of the transfer now queued or running, for Off to cancel by id (F1).
          */
-        internal suspend fun enqueueDictionary(context: Context, model: ModelDescriptor): java.util.UUID? {
+        internal suspend fun enqueueDictionary(context: Context, model: ModelDescriptor, explicit: Boolean = false): java.util.UUID? {
             require(model in ModelManifest.DICTIONARY)
             val anyNetwork = ModelDownloadPolicy.anyNetwork(context, model)
             return withContext(Dispatchers.IO) {
@@ -576,6 +580,8 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
                     val running = manager.getWorkInfosForUniqueWork(downloadWorkName(model)).get().firstOrNull { !it.state.isFinished }
                     // KEEP leaves a live transfer and its controls alone (refuter C3); only new work starts from a clear control.
                     if (running != null) return@withContext running.id
+                    // A user's Pause holds until an explicit Resume or Retry, never an automatic re-verification (r5 #4).
+                    if (!explicit && ModelDeliveryControlStore(ModelStorage.root(context)).read(model) == ModelDeliveryControlState.PAUSED) return@withContext null
                     ModelDeliveryControlStore(ModelStorage.root(context)).clear(model)
                     val next = request(model, KIND_DOWNLOAD, anyNetwork)
                     manager.enqueueUniqueWork(downloadWorkName(model), ExistingWorkPolicy.KEEP, next).result.get()
@@ -595,7 +601,10 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
             if (workId == null) return false
             val manager = WorkManager.getInstance(context)
             val latest = manager.getWorkInfosForUniqueWork(downloadWorkName(model)).get().lastOrNull() ?: return false
-            return latest.id == workId && latest.state == androidx.work.WorkInfo.State.CANCELLED &&
+            // Paused either by cancellation or by the worker ending itself after it saw Pause (it then succeeds as paused).
+            val pausedEnd = latest.state == androidx.work.WorkInfo.State.CANCELLED ||
+                (latest.state == androidx.work.WorkInfo.State.SUCCEEDED && latest.outputData.getString(KEY_STATE) == DownloadState.PAUSED.name)
+            return latest.id == workId && pausedEnd &&
                 (KIND_TAG_PREFIX + KIND_REMOVE) !in latest.tags &&
                 ModelDeliveryControlStore(ModelStorage.root(context)).read(model) == ModelDeliveryControlState.PAUSED
         }

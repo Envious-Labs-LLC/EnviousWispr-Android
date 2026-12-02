@@ -112,7 +112,7 @@ internal object DictionaryMicroJudge {
         } finally {
             read.release()
         }
-        if (!built || !EgOneMnnRuntime.cacheBuilt(staging) || !writeManifest(staging, generation)) { removeFiles(staging); return false }
+        if (aborted.get() || !built || !EgOneMnnRuntime.cacheBuilt(staging) || !writeManifest(staging, generation)) { removeFiles(staging); return false }
         // Commit under a short exclusive lease, after rechecking the base it was built against (r6 #1).
         val committed = lock.withExclusive(LEASE_COMMIT_WAIT_MS) {
             // A base or checker reinstall, repair or removal since admission changes the stamps: never publish then.
@@ -164,6 +164,11 @@ internal object DictionaryMicroJudge {
             cache(context).takeIf { generationOf(it) == generation }?.let { removeFiles(it) }
         }
     }
+
+    private val aborted = java.util.concurrent.atomic.AtomicBoolean(false)
+    fun abortPrepare() = aborted.set(true)
+    fun clearAbort() = aborted.set(false)
+    fun prepareAborted(): Boolean = aborted.get()
 
     /** Bytes the private cache holds now (every generation and staging), for the Storage page. */
     fun cacheBytes(context: Context): Long =

@@ -323,7 +323,10 @@ private fun DictionaryLearningControls(
     onConfirmRoute: (() -> Unit)? = null,
     removal: String? = null,
     onRetry: (() -> Unit)? = null,
+    onRemovalSettled: (() -> Unit)? = null,
 ) {
+    // A finished Remove re-reads what is left on disk, so the button and the result always agree (review r5 #6).
+    androidx.compose.runtime.LaunchedEffect(removal) { if (removal == "removed" || removal == "failed") onRemovalSettled?.invoke() }
     var showConsent by rememberSaveable { mutableStateOf(false) }
     val status = when (state) {
         DictionaryConsent.State.OFF -> R.string.dictionary_learning_off
@@ -426,6 +429,7 @@ internal fun DictionaryScreen(
     onConfirmLearningRoute: (() -> Unit)? = null,
     learningRemoval: String? = null,
     onRetryLearning: (() -> Unit)? = null,
+    onLearningRemovalSettled: (() -> Unit)? = null,
     onSetLearningEnabled: (Boolean) -> Unit = {},
     onRemoveLearned: (String) -> Unit = {},
     onForgetDismissed: () -> Unit = {},
@@ -642,7 +646,7 @@ internal fun DictionaryScreen(
             Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
         }
         if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) {
-            DictionaryLearningControls(learningState, learningUseReady, learningAutoPasteReady, onSetLearningEnabled, onRemoveLearningFiles, learningProgress, learningMissingBase, onDownloadLearningBase, learningFilesRetained, learningRouteToConfirm, onConfirmLearningRoute, learningRemoval, onRetryLearning)
+            DictionaryLearningControls(learningState, learningUseReady, learningAutoPasteReady, onSetLearningEnabled, onRemoveLearningFiles, learningProgress, learningMissingBase, onDownloadLearningBase, learningFilesRetained, learningRouteToConfirm, onConfirmLearningRoute, learningRemoval, onRetryLearning, onLearningRemovalSettled)
             Text(stringResource(R.string.dictionary_auto_learned), style = MaterialTheme.typography.titleMedium)
             learned.forEach { pair ->
                 Row(verticalAlignment = Alignment.CenterVertically) {

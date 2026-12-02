@@ -20,6 +20,8 @@ private const val MAC_REFERENCE_THRESHOLD = 0.6803221702575684
 internal const val ROUTE_S1 = "s1"
 internal const val ROUTE_MICRO = "eg1-micro"
 private const val MICRO_PREPARE_BOUND_MS = 120_000L
+// A prepare that could not start promptly is stale: main's admission (no take, memory) no longer describes now.
+private const val PREPARE_START_WINDOW_MS = 2_000L
 private const val MICRO_WARM_BOUND_MS = 10_000L
 private const val MICRO_CLEANUP_BOUND_MS = 2_000L
 private const val LEASE_WAIT_MS = 300L
@@ -98,13 +100,22 @@ class DictionaryEngineService : Service() {
             if (callback != null) publish(callback, null)
         }
 
+        override fun abortPrepare() {
+            if (inEngineProcess()) DictionaryMicroJudge.abortPrepare()
+        }
+
         override fun prepareUse(route: String?, callback: IDictionaryEditResult?) {
             if (callback == null) return
             if (!BuildConfig.DICTIONARY_LEARNING_AVAILABLE || !inEngineProcess()) { publish(callback, null); return }
             if (route != ROUTE_MICRO) { publish(callback, true); return }
+            val received = android.os.SystemClock.elapsedRealtime()
+            DictionaryMicroJudge.clearAbort()
             val queued = microSubmit {
                 // A take's warm state is never unloaded by a cache build (refuter C4).
-                if (DictionaryMicroJudge.resident) { publish(callback, false); return@microSubmit }
+                // Revalidated when the build starts (review r5 #3): stale requests and aborted ones never load.
+                if (DictionaryMicroJudge.resident || android.os.SystemClock.elapsedRealtime() - received > PREPARE_START_WINDOW_MS ||
+                    DictionaryMicroJudge.prepareAborted()
+                ) { publish(callback, false); return@microSubmit }
                 // Memory is rechecked when the build actually starts, not only when it was asked for (review r3 #4).
                 if (!DictionaryMemoryAdmission.allowsWarmup(this@DictionaryEngineService)) { publish(callback, false); return@microSubmit }
                 val bound = deadline.arm(MICRO_PREPARE_BOUND_MS, ::stopOwnProcess)

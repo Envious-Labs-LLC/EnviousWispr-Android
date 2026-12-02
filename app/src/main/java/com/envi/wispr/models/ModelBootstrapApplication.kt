@@ -189,7 +189,10 @@ class ModelBootstrapApplication : Application() {
         // #108: the swap gate opens once no admission is left half done (a cheap check for `.old`, no hashing), so
         // no engine binds while recovery could still move a model folder. The common start opens it right here.
         val modelStore = ModelStorage.deliveryStore(app)
-        val interrupted = runCatching { ModelManifest.all.any(modelStore::interruptedAdmission) }.getOrDefault(true)
+        // Self-learning descriptors count only an interrupted rename; their staged downloads never hold the gate (r5 #1).
+        val interrupted = runCatching {
+            ModelManifest.all.any { if (it in ModelManifest.DICTIONARY) modelStore.interruptedRename(it) else modelStore.interruptedAdmission(it) }
+        }.getOrDefault(true)
         if (!interrupted) ModelSwapGate.main.recovered()
         speechUpgradeScope.launch {
             // #492: an admission a process death interrupted is finished or undone before anything decides the

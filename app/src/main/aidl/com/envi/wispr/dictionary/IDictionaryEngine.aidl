@@ -17,4 +17,6 @@ oneway interface IDictionaryEngine {
     void checkUseFor(String route, String key, String word, String original, String rewritten, long deadlineElapsedMs, IDictionaryEditResult callback);
     // Releases the warm state primed for [key]; a no-op for any other key.
     void retireWarmFor(String route, String key);
+    // Appended (review r5 #3): drops a queued or running EG-1 Micro cache build before it loads or commits.
+    void abortPrepare();
 }

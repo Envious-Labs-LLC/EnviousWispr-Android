@@ -66,7 +66,7 @@ internal object DictionaryConsent {
         if (!BuildConfig.DICTIONARY_LEARNING_AVAILABLE) return
         val app = context.applicationContext
         bindPrefs(app)
-        appScope.launch { if (current.value == State.READY || current.value == State.MODELS_MISSING) verify(app, request) }
+        appScope.launch { if (current.value == State.READY || current.value == State.MODELS_MISSING) verify(app, request, explicit = true) }
     }
     private val routeToConfirmState = MutableStateFlow<com.envi.wispr.models.ModelDescriptor?>(null)
     /** The checker descriptor waiting for the user's download confirmation after a saved-model change, or null. */
@@ -84,7 +84,7 @@ internal object DictionaryConsent {
             AppPreferences(context.applicationContext).dictionaryConsent.first() &&
             withContext(Dispatchers.IO) { com.envi.wispr.models.ModelDeliveryWorker.isPausedTransfer(context, model, workId) }
         ) {
-            com.envi.wispr.models.ModelDeliveryWorker.enqueueDictionary(context, model)?.let { capturedTransfers += it }
+            com.envi.wispr.models.ModelDeliveryWorker.enqueueDictionary(context, model, explicit = true)?.let { capturedTransfers += it }
         }
     }
 
@@ -95,7 +95,7 @@ internal object DictionaryConsent {
         appScope.launch {
             confirmedRoute = if (shown == ModelManifest.dictionaryCheckMicro) ROUTE_MICRO else ROUTE_S1
             routeToConfirmState.value = null
-            if (current.value == State.READY || current.value == State.MODELS_MISSING) verify(app, request)
+            if (current.value == State.READY || current.value == State.MODELS_MISSING) verify(app, request, explicit = true)
         }
     }
 
@@ -105,6 +105,19 @@ internal object DictionaryConsent {
             // The same inventory Remove deletes: the final folder and every staging, `.old` or quarantine artifact (r4 #8).
             ModelStorage.directory(context, model).exists() || ModelStorage.deliveryStore(context).hasArtifacts(model)
         } || DictionaryMicroJudge.cacheBytes(context) > 0L
+
+    // The saved local model's checker route, read off the take path (at verify and after every saved-model write), so take
+    // start never blocks on settings storage to choose an optional checker (review r5 #5).
+    @Volatile var savedRoute: String? = null
+        private set
+
+    private fun refreshSavedRoute(context: Context) {
+        appScope.launch {
+            savedRoute = withContext(Dispatchers.IO) {
+                runCatching { LearnedUseRoute.routeFor(com.envi.wispr.providers.ProviderConfigurationRepository(context.applicationContext).loadLocalPolishModel()) }.getOrNull()
+            }
+        }
+    }
 
     /** The verified later-use route, for the Dictionary screen (null while that route's files download or prepare). */
     val useReady = useRouteState.asStateFlow()
@@ -168,6 +181,8 @@ internal object DictionaryConsent {
             if (!enabled) {
                 writeMutex.withLock { saveToken.incrementAndGet() }
                 DictionaryUseWarmup.closeAll()
+                // A Micro cache build queued or running stops before it loads, or before it commits (review r5 #3).
+                abortDictionaryPrepare(app)
             }
             bindPrefs(app)
             // On: the route saved now is confirmed BEFORE consent is saved; Off clears it only AFTER Off is saved, so a
@@ -192,18 +207,19 @@ internal object DictionaryConsent {
             }
             if (!enabled && request == ownRequest) confirmedRoute = null
             if (request != ownRequest) return@launch
-            if (enabled) verify(app, ownRequest) else publish(State.OFF)
+            if (enabled) verify(app, ownRequest, explicit = true) else publish(State.OFF)
         }
     }
 
-    private suspend fun verify(context: Context, ownRequest: Long) {
+    private suspend fun verify(context: Context, ownRequest: Long, explicit: Boolean = false) {
         publish(State.PREPARING)
         modelChecks.withLock {
             while (request == ownRequest) {
                 val revision = sharedModelRevision.get()
-                val route = LearnedUseRoute.routeFor(
-                    com.envi.wispr.providers.ProviderConfigurationRepository(context).loadLocalPolishModel(),
-                )
+                val route = LearnedUseRoute.routeFor(withContext(Dispatchers.IO) {
+                    com.envi.wispr.providers.ProviderConfigurationRepository(context).loadLocalPolishModel()
+                })
+                savedRoute = route
                 val learning = withContext(Dispatchers.IO) { DictionaryFiles.learningReady(context) }
                 if (request != ownRequest) return
                 val useFiles = withContext(Dispatchers.IO) { DictionaryFiles.useFilesReady(context, route) }
@@ -218,7 +234,7 @@ internal object DictionaryConsent {
                         if (unconfirmedChecker) { routeToConfirmState.value = model; return@forEach }
                         submissions.withLock {
                             if (request == ownRequest) {
-                                runCatching { withContext(Dispatchers.IO) { com.envi.wispr.models.ModelDeliveryWorker.enqueueDictionary(context, model) } }
+                                runCatching { withContext(Dispatchers.IO) { com.envi.wispr.models.ModelDeliveryWorker.enqueueDictionary(context, model, explicit) } }
                                     .getOrNull()?.let { capturedTransfers += it }
                             }
                         }
@@ -270,6 +286,7 @@ internal object DictionaryConsent {
         sharedModelRevision.incrementAndGet()
         useRoute = null
         DictionaryUseWarmup.closeAll()
+        refreshSavedRoute(context)
         appScope.launch {
             if (current.value == State.READY || current.value == State.MODELS_MISSING) {
                 verify(context.applicationContext, request)

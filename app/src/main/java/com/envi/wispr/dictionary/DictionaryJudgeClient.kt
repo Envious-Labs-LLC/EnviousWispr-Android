@@ -83,3 +83,20 @@ private suspend fun dictionaryDecision(
         }
     }
 }
+
+/** Off: asks `:dictionary` to drop a queued or running EG-1 Micro cache build (it stops before loading or before committing). */
+internal fun abortDictionaryPrepare(context: Context) {
+    val main = Handler(Looper.getMainLooper())
+    main.post {
+        lateinit var connection: ServiceConnection
+        connection = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName, binder: IBinder) {
+                runCatching { IDictionaryEngine.Stub.asInterface(binder).abortPrepare() }
+                EngineBindings.unbind(connection)
+            }
+            override fun onServiceDisconnected(name: ComponentName) = Unit
+        }
+        // Bind only if the worker already runs: an abort never starts the process.
+        if (!EngineBindings.bind(context.applicationContext, EngineBindings.Engine.DICTIONARY, connection, 0) {}) EngineBindings.unbind(connection)
+    }
+}

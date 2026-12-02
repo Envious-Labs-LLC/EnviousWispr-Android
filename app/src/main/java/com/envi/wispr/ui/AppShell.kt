@@ -252,6 +252,7 @@ internal fun EnviousWisprApp(
                             learningRouteToConfirm = state.dictionary.learningRouteToConfirm,
                             learningRemoval = state.models.dictionaryRemoval,
                             onRetryLearning = actions.dictionary.onRetryLearning,
+                            onLearningRemovalSettled = actions.dictionary.onLearningRemovalSettled,
                             onConfirmLearningRoute = actions.dictionary.onConfirmLearningRoute,
                             learningAutoPasteReady = state.readiness.autoPaste == com.envi.wispr.paste.AutoPasteAvailability.LIVE,
                             onSetLearningEnabled = actions.dictionary.onSetLearningEnabled,

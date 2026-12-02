@@ -360,7 +360,8 @@ private fun DictionaryLearningControls(
         }
         when (state) {
             DictionaryConsent.State.OFF, DictionaryConsent.State.SAVE_ON_FAILED -> Row {
-                if (onRemoveFiles != null && filesRetained && removal != "removing" && removal != "removed") {
+                // Available whenever files remain on disk, whatever an earlier Remove reported (review r4 #7).
+                if (onRemoveFiles != null && filesRetained && removal != "removing") {
                     TextButton(onClick = onRemoveFiles) { Text(stringResource(R.string.dictionary_learning_remove_files)) }
                 }
                 TextButton(onClick = { showConsent = true }) { Text(stringResource(R.string.dictionary_learning_enable)) }

@@ -158,7 +158,7 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
         val transport = HttpsRangeTransport(transferNetwork)
         // A finished download is applied with dictation paused and the engines stopped (#108). While a take runs it
         // ends STAGED, the complete revision waits in staging, and the next idle moment applies it without a refetch.
-        val result = whenIdle { store.download(model, transport, object : DownloadControl {
+        val result = try { whenIdle { store.download(model, transport, object : DownloadControl {
             override fun isStopped() = this@ModelDeliveryWorker.isStopped
             override fun isPaused() = controls.read(model) == ModelDeliveryControlState.PAUSED
             override fun isCancelled() = controls.read(model) == ModelDeliveryControlState.CANCELLED
@@ -186,7 +186,10 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
             if (status.state != DownloadState.STAGED) return@let status
             setProgressAsync(Data.Builder().putString(KEY_STATE, status.state.name).putLong(KEY_BYTES, totalBytes).putLong(KEY_TOTAL, totalBytes).build())
             null
-        } } ?: run {
+        } } } catch (_: LearningOffAtAdmission) {
+            ModelDeliveryNotification.clear(applicationContext, model)
+            return@withContext Result.success()
+        } ?: run {
             ModelDeliveryNotification.clear(applicationContext, model)
             // Learning switched off before admission: finished, not contention, so nothing retries (review r3 #3).
             if (dictionaryOffAtAdmission) return@withContext Result.success()
@@ -242,9 +245,16 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
     /** Set when an admission found learning switched off; the run then ends as finished, never as contention (r3 #3). */
     @Volatile private var dictionaryOffAtAdmission = false
 
-    private fun dictionaryAdmissionAllowed(model: ModelDescriptor): Boolean =
-        (model !in ModelManifest.DICTIONARY || kotlinx.coroutines.runBlocking { dictionaryDownloadAllowed() })
-            .also { if (!it) dictionaryOffAtAdmission = true }
+    /** Thrown out of an admission that found learning off: not contention, so it leaves every retry loop at once (r4 #2). */
+    private class LearningOffAtAdmission : RuntimeException()
+
+    private fun dictionaryAdmissionAllowed(model: ModelDescriptor): Boolean {
+        if (model in ModelManifest.DICTIONARY && !kotlinx.coroutines.runBlocking { dictionaryDownloadAllowed() }) {
+            dictionaryOffAtAdmission = true
+            throw LearningOffAtAdmission()
+        }
+        return true
+    }
 
     private fun gatedAdmission(model: ModelDescriptor, controls: ModelDeliveryControlStore, mutation: () -> Boolean): Boolean? =
         // Checked before the swap (no engine stop for Off) and again inside it, after the locks.
@@ -580,6 +590,16 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
             ids.forEach { id -> runCatching { manager.cancelWorkById(id).result.get() } }
         }
 
+        /** True when [workId] is the dictionary model's latest transfer and it was paused (cancelled by Pause, not Remove). */
+        internal fun isPausedTransfer(context: Context, model: ModelDescriptor, workId: java.util.UUID?): Boolean {
+            if (workId == null) return false
+            val manager = WorkManager.getInstance(context)
+            val latest = manager.getWorkInfosForUniqueWork(downloadWorkName(model)).get().lastOrNull() ?: return false
+            return latest.id == workId && latest.state == androidx.work.WorkInfo.State.CANCELLED &&
+                (KIND_TAG_PREFIX + KIND_REMOVE) !in latest.tags &&
+                ModelDeliveryControlStore(ModelStorage.root(context)).read(model) == ModelDeliveryControlState.PAUSED
+        }
+
         /** Serializes dictionary download submissions against Remove (Play route G1). */
         private val dictionarySubmissions = Any()
 
@@ -665,10 +685,11 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
             manager.cancelUniqueWork(adoptionWorkName(model))
         }
 
-        internal suspend fun resume(context: Context, model: ModelDescriptor, activateForPolish: Boolean = false) {
-            // A notification Resume never restarts a self-learning transfer after Off (review r2 #6).
+        internal suspend fun resume(context: Context, model: ModelDescriptor, activateForPolish: Boolean = false, workId: java.util.UUID? = null) {
+            // A notification Resume never restarts a self-learning transfer after Off, nor one that is not its own paused
+            // transfer, nor a checker for a route the user has not confirmed (review r2 #6, r4 #3).
             if (model in ModelManifest.DICTIONARY) {
-                com.envi.wispr.dictionary.DictionaryConsent.resumeTransfer(context, model)
+                com.envi.wispr.dictionary.DictionaryConsent.resumeTransfer(context, model, workId)
                 return
             }
             enqueue(context, model, activateForPolish)

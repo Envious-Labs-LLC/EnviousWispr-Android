@@ -199,15 +199,23 @@ class ModelBootstrapApplication : Application() {
                     // Files the `:dictionary` engine may still hold from the previous process: a non-blocking try of the
                     // dictionary file lock, else left for the delivery worker (Play route E3/G2).
                     runCatching {
-                        if (!com.envi.wispr.dictionary.DictionaryModelLock.covers(model)) modelStore.reconcile(model)
-                        // Store monitor first, then the non-blocking file-lock try (G2 order under the closed startup gate).
-                        else modelStore.withModelLock(model) {
-                            com.envi.wispr.dictionary.DictionaryModelLock.of(app).withExclusive(0L) { modelStore.reconcile(model) }
-                        } ?: run {
-                            // The lock was held (a previous process's engine): the delivery worker settles it under the
-                            // full store, gate and lock order on its next run, queued now (refuter C1).
-                            if (modelStore.interruptedRename(model)) runCatching { ModelDeliveryWorker.enqueueOwedUpdate(app, model) }
-                            false
+                        when {
+                            !com.envi.wispr.dictionary.DictionaryModelLock.covers(model) -> modelStore.reconcile(model)
+                            // Self-learning files: only an interrupted rename is undone at startup; a staged download is
+                            // never promoted here, since consent may be off (review r4 #1). Delivery finishes it later.
+                            model in ModelManifest.DICTIONARY -> modelStore.withModelLock(model) {
+                                if (!modelStore.interruptedRename(model)) false
+                                else com.envi.wispr.dictionary.DictionaryModelLock.of(app).withExclusive(0L) { modelStore.restoreOnly(model) } ?: false
+                            }
+                            // Store monitor first, then the non-blocking file-lock try (G2 order under the closed startup gate).
+                            else -> modelStore.withModelLock(model) {
+                                com.envi.wispr.dictionary.DictionaryModelLock.of(app).withExclusive(0L) { modelStore.reconcile(model) }
+                            } ?: run {
+                                // The lock was held (a previous process's engine): the delivery worker settles it under the
+                                // full store, gate and lock order, queued now (refuter C1).
+                                if (modelStore.interruptedRename(model)) ModelDeliveryWorker.enqueueOwedUpdate(app, model)
+                                false
+                            }
                         }
                     }
                         .onSuccess { if (it) com.envi.wispr.debug.DebugLogger.log("ModelDelivery", "Recovered an interrupted model admission (${model.id})") }

@@ -96,12 +96,16 @@ internal class ModelWorkViewModel(
                     val total = running.sumOf { it.progress.getLong(ModelDeliveryWorker.KEY_TOTAL, 0L) }
                     val bytes = running.sumOf { it.progress.getLong(ModelDeliveryWorker.KEY_BYTES, 0L) }
                     val progress = if (running.isEmpty()) null else if (total > 0L) ((bytes * 100) / total).toInt().coerceIn(0, 100) else 0
-                    // Removal is read from the Remove work's own terminal state, per descriptor (review r3 #9).
-                    val removes = all.filter { (ModelDeliveryWorker.KIND_TAG_PREFIX + ModelDeliveryWorker.KIND_REMOVE) in it.tags }
+                    // Removal is read from each descriptor's own latest work (review r3 #9, r4 #7): "removed" only when every
+                    // descriptor's latest work is a Remove that succeeded; a missing or failed one is not success.
+                    val removeTag = ModelDeliveryWorker.KIND_TAG_PREFIX + ModelDeliveryWorker.KIND_REMOVE
+                    val latest = lists.map { it.lastOrNull() }
+                    val removes = latest.filter { it != null && removeTag in it.tags }.filterNotNull()
                     val removal = when {
                         removes.isEmpty() -> null
                         removes.any { !it.state.isFinished } -> "removing"
-                        removes.any { it.state == WorkInfo.State.FAILED || it.state == WorkInfo.State.CANCELLED } -> "failed"
+                        removes.any { it.state != WorkInfo.State.SUCCEEDED } -> "failed"
+                        removes.size < latest.size -> "failed"
                         else -> "removed"
                     }
                     progress to removal

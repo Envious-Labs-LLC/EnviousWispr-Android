@@ -36,8 +36,8 @@ internal suspend fun checkDictionaryUse(
     }
 
 /** Asks `:dictionary` to build the route's private engine cache (EG-1 Micro), outside dictation. True when ready. */
-internal suspend fun prepareDictionaryUse(context: Context, route: String, timeoutMs: Long): Boolean? =
-    dictionaryDecision(context, SystemClock.elapsedRealtime() + timeoutMs, { true }) { engine, _, callback ->
+internal suspend fun prepareDictionaryUse(context: Context, route: String, timeoutMs: Long, canSend: () -> Boolean = { true }): Boolean? =
+    dictionaryDecision(context, SystemClock.elapsedRealtime() + timeoutMs, canSend) { engine, _, callback ->
         engine.prepareUse(route, callback)
     }
 

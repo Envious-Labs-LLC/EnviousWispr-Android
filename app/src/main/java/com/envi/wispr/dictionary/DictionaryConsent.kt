@@ -76,8 +76,14 @@ internal object DictionaryConsent {
      * A notification Resume: the saved-consent check, the enqueue and the id capture happen under the same mutex Off takes,
      * so the resumed transfer is either refused or cancelled by Off (review r3 #5).
      */
-    suspend fun resumeTransfer(context: Context, model: com.envi.wispr.models.ModelDescriptor) = submissions.withLock {
-        if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE && AppPreferences(context.applicationContext).dictionaryConsent.first()) {
+    suspend fun resumeTransfer(context: Context, model: com.envi.wispr.models.ModelDescriptor, workId: java.util.UUID?) = submissions.withLock {
+        bindPrefs(context)
+        val routeConfirmed = model == ModelManifest.dictionaryLearning ||
+            confirmedRoute == (if (model == ModelManifest.dictionaryCheckMicro) ROUTE_MICRO else ROUTE_S1)
+        if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE && routeConfirmed &&
+            AppPreferences(context.applicationContext).dictionaryConsent.first() &&
+            withContext(Dispatchers.IO) { com.envi.wispr.models.ModelDeliveryWorker.isPausedTransfer(context, model, workId) }
+        ) {
             com.envi.wispr.models.ModelDeliveryWorker.enqueueDictionary(context, model)?.let { capturedTransfers += it }
         }
     }
@@ -96,8 +102,8 @@ internal object DictionaryConsent {
     /** True when any self-learning file is still on this phone (Off keeps them until Remove). */
     fun filesRetained(context: Context): Boolean =
         ModelManifest.DICTIONARY.any { model ->
-            ModelStorage.directory(context, model).exists() ||
-                listOf(".${model.id}.download", ".${model.id}.old").any { java.io.File(ModelStorage.root(context), it).exists() }
+            // The same inventory Remove deletes: the final folder and every staging, `.old` or quarantine artifact (r4 #8).
+            ModelStorage.directory(context, model).exists() || ModelStorage.deliveryStore(context).hasArtifacts(model)
         } || DictionaryMicroJudge.cacheBytes(context) > 0L
 
     /** The verified later-use route, for the Dictionary screen (null while that route's files download or prepare). */
@@ -164,11 +170,11 @@ internal object DictionaryConsent {
                 DictionaryUseWarmup.closeAll()
             }
             bindPrefs(app)
-            // The switch confirms the route saved now; Off forgets it.
-            confirmedRoute = if (enabled) LearnedUseRoute.routeFor(
+            // On: the route saved now is confirmed BEFORE consent is saved; Off clears it only AFTER Off is saved, so a
+            // death in between never leaves consent on with a route nobody confirmed (review r4 #6).
+            if (enabled) confirmedRoute = LearnedUseRoute.routeFor(
                 com.envi.wispr.providers.ProviderConfigurationRepository(app).loadLocalPolishModel(),
-            ) else null
-            if (!enabled) routeToConfirmState.value = null
+            ) else routeToConfirmState.value = null
             try {
                 preferenceWrites.withLock {
                     if (request == ownRequest) AppPreferences(app).setDictionaryConsent(enabled, NOTICE_VERSION)
@@ -184,6 +190,7 @@ internal object DictionaryConsent {
                 val ids = submissions.withLock { capturedTransfers.toList().also { capturedTransfers.clear() } }
                 withContext(Dispatchers.IO) { runCatching { com.envi.wispr.models.ModelDeliveryWorker.cancelCaptured(app, ids) } }
             }
+            if (!enabled && request == ownRequest) confirmedRoute = null
             if (request != ownRequest) return@launch
             if (enabled) verify(app, ownRequest) else publish(State.OFF)
         }
@@ -205,8 +212,6 @@ internal object DictionaryConsent {
                 if (request != ownRequest) return
                 // Queue whatever the switch owes and is missing, ordered against Off by [submissions] so no id escapes Off. A
                 // checker for a route the user has not confirmed is offered instead (saved model changed after the switch).
-                // A first verification after consent from an older build confirms the route saved then.
-                if (confirmedRoute == null) confirmedRoute = route
                 DictionaryFiles.downloadsFor(route).forEach { model ->
                     val unconfirmedChecker = model != ModelManifest.dictionaryLearning && route != confirmedRoute
                     if (!withContext(Dispatchers.IO) { ModelStorage.isReady(context, model) }) {
@@ -245,7 +250,11 @@ internal object DictionaryConsent {
                 waited += PREPARE_ADMISSION_POLL_MS
             }
             if (request != ownRequest || !(ModelSwapGate.main.idle && DictionaryMemoryAdmission.allowsWarmup(context))) return@launch
-            val ready = prepareDictionaryUse(context, ROUTE_MICRO, MICRO_PREPARE_WAIT_MS) == true
+            val ready = prepareDictionaryUse(context, ROUTE_MICRO, MICRO_PREPARE_WAIT_MS) {
+                // Rechecked when the connection arrives, right before the request is sent (review r4 #4).
+                request == ownRequest && revision == sharedModelRevision.get() && current.value == State.READY &&
+                    ModelSwapGate.main.idle && DictionaryMemoryAdmission.allowsWarmup(context)
+            } == true
             // Publish only if this request and the model revision it verified are still current.
             if (ready && request == ownRequest && revision == sharedModelRevision.get() && current.value == State.READY) {
                 useRoute = ROUTE_MICRO

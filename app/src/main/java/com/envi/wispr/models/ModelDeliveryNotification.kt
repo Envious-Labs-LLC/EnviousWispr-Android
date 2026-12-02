@@ -158,7 +158,7 @@ class ModelDeliveryCancelReceiver : BroadcastReceiver() {
         ) {
             when (action) {
                 ModelDeliveryNotification.ACTION_PAUSE -> ModelDeliveryWorker.pause(context, model, workId)
-                ModelDeliveryNotification.ACTION_RESUME -> ModelDeliveryWorker.resume(context, model)
+                ModelDeliveryNotification.ACTION_RESUME -> ModelDeliveryWorker.resume(context, model, workId = workId)
                 ModelDeliveryNotification.ACTION_CANCEL -> ModelDeliveryWorker.cancel(context, model, workId)
             }
         }.invokeOnCompletion { pending.finish() }

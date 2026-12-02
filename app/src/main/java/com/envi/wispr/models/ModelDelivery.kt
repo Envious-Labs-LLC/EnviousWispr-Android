@@ -169,6 +169,13 @@ internal class ModelDeliveryStore(
      */
     fun reconcile(model: ModelDescriptor): Boolean = synchronized(lock(model)) { reconcileLocked(model, admitFinished = true) }
 
+    /** Startup recovery that never promotes staging: an interrupted rename is undone, staged bytes stay for delivery (r4 #1). */
+    fun restoreOnly(model: ModelDescriptor): Boolean = synchronized(lock(model)) { reconcileLocked(model, admitFinished = false) }
+
+    /** Every artifact the installer keeps beside the final folder (staging, `.old`, quarantine): what Remove deletes. */
+    fun hasArtifacts(model: ModelDescriptor): Boolean =
+        root.listFiles()?.any { it.name.startsWith(".${model.id}.") } == true
+
     /** Runs [block] holding this model's store monitor, so a mutation can take it before the swap gate (Play route G2). */
     fun <T> withModelLock(model: ModelDescriptor, block: () -> T): T = synchronized(lock(model)) { block() }
 

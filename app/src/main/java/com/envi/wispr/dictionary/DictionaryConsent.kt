@@ -74,6 +74,8 @@ internal object DictionaryConsent {
     // Off and stays visible with Undo and Remove).
     private val writeMutex = Mutex()
     private val capturedTransfers = mutableSetOf<java.util.UUID>()
+    // Orders dictionary download submission and id capture against Off (review r2 #6).
+    private val submissions = Mutex()
     private val saveToken = java.util.concurrent.atomic.AtomicLong()
 
     /** The token an edit captures at dispatch. */
@@ -103,13 +105,8 @@ internal object DictionaryConsent {
         appScope.launch {
             val ownRequest = ++request
             publish(if (enabled) State.PREPARING else State.STOPPING)
-            // Off: STOPPING (published above) has closed observation and later use; then invalidate in-flight saves and
-            // cancel the transfers this switch queued, by their ids (Play route F1).
-            if (!enabled) {
-                writeMutex.withLock { saveToken.incrementAndGet() }
-                val ids = synchronized(capturedTransfers) { capturedTransfers.toList().also { capturedTransfers.clear() } }
-                withContext(Dispatchers.IO) { runCatching { com.envi.wispr.models.ModelDeliveryWorker.cancelCaptured(app, ids) } }
-            }
+            // Off: STOPPING (published above) has closed observation and later use; in-flight saves are invalidated.
+            if (!enabled) writeMutex.withLock { saveToken.incrementAndGet() }
             try {
                 preferenceWrites.withLock {
                     if (request == ownRequest) AppPreferences(app).setDictionaryConsent(enabled, NOTICE_VERSION)
@@ -117,6 +114,13 @@ internal object DictionaryConsent {
             } catch (_: IOException) {
                 if (request == ownRequest) publish(if (enabled) State.SAVE_ON_FAILED else State.SAVE_OFF_FAILED)
                 return@launch
+            }
+            // Off is saved before any transfer is cancelled, so every worker admission after this point reads Off; then
+            // the transfers this switch queued are cancelled by id, under the same mutex their submission holds (review
+            // r2 #6, Play route F1).
+            if (!enabled) {
+                val ids = submissions.withLock { capturedTransfers.toList().also { capturedTransfers.clear() } }
+                withContext(Dispatchers.IO) { runCatching { com.envi.wispr.models.ModelDeliveryWorker.cancelCaptured(app, ids) } }
             }
             if (request != ownRequest) return@launch
             if (enabled) verify(app, ownRequest) else publish(State.OFF)
@@ -133,38 +137,51 @@ internal object DictionaryConsent {
                 )
                 val learning = withContext(Dispatchers.IO) { DictionaryFiles.learningReady(context) }
                 if (request != ownRequest) return
-                var useFiles = withContext(Dispatchers.IO) { DictionaryFiles.useFilesReady(context, route) }
+                val useFiles = withContext(Dispatchers.IO) { DictionaryFiles.useFilesReady(context, route) }
                 val base = if (route == ROUTE_MICRO) ModelManifest.eg1Micro else ModelManifest.s1
                 missingBaseState.value = base.takeUnless { withContext(Dispatchers.IO) { ModelStorage.isReady(context, it) } }
                 if (request != ownRequest) return
-                // Queue whatever the switch owes and is missing; bases are offered by their own screens, never here.
+                // Queue whatever the switch owes and is missing, ordered against Off by [submissions] so no id escapes Off.
                 DictionaryFiles.downloadsFor(route).forEach { model ->
-                    if (request == ownRequest && !withContext(Dispatchers.IO) { ModelStorage.isReady(context, model) }) {
-                        runCatching { com.envi.wispr.models.ModelDeliveryWorker.enqueueDictionary(context, model) }
-                            .getOrNull()?.let { synchronized(capturedTransfers) { capturedTransfers += it } }
+                    if (!withContext(Dispatchers.IO) { ModelStorage.isReady(context, model) }) {
+                        submissions.withLock {
+                            if (request == ownRequest) {
+                                runCatching { withContext(Dispatchers.IO) { com.envi.wispr.models.ModelDeliveryWorker.enqueueDictionary(context, model) } }
+                                    .getOrNull()?.let { capturedTransfers += it }
+                            }
+                        }
                     }
                 }
-                // EG-1 Micro: the private engine cache is built once, outside dictation, by `:dictionary` (B6-R9).
-                if (useFiles && route == ROUTE_MICRO) {
-                    // The build runs only between takes and with memory headroom (B6-R9 r5 #2, review r1 #7).
-                    var waited = 0L
-                    while (request == ownRequest && waited < PREPARE_ADMISSION_WAIT_MS &&
-                        !(ModelSwapGate.main.idle && DictionaryMemoryAdmission.allowsWarmup(context))
-                    ) {
-                        kotlinx.coroutines.delay(PREPARE_ADMISSION_POLL_MS)
-                        waited += PREPARE_ADMISSION_POLL_MS
-                    }
-                    if (request != ownRequest) return
-                    useFiles = ModelSwapGate.main.idle && DictionaryMemoryAdmission.allowsWarmup(context) &&
-                        prepareDictionaryUse(context, ROUTE_MICRO, MICRO_PREPARE_WAIT_MS) == true
-                }
+                // A committed EG-1 Micro cache is checked directly (it lives in this app's own storage).
+                val useReadyNow = useFiles && (route != ROUTE_MICRO || withContext(Dispatchers.IO) { DictionaryMicroJudge.cachePublished(context) })
                 if (request != ownRequest) return
                 if (revision == sharedModelRevision.get()) {
+                    // Edit learning turns on as soon as its own files verify, never waiting on Micro preparation (review r2 #7).
                     verifiedRevision = revision
-                    useRoute = route.takeIf { learning && useFiles }
+                    useRoute = route.takeIf { learning && useReadyNow }
                     publish(if (learning) State.READY else State.MODELS_MISSING)
+                    if (learning && useFiles && !useReadyNow && route == ROUTE_MICRO) prepareMicro(context, ownRequest, revision)
                     return
                 }
+            }
+        }
+    }
+
+    /** Builds the EG-1 Micro private cache between takes, then turns Micro later use on if nothing changed meanwhile. */
+    private fun prepareMicro(context: Context, ownRequest: Long, revision: Long) {
+        appScope.launch {
+            var waited = 0L
+            while (request == ownRequest && waited < PREPARE_ADMISSION_WAIT_MS &&
+                !(ModelSwapGate.main.idle && DictionaryMemoryAdmission.allowsWarmup(context))
+            ) {
+                kotlinx.coroutines.delay(PREPARE_ADMISSION_POLL_MS)
+                waited += PREPARE_ADMISSION_POLL_MS
+            }
+            if (request != ownRequest || !(ModelSwapGate.main.idle && DictionaryMemoryAdmission.allowsWarmup(context))) return@launch
+            val ready = prepareDictionaryUse(context, ROUTE_MICRO, MICRO_PREPARE_WAIT_MS) == true
+            // Publish only if this request and the model revision it verified are still current.
+            if (ready && request == ownRequest && revision == sharedModelRevision.get() && current.value == State.READY) {
+                useRoute = ROUTE_MICRO
             }
         }
     }

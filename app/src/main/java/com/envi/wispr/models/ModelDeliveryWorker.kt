@@ -635,6 +635,13 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
         }
 
         internal suspend fun resume(context: Context, model: ModelDescriptor, activateForPolish: Boolean = false) {
+            // A notification Resume never restarts a self-learning transfer after Off (review r2 #6).
+            if (model in ModelManifest.DICTIONARY) {
+                if (com.envi.wispr.BuildConfig.DICTIONARY_LEARNING_AVAILABLE &&
+                    com.envi.wispr.settings.AppPreferences(context).dictionaryConsent.first()
+                ) enqueueDictionary(context, model)
+                return
+            }
             enqueue(context, model, activateForPolish)
         }
 

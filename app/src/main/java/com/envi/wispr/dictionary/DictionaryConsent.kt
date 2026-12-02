@@ -267,8 +267,13 @@ internal object DictionaryConsent {
     }
 
     /** Builds the EG-1 Micro private cache between takes, then turns Micro later use on if nothing changed meanwhile. */
+    private val preparing = java.util.concurrent.atomic.AtomicBoolean(false)
+
     private fun prepareMicro(context: Context, ownRequest: Long, revision: Long) {
+        // One preparation at a time (review r8 #2): a Retry while one is outstanding does not start another.
+        if (!preparing.compareAndSet(false, true)) return
         appScope.launch {
+          try {
             repeat(PREPARE_ATTEMPTS) {
                 var waited = 0L
                 while (request == ownRequest && waited < PREPARE_ADMISSION_WAIT_MS &&
@@ -280,12 +285,15 @@ internal object DictionaryConsent {
                 if (request != ownRequest || revision != sharedModelRevision.get()) return@launch
                 if (!(ModelSwapGate.main.idle && DictionaryMemoryAdmission.allowsWarmup(context))) return@launch
                 prepareInFlight = true
+                val stillWanted = { request == ownRequest && revision == sharedModelRevision.get() && current.value == State.READY }
                 val ready = try {
-                    prepareDictionaryUse(context, ROUTE_MICRO, MICRO_PREPARE_WAIT_MS) {
+                    prepareDictionaryUse(
+                        context, ROUTE_MICRO, MICRO_PREPARE_WAIT_MS,
                         // Rechecked when the connection arrives, right before the request is sent (review r4 #4).
-                        request == ownRequest && revision == sharedModelRevision.get() && current.value == State.READY &&
-                            ModelSwapGate.main.idle && DictionaryMemoryAdmission.allowsWarmup(context)
-                    } == true
+                        canSend = { stillWanted() && ModelSwapGate.main.idle && DictionaryMemoryAdmission.allowsWarmup(context) },
+                        // Asked by the worker right before loading (no take admitted, memory) and right before committing.
+                        mayProceed = { commit -> stillWanted() && (commit || (ModelSwapGate.main.idle && DictionaryMemoryAdmission.allowsWarmup(context))) },
+                    ) == true
                 } finally {
                     prepareInFlight = false
                 }
@@ -297,6 +305,9 @@ internal object DictionaryConsent {
                 // Not ready (a take started, memory, or a contended lease): wait for the next quiet moment and try again.
                 kotlinx.coroutines.delay(PREPARE_ADMISSION_POLL_MS)
             }
+          } finally {
+            preparing.set(false)
+          }
         }
     }
 

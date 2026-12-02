@@ -104,7 +104,18 @@ class DictionaryEngineService : Service() {
             if (inEngineProcess()) DictionaryMicroJudge.abortPrepare()
         }
 
+        override fun prepareUseGated(route: String?, gate: IDictionaryPrepareGate?, callback: IDictionaryEditResult?) {
+            if (callback == null) return
+            if (gate == null) { publish(callback, null); return }
+            prepare(route, callback) { commit -> runCatching { gate.mayProceed(commit) }.getOrDefault(false) }
+        }
+
+        // Ungated requests (older callers) are refused: a build must be authorized by the main-process owner (r8 #1).
         override fun prepareUse(route: String?, callback: IDictionaryEditResult?) {
+            if (callback != null) publish(callback, null)
+        }
+
+        private fun prepare(route: String?, callback: IDictionaryEditResult, mayProceed: (Boolean) -> Boolean) {
             if (callback == null) return
             if (!BuildConfig.DICTIONARY_LEARNING_AVAILABLE || !inEngineProcess()) { publish(callback, null); return }
             if (route != ROUTE_MICRO) { publish(callback, true); return }
@@ -120,7 +131,7 @@ class DictionaryEngineService : Service() {
                 if (!DictionaryMemoryAdmission.allowsWarmup(this@DictionaryEngineService)) { publish(callback, false); return@microSubmit }
                 val bound = deadline.arm(MICRO_PREPARE_BOUND_MS, ::stopOwnProcess)
                 val ready = try {
-                    runCatching { DictionaryMicroJudge.prepare(this@DictionaryEngineService, modelLock, prepareId) }.getOrDefault(false)
+                    runCatching { DictionaryMicroJudge.prepare(this@DictionaryEngineService, modelLock, prepareId, mayProceed) }.getOrDefault(false)
                 } finally { bound.cancel() }
                 publish(callback, ready)
             }

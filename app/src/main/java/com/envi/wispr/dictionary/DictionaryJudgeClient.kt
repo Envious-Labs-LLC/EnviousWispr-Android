@@ -36,10 +36,21 @@ internal suspend fun checkDictionaryUse(
     }
 
 /** Asks `:dictionary` to build the route's private engine cache (EG-1 Micro), outside dictation. True when ready. */
-internal suspend fun prepareDictionaryUse(context: Context, route: String, timeoutMs: Long, canSend: () -> Boolean = { true }): Boolean? =
-    dictionaryDecision(context, SystemClock.elapsedRealtime() + timeoutMs, canSend) { engine, _, callback ->
-        engine.prepareUse(route, callback)
+internal suspend fun prepareDictionaryUse(
+    context: Context,
+    route: String,
+    timeoutMs: Long,
+    canSend: () -> Boolean = { true },
+    mayProceed: (commit: Boolean) -> Boolean = { false },
+): Boolean? {
+    // The worker asks this, synchronously, right before its native load and right before its commit (review r8 #1).
+    val gate = object : IDictionaryPrepareGate.Stub() {
+        override fun mayProceed(commit: Boolean): Boolean = runCatching { mayProceed(commit) }.getOrDefault(false)
     }
+    return dictionaryDecision(context, SystemClock.elapsedRealtime() + timeoutMs, canSend) { engine, _, callback ->
+        engine.prepareUseGated(route, gate, callback)
+    }
+}
 
 /** The caller waits for one bounded outcome while the installed worker owns native work. */
 private suspend fun dictionaryDecision(

@@ -688,8 +688,12 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
         }
 
         internal fun cancel(context: Context, model: ModelDescriptor, workId: java.util.UUID? = null) = synchronized(dictionarySubmissions) {
-            // A stale notification never cancels a queued Remove or a newer transfer (Play route H3).
-            if (model in ModelManifest.DICTIONARY && !ownsActiveTransfer(WorkManager.getInstance(context), model, workId)) return@synchronized
+            // A stale notification never cancels a queued Remove or a newer transfer (Play route H3); the paused card's
+            // Cancel acts on its own paused transfer (review r8 #3).
+            if (model in ModelManifest.DICTIONARY &&
+                !ownsActiveTransfer(WorkManager.getInstance(context), model, workId) && !isPausedTransfer(context, model, workId)
+            ) return@synchronized
+            if (model in ModelManifest.DICTIONARY) ModelDeliveryNotification.clearPaused(context, model)
             ModelDeliveryControlStore(ModelStorage.root(context)).write(model, ModelDeliveryControlState.CANCELLED)
             val manager = WorkManager.getInstance(context)
             manager.cancelUniqueWork(downloadWorkName(model)).result.get()

@@ -1,6 +1,7 @@
 package com.envi.wispr.dictionary;
 
 import com.envi.wispr.dictionary.IDictionaryEditResult;
+import com.envi.wispr.dictionary.IDictionaryPrepareGate;
 
 oneway interface IDictionaryEngine {
     void judgeEdit(String original, String replacement, String context, long deadlineElapsedMs, IDictionaryEditResult callback);
@@ -19,4 +20,6 @@ oneway interface IDictionaryEngine {
     void retireWarmFor(String route, String key);
     // Appended (review r5 #3): drops a queued or running EG-1 Micro cache build before it loads or commits.
     void abortPrepare();
+    // Appended (review r8 #1): prepareUse whose native start and commit each ask [gate] in the main process first.
+    void prepareUseGated(String route, IDictionaryPrepareGate gate, IDictionaryEditResult callback);
 }

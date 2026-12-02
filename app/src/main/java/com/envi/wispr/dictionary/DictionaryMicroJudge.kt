@@ -84,7 +84,7 @@ internal object DictionaryMicroJudge {
      * Builds the weight cache outside dictation: one full load into a staging folder; after the native model is unloaded
      * the folder is renamed into place, which publishes it, so a take never maps a partial cache. True when published.
      */
-    fun prepare(context: Context, lock: DictionaryModelLock, prepareId: Long): Boolean {
+    fun prepare(context: Context, lock: DictionaryModelLock, prepareId: Long, mayProceed: (commit: Boolean) -> Boolean = { true }): Boolean {
         if (cachePublished(context)) return true
         val config = config(context) ?: return false
         val target = cache(context)
@@ -103,7 +103,7 @@ internal object DictionaryMicroJudge {
         // Build under a shared lease: it only reads the installed base (B6-R9 r5 #1).
         val read = lock.shared(LEASE_BUILD_WAIT_MS) ?: run { removeFiles(staging); return false }
         // Rechecked immediately before the native load, after the reads and the lease (review r7 #2).
-        if (resident || prepareAborted(prepareId)) { read.release(); removeFiles(staging); return false }
+        if (resident || prepareAborted(prepareId) || !mayProceed(false)) { read.release(); removeFiles(staging); return false }
         val built = try {
             try {
                 MnnNative.loadModel(config.path, "cpu", threads(context), staging.path, "").isEmpty()
@@ -122,7 +122,7 @@ internal object DictionaryMicroJudge {
             if (target.exists() && !cachePublished(context)) removeFiles(target)
             // The authorization check and the rename are one step against Off's abort (review r7 #3).
             synchronized(abortGate) {
-                inputStamps(context) == inputs && !prepareAborted(prepareId) && !target.exists() && staging.renameTo(target)
+                inputStamps(context) == inputs && !prepareAborted(prepareId) && mayProceed(true) && !target.exists() && staging.renameTo(target)
             }
         } == true
         if (!committed) removeFiles(staging)

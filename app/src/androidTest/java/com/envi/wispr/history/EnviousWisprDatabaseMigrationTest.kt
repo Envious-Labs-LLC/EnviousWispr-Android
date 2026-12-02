@@ -252,6 +252,32 @@ class EnviousWisprDatabaseMigrationTest {
         }
     }
 
+    /** A dictionary-first version 12 (the learned table, no Snippets column) reaches the same version 13. */
+    @Test fun migration12To13FromDictionaryFirstLayoutAddsTheSnippetColumnAndKeepsLearnedPairs() {
+        helper.createDatabase(TEST_DATABASE, 11).use { database ->
+            database.execSQL(
+                "CREATE TABLE IF NOT EXISTS learned_dictionary_pairs (" +
+                    "heardKey TEXT NOT NULL, replacementKey TEXT NOT NULL, revision TEXT NOT NULL, " +
+                    "heard TEXT, replacement TEXT, PRIMARY KEY(heardKey, replacementKey))",
+            )
+            database.execSQL(
+                "CREATE UNIQUE INDEX IF NOT EXISTS index_learned_dictionary_pairs_revision ON learned_dictionary_pairs (revision)",
+            )
+            database.execSQL(
+                "INSERT INTO learned_dictionary_pairs (heardKey, replacementKey, revision, heard, replacement) " +
+                    "VALUES ('basil', 'bazel', 'r1', 'basil', 'Bazel')",
+            )
+            database.version = 12
+        }
+        helper.runMigrationsAndValidate(TEST_DATABASE, 13, true, EnviousWisprDatabase.MIGRATION_12_13).use { database ->
+            database.query("SELECT replacement FROM learned_dictionary_pairs WHERE heardKey = 'basil'").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals("Bazel", cursor.getString(0))
+            }
+            database.query("SELECT snippetWordSpacing FROM transcripts").use { cursor -> assertEquals(0, cursor.count) }
+        }
+    }
+
     @Test fun migration10To11PreservesExistingDataAndKeepsLegacyRecoveryFactsUnknown() {
         fun snapshot(database: SupportSQLiteDatabase, table: String): Map<String, String?> =
             database.query("SELECT * FROM $table").use { cursor ->

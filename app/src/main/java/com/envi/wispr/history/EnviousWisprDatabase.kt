@@ -147,10 +147,16 @@ internal abstract class EnviousWisprDatabase : RoomDatabase() {
         /**
          * #574 learned dictionary pairs. Version 12 is Snippets' word-spacing column (already on internal testers'
          * phones), so the learned dictionary is version 13 here. Additive and IF NOT EXISTS, so a database that already
-         * has the table (from a dictionary-first build whose 12 was this table) is left as it is.
+         * has the table (from a dictionary-first build whose 12 was this table) is left as it is, and such a database also
+         * gets the Snippets column it lacks. Either version-12 layout reaches the same version 13.
          */
         internal val MIGRATION_12_13 = object : Migration(12, 13) {
             override fun migrate(database: SupportSQLiteDatabase) {
+                val hasSnippetSpacing = database.query("PRAGMA table_info(transcripts)").use { cursor ->
+                    val name = cursor.getColumnIndexOrThrow("name")
+                    generateSequence { if (cursor.moveToNext()) cursor.getString(name) else null }.any { it == "snippetWordSpacing" }
+                }
+                if (!hasSnippetSpacing) database.execSQL("ALTER TABLE transcripts ADD COLUMN snippetWordSpacing INTEGER")
                 database.execSQL(
                     "CREATE TABLE IF NOT EXISTS learned_dictionary_pairs (" +
                         "heardKey TEXT NOT NULL, replacementKey TEXT NOT NULL, revision TEXT NOT NULL, " +

@@ -1121,7 +1121,9 @@ internal class DictationSessionCoordinator(
         val route = learnedUseRoute
         // D11: later use runs only on confident English; the fallback carries no resolved language, so it abstains.
         val english = prepared.languageCode?.substringBefore('-')?.lowercase() == "en"
-        if (inventory == null || !inventory.isCompleted || check == null || route == null || !english) {
+        // A take where a snippet fired carries snippet text the user never dictated: no learned use on it.
+        val snippetFired = prepared.snippetWordSpacing != null
+        if (inventory == null || !inventory.isCompleted || check == null || route == null || !english || snippetFired) {
             publishPreparedText(prepared)
             return
         }

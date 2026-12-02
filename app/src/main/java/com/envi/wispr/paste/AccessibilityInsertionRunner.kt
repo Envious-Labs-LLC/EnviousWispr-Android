@@ -171,7 +171,9 @@ internal class AccessibilityInsertionRunner(
             text = if (policy.snippetWordSpacing == true && !text.endsWith(" ")) "$text " else text,
             smartInsertion = policy.smartInsertion && policy.snippetWordSpacing == null,
             deadlineMs = pending.deadlineMs,
-            captureObservation = onObservedInsertion != null && DictionaryConsent.allowed && takeId != null && recoveryTranscriptId == null,
+            // A snippet take's text is partly snippet output, not speech, so its edits never teach the dictionary.
+            captureObservation = onObservedInsertion != null && DictionaryConsent.allowed && takeId != null && recoveryTranscriptId == null &&
+                policy.snippetWordSpacing == null,
         )
         pendingInsertion = pending
         setContentChanges(true)

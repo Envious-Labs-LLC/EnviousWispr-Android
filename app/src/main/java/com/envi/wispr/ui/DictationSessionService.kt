@@ -292,7 +292,7 @@ class DictationSessionService : Service() {
             onTakeAdmitted = { DictionaryConsent.onTakeStarted(applicationContext) },
             prewarmLearnedUse = if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) {
                 { use ->
-                    if (DictionaryConsent.useAllowed(use.route) && DictionaryMemoryAdmission.allowsWarmup(applicationContext)) {
+                    if (DictionaryConsent.useAllowed(use.route) && DictionaryMemoryAdmission.allowsWarmup(applicationContext, use.route)) {
                         DictionaryUseWarmup.start(applicationContext, use)
                     } else null
                 }

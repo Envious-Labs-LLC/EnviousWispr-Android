@@ -129,7 +129,7 @@ class DictionaryPipelineBench {
         var warmup: Closeable? = null
         try {
             runCatching { polish.second.warmUpWithPolicy(policy) }
-            if (arm == "warm" && DictionaryMemoryAdmission.allowsWarmup(context)) {
+            if (arm == "warm" && DictionaryMemoryAdmission.allowsWarmup(context, checkerRoute)) {
                 instrumentation.runOnMainSync { warmup = DictionaryUseWarmup.start(context, use) }
             }
             delay(takeMs)

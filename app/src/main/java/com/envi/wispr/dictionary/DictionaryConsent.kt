@@ -287,13 +287,13 @@ internal object DictionaryConsent {
             repeat(PREPARE_ATTEMPTS) {
                 var waited = 0L
                 while (request == ownRequest && waited < PREPARE_ADMISSION_WAIT_MS &&
-                    !(ModelSwapGate.main.idle && DictionaryMemoryAdmission.allowsWarmup(context))
+                    !(ModelSwapGate.main.idle && DictionaryMemoryAdmission.allowsWarmup(context, ROUTE_MICRO))
                 ) {
                     kotlinx.coroutines.delay(PREPARE_ADMISSION_POLL_MS)
                     waited += PREPARE_ADMISSION_POLL_MS
                 }
                 if (request != ownRequest || revision != sharedModelRevision.get()) return@launch
-                if (!(ModelSwapGate.main.idle && DictionaryMemoryAdmission.allowsWarmup(context))) return@launch
+                if (!(ModelSwapGate.main.idle && DictionaryMemoryAdmission.allowsWarmup(context, ROUTE_MICRO))) return@launch
                 prepareInFlight = true
                 buildStarted = false
                 val stillWanted = { request == ownRequest && revision == sharedModelRevision.get() && current.value == State.READY }
@@ -301,13 +301,16 @@ internal object DictionaryConsent {
                     prepareDictionaryUse(
                         context, ROUTE_MICRO, MICRO_PREPARE_WAIT_MS,
                         // Rechecked when the connection arrives, right before the request is sent (review r4 #4).
-                        canSend = { stillWanted() && ModelSwapGate.main.idle && DictionaryMemoryAdmission.allowsWarmup(context) },
+                        canSend = { stillWanted() && ModelSwapGate.main.idle && DictionaryMemoryAdmission.allowsWarmup(context, ROUTE_MICRO) },
                         // Asked by the worker right before loading (no take admitted, memory).
                         mayStart = {
                             // Memory first; then "no take admitted" and "this build started" are one step under the take
                             // admission lock, so a take is either refused-over or sees the build as started (review r11 #1).
-                            stillWanted() && DictionaryMemoryAdmission.allowsWarmup(context) &&
-                                synchronized(ModelSwapGate.main) { ModelSwapGate.main.idle.also { if (it) buildStarted = true } }
+                            // Memory first (a slow query); then wanted, revision and no take, with the start recorded, as one
+                            // step under the Off gate and the take-admission monitor (review r12 #1).
+                            DictionaryMemoryAdmission.allowsWarmup(context, ROUTE_MICRO) && synchronized(offGate) {
+                                synchronized(ModelSwapGate.main) { (stillWanted() && ModelSwapGate.main.idle).also { if (it) buildStarted = true } }
+                            }
                         },
                         // Authorized and performed here, under the gate Off takes, so Off and the rename are ordered (r9 #1).
                         commit = { generation ->

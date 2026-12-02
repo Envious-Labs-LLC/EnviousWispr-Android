@@ -164,7 +164,7 @@ class DictionaryEngineService : Service() {
                 }
             }
             val queued = microSubmit {
-                finish(runCatching { DictionaryMicroJudge.decide(key, word, original, rewritten) }.getOrNull())
+                finish(runCatching { DictionaryMicroJudge.decide(this@DictionaryEngineService, key, word, original, rewritten) }.getOrNull())
                 // The decision is published; cleanup follows with its own bound.
                 val cleanup = deadline.arm(MICRO_CLEANUP_BOUND_MS, ::stopOwnProcess)
                 try { DictionaryMicroJudge.unload() } finally { cleanup.cancel(); microLease?.release(); microLease = null }

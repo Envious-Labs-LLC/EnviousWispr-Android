@@ -59,6 +59,12 @@ internal object DictionaryMicroJudge {
         return MicroThreadChoice.choose(state, ruleThreads())
     }
 
+    private fun recordScore(context: Context, threads: Int, msPerToken: Double) = runCatching {
+        val file = choiceFile(context)
+        val state = MicroThreadChoice.recordScore(MicroThreadChoice.decode(runCatching { file.readText() }.getOrNull()), threads, msPerToken)
+        file.writeText(MicroThreadChoice.encode(state))
+    }
+
     private fun recordPrime(context: Context, threads: Int, primeMs: Double) = runCatching {
         val file = choiceFile(context)
         val state = MicroThreadChoice.record(MicroThreadChoice.decode(runCatching { file.readText() }.getOrNull()), threads, primeMs)
@@ -203,12 +209,15 @@ internal object DictionaryMicroJudge {
     }
 
     /** Scores one proposal on the child primed for [key]; null when not primed for it, no prompt fits, or scoring failed. */
-    fun decide(key: String, word: String, original: String, rewritten: String): Boolean? {
+    fun decide(context: Context, key: String, word: String, original: String, rewritten: String): Boolean? {
         if (primedKey != key || loadedKey == null) return null
         primedKey = null
         val prompt = MicroCheckPrompt.build(word, original, rewritten) { MnnNative.checkerRestTokens(it, MicroCheckPrompt.HEAD.length) }
             ?: return null
+        val scoreStart = android.os.SystemClock.elapsedRealtimeNanos()
         val result = MnnNative.checkerScorePrimed(prompt, MicroCheckPrompt.MAX_REST_TOKENS)
+        val scoreMs = (android.os.SystemClock.elapsedRealtimeNanos() - scoreStart) / 1e6
+        result.getOrNull(2)?.takeIf { it > 0 && result[0] == 0.0 }?.let { tokens -> recordScore(context, loadedThreads, scoreMs / tokens) }
         DictionaryStageClock.mark("micro_scored", "status=${result.getOrNull(0)?.toInt()} rest=${result.getOrNull(2)?.toInt()}")
         if (result.size < 2 || result[0] != 0.0) return null
         return result[1].takeIf { it in 0.0..1.0 }?.let { it >= APPLY_THRESHOLD }

@@ -24,6 +24,14 @@ class MicroThreadChoiceTest {
         assertEquals(2, picks.count { it == 1 })
     }
 
+    @Test fun scoreTimeOverridesACloseOrMisleadingPrimeTime() {
+        var state = MicroThreadChoice.record(MicroThreadChoice.record(MicroThreadChoice.State(), 1, 1000.0), 4, 900.0)
+        assertEquals("prime alone picks 4", 4, MicroThreadChoice.choose(state, 1))
+        state = MicroThreadChoice.recordScore(MicroThreadChoice.recordScore(state, 1, 11.0), 4, 16.0)
+        assertEquals("Galaxy S26: the score time per token picks 1", 1, MicroThreadChoice.choose(state, 1))
+        assertEquals(state, MicroThreadChoice.decode(MicroThreadChoice.encode(state)))
+    }
+
     @Test fun survivesEncodingAndIgnoresGarbage() {
         val state = MicroThreadChoice.record(MicroThreadChoice.record(MicroThreadChoice.State(), 1, 778.0), 4, 986.0)
         assertEquals(state, MicroThreadChoice.decode(MicroThreadChoice.encode(state)))

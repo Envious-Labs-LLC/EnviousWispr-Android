@@ -270,7 +270,7 @@ internal class InsertionAttempt(
     ): Tick {
         val record = Verification(
             action = AccessibilityInsertionRules.Action.COMMIT,
-            beforeText = if (placeholder != null) "" else baseline,
+            beforeText = baseline,
             beforeWasHint = located.read.isShowingHintText,
             selection = located.selection,
             insertedText = payload,

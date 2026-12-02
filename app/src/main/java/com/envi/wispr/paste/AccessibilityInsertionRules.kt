@@ -52,9 +52,9 @@ internal object AccessibilityInsertionRules {
         /** The commit route's pre-write read off the input connection; null on the paste route. */
         val beforeWindow: SurroundingWindow? = null,
         /**
-         * The pre-write node text that [placeholderOf] read as an empty field's placeholder ([beforeText] is then
-         * `""`). Reading that same text after the write cannot tell the placeholder from a write, so it is never
-         * proof of one, and any trace of it keeps the write from seeding a dictionary observation.
+         * The pre-write node text that [placeholderOf] read as an empty field's placeholder. Delivery never uses it:
+         * [beforeText] stays the node's text, so verification is exactly as before. Only [windowObservation] reads
+         * it, to watch an edit in a field the connection showed empty.
          */
         val placeholderText: String? = null,
     )
@@ -135,7 +135,8 @@ internal object AccessibilityInsertionRules {
      * "Message" in the node's text with neither the hint flag nor a declared hint (build 339, read on the S26),
      * so its baseline never matched and no edit there was ever watched. What marks it: the node reports no caret
      * at all (real text in that box always reports one), and the input connection, read at the same write,
-     * reports an empty document from its start. Both must hold; either alone keeps the node's text.
+     * reports an empty document from its start. Both must hold. It only lets [windowObservation] watch an edit
+     * there; delivery keeps judging against the node's text.
      */
     fun placeholderOf(read: EditorRead, selection: EditorSelection?, window: SurroundingWindow?): String? {
         if (read.isShowingHintText || selection != null || window == null) return null
@@ -187,7 +188,6 @@ internal object AccessibilityInsertionRules {
         val before = verification.beforeText?.let(::foldSpaces) ?: return Judgement.UNREADABLE
         val actual = after.text?.let(::foldSpaces) ?: return Judgement.UNREADABLE
         if (after.isShowingHintText) return Judgement.UNREADABLE
-        if (verification.placeholderText?.let(::foldSpaces) == actual) return Judgement.MISS
         val inserted = foldSpaces(verification.insertedText)
         val selection = verification.selection
         if (selection != null && selection.start != selection.end &&
@@ -270,8 +270,6 @@ internal object AccessibilityInsertionRules {
         val foldedBefore = foldSpaces(before)
         val foldedActual = foldSpaces(actual)
         if (foldedBefore == foldedActual) return reject("field_unchanged")
-        // Real text a stale empty read missed survives the write (ignored, clipped or appended), so any trace refuses it.
-        if (verification.placeholderText?.let { foldedActual.contains(foldSpaces(it)) } == true) return reject("field_still_shows_placeholder")
         val selection = verification.selection
         if (selection != null && selection.start != selection.end) {
             if (!isSingleInsertion(foldedBefore, selection, inserted, foldedActual)) return reject("selection_not_single_insertion")
@@ -293,12 +291,23 @@ internal object AccessibilityInsertionRules {
     /** Reuse the commit proof only when the read includes the entire known field. */
     fun windowObservation(verification: Verification, after: SurroundingWindow, onReject: (String) -> Unit = {}): ObservedInsertion? {
         val before = verification.beforeWindow ?: return null.also { onReject("before_window_unknown") }
-        val baseline = verification.beforeText ?: return null.also { onReject("before_text_unknown") }
-        if (!before.atDocumentStart || !after.atDocumentStart || !before.coversDocumentEnd(baseline.length)) {
-            return null.also { onReject("window_does_not_cover_field") }
+        val placeholder = verification.placeholderText
+        val judged = if (placeholder != null) {
+            // The connection showed an empty field. Real draft text it missed would survive in the field, whole or
+            // in part, beside or instead of the write, so the observation needs the field to share no word with the
+            // node's old text. A placeholder word the user really dictated only costs that take its observation.
+            if (!after.atDocumentStart) return null.also { onReject("window_does_not_cover_field") }
+            if (sharesWord(placeholder, after.before + after.after)) return null.also { onReject("after_text_shares_placeholder_words") }
+            verification.copy(beforeText = "", selection = null)
+        } else {
+            val baseline = verification.beforeText ?: return null.also { onReject("before_text_unknown") }
+            if (!before.atDocumentStart || !after.atDocumentStart || !before.coversDocumentEnd(baseline.length)) {
+                return null.also { onReject("window_does_not_cover_field") }
+            }
+            verification
         }
         if (after.before.length + after.after.length > FinishedEditCandidate.MAX_FIELD_CHARS) return null.also { onReject("field_over_limit") }
-        return observation(verification, EditorRead(after.before + after.after, isShowingHintText = false), onReject)
+        return observation(judged, EditorRead(after.before + after.after, isShowingHintText = false), onReject)
     }
 
     /**
@@ -310,6 +319,13 @@ internal object AccessibilityInsertionRules {
      * side of the comparison. Nothing else is normalised: a word, a quote or a full stop the editor
      * changed is still a MISS, because those are content.
      */
+    private val WORD = Regex("[\\p{L}\\p{N}]+")
+
+    private fun sharesWord(a: String, b: String): Boolean {
+        val words = WORD.findAll(a.lowercase()).map { it.value }.toSet()
+        return WORD.findAll(b.lowercase()).any { it.value in words }
+    }
+
     fun sameText(a: String, b: String): Boolean = foldSpaces(a) == foldSpaces(b)
 
     private fun foldSpaces(text: String): String =

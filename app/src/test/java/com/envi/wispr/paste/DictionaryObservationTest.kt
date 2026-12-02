@@ -30,23 +30,43 @@ class DictionaryObservationTest {
         assertNull(FinishedEditCandidate.from(observation, "Note: I met Arvindd."))
     }
 
-    /** Codex review: after a placeholder read by its text, the same text after the write proves nothing. */
+    private val emptyWindow = AccessibilityInsertionRules.SurroundingWindow("", "", "", 0)
+
+    private fun whatsAppWrite(words: String, nodeText: String = "Message") = AccessibilityInsertionRules.Verification(
+        AccessibilityInsertionRules.Action.COMMIT, nodeText, false, null, words, emptyWindow, placeholderText = nodeText,
+    )
+
+    private fun after(text: String) = AccessibilityInsertionRules.SurroundingWindow(text, "", "", 0)
+
     @Test
-    fun theSamePlaceholderTextAfterTheWriteIsNeverAWrite() {
-        val write = AccessibilityInsertionRules.Verification(
-            AccessibilityInsertionRules.Action.COMMIT, "", true, null, "Message", placeholderText = "Message",
+    fun aWhatsAppPlaceholderBaselineIsObservedAsAnEmptyField() {
+        val words = "I spoke to Kerav about the launch today. "
+        val observation = checkNotNull(AccessibilityInsertionRules.windowObservation(whatsAppWrite(words), after(words)))
+        assertEquals(0, observation.start)
+        assertEquals(words.length, observation.end)
+    }
+
+    /** Codex review: an old draft the empty read missed survives the write in part, so it shares words. */
+    @Test
+    fun oldDraftWordsAfterAPlaceholderWriteRefuseTheObservation() {
+        for ((node, field) in listOf(
+            "I met Kairov today. X" to "I met Kairov today.",
+            "old Kairov today." to "I met Kairov today.",
+            "Message" to "Message me later.",
+        )) {
+            val rejected = mutableListOf<String>()
+            assertNull(AccessibilityInsertionRules.windowObservation(whatsAppWrite(field, node), after(field)) { rejected += it })
+            assertEquals(listOf("after_text_shares_placeholder_words"), rejected)
+        }
+    }
+
+    /** Codex review: delivery keeps the node's text, so a real caret-less draft still verifies its append. */
+    @Test
+    fun deliveryStillJudgesAgainstTheNodeText() {
+        val write = whatsAppWrite("I met Kairov today.", nodeText = "Draft: ")
+        assertEquals(
+            AccessibilityInsertionRules.Judgement.VERIFIED,
+            AccessibilityInsertionRules.judge(write, AccessibilityInsertionRules.EditorRead("Draft: I met Kairov today.", false)),
         )
-        val unchanged = AccessibilityInsertionRules.EditorRead("Message", false)
-        assertEquals(AccessibilityInsertionRules.Judgement.MISS, AccessibilityInsertionRules.judge(write, unchanged))
-        val rejected = mutableListOf<String>()
-        assertNull(AccessibilityInsertionRules.observation(write, unchanged) { rejected += it })
-        assertEquals(listOf("field_still_shows_placeholder"), rejected)
-        val landed = AccessibilityInsertionRules.EditorRead("Message me later", false)
-        val longer = write.copy(insertedText = "Message me later")
-        assertEquals(AccessibilityInsertionRules.Judgement.VERIFIED, AccessibilityInsertionRules.judge(longer, landed))
-        rejected.clear()
-        // Any trace of the placeholder text refuses the observation: it could be real text a stale read missed.
-        assertNull(AccessibilityInsertionRules.observation(longer, landed) { rejected += it })
-        assertEquals(listOf("field_still_shows_placeholder"), rejected)
     }
 }

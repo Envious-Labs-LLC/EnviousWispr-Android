@@ -361,7 +361,7 @@ class PasteAccessibilityService : AccessibilityService() {
             if (!canSend()) { DebugLogger.log("DictionaryEdit", "Not learned: learning or the take changed before checking"); return@launch }
             val verdict = judgeDictionaryEdit(this@PasteAccessibilityService, candidate, canSend, editDeadline)
             if (verdict != true) {
-                DebugLogger.log("DictionaryEdit", if (verdict == false) "Not learned: the judge declined the fix" else "Not learned: no judge decision was received (service unavailable, busy, or out of time)")
+                DebugLogger.log("DictionaryEdit", if (verdict == false) "Not learned: the judge declined the fix" else "Not learned: no judge decision was received")
                 return@launch
             }
             if (!canSend()) { DebugLogger.log("DictionaryEdit", "Not learned: learning or the take changed before saving"); return@launch }

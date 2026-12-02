@@ -248,10 +248,12 @@ internal class AccessibilityInsertionRunner(
                     val missing = when {
                         tick.route != InsertionRoute.COMMIT -> "the words went in by ${tick.route}, not a direct commit"
                         verifiedSession == null -> "the direct commit had no verified keyboard session"
-                        observed == null -> "the inserted words could not be located in the field"
+                        observed == null -> "the insertion lacked enough field evidence to watch edits"
                         else -> "the take has no owner"
                     }
                     DebugLogger.log("DictionaryEdit", "Not watching: $missing")
+                } else if (onObservedInsertion != null && owner != null && pending.recoveryTranscriptId == null) {
+                    DebugLogger.log("DictionaryEdit", "Not watching: learning was not ready when the words went in")
                 }
                 finish(pending, InsertionOutcomeLine.Outcome.VERIFIED)
                 if (pending.policy.restoreClipboardAfterPaste) {

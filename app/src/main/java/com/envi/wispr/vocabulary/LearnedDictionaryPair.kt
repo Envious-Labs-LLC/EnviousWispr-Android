@@ -46,4 +46,8 @@ internal interface LearnedDictionaryPairDao {
 
     @Query("DELETE FROM learned_dictionary_pairs WHERE heard IS NULL")
     suspend fun forgetDismissals()
+
+    /** #594: an active pair is forgotten outright, so its heard spelling may be learned again. */
+    @Query("DELETE FROM learned_dictionary_pairs WHERE revision IN (:revisions) AND heard IS NOT NULL")
+    suspend fun forget(revisions: List<String>): Int
 }

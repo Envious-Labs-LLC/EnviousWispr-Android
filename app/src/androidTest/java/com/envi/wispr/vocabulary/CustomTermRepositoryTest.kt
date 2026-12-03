@@ -6,6 +6,8 @@ import com.envi.wispr.history.EnviousWisprDatabase
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -34,6 +36,33 @@ class CustomTermRepositoryTest {
         assertEquals(1L, repository.list().single().term.usageCount)
         assertTrue(repository.delete(created.id))
         assertTrue(repository.list().isEmpty())
+    }
+
+    /** #594: a fix to a My Words word is learned; renaming or deleting that word forgets it and frees the heard spelling. */
+    @Test fun aLearnedFixToAMyWordsWordFollowsTheWord() = runBlocking {
+        val word = repository.add(CustomTerm("Sersha", listOf("Searsha")))
+        assertNotNull(repository.saveLearned("Sasha", "Sersha"))
+        assertNull("the heard spelling is taken while the pair lives", repository.saveLearned("Sasha", "Sorcha"))
+
+        repository.edit(word.id, word.term.copy(spelling = "Saoirse", aliases = listOf("Sersha")))!!
+        assertTrue("a rename that keeps the old spelling as an alias forgets the fix", database.learnedDictionaryPairDao().active().isEmpty())
+        assertNull("a fix to an alias is not a target", repository.saveLearned("Sasha", "Sersha"))
+        val relearned = checkNotNull(repository.saveLearned("Sasha", "saoirse")) { "the heard spelling is free again" }
+        assertEquals("a fix is saved as the word's own spelling", "Saoirse", relearned.replacement)
+
+        assertTrue(repository.delete(word.id))
+        assertTrue("deleting the word forgets the fix", database.learnedDictionaryPairDao().active().isEmpty())
+        Unit
+    }
+
+    /** #594 review r5 #1: deleting the user's own entry forgets its fixes even when a built-in word has the same spelling. */
+    @Test fun deletingAnEntryThatShadowsABuiltinWordForgetsItsFix() = runBlocking {
+        val builtin = checkNotNull(BuiltinVocabulary.withUserTerms(emptyList()).firstOrNull()) { "a built-in word exists" }
+        val own = repository.add(CustomTerm(builtin.spelling))
+        checkNotNull(repository.saveLearned("Zqxv", builtin.spelling)) { "a fix to the user's entry is learned" }
+        assertTrue(repository.delete(own.id))
+        assertTrue("the fix left with the entry", database.learnedDictionaryPairDao().active().isEmpty())
+        Unit
     }
 
     @Test fun bulkDeleteAndCaseInsensitiveCollisionRulesAreTransactional() = runBlocking {

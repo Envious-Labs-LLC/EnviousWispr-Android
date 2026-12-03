@@ -187,7 +187,7 @@ class FocusBlinkInsertionDeviceTest {
     /**
      * Focus goes to another editor during the wait, then back to the original editor while the wait would still be open.
      * The move must END the wait: the original's return is then the user's own move, not the blink, so nothing is
-     * late-pinned and the words land in neither editor. The OUTCOME is the proof, not a log line: if the product ignored
+     * late-pinned and the words land in neither editor. The OUTCOME is the verdict: if the product ignored
      * the move (a dropped event, an expired wait, a wait that any focus event adopts), the original's in-window return
      * would late-pin it and the words would land there.
      */
@@ -197,10 +197,22 @@ class FocusBlinkInsertionDeviceTest {
         launchRig(withOther = true)
         val stamp = logStamp()
         val pinAt = blinkAndPin(FocusBlinkActivity.VARIANT_NONE)
+        val pinWallMs = System.currentTimeMillis() - (SystemClock.uptimeMillis() - pinAt)
         returnFocus(pinAt, 70L, FocusBlinkActivity.DEST_OTHER)
         // Well inside the 1.5 s wait, and past the other editor's event batch.
-        returnFocus(pinAt, 600L, FocusBlinkActivity.DEST_TARGET)
+        val backAt = returnFocus(pinAt, 400L, FocusBlinkActivity.DEST_TARGET)
         assertArmed(FocusBlinkActivity.VARIANT_NONE, stamp)
+        // STAGING: the service must have handled the original's return while the wait would still be open, or an expired
+        // wait could explain the empty editor. The service logs every editor it remembers as it handles that editor's
+        // focus event, before it decides on any wait; the first one at or after the return's arrival is the original's.
+        val backWallMs = pinWallMs + (backAt - pinAt)
+        val remembered = "Remembered editable target package=$TEST_PACKAGE"
+        fun handledReturn() = pasteLines(stamp).firstOrNull { it.first >= backWallMs && remembered in it.second }
+        while (handledReturn() == null && SystemClock.uptimeMillis() < pinAt + REFOCUS_WAIT_MS + 1_000L) Thread.sleep(25)
+        val handled = handledReturn()
+        assertNotNull("staging: the service never handled the original editor's return; log: ${pasteLog(stamp)}", handled)
+        assertTrue("staging: the service handled the original's return ${handled!!.first - pinWallMs} ms after the pin, " +
+            "past the ${REFOCUS_WAIT_MS} ms wait", handled.first - pinWallMs < REFOCUS_WAIT_MS)
         // Past the whole wait, measured from the pin: a late pin of the original would have happened by now.
         val settle = pinAt + REFOCUS_WAIT_MS + 500L - SystemClock.uptimeMillis()
         if (settle > 0) Thread.sleep(settle)
@@ -289,8 +301,11 @@ class FocusBlinkInsertionDeviceTest {
             check != null && "step=ARM" in check && "focus=$expectedFocus " in check)
     }
 
-    /** Focus goes to [destination] [afterMs] after [pinAt], on the one uptime clock; the actual arrival must be on time. */
-    private fun returnFocus(pinAt: Long, afterMs: Long, destination: String) {
+    /**
+     * Focus goes to [destination] [afterMs] after [pinAt], on the one uptime clock; the actual arrival must be on time.
+     * Answers the arrival's uptime.
+     */
+    private fun returnFocus(pinAt: Long, afterMs: Long, destination: String): Long {
         val latch = CountDownLatch(1).also { arrived.set(it) }
         arrivedAt.set(null)
         arrivedUptime.set(-1L)
@@ -303,6 +318,7 @@ class FocusBlinkInsertionDeviceTest {
         val tookMs = arrivedUptime.get() - pinAt
         assertTrue("staging: focus was meant to return $afterMs ms after the pin and returned after $tookMs ms",
             tookMs >= afterMs && tookMs <= afterMs + RETURN_TOLERANCE_MS)
+        return arrivedUptime.get()
     }
 
     /**

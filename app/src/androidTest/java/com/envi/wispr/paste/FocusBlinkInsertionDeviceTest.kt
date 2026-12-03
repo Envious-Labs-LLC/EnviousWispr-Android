@@ -199,15 +199,33 @@ class FocusBlinkInsertionDeviceTest {
         val pinAt = blinkAndPin(FocusBlinkActivity.VARIANT_NONE)
         val pinWallMs = System.currentTimeMillis() - (SystemClock.uptimeMillis() - pinAt)
         returnFocus(pinAt, 70L, FocusBlinkActivity.DEST_OTHER)
-        // Well inside the 1.5 s wait, and past the other editor's event batch.
-        val backAt = returnFocus(pinAt, 400L, FocusBlinkActivity.DEST_TARGET)
-        assertArmed(FocusBlinkActivity.VARIANT_NONE, stamp)
-        // STAGING: the service must have handled the original's return while the wait would still be open, or an expired
-        // wait could explain the empty editor. The service logs every editor it remembers as it handles that editor's
-        // focus event, before it decides on any wait; the first one at or after the return's arrival is the original's.
-        val backWallMs = pinWallMs + (backAt - pinAt)
+        // STAGING, in log ORDER (one service, one process): the other editor's focus event must be fully HANDLED before
+        // the original returns: the wait's `focus_moved` end, then that same event's `Remembered` line (the tracker logs
+        // them in that order, `rememberEditableTarget`). The next `Remembered` line can then only be the original's
+        // return. requestFocus makes no clicks.
+        val moved = "Pin refocus wait ended: check=focus_moved"
         val remembered = "Remembered editable target package=$TEST_PACKAGE"
-        fun handledReturn() = pasteLines(stamp).firstOrNull { it.first >= backWallMs && remembered in it.second }
+        fun afterArm(): List<Pair<Long, String>> = pasteLines(stamp).let { lines ->
+            lines.drop(lines.indexOfLast { "Pin refocus check:" in it.second } + 1)
+        }
+        /** The lines after the other editor's handled event, or null while it is not handled yet. */
+        fun afterOther(): List<Pair<Long, String>>? {
+            val lines = afterArm()
+            val movedAt = lines.indexOfFirst { moved in it.second }
+            if (movedAt < 0) return null
+            val otherAt = lines.drop(movedAt + 1).indexOfFirst { remembered in it.second }
+            return if (otherAt < 0) null else lines.drop(movedAt + 1 + otherAt + 1)
+        }
+        while (afterOther() == null && SystemClock.uptimeMillis() < pinAt + ORIGINAL_BACK_MS - 20L) Thread.sleep(15)
+        assertNotNull("staging: the service had not handled the other editor's focus before the original's return; log: ${pasteLog(stamp)}",
+            afterOther())
+        // Well inside the 1.5 s wait.
+        returnFocus(pinAt, ORIGINAL_BACK_MS, FocusBlinkActivity.DEST_TARGET)
+        assertArmed(FocusBlinkActivity.VARIANT_NONE, stamp)
+        // STAGING: the service handled the original's return while the wait would still have been open, or an expired
+        // wait could explain the empty editor. It logs `Remembered` as it handles the editor's focus event, before any
+        // wait decision. The deadline is read on the pin's clock mapped once to wall time (logcat's clock).
+        fun handledReturn() = afterOther()?.firstOrNull { remembered in it.second }
         while (handledReturn() == null && SystemClock.uptimeMillis() < pinAt + REFOCUS_WAIT_MS + 1_000L) Thread.sleep(25)
         val handled = handledReturn()
         assertNotNull("staging: the service never handled the original editor's return; log: ${pasteLog(stamp)}", handled)
@@ -450,6 +468,8 @@ class FocusBlinkInsertionDeviceTest {
         const val BLINK_SETTLE_MS = 120L
         /** How late the rig's focus return may land and still be the row's 70 or 650 ms; 650 + this stays inside the wait. */
         const val RETURN_TOLERANCE_MS = 250L
+        /** The negative row's return to the original editor, after the pin: past the other editor's event, inside the wait. */
+        const val ORIGINAL_BACK_MS = 500L
         val POLICY = ClipboardInsertionPolicy(smartInsertion = false, autoCopyToClipboard = false, restoreClipboardAfterPaste = true)
     }
 }

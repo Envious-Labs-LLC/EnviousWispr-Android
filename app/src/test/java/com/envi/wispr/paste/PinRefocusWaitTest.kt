@@ -91,7 +91,7 @@ class PinRefocusWaitTest {
         assertTrue(remember.indexOf("endRefocusWait()", moved) in moved until remember.indexOf("val shouldTrack"))
         val clear = PasteSources.slice(tracker, "fun clearPinnedTarget() {", "\n    }\n")
         assertTrue(clear.contains("endRefocusWait()"))
-        assertTrue(tracker.contains("const val REFOCUS_WAIT_MS = 300L"))
+        assertTrue(tracker.contains("const val REFOCUS_WAIT_MS = 1_500L"))
     }
 
     @Test
@@ -158,5 +158,20 @@ class PinRefocusWaitTest {
         val adopt = PasteSources.slice(tracker, "private fun adoptRefocus(", "\n    }\n")
         assertTrue(adopt.contains("proved = wait.proved,"))
         assertTrue(tracker.contains("const val PARKED_EVIDENCE_MS = 250L"))
+    }
+
+    @Test
+    fun `another window taking input focus ends the refocus wait, but not the launch gap or our own window`() {
+        assertFalse(refocusWindowMoved(focusedWindowId = null, waitWindowId = 7, focusedPackage = null, ownPackage = "com.envi.wispr"))
+        assertFalse(refocusWindowMoved(focusedWindowId = 7, waitWindowId = 7, focusedPackage = "org.telegram.messenger", ownPackage = "com.envi.wispr"))
+        assertFalse(refocusWindowMoved(focusedWindowId = 9, waitWindowId = 7, focusedPackage = "com.envi.wispr", ownPackage = "com.envi.wispr"))
+        assertTrue(refocusWindowMoved(focusedWindowId = 9, waitWindowId = 7, focusedPackage = "com.whatsapp", ownPackage = "com.envi.wispr"))
+        assertTrue(refocusWindowMoved(focusedWindowId = 9, waitWindowId = 7, focusedPackage = null, ownPackage = "com.envi.wispr"))
+        val service = PasteSources.service
+        assertTrue(service.indexOf("tracker.observeRefocusWindow(event)") in 0 until service.indexOf("tracker.rememberEditableTarget(event)"))
+        // A window can open already focused, reported as ADDED alone: every window event is checked, whatever it changed.
+        val observe = PasteSources.slice(PasteSources.tracker, "fun observeRefocusWindow(event: AccessibilityEvent) {", "\n    }\n")
+        assertFalse(observe.contains("WINDOWS_CHANGE_FOCUSED"))
+        assertTrue(observe.contains("TYPE_WINDOWS_CHANGED") && observe.contains("TYPE_WINDOW_STATE_CHANGED"))
     }
 }

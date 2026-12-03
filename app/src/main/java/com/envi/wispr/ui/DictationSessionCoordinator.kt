@@ -1601,6 +1601,9 @@ internal class DictationSessionCoordinator(
         capture.disarm()
         closeSpeechWait()
         polish?.cancelOpen()
+        // A take's pin, or its wait for the editor to come back, outlives no owner (Codex review q1); an insertion the
+        // runner already accepted keeps its target.
+        insertion.releasePinnedTarget()
         val sessionWasOpen = destroyedState == SessionState.STARTING ||
             destroyedState == SessionState.RECORDING ||
             destroyedState == SessionState.PROCESSING ||

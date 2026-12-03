@@ -102,9 +102,11 @@ class FocusBlinkInsertionDeviceTest {
         savedA11yServices = shell("settings get secure enabled_accessibility_services").trim()
         savedA11yEnabled = shell("settings get secure accessibility_enabled").trim()
         a11ySnapshotTaken = true
+        // Always clear first: an instrumentation restart kills the app's process, and the system then lists the service
+        // as CRASHED and will not rebind it on a re-put of the same setting (emulator, 2026-12-03). Removing it clears that.
+        shell("settings delete secure enabled_accessibility_services")
+        shell("settings put secure accessibility_enabled 0")
         if (PasteAccessibilityService.isBound.value) {
-            shell("settings delete secure enabled_accessibility_services")
-            shell("settings put secure accessibility_enabled 0")
             val unbound = runBlocking { withTimeoutOrNull(10_000) { PasteAccessibilityService.isBound.first { !it } } }
             assertTrue("staging: the paste service never unbound for its fresh bind", unbound == false)
         }
@@ -132,7 +134,20 @@ class FocusBlinkInsertionDeviceTest {
         fun step(name: String, block: () -> Unit) {
             try { block() } catch (error: Throwable) { failures += "$name: ${error.message}" }
         }
-        step("scheduled insertions settle") { scheduledRowIds.forEach { awaitFinalised(it) } }
+        var drained = true
+        step("scheduled insertions settle") {
+            try { scheduledRowIds.forEach { awaitFinalised(it) } } catch (error: Throwable) { drained = false; throw error }
+        }
+        if (!drained) {
+            // An insertion may still be running: unbind the service, which ends its runner, before its row is deleted
+            // or the clipboard restored. The snapshot restore below binds it again if it was on before.
+            step("quiesce the paste service") {
+                shell("settings put secure accessibility_enabled 0")
+                shell("settings delete secure enabled_accessibility_services")
+                val unbound = runBlocking { withTimeoutOrNull(10_000) { PasteAccessibilityService.isBound.first { !it } } }
+                check(unbound == false) { "the paste service did not unbind" }
+            }
+        }
         if (rigLaunched) {
             step("finish rig") {
                 check(ordered(Intent(FocusBlinkActivity.ACTION_FINISH).setPackage(TEST_PACKAGE)).first == 1) { "the rig did not finish" }
@@ -176,16 +191,26 @@ class FocusBlinkInsertionDeviceTest {
         launchRig(withOther = true)
         val stamp = logStamp()
         val pinAt = blinkAndPin(FocusBlinkActivity.VARIANT_NONE)
+        val pinWallMs = System.currentTimeMillis() - (SystemClock.uptimeMillis() - pinAt)
         returnFocus(pinAt, 70L, FocusBlinkActivity.DEST_OTHER)
         assertArmed(FocusBlinkActivity.VARIANT_NONE, stamp)
-        // The service itself must say the other editor's focus ended THIS wait, before the wait's own deadline: a
-        // dropped event or an expired wait also leaves no late pin, and would otherwise pass here.
+        // The service itself must say the other editor's focus ended THIS wait (after this row's ARM line), and the line's
+        // own time must fall inside the armed window: a dropped event or an expired wait also leaves no late pin, and the
+        // tracker can log `focus_moved` after the deadline. The poll is bounded apart from that window.
         val endLine = "Pin refocus wait ended: check=focus_moved"
-        while (pasteLog(stamp).lineSequence().none { endLine in it } && SystemClock.uptimeMillis() < pinAt + REFOCUS_WAIT_MS) {
-            Thread.sleep(25)
+        fun endedAfterArm(): Pair<Long, String>? {
+            val lines = pasteLines(stamp)
+            val arm = lines.indexOfLast { "Pin refocus check:" in it.second }
+            return lines.drop(arm + 1).firstOrNull { endLine in it.second }
         }
-        assertTrue("PRODUCT: focus moved to another editor and the wait did not end on it; log: ${pasteLog(stamp)}",
-            pasteLog(stamp).lineSequence().any { endLine in it })
+        val pollUntil = pinAt + REFOCUS_WAIT_MS + 1_000L
+        while (endedAfterArm() == null && SystemClock.uptimeMillis() < pollUntil) Thread.sleep(25)
+        val ended = endedAfterArm()
+        assertNotNull("PRODUCT: focus moved to another editor and the wait did not end on it; log: ${pasteLog(stamp)}", ended)
+        // Logcat's millisecond stamp and the wall clock share a clock; 50 ms covers the event batch's rounding.
+        val endedAfterMs = ended!!.first - pinWallMs
+        assertTrue("PRODUCT: the wait ended $endedAfterMs ms after the pin, outside its ${REFOCUS_WAIT_MS} ms window",
+            endedAfterMs in -50L..REFOCUS_WAIT_MS)
         // Past the whole wait, measured from the pin: a late pin of the original would have happened by now.
         val settle = pinAt + REFOCUS_WAIT_MS + 500L - SystemClock.uptimeMillis()
         if (settle > 0) Thread.sleep(settle)
@@ -266,7 +291,7 @@ class FocusBlinkInsertionDeviceTest {
     }
 
     /** Read AFTER the timed return, so the log dump cannot delay it: the pin armed the wait for the variant's focus. */
-    private fun assertArmed(variant: String, stamp: String) {
+    private fun assertArmed(variant: String, stamp: Long) {
         val expectedFocus = if (variant == FocusBlinkActivity.VARIANT_PARKED) "PARKED" else "NONE"
         val check = pasteLog(stamp).lineSequence().lastOrNull { "Pin refocus check:" in it }
         assertTrue("staging or PRODUCT: the pin did not arm the refocus wait for focus=$expectedFocus; check=[$check] log: ${pasteLog(stamp)}",
@@ -373,18 +398,25 @@ class FocusBlinkInsertionDeviceTest {
         }
     }
 
-    /** `logcat -v time` stamp for now; lines at or after it belong to this row. */
-    private fun logStamp(): String =
-        java.text.SimpleDateFormat("MM-dd HH:mm:ss.SSS", java.util.Locale.US).format(java.util.Date())
+    /** Wall-clock milliseconds now; log lines at or after it belong to this row. */
+    private fun logStamp(): Long = System.currentTimeMillis()
 
     /**
-     * The paste service's own lines since [stamp] (`Pin refocus`, `No editor pinned`, `Insertion completed`, ...), from
-     * this process only: the service runs in the app's process, the one this test runs in.
+     * The paste service's own lines since [stamp] as (epoch ms, line), from this process only: the service runs in the
+     * app's process, the one this test runs in. `-v epoch` prints `<seconds>.<millis> <pid> <tid> <level> <tag>: ...`.
      */
-    private fun pasteLog(stamp: String): String =
-        shell("logcat -d -v time -t 3000 PasteService:V *:S").lineSequence()
-            .filter { it.length > 18 && it.substring(0, 18) >= stamp && "(${Process.myPid()})" in it }
-            .joinToString("\n")
+    private fun pasteLines(stamp: Long): List<Pair<Long, String>> {
+        val pid = Process.myPid().toString()
+        return shell("logcat -d -v epoch -t 3000 PasteService:V *:S").lineSequence().mapNotNull { line ->
+            val fields = line.trim().split(Regex("\\s+"), limit = 3)
+            if (fields.size < 3 || fields[1] != pid) return@mapNotNull null
+            val ms = fields[0].toBigDecimalOrNull()?.movePointRight(3)?.toLong() ?: return@mapNotNull null
+            if (ms < stamp) null else ms to line
+        }.toList()
+    }
+
+    /** [pasteLines] as text, for failure messages (`Pin refocus`, `No editor pinned`, `Insertion completed`, ...). */
+    private fun pasteLog(stamp: Long): String = pasteLines(stamp).joinToString("\n") { it.second }
 
     private fun restoreSecure(key: String, value: String) {
         if (value == "null" || value.isEmpty()) shell("settings delete secure $key") else shell("settings put secure $key $value")

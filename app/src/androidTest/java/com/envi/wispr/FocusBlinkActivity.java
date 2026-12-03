@@ -7,6 +7,8 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.graphics.Insets;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.View;
@@ -76,6 +78,8 @@ public final class FocusBlinkActivity extends Activity {
     private String token;
     private boolean readySent;
     private BroadcastReceiver receiver;
+    /** The focus-return timers, cancelled at teardown so none fires into a finishing page. */
+    private final Handler timers = new Handler(Looper.getMainLooper());
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -125,6 +129,7 @@ public final class FocusBlinkActivity extends Activity {
                     setResultExtras(texts);
                     setResultCode(1);
                 } else if (ACTION_FINISH.equals(action)) {
+                    timers.removeCallbacksAndMessages(null);
                     finish();
                     setResultCode(isFinishing() ? 1 : 0);
                 }
@@ -178,11 +183,14 @@ public final class FocusBlinkActivity extends Activity {
     private boolean scheduleReturn(final long atUptime, String destination) {
         final EditText dest = DEST_TARGET.equals(destination) ? target : DEST_OTHER.equals(destination) ? other : null;
         if (dest == null || atUptime < 0) return false;
-        column.postDelayed(() -> {
+        timers.postDelayed(() -> {
             column.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
-            boolean focused = dest.requestFocus() && dest.hasFocus();
-            getSystemService(InputMethodManager.class).showSoftInput(dest, InputMethodManager.SHOW_IMPLICIT);
+            dest.requestFocus();
+            // Arrival is the moment the requested editor is the window's focus and the window still holds focus; the
+            // keyboard request after it does not count against the row's deadline.
+            boolean focused = getCurrentFocus() == dest && hasWindowFocus();
             long arrivedAt = SystemClock.uptimeMillis();
+            getSystemService(InputMethodManager.class).showSoftInput(dest, InputMethodManager.SHOW_IMPLICIT);
             android.util.Log.i(TAG, "focus returned dest=" + destination + " focused=" + focused
                     + " lateByMs=" + (arrivedAt - atUptime));
             if (notifyPackage != null) {
@@ -207,6 +215,7 @@ public final class FocusBlinkActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        timers.removeCallbacksAndMessages(null);
         if (receiver != null) {
             try {
                 unregisterReceiver(receiver);

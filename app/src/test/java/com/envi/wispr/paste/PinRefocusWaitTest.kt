@@ -55,6 +55,18 @@ class PinRefocusWaitTest {
         // A button the user moved to 400 ms before the pin is their own move, not the blink.
         assertFalse(parkedMoveIsBlink(movedAtUptimeMs = 9_600, pinAtUptimeMs = 10_000, evidenceMs = 250))
         assertFalse(parkedMoveIsBlink(movedAtUptimeMs = 10_001, pinAtUptimeMs = 10_000, evidenceMs = 250))
+        // S26 build 344: Telegram's park is never delivered (coalesced), so the editor's own event is the last one at the
+        // pin. Its app's keyboard input was still live at the pin, or ended 7 to 10 ms before it: the launch's blink.
+        assertTrue(parkedProvedAtPin(LastFocus.WAITED_EDITOR, 2_000, pinAtUptimeMs = 10_000, evidenceMs = 250, pipeLiveAtUptimeMs = 10_000))
+        assertTrue(parkedProvedAtPin(LastFocus.WAITED_EDITOR, 2_000, pinAtUptimeMs = 10_000, evidenceMs = 250, pipeLiveAtUptimeMs = 9_990))
+        // Codex review p1: the user left the editor for a button 400 ms before the start and that move's focus event
+        // never arrived. The move ended the editor's input when it happened, so it is no blink; nor is no input at all.
+        assertFalse(parkedProvedAtPin(LastFocus.WAITED_EDITOR, 2_000, pinAtUptimeMs = 10_000, evidenceMs = 250, pipeLiveAtUptimeMs = 9_600))
+        assertFalse(parkedProvedAtPin(LastFocus.WAITED_EDITOR, 2_000, pinAtUptimeMs = 10_000, evidenceMs = 250, pipeLiveAtUptimeMs = null))
+        assertTrue(parkedProvedAtPin(LastFocus.PARKED_NODE, 9_900, pinAtUptimeMs = 10_000, evidenceMs = 250, pipeLiveAtUptimeMs = null))
+        // A delivered park older than the window, or a last event naming some other node, is the user's own move.
+        assertFalse(parkedProvedAtPin(LastFocus.PARKED_NODE, 9_600, pinAtUptimeMs = 10_000, evidenceMs = 250, pipeLiveAtUptimeMs = 10_000))
+        assertFalse(parkedProvedAtPin(LastFocus.OTHER, 9_990, pinAtUptimeMs = 10_000, evidenceMs = 250, pipeLiveAtUptimeMs = 10_000))
         assertEquals("parked_unproved", refocusAdoption(late = false, sameField = true, alreadyPinned = false, rejection = "ok", proved = false))
         assertEquals(EditorRule.NOT_FOCUSED, refocusAdoption(late = false, sameField = true, alreadyPinned = false, rejection = EditorRule.NOT_FOCUSED, proved = false))
         assertEquals(RefocusStart.DECLINE, refocusStart(true, RefocusFocus.OTHER))
@@ -132,14 +144,17 @@ class PinRefocusWaitTest {
     @Test
     fun `a parked wait is proved by the parked node's own focus event, and any other focus move ends it`() {
         val remember = PasteSources.slice(tracker, "fun rememberEditableTarget(event: AccessibilityEvent): Boolean {", "\n    }\n")
-        assertTrue(remember.contains("parkedFocusAtUptimeMs = event.eventTime"))
-        // Only the latest move counts, and a repeated blink event for the parked node never cancels a proved wait.
-        assertTrue(remember.contains("parkedFocusNode = if (source.isEditable) null else AccessibilityNodeInfo.obtain(source)"))
+        assertTrue(remember.contains("lastFocusAtUptimeMs = event.eventTime"))
+        // Only the latest move counts, editor or not, and a repeated blink event for the parked node never cancels a proved wait.
+        assertTrue(remember.contains("lastFocusNode = AccessibilityNodeInfo.obtain(source)"))
         assertTrue(remember.contains("val parkedEvent = wait.parked != null && source.windowId == wait.windowId && source == wait.parked"))
         assertTrue(remember.contains("parkedEvent && parkedMoveIsBlink(event.eventTime, wait.pinAtUptimeMs, PARKED_EVIDENCE_MS) -> {"))
         assertTrue(remember.indexOf("endRefocusWait()") in 0 until remember.indexOf("val shouldTrack"))
         val arm = PasteSources.slice(tracker, "private fun armRefocusWait(", "\n    }\n")
-        assertTrue(arm.contains("val proved = parked == null || (parked == parkedFocusNode && parkedMoveIsBlink(parkedFocusAtUptimeMs, pinAt, PARKED_EVIDENCE_MS))"))
+        assertTrue(arm.contains("val proved = parked == null || parkedProvedAtPin(last, lastFocusAtUptimeMs, pinAt, PARKED_EVIDENCE_MS, pipeLiveAt)"))
+        assertTrue(arm.contains("(service.inputMethod as? EditorInputSession)?.lastLiveAt(it, pinAt)"))
+        assertTrue(arm.contains("parked -> LastFocus.PARKED_NODE") && arm.contains("node -> LastFocus.WAITED_EDITOR"))
+        assertTrue(arm.indexOf("null -> LastFocus.OTHER") < arm.indexOf("parked -> LastFocus.PARKED_NODE"))
         val adopt = PasteSources.slice(tracker, "private fun adoptRefocus(", "\n    }\n")
         assertTrue(adopt.contains("proved = wait.proved,"))
         assertTrue(tracker.contains("const val PARKED_EVIDENCE_MS = 250L"))

@@ -2,6 +2,7 @@ package com.envi.wispr.paste
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.InputMethod
+import android.os.SystemClock
 import android.view.inputmethod.EditorInfo
 import com.envi.wispr.debug.DebugLogger
 
@@ -34,6 +35,26 @@ internal class EditorInputSession(service: AccessibilityService) : InputMethod(s
 
     private var dictionaryWatch: DictionaryEditWatch? = null
 
+    /** The package the live session carries, and the package and time (uptime) of the last session to end (#589). */
+    private var livePackage: String? = null
+    private var endedPackage: String? = null
+    private var endedAtUptimeMs = 0L
+
+    /**
+     * When this pipe last carried input for [packageName]: [nowUptimeMs] while it still does, else when that session
+     * ended, or null when the last session to end was another package's. On main, like the framework's calls.
+     */
+    fun lastLiveAt(packageName: String, nowUptimeMs: Long): Long? = when {
+        currentInputStarted && livePackage == packageName -> nowUptimeMs
+        endedPackage == packageName -> endedAtUptimeMs
+        else -> null
+    }
+
+    private fun endLive() {
+        livePackage?.let { endedPackage = it; endedAtUptimeMs = SystemClock.uptimeMillis() }
+        livePackage = null
+    }
+
     fun withDictionaryWatch(watch: DictionaryEditWatch?) = apply { dictionaryWatch = watch }
 
     fun observationGeneration(packageName: String, captured: Captured): Long? {
@@ -53,6 +74,9 @@ internal class EditorInputSession(service: AccessibilityService) : InputMethod(s
 
     override fun onStartInput(attribute: EditorInfo, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
+        // A start with no finish between ends the earlier session too.
+        endLive()
+        livePackage = attribute.packageName
         generation += 1
         dictionaryWatch?.inputSessionChanged()
         DebugLogger.debug(TAG, "Input started on the pipe: package=${attribute.packageName} restarting=$restarting generation=$generation")
@@ -60,6 +84,7 @@ internal class EditorInputSession(service: AccessibilityService) : InputMethod(s
 
     override fun onFinishInput() {
         super.onFinishInput()
+        endLive()
         generation += 1
         dictionaryWatch?.inputSessionChanged()
         DebugLogger.debug(TAG, "Input finished on the pipe: generation=$generation")

@@ -31,6 +31,10 @@ class InsertionAttemptTest {
         var stageThrows: Boolean = false,
         /** Android refuses the read-back: a second staging must then be refused, never guessed. */
         var clipboardUnreadableAfterFirstStaging: Boolean = false,
+        /** Uncached window focus drops before Tick 1 stages, then returns before Tick 2 (#592). */
+        var windowFocusLostBeforeStagingOnce: Boolean = false,
+        /** Cached window focus is stale at Tick 1 locate, so uncached locate rejects Tick 1 (#592). */
+        var locateUnfocusedOnce: Boolean = false,
         /** The caret moves between the composing read and the paste call, once. */
         var caretMovesBeforePasteOnce: Boolean = false,
         /** A standard EditText advertises paste only once the clipboard holds something. */
@@ -83,12 +87,24 @@ class InsertionAttemptTest {
                 locateThrowsOnce = false
                 throw IllegalStateException("node went away")
             }
+            if (locateUnfocusedOnce) {
+                locateUnfocusedOnce = false
+                return null
+            }
             if (!present) return null
             if (emptyNodeText != null && field.isNullOrEmpty()) return TargetState(EditorRead(emptyNodeText, false), null)
             return TargetState(EditorRead(field, hint), selection)
         }
 
         override fun commitEligible(): Boolean = commitEligible
+
+        override fun targetWindowFocused(): Boolean {
+            if (windowFocusLostBeforeStagingOnce) {
+                windowFocusLostBeforeStagingOnce = false
+                return false
+            }
+            return true
+        }
 
         /**
          * The pipe reads the editor's TRUE caret, which in this fake is the end of the field even
@@ -807,6 +823,38 @@ class InsertionAttemptTest {
         assertEquals(InsertionAttempt.Tick.StagingFailed, attempt.tick())
         assertEquals(0, editor.pastes)
         assertEquals(0, attempt.writeCount)
+    }
+
+    @Test
+    fun splitScreenFocusLossBeforeStagingWaitsWithoutTouchingClipboardAndDeliversOnReturn() {
+        // #592 (Codex r1): when window focus leaves before staging on Tick 1 and returns before Tick 2
+        // with clipboard read-back denied, Tick 1 must wait without staging so Tick 2 still gets the
+        // first staging and inserts the words into the editor.
+        val lostBeforeStage = FakeEditor(
+            windowFocusLostBeforeStagingOnce = true,
+            clipboardUnreadableAfterFirstStaging = true,
+        )
+        val attemptAfterLocate = attempt(lostBeforeStage)
+        assertEquals(InsertionAttempt.Tick.Waiting, attemptAfterLocate.tick())
+        assertEquals(0, lostBeforeStage.stagings)
+        assertEquals(0, lostBeforeStage.pastes)
+        assertEquals(InsertionAttempt.Tick.Verified(InsertionRoute.PASTE), attemptAfterLocate.tick())
+        assertEquals(1, lostBeforeStage.stagings)
+        assertEquals(1, lostBeforeStage.pastes)
+        assertEquals("Hi team, and I will", lostBeforeStage.field)
+
+        val lostAtLocate = FakeEditor(
+            locateUnfocusedOnce = true,
+            clipboardUnreadableAfterFirstStaging = true,
+        )
+        val attemptAtLocate = attempt(lostAtLocate)
+        assertEquals(InsertionAttempt.Tick.Waiting, attemptAtLocate.tick())
+        assertEquals(0, lostAtLocate.stagings)
+        assertEquals(0, lostAtLocate.pastes)
+        assertEquals(InsertionAttempt.Tick.Verified(InsertionRoute.PASTE), attemptAtLocate.tick())
+        assertEquals(1, lostAtLocate.stagings)
+        assertEquals(1, lostAtLocate.pastes)
+        assertEquals("Hi team, and I will", lostAtLocate.field)
     }
 
     @Test

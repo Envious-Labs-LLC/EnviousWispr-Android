@@ -122,14 +122,14 @@ class PinRefocusWaitTest {
 
     @Test
     fun `a late pin's commit and paste prove window focus at the write`() {
-        val runner = java.io.File("src/main/java/com/envi/wispr/paste/AccessibilityInsertionRunner.kt").readText()
-        val commit = runner.substringAfter("override fun commit(payload: String): CommitOutcome {").substringBefore("\n        }\n")
+        val runner = PasteSources.runner
+        val commit = PasteSources.slice(runner, "override fun commit(payload: String): CommitOutcome {", "\n        }\n")
         assertTrue(commit.contains("if ((pending.recoveryTranscriptId != null || tracker.pinnedLate) &&"))
         assertTrue(commit.indexOf("tracker.pinnedLate") < commit.indexOf("commitText("))
-        val last = commit.indexOf("if (tracker.pinnedLate && !tracker.pinnedWindowFocused()) return CommitOutcome.SESSION_CHANGED")
+        val last = commit.indexOf("if (if (requiresVerifiedCommit) !tracker.beginNotesCommit(captured) else !tracker.pinnedWindowFocused()) {")
         assertTrue(last > commit.indexOf("liveCommitSession()") && last < commit.indexOf("commitText("))
-        val paste = runner.substringAfter("override fun paste(").substringBefore("\n        }\n")
-        val guard = paste.indexOf("tracker.pinnedLate && !tracker.pinnedWindowFocused() -> PasteOutcome.TARGET_GONE")
+        val paste = PasteSources.slice(runner, "override fun paste(", "\n        }\n")
+        val guard = paste.indexOf("!tracker.pinnedWindowFocused() -> PasteOutcome.TARGET_GONE")
         assertTrue(guard > 0 && guard < paste.indexOf("asked = true"))
         assertTrue(tracker.contains("val pinnedLate: Boolean get() = pinnedTarget?.late == true"))
     }
@@ -137,7 +137,7 @@ class PinRefocusWaitTest {
     @Test
     fun `the refocus fallback asks for window focus again right before its focus action`() {
         val refocus = PasteSources.slice(tracker, "fun refocusPinnedNode(): RefocusResult {", "\n    }\n")
-        val again = refocus.lastIndexOf("if (!isInFocusedWindow(expected.windowId)) return RefocusResult.DECLINED")
+        val again = refocus.lastIndexOf("if (!isInFocusedWindowUncached(expected.windowId)) return RefocusResult.DECLINED")
         assertTrue(again > refocus.indexOf("siblingHoldsFocus") && again < refocus.indexOf("performAction(AccessibilityNodeInfo.ACTION_FOCUS)"))
     }
 

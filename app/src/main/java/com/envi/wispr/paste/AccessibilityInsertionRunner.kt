@@ -378,14 +378,14 @@ internal class AccessibilityInsertionRunner(
         override val requiresVerifiedCommit = tracker.notesConnection != null
 
         override fun locateTarget(): TargetState? =
-            tracker.withPinnedNode(requireWindowFocus = pending.recoveryTranscriptId != null) { node ->
+            tracker.withPinnedNode(requireWindowFocus = true) { node ->
                 val hint = node.isShowingHintText
                 val snapshot = snapshotOf(node)
                 TargetState(
                     read = AccessibilityInsertionRules.EditorRead(node.text?.toString(), hint),
                     selection = snapshot.selection,
                 )
-            }
+            }?.takeIf { tracker.pinnedWindowFocused() }
 
         /** #201: one try to give focus back to the pinned field; a counts-only breadcrumb, never text. */
         override fun refocusOriginal(): RefocusResult {
@@ -423,7 +423,11 @@ internal class AccessibilityInsertionRunner(
         private fun commitIneligibleReason(): String? {
             if (requiresVerifiedCommit) {
                 pending.commitSession = tracker.notesConnection
-                return if (liveCommitSession() == null) "original Notes session changed" else null
+                return when {
+                    liveCommitSession() == null -> "original Notes session changed"
+                    !tracker.pinnedWindowFocused() -> "focused window differs"
+                    else -> null
+                }
             }
             val expectedPackage = tracker.pinnedPackage ?: return "no pin"
             val expectedWindowId = tracker.pinnedWindowId ?: return "no pin"
@@ -437,7 +441,8 @@ internal class AccessibilityInsertionRunner(
             // with input focus in the pinned window the session belongs to that view. Chrome's
             // FOCUS_INPUT search from the window root answers a different node than the pinned
             // editor (measured 2026-09-13 on the Android 16 AVD), so it is not the test.
-            if (tracker.withPinnedNode(requireWindowFocus = pending.recoveryTranscriptId != null) { node -> node.isFocused } != true) return "pinned editor not focused"
+            if (tracker.withPinnedNode(requireWindowFocus = true) { node -> node.isFocused } != true) return "pinned editor not focused"
+            if (!tracker.pinnedWindowFocused()) return "focused window differs"
             pending.commitSession = captured
             return null
         }
@@ -464,16 +469,18 @@ internal class AccessibilityInsertionRunner(
         }
 
         override fun commit(payload: String): CommitOutcome {
-            // A History recovery and a late pin (#589) both prove window focus again at the write.
+            // A History recovery and a late pin (#589) both prove the pinned node again at the write.
             if ((pending.recoveryTranscriptId != null || tracker.pinnedLate) &&
                 tracker.withPinnedNode(requireWindowFocus = true) { it.isFocused } != true
             ) {
                 return CommitOutcome.SESSION_CHANGED
             }
             val captured = liveCommitSession() ?: return CommitOutcome.SESSION_CHANGED
-            // The last read before the write: a late pin's window may have lost focus during the node reads above.
-            if (tracker.pinnedLate && !tracker.pinnedWindowFocused()) return CommitOutcome.SESSION_CHANGED
-            if (requiresVerifiedCommit && !tracker.beginNotesCommit(captured)) return CommitOutcome.SESSION_CHANGED
+            // The last read before the write (#592): every pin proves uncached window focus so a split-screen
+            // pane switch whose window event is still queued on main cannot commit into the departed pane.
+            if (if (requiresVerifiedCommit) !tracker.beginNotesCommit(captured) else !tracker.pinnedWindowFocused()) {
+                return CommitOutcome.SESSION_CHANGED
+            }
             captured.connection.commitText(payload, 1, null)
             return CommitOutcome.SENT
         }
@@ -488,6 +495,8 @@ internal class AccessibilityInsertionRunner(
         }
 
         override fun commitSessionLive(): Boolean = liveCommitSession() != null
+
+        override fun targetWindowFocused(): Boolean = tracker.pinnedWindowFocused()
 
         override fun stageClipboard(payload: String): Boolean {
             val clipboard = service.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -534,7 +543,7 @@ internal class AccessibilityInsertionRunner(
             // treat as written.
             var asked = false
             return try {
-                tracker.withPinnedNode(requireWindowFocus = pending.recoveryTranscriptId != null) { node ->
+                tracker.withPinnedNode(requireWindowFocus = true) { node ->
                     // The SAME derivation as locateTarget, so a null text compares equal to itself.
                     val now = snapshotOf(node)
                     when {
@@ -547,9 +556,9 @@ internal class AccessibilityInsertionRunner(
                         // while the clipboard holds something.
                         node.actionList.none { it.id == AccessibilityNodeInfo.ACTION_PASTE } ->
                             PasteOutcome.REFUSED
-                        // A late pin (#589) proves its window still holds input focus after the reads, right before the
-                        // paste: the editor keeps its own focus flag in a window that lost it (Codex review m13).
-                        tracker.pinnedLate && !tracker.pinnedWindowFocused() -> PasteOutcome.TARGET_GONE
+                        // Every pin (#592) proves uncached window focus after the reads, right before ACTION_PASTE:
+                        // the departed pane's editor keeps its own focus flag while the window event is still queued.
+                        !tracker.pinnedWindowFocused() -> PasteOutcome.TARGET_GONE
                         else -> {
                             asked = true
                             if (node.performAction(AccessibilityNodeInfo.ACTION_PASTE)) {

@@ -26,7 +26,7 @@ internal class CustomTermRepository(private val database: EnviousWisprDatabase) 
         val revision = DictionaryVocabularyRevision.readable() ?: return null
         val pairs = database.learnedDictionaryPairDao().active()
         if (pairs.isEmpty()) return null
-        val terms = BuiltinVocabulary.withUserTerms(dao.list().map { it.toCustomTerm() })
+        val terms = vocabularyTerms()
         return LearnedUseInventory(revision, pairs, StructuredTermRestorer.compile(terms), learnedExactForms(terms))
             .takeIf { DictionaryVocabularyRevision.readable() == revision }
     }
@@ -36,23 +36,23 @@ internal class CustomTermRepository(private val database: EnviousWisprDatabase) 
         // Each refusal names its check (no words) with the take, so a tester can tell why an approved fix was not saved.
         fun refuse(check: String): LearnedDictionaryPair? = null.also { DebugLogger.log(LEARN_TAG, "Save refused: check=$check", takeId) }
         val original = heard.trim()
-        val corrected = replacement.trim()
-        if (original.length !in 1..MAX_STRING_LENGTH || corrected.length !in 1..MAX_STRING_LENGTH) return refuse("length_out_of_range")
+        val typed = replacement.trim()
+        if (original.length !in 1..MAX_STRING_LENGTH || typed.length !in 1..MAX_STRING_LENGTH) return refuse("length_out_of_range")
         val originalForm = normalizedLearnedForm(original)
-        val correctedForm = normalizedLearnedForm(corrected)
-        if (originalForm.isBlank() || correctedForm.isBlank()) return refuse("blank_normalized_form")
-        if (originalForm == correctedForm) return refuse("same_normalized_form")
-        val heardKey = learnedKey(originalForm)
-        val replacementKey = learnedKey(correctedForm)
+        if (originalForm.isBlank() || normalizedLearnedForm(typed).isBlank()) return refuse("blank_normalized_form")
         val learned = database.learnedDictionaryPairDao()
         return withVocabularyWrite {
+            // A pair an earlier build saved that My Words now rewrites never blocks relearning its heard spelling.
+            forgetBrokenLearnedPairs(emptySet())
+            val existing = vocabularyTerms()
+            val corrected = learnedReplacementSpelling(typed, existing)
+            val correctedForm = normalizedLearnedForm(corrected)
+            if (originalForm == correctedForm) return@withVocabularyWrite refuse("same_normalized_form")
+            val heardKey = learnedKey(originalForm)
+            val replacementKey = learnedKey(correctedForm)
             if (learned.blocks(heardKey, replacementKey)) return@withVocabularyWrite refuse("heard_already_learned_or_pair_recorded")
             if (learned.count() >= MAX_TERMS) return@withVocabularyWrite refuse("learned_list_full")
-            val existing = BuiltinVocabulary.withUserTerms(dao.list().map { it.toCustomTerm() })
-            val exact = learnedExactForms(existing)
-            if (originalForm in exact || correctedForm in exact) return@withVocabularyWrite refuse("exact_form_in_vocabulary")
-            val matcher = StructuredTermRestorer.compile(existing)
-            if (matcher.hasClaim(original) || matcher.hasClaim(corrected)) return@withVocabularyWrite refuse("claimed_by_vocabulary_term")
+            learnedSaveRefusal(original, corrected, existing)?.let { return@withVocabularyWrite refuse(it) }
             LearnedDictionaryPair(heardKey, replacementKey, UUID.randomUUID().toString(), original, corrected).also {
                 learned.insert(it)
             }
@@ -67,8 +67,31 @@ internal class CustomTermRepository(private val database: EnviousWisprDatabase) 
         database.learnedDictionaryPairDao().forgetDismissals()
     }
 
+    /**
+     * Every vocabulary write ends by forgetting the learned pairs it broke (learnedPairsBrokenBy, #594): those My Words
+     * no longer leaves as they are, and those whose replacement is a spelling the write removed from one of the
+     * user's own entries (learnedSpellingsRemovedFromEntries), so a renamed or deleted entry takes its learned fixes
+     * with it even where a built-in word or another entry has an equivalent form. It runs only after the block, so a Remove of a stale pair is recorded as a dismissal.
+     */
     private suspend fun <T> withVocabularyWrite(block: suspend () -> T): T =
-        DictionaryVocabularyRevision.write { database.withTransaction(block) }
+        DictionaryVocabularyRevision.write {
+            database.withTransaction {
+                val before = list()
+                block().also { forgetBrokenLearnedPairs(learnedSpellingsRemovedFromEntries(before, list())) }
+            }
+        }
+
+    private suspend fun forgetBrokenLearnedPairs(removedUserSpellings: Set<String>) {
+        val learned = database.learnedDictionaryPairDao()
+        val pairs = learned.active()
+        if (pairs.isEmpty()) return
+        val matcher = StructuredTermRestorer.compile(vocabularyTerms())
+        // Chunked under SQLite's 999 bound-variable limit, so a large cleanup never rolls back the write.
+        learnedPairsBrokenBy(matcher, pairs, removedUserSpellings).chunked(500).forEach { learned.forget(it) }
+    }
+
+    /** The vocabulary in the order live dictation compiles it (observeTerms: by id), so every learned check sees its matcher. */
+    private suspend fun vocabularyTerms(): List<CustomTerm> = BuiltinVocabulary.withUserTerms(list().map(CustomTermRecord::term))
 
     private fun learnedKey(normalized: String): String =
         MessageDigest.getInstance("SHA-256").digest(normalized.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }

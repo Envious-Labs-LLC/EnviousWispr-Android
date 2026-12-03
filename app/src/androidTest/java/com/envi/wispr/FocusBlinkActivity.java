@@ -8,8 +8,6 @@ import android.content.IntentFilter;
 import android.graphics.Insets;
 import android.os.Bundle;
 import android.os.SystemClock;
-import android.text.Editable;
-import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -19,11 +17,6 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
-import java.io.File;
-import java.io.FileOutputStream;
-import java.io.IOException;
-import java.io.OutputStream;
-import java.nio.charset.StandardCharsets;
 
 /**
  * #589 rig: a chat-like page whose message editor drops input focus for a moment, the way Telegram's does when a take
@@ -40,16 +33,14 @@ import java.nio.charset.StandardCharsets;
  *   <li>{@link #ACTION_BLINK} with {@link #EXTRA_VARIANT}: {@link #VARIANT_NONE} clears focus so NOTHING in the window
  *   holds input focus (descendants blocked, so the framework cannot hand focus straight back to the editor);
  *   {@link #VARIANT_PARKED} moves focus to the chat view. The window keeps window focus in both.</li>
- *   <li>{@link #ACTION_RETURN} with {@link #EXTRA_DELAY_MS} and {@link #EXTRA_DESTINATION}: after the delay, focus goes
+ *   <li>{@link #ACTION_RETURN} with {@link #EXTRA_AT_UPTIME} and {@link #EXTRA_DESTINATION}: at that uptime, focus goes
  *   to the message editor ({@link #DEST_TARGET}) or to the other editor ({@link #DEST_OTHER}); answered at once. When
  *   it has landed the rig sends {@link #ACTION_FOCUS_ARRIVED} to the notify package.</li>
  * </ul>
- * The editors' whole text is written to their receipt files on every change; both start empty before the watchers.
+ * {@link #ACTION_READ} answers with the editors' live text ({@link #EXTRA_TARGET_TEXT}, {@link #EXTRA_OTHER_TEXT}) and
+ * the run's token, read on main from the views themselves.
  */
 public final class FocusBlinkActivity extends Activity {
-
-    public static final String RECEIPT_TARGET = "focus-blink-target.txt";
-    public static final String RECEIPT_OTHER = "focus-blink-other.txt";
 
     public static final String EXTRA_RIG_TOKEN = "rig_token";
     public static final String EXTRA_NOTIFY_PACKAGE = "notify_package";
@@ -60,11 +51,17 @@ public final class FocusBlinkActivity extends Activity {
     public static final String ACTION_RETURN = "com.envi.wispr.test.BLINK_RETURN";
     public static final String ACTION_FOCUS_ARRIVED = "com.envi.wispr.test.BLINK_FOCUS_ARRIVED";
     public static final String ACTION_FINISH = "com.envi.wispr.test.BLINK_FINISH";
+    public static final String ACTION_READ = "com.envi.wispr.test.BLINK_READ";
+    public static final String EXTRA_TARGET_TEXT = "target_text";
+    public static final String EXTRA_OTHER_TEXT = "other_text";
+    /** {@link #ACTION_RETURN}: the {@code SystemClock.uptimeMillis()} at which focus returns (one clock for every process). */
+    public static final String EXTRA_AT_UPTIME = "at_uptime";
+    /** {@link #ACTION_FOCUS_ARRIVED}: the uptime at which the destination editor actually held focus. */
+    public static final String EXTRA_ARRIVED_UPTIME = "arrived_uptime";
 
     public static final String EXTRA_VARIANT = "variant";
     public static final String VARIANT_NONE = "none";
     public static final String VARIANT_PARKED = "parked";
-    public static final String EXTRA_DELAY_MS = "delay_ms";
     public static final String EXTRA_DESTINATION = "destination";
     public static final String DEST_TARGET = "target";
     public static final String DEST_OTHER = "other";
@@ -111,13 +108,6 @@ public final class FocusBlinkActivity extends Activity {
         }
         setContentView(column);
 
-        File targetReceipt = new File(getFilesDir(), RECEIPT_TARGET);
-        File otherReceipt = new File(getFilesDir(), RECEIPT_OTHER);
-        write(targetReceipt, "");
-        write(otherReceipt, "");
-        target.addTextChangedListener(watcher(targetReceipt));
-        if (other != null) other.addTextChangedListener(watcher(otherReceipt));
-
         receiver = new BroadcastReceiver() {
             @Override
             public void onReceive(Context context, Intent received) {
@@ -125,10 +115,18 @@ public final class FocusBlinkActivity extends Activity {
                 if (ACTION_BLINK.equals(action)) {
                     setResultCode(blink(received.getStringExtra(EXTRA_VARIANT)) ? 1 : 0);
                 } else if (ACTION_RETURN.equals(action)) {
-                    setResultCode(scheduleReturn(received.getLongExtra(EXTRA_DELAY_MS, -1L),
+                    setResultCode(scheduleReturn(received.getLongExtra(EXTRA_AT_UPTIME, -1L),
                             received.getStringExtra(EXTRA_DESTINATION)) ? 1 : 0);
+                } else if (ACTION_READ.equals(action)) {
+                    Bundle texts = new Bundle();
+                    texts.putString(EXTRA_RIG_TOKEN, token);
+                    texts.putString(EXTRA_TARGET_TEXT, target.getText().toString());
+                    texts.putString(EXTRA_OTHER_TEXT, other == null ? "" : other.getText().toString());
+                    setResultExtras(texts);
+                    setResultCode(1);
                 } else if (ACTION_FINISH.equals(action)) {
                     finish();
+                    setResultCode(isFinishing() ? 1 : 0);
                 }
             }
         };
@@ -136,6 +134,7 @@ public final class FocusBlinkActivity extends Activity {
         filter.addAction(ACTION_BLINK);
         filter.addAction(ACTION_RETURN);
         filter.addAction(ACTION_FINISH);
+        filter.addAction(ACTION_READ);
         registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED);
 
         target.requestFocus();
@@ -161,14 +160,14 @@ public final class FocusBlinkActivity extends Activity {
     private boolean blink(String variant) {
         if (VARIANT_PARKED.equals(variant)) {
             chat.requestFocus();
-            boolean ok = chat.isFocused() && !target.hasFocus() && hasWindowFocus();
+            boolean ok = getCurrentFocus() == chat && !target.hasFocus() && hasWindowFocus();
             android.util.Log.i(TAG, "blink variant=parked ok=" + ok);
             return ok;
         }
         if (VARIANT_NONE.equals(variant)) {
             column.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
             target.clearFocus();
-            View focused = column.findFocus();
+            View focused = getCurrentFocus();
             boolean ok = focused == null && !target.hasFocus() && hasWindowFocus();
             android.util.Log.i(TAG, "blink variant=none ok=" + ok);
             return ok;
@@ -176,22 +175,23 @@ public final class FocusBlinkActivity extends Activity {
         return false;
     }
 
-    private boolean scheduleReturn(long delayMs, String destination) {
+    private boolean scheduleReturn(final long atUptime, String destination) {
         final EditText dest = DEST_TARGET.equals(destination) ? target : DEST_OTHER.equals(destination) ? other : null;
-        if (dest == null || delayMs < 0) return false;
-        final long scheduledAt = SystemClock.uptimeMillis();
+        if (dest == null || atUptime < 0) return false;
         column.postDelayed(() -> {
             column.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
             boolean focused = dest.requestFocus() && dest.hasFocus();
             getSystemService(InputMethodManager.class).showSoftInput(dest, InputMethodManager.SHOW_IMPLICIT);
+            long arrivedAt = SystemClock.uptimeMillis();
             android.util.Log.i(TAG, "focus returned dest=" + destination + " focused=" + focused
-                    + " afterMs=" + (SystemClock.uptimeMillis() - scheduledAt));
+                    + " lateByMs=" + (arrivedAt - atUptime));
             if (notifyPackage != null) {
                 sendBroadcast(new Intent(ACTION_FOCUS_ARRIVED).setPackage(notifyPackage)
                         .putExtra(EXTRA_RIG_TOKEN, token)
+                        .putExtra(EXTRA_ARRIVED_UPTIME, arrivedAt)
                         .putExtra(EXTRA_DESTINATION, focused ? destination : "failed"));
             }
-        }, delayMs);
+        }, Math.max(0L, atUptime - SystemClock.uptimeMillis()));
         return true;
     }
 
@@ -203,24 +203,6 @@ public final class FocusBlinkActivity extends Activity {
         view.setGravity(Gravity.TOP);
         view.setPadding(48, 48, 48, 48);
         return view;
-    }
-
-    private static TextWatcher watcher(final File receipt) {
-        return new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) { }
-            @Override public void onTextChanged(CharSequence s, int a, int b, int c) { }
-            @Override public void afterTextChanged(Editable s) {
-                write(receipt, s == null ? "" : s.toString());
-            }
-        };
-    }
-
-    private static void write(File receipt, String text) {
-        try (OutputStream out = new FileOutputStream(receipt, false)) {
-            out.write(text.getBytes(StandardCharsets.UTF_8));
-        } catch (IOException error) {
-            android.util.Log.w(TAG, "receipt write failed: " + error.getClass().getSimpleName());
-        }
     }
 
     @Override

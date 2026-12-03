@@ -1,0 +1,362 @@
+package com.envi.wispr.paste
+
+import android.app.UiAutomation
+import android.content.BroadcastReceiver
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.SystemClock
+import android.view.ViewTreeObserver
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.envi.wispr.FocusBlinkActivity
+import com.envi.wispr.history.EnviousWisprDatabase
+import com.envi.wispr.history.HistoryRow
+import com.envi.wispr.history.TranscriptEntity
+import com.envi.wispr.insertion.ClipboardInsertionPolicy
+import com.envi.wispr.insertion.InsertionResults
+import com.envi.wispr.insertion.WordsKept
+import com.envi.wispr.ui.SettingsActivity
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.FileInputStream
+import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * PRODUCT OUTCOME (#589, Telegram): a take whose message editor drops input focus for a moment at the take's start still
+ * lands its words in that editor, exactly once, through the editor's own input (COMMIT), never the clipboard. When this
+ * fails, a Telegram user's dictation ends on the clipboard (or nowhere) instead of in the message box.
+ *
+ * The blink is staged by [FocusBlinkActivity] at the pin, in the two shapes seen on the S26: focus goes to NOTHING
+ * (`focus=NONE`), or Telegram parks it on its non-editable chat view (`focus=PARKED`). The editor takes focus back 70 ms
+ * or 650 ms after the pin, the two return times measured there. The pin and the insertion are the product's own
+ * ([PasteAccessibilityService.pinTargetForDictation], [PasteAccessibilityService.pasteWhenTargetReturns]), the calls a
+ * take makes at its start and its end; speech is not in the loop, so the rows run on any phone, Test Lab included, with
+ * no model or audio driver. Each row proves the blink was in place at the pin (the pin found no editor, and the
+ * service's own `Pin refocus check` armed the wait for the expected focus) before it judges the product.
+ *
+ * The negative row: focus moves to a DIFFERENT editor during the wait. The wait must end without a pin, and the words
+ * must land in neither editor.
+ *
+ * REVERT: remove the refocus wait (`armRefocusWait` returning false at once): no late pin, the positive rows fail on
+ * `latePin`. Let any focus event adopt the wait: the negative row's original editor gains the words.
+ */
+@RunWith(AndroidJUnit4::class)
+class FocusBlinkInsertionDeviceTest {
+
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val context: Context = instrumentation.targetContext
+    private val dao by lazy { EnviousWisprDatabase.get(context).transcriptDao() }
+    private var savedA11yServices = ""
+    private var savedA11yEnabled = ""
+    private var a11ySnapshotTaken = false
+    private var savedClip: ClipData? = null
+    private var clipSnapshotTaken = false
+    private val syntheticRowIds = mutableListOf<Long>()
+    private val sentinel = "sentinel-${UUID.randomUUID()}"
+    private val token = UUID.randomUUID().toString().replace("-", "")
+    private val ready = CountDownLatch(1)
+    private val arrived = AtomicReference<CountDownLatch>(CountDownLatch(1))
+    private val arrivedAt = AtomicReference<String?>(null)
+    private val receiver = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, intent: Intent) {
+            if (intent.getStringExtra(FocusBlinkActivity.EXTRA_RIG_TOKEN) != token) return
+            when (intent.action) {
+                FocusBlinkActivity.ACTION_READY -> ready.countDown()
+                FocusBlinkActivity.ACTION_FOCUS_ARRIVED -> {
+                    arrivedAt.set(intent.getStringExtra(FocusBlinkActivity.EXTRA_DESTINATION))
+                    arrived.get().countDown()
+                }
+            }
+        }
+    }
+    private var receiverRegistered = false
+
+    @Before
+    fun stage() {
+        shell("input keyevent KEYCODE_WAKEUP")
+        shell("wm dismiss-keyguard")
+        savedA11yServices = shell("settings get secure enabled_accessibility_services").trim()
+        savedA11yEnabled = shell("settings get secure accessibility_enabled").trim()
+        a11ySnapshotTaken = true
+        if (PasteAccessibilityService.isBound.value) {
+            shell("settings delete secure enabled_accessibility_services")
+            shell("settings put secure accessibility_enabled 0")
+            runBlocking { withTimeoutOrNull(10_000) { PasteAccessibilityService.isBound.first { !it } } }
+        }
+        shell("settings put secure enabled_accessibility_services $SERVICE")
+        shell("settings put secure accessibility_enabled 1")
+        val bound = runBlocking { withTimeoutOrNull(30_000) { PasteAccessibilityService.isBound.first { it } } }
+        assertTrue("staging: the paste service never bound", bound == true)
+
+        inForeground { clipboard ->
+            savedClip = clipboard.primaryClip
+            clipSnapshotTaken = true
+            clipboard.setPrimaryClip(ClipData.newPlainText("sentinel", sentinel))
+        }
+        val filter = IntentFilter().apply {
+            addAction(FocusBlinkActivity.ACTION_READY)
+            addAction(FocusBlinkActivity.ACTION_FOCUS_ARRIVED)
+        }
+        context.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
+        receiverRegistered = true
+    }
+
+    @After
+    fun restore() {
+        val failures = mutableListOf<String>()
+        fun step(name: String, block: () -> Unit) {
+            try { block() } catch (error: Throwable) { failures += "$name: ${error.message}" }
+        }
+        step("finish rig") { context.sendBroadcast(Intent(FocusBlinkActivity.ACTION_FINISH).setPackage(TEST_PACKAGE)) }
+        step("receiver") { if (receiverRegistered) context.unregisterReceiver(receiver); receiverRegistered = false }
+        step("pin") { PasteAccessibilityService.releasePinnedTarget() }
+        step("synthetic history rows") {
+            runBlocking { syntheticRowIds.forEach { id -> dao.deleteById(id) } }
+            syntheticRowIds.clear()
+        }
+        step("accessibility settings") {
+            if (a11ySnapshotTaken) {
+                restoreSecure("enabled_accessibility_services", savedA11yServices)
+                restoreSecure("accessibility_enabled", savedA11yEnabled)
+                a11ySnapshotTaken = false
+            }
+        }
+        step("clipboard") {
+            if (clipSnapshotTaken) {
+                inForeground { clipboard ->
+                    val previous = savedClip
+                    if (previous != null) clipboard.setPrimaryClip(previous) else clipboard.clearPrimaryClip()
+                }
+                clipSnapshotTaken = false
+            }
+        }
+        if (failures.isNotEmpty()) throw AssertionError("cleanup failed: ${failures.joinToString("; ")}")
+    }
+
+    @Test fun focusToNothingBackIn70MsLandsInTheEditorOnce() = blinkThenInsert(FocusBlinkActivity.VARIANT_NONE, 70L)
+
+    @Test fun focusToNothingBackIn650MsLandsInTheEditorOnce() = blinkThenInsert(FocusBlinkActivity.VARIANT_NONE, 650L)
+
+    @Test fun focusParkedOnChatViewBackIn70MsLandsInTheEditorOnce() = blinkThenInsert(FocusBlinkActivity.VARIANT_PARKED, 70L)
+
+    @Test fun focusParkedOnChatViewBackIn650MsLandsInTheEditorOnce() = blinkThenInsert(FocusBlinkActivity.VARIANT_PARKED, 650L)
+
+    /** Focus goes to another editor during the wait: the wait ends unpinned and the words land in neither editor. */
+    @Test
+    fun focusMovedToAnotherEditorDuringTheWaitNeverLandsInTheOriginal() {
+        val payload = "blink negative ${UUID.randomUUID().toString().take(8)}"
+        launchRig(withOther = true)
+        val stamp = logStamp()
+        val pinAt = blinkAndPin(FocusBlinkActivity.VARIANT_NONE, stamp)
+        returnFocus(70L, FocusBlinkActivity.DEST_OTHER)
+        // Past the whole wait, measured from the pin: a late pin of the original would have happened by now.
+        val settle = pinAt + REFOCUS_WAIT_MS + 500L - SystemClock.uptimeMillis()
+        if (settle > 0) Thread.sleep(settle)
+        assertNull("the original editor was pinned after focus moved to another editor; log: ${pasteLog(stamp)}", PasteAccessibilityService.latePin())
+
+        val rowId = insertPendingRow(payload)
+        val handoff = PasteAccessibilityService.pasteWhenTargetReturns(row = rowHandle(rowId), text = payload, policy = POLICY)
+        if (handoff == InsertionHandoff.SCHEDULED) awaitFinalised(rowId)
+        assertEquals("the original editor received the words", "", readTestFile(FocusBlinkActivity.RECEIPT_TARGET))
+        assertEquals("the other editor received the words", "", readTestFile(FocusBlinkActivity.RECEIPT_OTHER))
+        assertEquals("nothing was pinned, so insertion had no target; log: ${pasteLog(stamp)}", InsertionHandoff.NO_PINNED_TARGET, handoff)
+    }
+
+    private fun blinkThenInsert(variant: String, returnAfterMs: Long) {
+        val payload = "blink $variant $returnAfterMs ${UUID.randomUUID().toString().take(8)}"
+        launchRig(withOther = false)
+        val stamp = logStamp()
+        val pinAt = blinkAndPin(variant, stamp)
+        returnFocus(returnAfterMs, FocusBlinkActivity.DEST_TARGET)
+
+        // The late pin is a @Volatile value with no completion callback: a bounded poll up to the wait's own deadline.
+        val deadline = pinAt + REFOCUS_WAIT_MS + 1_000L
+        while (PasteAccessibilityService.latePin() == null && SystemClock.uptimeMillis() < deadline) Thread.sleep(20)
+        assertNotNull("PRODUCT: the editor took focus back ${returnAfterMs} ms after the pin and was never pinned; log: ${pasteLog(stamp)}",
+            PasteAccessibilityService.latePin())
+
+        val rowId = insertPendingRow(payload)
+        val handoff = PasteAccessibilityService.pasteWhenTargetReturns(row = rowHandle(rowId), text = payload, policy = POLICY)
+        assertEquals("PRODUCT: the late-pinned take was not scheduled; log: ${pasteLog(stamp)}", InsertionHandoff.SCHEDULED, handoff)
+        val row = awaitFinalised(rowId)
+        val text = readTestFile(FocusBlinkActivity.RECEIPT_TARGET)
+        assertEquals("PRODUCT: the editor's whole text is the take; log: ${pasteLog(stamp)}", payload, text)
+        assertEquals("the words appear exactly once", 1, Regex(Regex.escape(payload)).findAll(text).count())
+        assertEquals("PRODUCT: the words went in through the editor (COMMIT); log: ${pasteLog(stamp)}", InsertionResults.COMMITTED, row.insertionResult)
+        var clipAfter: String? = null
+        inForeground { clipboard -> clipAfter = clipboard.primaryClip?.getItemAt(0)?.text?.toString() }
+        assertEquals("the user's clipboard was left alone", sentinel, clipAfter)
+    }
+
+    private fun launchRig(withOther: Boolean) {
+        shell("run-as $TEST_PACKAGE rm -f files/${FocusBlinkActivity.RECEIPT_TARGET} files/${FocusBlinkActivity.RECEIPT_OTHER}")
+        context.startActivity(
+            Intent()
+                .setClassName(TEST_PACKAGE, "com.envi.wispr.FocusBlinkActivity")
+                .putExtra(FocusBlinkActivity.EXTRA_OTHER_EDITOR, withOther)
+                .putExtra(FocusBlinkActivity.EXTRA_NOTIFY_PACKAGE, context.packageName)
+                .putExtra(FocusBlinkActivity.EXTRA_RIG_TOKEN, token)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
+        )
+        assertTrue("staging: the rig's editor never held focus in a focused window", ready.await(15, TimeUnit.SECONDS))
+        val observed = runBlocking {
+            withTimeoutOrNull(15_000) { PasteAccessibilityService.observedField.first { it?.packageName == TEST_PACKAGE } }
+        }
+        assertNotNull("staging: the paste service never observed the rig's editor", observed)
+        instrumentation.waitForIdleSync()
+    }
+
+    /** Stages the blink, then pins as a take's start does; answers the pin's uptime. */
+    private fun blinkAndPin(variant: String, stamp: String): Long {
+        assertEquals("staging: the rig could not stage the '$variant' blink", 1, ordered(
+            Intent(FocusBlinkActivity.ACTION_BLINK).setPackage(TEST_PACKAGE).putExtra(FocusBlinkActivity.EXTRA_VARIANT, variant)))
+        // The service reads input focus through its accessibility cache, which learns of the blink only from the
+        // rig's events (batched every 50 ms, `notificationTimeout`). A pin 15 ms after the blink read the stale cache
+        // and pinned the editor as if nothing had happened (emulator, 2026-12-03). In a real take the trampoline
+        // opens before the pin, so the blink is already delivered; this settle stages that order. It stays inside
+        // the parked proof's 250 ms (`PARKED_EVIDENCE_MS`), and the NO_TARGET check below proves it was enough.
+        Thread.sleep(BLINK_SETTLE_MS)
+        val pinAt = SystemClock.uptimeMillis()
+        val pin = PasteAccessibilityService.pinTargetForDictation()
+        assertEquals("staging: the editor was pinned at once, so the blink was not in place at the pin", DictationTargetPin.NO_TARGET, pin)
+        val expectedFocus = if (variant == FocusBlinkActivity.VARIANT_PARKED) "PARKED" else "NONE"
+        val check = pasteLog(stamp).lineSequence().lastOrNull { "Pin refocus check:" in it }
+        assertTrue("staging or PRODUCT: the pin did not arm the refocus wait for focus=$expectedFocus; check=[$check] log: ${pasteLog(stamp)}",
+            check != null && "step=ARM" in check && "focus=$expectedFocus " in check)
+        return pinAt
+    }
+
+    private fun returnFocus(afterMs: Long, destination: String) {
+        val latch = CountDownLatch(1).also { arrived.set(it) }
+        arrivedAt.set(null)
+        assertEquals("staging: the rig refused the focus return", 1, ordered(
+            Intent(FocusBlinkActivity.ACTION_RETURN).setPackage(TEST_PACKAGE)
+                .putExtra(FocusBlinkActivity.EXTRA_DELAY_MS, afterMs)
+                .putExtra(FocusBlinkActivity.EXTRA_DESTINATION, destination)))
+        assertTrue("staging: focus never returned to the $destination editor", latch.await(afterMs + 5_000, TimeUnit.MILLISECONDS))
+        assertEquals("staging: the $destination editor did not take focus", destination, arrivedAt.get())
+    }
+
+    private fun ordered(intent: Intent): Int {
+        val answered = CountDownLatch(1)
+        var code = -1
+        context.sendOrderedBroadcast(intent, null, object : BroadcastReceiver() {
+            override fun onReceive(c: Context, i: Intent) {
+                code = resultCode
+                answered.countDown()
+            }
+        }, null, 0, null, null)
+        assertTrue("staging: the rig never answered ${intent.action}", answered.await(10, TimeUnit.SECONDS))
+        return code
+    }
+
+    private fun awaitFinalised(rowId: Long): TranscriptEntity {
+        val row = runBlocking {
+            withTimeoutOrNull(10_000) {
+                dao.observeAll().first { rows -> rows.firstOrNull { it.id == rowId }?.insertionResult.let { it != null && it != "pending" } }
+                    .first { it.id == rowId }
+            }
+        }
+        assertNotNull("the history row never finalised its insertion outcome", row)
+        return row!!
+    }
+
+    private fun insertPendingRow(text: String): Long = runBlocking {
+        dao.insert(
+            TranscriptEntity(
+                originalText = text,
+                finalText = text,
+                createdAtMs = System.currentTimeMillis(),
+                durationMs = 0L,
+                speechEngine = "Test",
+                polishEngine = "Off",
+                polishLatencyMs = 0L,
+                insertionResult = "pending",
+                status = TranscriptEntity.STATUS_READY_FOR_INSERTION,
+                takeId = "blink-${UUID.randomUUID()}",
+            ),
+        ).also { syntheticRowIds += it }
+    }
+
+    private fun rowHandle(rowId: Long) = object : HistoryRow {
+        override fun resolveOnQueue(): Long = rowId
+        override val savedNow: Boolean = true
+        override fun wordsKept(): WordsKept = WordsKept.KEPT
+    }
+
+    private fun inForeground(block: (ClipboardManager) -> Unit) {
+        ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
+            val focusLatch = CountDownLatch(1)
+            scenario.onActivity { activity ->
+                val decor = activity.window.decorView
+                if (decor.hasWindowFocus()) {
+                    focusLatch.countDown()
+                } else {
+                    lateinit var listener: ViewTreeObserver.OnWindowFocusChangeListener
+                    listener = ViewTreeObserver.OnWindowFocusChangeListener { focused ->
+                        if (focused) {
+                            decor.viewTreeObserver.removeOnWindowFocusChangeListener(listener)
+                            focusLatch.countDown()
+                        }
+                    }
+                    decor.viewTreeObserver.addOnWindowFocusChangeListener(listener)
+                }
+            }
+            assertTrue("staging: foreground settings window never focused", focusLatch.await(5, TimeUnit.SECONDS))
+            scenario.onActivity { activity -> block(activity.getSystemService(ClipboardManager::class.java)!!) }
+        }
+    }
+
+    /** `logcat -v time` stamp for now; lines at or after it belong to this row. */
+    private fun logStamp(): String =
+        java.text.SimpleDateFormat("MM-dd HH:mm:ss.SSS", java.util.Locale.US).format(java.util.Date())
+
+    /** The paste service's own lines since [stamp] (`Pin refocus`, `No editor pinned`, `Insertion completed`, ...). */
+    private fun pasteLog(stamp: String): String =
+        shell("logcat -d -v time -t 3000 PasteService:V *:S").lineSequence()
+            .filter { it.length > 18 && it.substring(0, 18) >= stamp }
+            .joinToString("\n")
+
+    private fun readTestFile(name: String): String = shell("run-as $TEST_PACKAGE cat files/$name")
+
+    private fun restoreSecure(key: String, value: String) {
+        if (value == "null" || value.isEmpty()) shell("settings delete secure $key") else shell("settings put secure $key $value")
+        val expected = if (value.isEmpty()) "null" else value
+        val now = shell("settings get secure $key").trim()
+        check(now == expected) { "$key reads '$now', expected '$expected'" }
+    }
+
+    private fun shell(command: String): String {
+        val descriptor = instrumentation
+            .getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+            .executeShellCommand(command)
+        return FileInputStream(descriptor.fileDescriptor).bufferedReader().use { it.readText() }
+            .also { descriptor.close() }
+    }
+
+    private companion object {
+        const val TEST_PACKAGE = "com.envi.wispr.test"
+        const val SERVICE = "com.envi.wispr/com.envi.wispr.paste.PasteAccessibilityService"
+        /** The product's wait (`EditorTargetTracker.REFOCUS_WAIT_MS`, private there). */
+        const val REFOCUS_WAIT_MS = 1_500L
+        /** Two event batches, well inside the parked proof's 250 ms window. */
+        const val BLINK_SETTLE_MS = 120L
+        val POLICY = ClipboardInsertionPolicy(smartInsertion = false, autoCopyToClipboard = false, restoreClipboardAfterPaste = true)
+    }
+}

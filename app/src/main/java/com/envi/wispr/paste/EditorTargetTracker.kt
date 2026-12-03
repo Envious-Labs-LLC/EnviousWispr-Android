@@ -61,6 +61,27 @@ internal fun refocusStart(eligible: Boolean, focus: RefocusFocus): RefocusStart 
 internal fun parkedMoveIsBlink(movedAtUptimeMs: Long, pinAtUptimeMs: Long, evidenceMs: Long): Boolean =
     movedAtUptimeMs <= pinAtUptimeMs && pinAtUptimeMs - movedAtUptimeMs <= evidenceMs
 
+/** Which node the last delivered focus event named, as the pin sees it (#589). */
+internal enum class LastFocus { PARKED_NODE, WAITED_EDITOR, OTHER }
+
+/**
+ * A parked wait's proof at the pin. The parked node's own event, delivered before the pin, proves the blink when it is
+ * recent ([parkedMoveIsBlink]). Telegram's park is never delivered (coalesced, S26 build 344), so the waited editor's
+ * own event is the last one; then the proof is the keyboard pipe ([pipeLiveAtUptimeMs], from
+ * [EditorInputSession.lastLiveAt]): input for the editor's app was still live at the pin or ended within [evidenceMs]
+ * before it. A move the user made earlier ends that input when it happens, so its focus event, delivered or not,
+ * cannot pass for the blink (Codex review p1). A parked event arriving in the wait is checked again
+ * ([EditorTargetTracker.rememberEditableTarget]). Anything else is a move the pin cannot explain: no proof.
+ */
+internal fun parkedProvedAtPin(
+    last: LastFocus, lastAtUptimeMs: Long, pinAtUptimeMs: Long, evidenceMs: Long, pipeLiveAtUptimeMs: Long?,
+): Boolean = when (last) {
+    LastFocus.PARKED_NODE -> parkedMoveIsBlink(lastAtUptimeMs, pinAtUptimeMs, evidenceMs)
+    LastFocus.WAITED_EDITOR -> pipeLiveAtUptimeMs != null && pipeLiveAtUptimeMs <= pinAtUptimeMs &&
+        pinAtUptimeMs - pipeLiveAtUptimeMs <= evidenceMs
+    LastFocus.OTHER -> false
+}
+
 internal fun refocusAdoption(late: Boolean, sameField: Boolean, alreadyPinned: Boolean, rejection: String, proved: Boolean = true): String = when {
     late -> "late"
     !sameField -> "other_field"
@@ -199,9 +220,9 @@ internal class EditorTargetTracker(
     )
     private var refocusWait: RefocusWait? = null
 
-    /** The last focus move onto a node that is not an editor: the node and its event time (uptime), #589. */
-    private var parkedFocusNode: AccessibilityNodeInfo? = null
-    private var parkedFocusAtUptimeMs = 0L
+    /** The node the last delivered focus event named, editor or not, and that event's time (uptime), #589. */
+    private var lastFocusNode: AccessibilityNodeInfo? = null
+    private var lastFocusAtUptimeMs = 0L
 
     val notesConnection: EditorInputSession.Captured? get() = pinnedTarget?.notes?.captured
 
@@ -258,10 +279,10 @@ internal class EditorTargetTracker(
         try {
             val focusEvent = event.eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED
             if (focusEvent) {
-                parkedFocusNode?.recycle()
-                // Only the latest move counts: a move onto an editor clears an earlier park (Codex review n3).
-                parkedFocusNode = if (source.isEditable) null else AccessibilityNodeInfo.obtain(source)
-                parkedFocusAtUptimeMs = event.eventTime
+                lastFocusNode?.recycle()
+                // Only the latest move counts: a move onto an editor replaces an earlier park (Codex review n3).
+                lastFocusNode = AccessibilityNodeInfo.obtain(source)
+                lastFocusAtUptimeMs = event.eventTime
             }
             refocusWait?.let { wait ->
                 val waitedNode = source.windowId == wait.windowId && source == wait.node
@@ -732,8 +753,8 @@ internal class EditorTargetTracker(
     /** Releases both node copies: the pin, then the remembered editor. Safe to call twice. */
     fun close() {
         clearPinnedTarget()
-        parkedFocusNode?.recycle()
-        parkedFocusNode = null
+        lastFocusNode?.recycle()
+        lastFocusNode = null
         clearTarget()
         notifyObservedField()
     }
@@ -874,10 +895,18 @@ internal class EditorTargetTracker(
             }.getOrDefault(RefocusFocus.UNKNOWN)
         } ?: RefocusFocus.UNKNOWN
         val pinAt = SystemClock.uptimeMillis()
-        // A parked move already delivered before the pin proves the blink now; otherwise its late event may (above).
-        val proved = parked == null || (parked == parkedFocusNode && parkedMoveIsBlink(parkedFocusAtUptimeMs, pinAt, PARKED_EVIDENCE_MS))
+        // What the last delivered focus event says about the park; a parked event still to come is checked again (above).
+        val last = when (lastFocusNode) {
+            null -> LastFocus.OTHER
+            parked -> LastFocus.PARKED_NODE
+            node -> LastFocus.WAITED_EDITOR
+            else -> LastFocus.OTHER
+        }
+        val pipeLiveAt = node.packageName?.toString()?.let { (service.inputMethod as? EditorInputSession)?.lastLiveAt(it, pinAt) }
+        val proved = parked == null || parkedProvedAtPin(last, lastFocusAtUptimeMs, pinAt, PARKED_EVIDENCE_MS, pipeLiveAt)
         val step = refocusStart(eligible, focus)
-        DebugLogger.log(TAG, "Pin refocus check: step=$step eligible=$eligible focus=$focus proved=$proved")
+        DebugLogger.log(TAG, "Pin refocus check: step=$step eligible=$eligible focus=$focus last=$last " +
+            "lastAgoMs=${pinAt - lastFocusAtUptimeMs} pipeAgoMs=${pipeLiveAt?.let { pinAt - it }} proved=$proved")
         return when (step) {
             // Focus came back between the search and this read (Codex review m6): the whole rule decides, now.
             RefocusStart.CHECK_NOW -> rememberedRejection(target) == PIN_OK

@@ -39,7 +39,7 @@ import android.widget.TextView;
  *   to the message editor ({@link #DEST_TARGET}) or to the other editor ({@link #DEST_OTHER}); answered at once. When
  *   it has landed the rig sends {@link #ACTION_FOCUS_ARRIVED} to the notify package.</li>
  * </ul>
- * {@link #ACTION_READ} answers with the editors' live text ({@link #EXTRA_TARGET_TEXT}, {@link #EXTRA_OTHER_TEXT}) and
+ * {@link #ACTION_READ} answers with the editors' live text ({@link #EXTRA_TARGET_TEXT}, {@link #EXTRA_OTHER_TEXT}, absent without that editor) and
  * the run's token, read on main from the views themselves.
  */
 public final class FocusBlinkActivity extends Activity {
@@ -125,7 +125,7 @@ public final class FocusBlinkActivity extends Activity {
                     Bundle texts = new Bundle();
                     texts.putString(EXTRA_RIG_TOKEN, token);
                     texts.putString(EXTRA_TARGET_TEXT, target.getText().toString());
-                    texts.putString(EXTRA_OTHER_TEXT, other == null ? "" : other.getText().toString());
+                    if (other != null) texts.putString(EXTRA_OTHER_TEXT, other.getText().toString());
                     setResultExtras(texts);
                     setResultCode(1);
                 } else if (ACTION_FINISH.equals(action)) {

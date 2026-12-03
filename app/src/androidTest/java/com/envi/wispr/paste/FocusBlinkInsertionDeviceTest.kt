@@ -184,37 +184,27 @@ class FocusBlinkInsertionDeviceTest {
 
     @Test fun focusParkedOnChatViewBackIn650MsLandsInTheEditorOnce() = blinkThenInsert(FocusBlinkActivity.VARIANT_PARKED, 650L)
 
-    /** Focus goes to another editor during the wait: the wait ends unpinned and the words land in neither editor. */
+    /**
+     * Focus goes to another editor during the wait, then back to the original editor while the wait would still be open.
+     * The move must END the wait: the original's return is then the user's own move, not the blink, so nothing is
+     * late-pinned and the words land in neither editor. The OUTCOME is the proof, not a log line: if the product ignored
+     * the move (a dropped event, an expired wait, a wait that any focus event adopts), the original's in-window return
+     * would late-pin it and the words would land there.
+     */
     @Test
     fun focusMovedToAnotherEditorDuringTheWaitNeverLandsInTheOriginal() {
         val payload = "blink negative ${UUID.randomUUID().toString().take(8)}"
         launchRig(withOther = true)
         val stamp = logStamp()
         val pinAt = blinkAndPin(FocusBlinkActivity.VARIANT_NONE)
-        val pinWallMs = System.currentTimeMillis() - (SystemClock.uptimeMillis() - pinAt)
         returnFocus(pinAt, 70L, FocusBlinkActivity.DEST_OTHER)
+        // Well inside the 1.5 s wait, and past the other editor's event batch.
+        returnFocus(pinAt, 600L, FocusBlinkActivity.DEST_TARGET)
         assertArmed(FocusBlinkActivity.VARIANT_NONE, stamp)
-        // The service itself must say the other editor's focus ended THIS wait (after this row's ARM line), and the line's
-        // own time must fall inside the armed window: a dropped event or an expired wait also leaves no late pin, and the
-        // tracker can log `focus_moved` after the deadline. The poll is bounded apart from that window.
-        val endLine = "Pin refocus wait ended: check=focus_moved"
-        fun endedAfterArm(): Pair<Long, String>? {
-            val lines = pasteLines(stamp)
-            val arm = lines.indexOfLast { "Pin refocus check:" in it.second }
-            return lines.drop(arm + 1).firstOrNull { endLine in it.second }
-        }
-        val pollUntil = pinAt + REFOCUS_WAIT_MS + 1_000L
-        while (endedAfterArm() == null && SystemClock.uptimeMillis() < pollUntil) Thread.sleep(25)
-        val ended = endedAfterArm()
-        assertNotNull("PRODUCT: focus moved to another editor and the wait did not end on it; log: ${pasteLog(stamp)}", ended)
-        // Logcat's millisecond stamp and the wall clock share a clock; 50 ms covers the event batch's rounding.
-        val endedAfterMs = ended!!.first - pinWallMs
-        assertTrue("PRODUCT: the wait ended $endedAfterMs ms after the pin, outside its ${REFOCUS_WAIT_MS} ms window",
-            endedAfterMs in -50L..REFOCUS_WAIT_MS)
         // Past the whole wait, measured from the pin: a late pin of the original would have happened by now.
         val settle = pinAt + REFOCUS_WAIT_MS + 500L - SystemClock.uptimeMillis()
         if (settle > 0) Thread.sleep(settle)
-        assertNull("the original editor was pinned after focus moved to another editor; log: ${pasteLog(stamp)}", PasteAccessibilityService.latePin())
+        assertNull("PRODUCT: the original editor was late-pinned after focus moved to another editor; log: ${pasteLog(stamp)}", PasteAccessibilityService.latePin())
 
         val rowId = insertPendingRow(payload)
         val handoff = PasteAccessibilityService.pasteWhenTargetReturns(row = rowHandle(rowId), text = payload, policy = POLICY)
@@ -223,7 +213,8 @@ class FocusBlinkInsertionDeviceTest {
             awaitFinalised(rowId)
         }
         val (target, other) = readEditors()
-        assertEquals("the original editor received the words", "", target)
+        assertNotNull("staging: the rig's second editor is missing from the read", other)
+        assertEquals("PRODUCT: the original editor received the words after focus moved away; log: ${pasteLog(stamp)}", "", target)
         assertEquals("the other editor received the words", "", other)
         assertEquals("nothing was pinned, so insertion had no target; log: ${pasteLog(stamp)}", InsertionHandoff.NO_PINNED_TARGET, handoff)
     }
@@ -314,16 +305,17 @@ class FocusBlinkInsertionDeviceTest {
             tookMs >= afterMs && tookMs <= afterMs + RETURN_TOLERANCE_MS)
     }
 
-    /** The editors' live text from the rig, checked against this run's token: (message editor, other editor). */
-    private fun readEditors(): Pair<String, String> {
+    /**
+     * The editors' live text from the rig, checked against this run's token: (message editor, other editor, or null when
+     * the rig has none).
+     */
+    private fun readEditors(): Pair<String, String?> {
         val (code, extras) = ordered(Intent(FocusBlinkActivity.ACTION_READ).setPackage(TEST_PACKAGE))
         assertEquals("staging: the rig did not answer the editor read", 1, code)
         assertEquals("staging: the editor read came from another rig", token, extras?.getString(FocusBlinkActivity.EXTRA_RIG_TOKEN))
         val target = extras?.getString(FocusBlinkActivity.EXTRA_TARGET_TEXT)
-        val other = extras?.getString(FocusBlinkActivity.EXTRA_OTHER_TEXT)
         assertNotNull("staging: the editor read carried no message editor text", target)
-        assertNotNull("staging: the editor read carried no other editor text", other)
-        return target!! to other!!
+        return target!! to extras.getString(FocusBlinkActivity.EXTRA_OTHER_TEXT)
     }
 
     private fun ordered(intent: Intent): Pair<Int, Bundle?> {

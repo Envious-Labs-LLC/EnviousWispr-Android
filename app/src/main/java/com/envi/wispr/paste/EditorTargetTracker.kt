@@ -82,6 +82,17 @@ internal fun parkedProvedAtPin(
     LastFocus.OTHER -> false
 }
 
+/**
+ * A window took input focus during a refocus wait (Codex review q1): it ends the wait unless it is the waited editor's
+ * own window, our own launcher window, or no window at all (the launch's brief gap). A window whose app cannot be
+ * read ends it too.
+ */
+internal fun refocusWindowMoved(focusedWindowId: Int?, waitWindowId: Int, focusedPackage: String?, ownPackage: String): Boolean = when {
+    focusedWindowId == null || focusedWindowId == waitWindowId -> false
+    focusedPackage == ownPackage -> false
+    else -> true
+}
+
 internal fun refocusAdoption(late: Boolean, sameField: Boolean, alreadyPinned: Boolean, rejection: String, proved: Boolean = true): String = when {
     late -> "late"
     !sameField -> "other_field"
@@ -147,7 +158,11 @@ internal class EditorTargetTracker(
 
     private companion object {
         const val PIN_OK = "ok"
-        const val REFOCUS_WAIT_MS = 300L
+        /**
+         * How long the editor has to take focus back after the launch blink (#589). Telegram returns it in about 70 ms
+         * on some takes and about 650 ms on others, with its window focused again at once (S26 builds 344 and 345).
+         */
+        const val REFOCUS_WAIT_MS = 1_500L
         /**
          * How recent a focus move onto a non-editor must be to count as the blink, not the user's own move (#589). The
          * blink starts when the start window opens, moments before the pin (S26: the editor back 72 ms after the pin);
@@ -937,6 +952,24 @@ internal class EditorTargetTracker(
         endRefocusWait()
         DebugLogger.log(TAG, "Pin refocus wait ended: check=$outcome elapsedMs=$elapsedMs")
         if (outcome == PIN_OK && pinResolvedTarget(snapshot, "refocused") == DictationTargetPin.PINNED) onLatePin(LatePin(snapshot.viewId))
+    }
+
+    /**
+     * On main, for every window event while a refocus wait is armed: another window holding input focus ends it
+     * ([refocusWindowMoved]). Every change kind is checked, since a window can open already focused with no focus
+     * change reported, and the 50 ms batch can replace a pending focus change (Codex review q2).
+     */
+    fun observeRefocusWindow(event: AccessibilityEvent) {
+        val wait = refocusWait ?: return
+        if (event.eventType != AccessibilityEvent.TYPE_WINDOWS_CHANGED &&
+            event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+        ) return
+        val focused = runCatching { service.windows.firstOrNull { it.isFocused } }.getOrNull()
+        val focusedPackage = focused?.let { window -> runCatching { window.root?.packageName?.toString() }.getOrNull() }
+        if (refocusWindowMoved(focused?.id, wait.windowId, focusedPackage, service.packageName)) {
+            DebugLogger.log(TAG, "Pin refocus wait ended: check=window_moved")
+            endRefocusWait()
+        }
     }
 
     private fun endRefocusWait() {

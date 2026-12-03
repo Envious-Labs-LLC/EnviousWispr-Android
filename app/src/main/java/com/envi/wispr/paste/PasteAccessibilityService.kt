@@ -510,6 +510,7 @@ class PasteAccessibilityService : AccessibilityService() {
             return
         }
         tracker.observeNotesDeparture(event)
+        tracker.observeRefocusWindow(event)
         val remembered = tracker.rememberEditableTarget(event)
         bubble.updateBubbleFromEvent(event, remembered)
         runner.onAccessibilityEvent(event.packageName?.toString())

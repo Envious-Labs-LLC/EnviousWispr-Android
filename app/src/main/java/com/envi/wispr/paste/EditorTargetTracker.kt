@@ -128,6 +128,44 @@ internal sealed interface FieldProbeOutcome {
 internal enum class FieldAdoptionStep { STALE, ADOPT, NO_FIELD }
 
 /**
+ * Does a window hold input focus right now without consulting `AccessibilityCache` (#592)?
+ *
+ * `AccessibilityService.windows` reads `AccessibilityCache` first, and that cache is invalidated by
+ * window events delivered on the service's main thread, so a split-screen pane switch whose event is
+ * still queued on main leaves cached reads answering `true` for the departed pane. `clearCache()`
+ * alone does not close the race: `AccessibilityBubbleHost` reads `service.windows` off main, and an
+ * in-flight `getWindowsOnAllDisplays` started before `clearCache()` can repopulate the cache with its
+ * older snapshot (`AccessibilityCache.clear` leaves `mValidWindowCacheTimeStamp` unchanged).
+ *
+ * `setCacheEnabled(false)` (API 33, our `minSdk`) disables and clears the cache across the connection
+ * during [focusedWhileUncached] (one `IAccessibilityServiceConnection.getWindows()` call to
+ * `system_server`), and `finally` restores the prior state. Concurrent off-main readers
+ * (`AccessibilityBubbleHost`, `DictionaryEditWatch`) simply fall through to live IPC during that single
+ * call, and main-thread insertion verification runs after `finally` has re-enabled the cache. Fails
+ * closed (`false`) if disabling the cache returns `false` or throws.
+ */
+internal fun uncachedWindowFocused(
+    isCacheEnabled: () -> Boolean,
+    setCacheEnabled: (Boolean) -> Boolean,
+    focusedWhileUncached: () -> Boolean,
+): Boolean {
+    val wasEnabled = try {
+        isCacheEnabled()
+    } catch (_: Exception) {
+        return false
+    }
+    return try {
+        setCacheEnabled(false) && focusedWhileUncached()
+    } catch (_: Exception) {
+        false
+    } finally {
+        if (wasEnabled) {
+            runCatching { setCacheEnabled(true) }
+        }
+    }
+}
+
+/**
  * The adoption decision (#561). [epochCurrent]: the remembered editor is still the one the probe copied.
  * [candidateAdmitted]: null when the probe found no editor, else whether the candidate (the refreshed
  * remembered editor or a discovered one) still passes [OwnFieldAdmission] read ON MAIN, so a field of our
@@ -244,11 +282,19 @@ internal class EditorTargetTracker(
     /** The pinned editor's package, or null when nothing is pinned. */
     val pinnedPackage: String? get() = pinnedTarget?.packageName
 
-    /** The pin was made when focus returned, not at the take's start (#589): its writes need its window focused. */
+    /** The pin was made when focus returned, not at the take's start (#589): every read of it needs its window focused. */
     val pinnedLate: Boolean get() = pinnedTarget?.late == true
 
-    /** The pinned editor's window holds input focus now; false when nothing is pinned. */
-    fun pinnedWindowFocused(): Boolean = pinnedTarget?.let { isInFocusedWindow(it.windowId) } == true
+    /**
+     * The pinned editor's window holds input focus right now, read uncached from `system_server` (#592);
+     * false when nothing is pinned. Latches departure for a Notes pin so a lost Notes window cannot rearm.
+     */
+    fun pinnedWindowFocused(): Boolean {
+        val target = pinnedTarget ?: return false
+        val focused = isInFocusedWindowUncached(target.windowId)
+        if (!focused) target.notes?.departed = true
+        return focused
+    }
 
     /** The pinned editor's window, or null when nothing is pinned. */
     val pinnedWindowId: Int? get() = pinnedTarget?.windowId
@@ -671,8 +717,9 @@ internal class EditorTargetTracker(
             sibling?.recycle()
             windowRoot?.recycle()
         }
-        // Asked again right before the action: a pane switch during the reads above must not be undone by it (Codex m15).
-        if (!isInFocusedWindow(expected.windowId)) return RefocusResult.DECLINED
+        // Asked again right before the action, uncached (#592): a pane switch whose window event is still queued on
+        // main must not let ACTION_FOCUS pull focus in the departed pane (Codex m15, m16).
+        if (!isInFocusedWindowUncached(expected.windowId)) return RefocusResult.DECLINED
         // The one focus action. A throw here may have moved focus, so it is its own result.
         return try {
             if (pinnedNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)) RefocusResult.ACCEPTED else RefocusResult.REJECTED
@@ -714,7 +761,7 @@ internal class EditorTargetTracker(
 
     fun beginNotesCommit(captured: EditorInputSession.Captured): Boolean {
         val pin = pinnedTarget?.notes ?: return false
-        if (pin.dispatched || pin.captured !== captured || !notesPinLive()) return false
+        if (pin.dispatched || pin.captured !== captured || !notesPinLive() || !pinnedWindowFocused()) return false
         pin.dispatched = true
         return true
     }
@@ -1002,6 +1049,12 @@ internal class EditorTargetTracker(
     private fun isInFocusedWindow(windowId: Int): Boolean = runCatching {
         service.windows.any { it.id == windowId && it.isFocused }
     }.getOrDefault(false)
+
+    private fun isInFocusedWindowUncached(windowId: Int): Boolean = uncachedWindowFocused(
+        isCacheEnabled = { service.isCacheEnabled },
+        setCacheEnabled = service::setCacheEnabled,
+        focusedWhileUncached = { service.windows.any { it.id == windowId && it.isFocused } },
+    )
 
     /**
      * The editor's identity for hide-until-the-next-field: window id plus the node's own hash, which

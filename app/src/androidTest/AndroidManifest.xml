@@ -39,6 +39,13 @@
             android:launchMode="singleTop"
             android:showWhenLocked="true"
             android:turnScreenOn="true" />
+        <!-- #589: a chat-like page whose message editor drops input focus for a moment (Telegram's blink). -->
+        <activity
+            android:name="com.envi.wispr.FocusBlinkActivity"
+            android:exported="true"
+            android:label="Focus blink"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true" />
         <activity
             android:name="com.envi.wispr.ClipboardPasteTargetActivity"
             android:exported="true"

@@ -13,7 +13,6 @@ import com.envi.wispr.vocabulary.ContactsImportPlan
 import com.envi.wispr.vocabulary.CustomTerm
 import com.envi.wispr.vocabulary.CustomTermRecord
 import com.envi.wispr.vocabulary.ImportPreview
-import com.envi.wispr.vocabulary.ui.DictionaryListEntry
 
 /**
  * Everything the shell can ask the activity and the view model to do (#190): callbacks arranged in
@@ -83,8 +82,8 @@ internal class DictionaryActions(
     val onSearchChange: (String) -> Unit,
     val onAdd: (CustomTerm) -> Unit,
     val onEdit: (CustomTermRecord, CustomTerm) -> Unit,
-    /** Deletes one row or a selection from the one list (learned words included). */
-    val onDelete: (List<DictionaryListEntry>) -> Unit,
+    /** Deletes one row or a selection from the one list (learned words included), by DictionaryListEntry.key. */
+    val onDelete: (Set<String>) -> Unit,
     val onImport: (String) -> Unit,
     val onSetLearningEnabled: (Boolean) -> Unit = {},
     val onRemoveLearningFiles: (() -> Unit)? = null,
@@ -92,7 +91,8 @@ internal class DictionaryActions(
     val onConfirmLearningRoute: (() -> Unit)? = null,
     val onRetryLearning: (() -> Unit)? = null,
     val onLearningRemovalSettled: (() -> Unit)? = null,
-    val onEditLearned: (DictionaryListEntry, CustomTerm) -> Unit = { _, _ -> },
+    /** Saves a learned word as the user's own: its row key, the learned forms the editor showed, the edited word. */
+    val onEditLearned: (String, List<String>, CustomTerm) -> Unit = { _, _, _ -> },
     val onForgetDismissed: () -> Unit = {},
     val onPreviewContacts: suspend () -> ContactsImportPlan = { ContactsImportPlan.EMPTY },
     val onApplyContacts: (ContactsImportPlan) -> Unit = {},

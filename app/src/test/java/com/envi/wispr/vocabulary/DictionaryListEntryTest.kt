@@ -1,8 +1,5 @@
-package com.envi.wispr.vocabulary.ui
+package com.envi.wispr.vocabulary
 
-import com.envi.wispr.vocabulary.CustomTerm
-import com.envi.wispr.vocabulary.CustomTermRecord
-import com.envi.wispr.vocabulary.LearnedDictionaryPair
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull

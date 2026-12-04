@@ -3,7 +3,7 @@ package com.envi.wispr.ui
 import com.envi.wispr.BuildConfig
 import com.envi.wispr.dictionary.DictionaryConsent
 import com.envi.wispr.R
-import com.envi.wispr.vocabulary.ui.DictionaryListEntry
+import com.envi.wispr.vocabulary.DictionaryListEntry
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -300,7 +300,8 @@ private fun DictionaryTermRow(
         }
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(entry.spelling, style = MaterialTheme.typography.titleMedium)
+                // fill = false keeps room for the sparkle when a long spelling or a large font fills the row.
+                Text(entry.spelling, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f, fill = false))
                 if (entry.isLearned) LearnedSparkle(stringResource(R.string.dictionary_learned_marker))
             }
             val aliasCount = entry.aliasCount
@@ -467,7 +468,7 @@ internal fun DictionaryScreen(
     onSearchChange: (String) -> Unit,
     onAdd: (CustomTerm) -> Unit,
     onEdit: (CustomTermRecord, CustomTerm) -> Unit,
-    onDelete: (List<DictionaryListEntry>) -> Unit,
+    onDelete: (Set<String>) -> Unit,
     onImport: (String) -> Unit,
     blockedCount: Int = 0,
     learningState: DictionaryConsent.State = DictionaryConsent.State.OFF,
@@ -484,7 +485,8 @@ internal fun DictionaryScreen(
     onRetryLearning: (() -> Unit)? = null,
     onLearningRemovalSettled: (() -> Unit)? = null,
     onSetLearningEnabled: (Boolean) -> Unit = {},
-    onEditLearned: (DictionaryListEntry, CustomTerm) -> Unit = { _, _ -> },    onForgetDismissed: () -> Unit = {},
+    onEditLearned: (String, List<String>, CustomTerm) -> Unit = { _, _, _ -> },
+    onForgetDismissed: () -> Unit = {},
     onPreviewContacts: suspend () -> ContactsImportPlan = { ContactsImportPlan.EMPTY },
     onApplyContacts: (ContactsImportPlan) -> Unit = {},
 ) {
@@ -573,8 +575,8 @@ internal fun DictionaryScreen(
             }
         }
     }
-    // Keyed by DictionaryListEntry.key; the entry is kept so a selection hidden by a later search is still deleted.
-    var selected by remember { mutableStateOf(emptyMap<String, DictionaryListEntry>()) }
+    // Row keys only (DictionaryListEntry.key): a delete resolves them against the words as they are when it runs.
+    var selected by remember { mutableStateOf(emptySet<String>()) }
     var showNewEditor by remember { mutableStateOf(false) }
     var editTarget by remember { mutableStateOf<DictionaryListEntry?>(null) }
     var deleteTarget by remember { mutableStateOf<DictionaryListEntry?>(null) }
@@ -636,7 +638,7 @@ internal fun DictionaryScreen(
                     style = MaterialTheme.typography.labelLarge,
                     modifier = Modifier.weight(1f),
                 )
-                TextButton(onClick = { selected = emptyMap() }) { Text("Cancel") }
+                TextButton(onClick = { selected = emptySet() }) { Text("Cancel") }
                 OutlinedButton(onClick = { confirmBulkDelete = true }) { Text("Delete") }
             }
         } else {
@@ -737,10 +739,9 @@ internal fun DictionaryScreen(
                             selectionMode = selectionMode,
                             selected = entry.key in selected,
                             onToggleSelected = {
-                                selected = if (entry.key in selected) selected - entry.key
-                                else selected + (entry.key to entry)
+                                selected = if (entry.key in selected) selected - entry.key else selected + entry.key
                             },
-                            onLongPress = { selected = selected + (entry.key to entry) },
+                            onLongPress = { selected = selected + entry.key },
                             onEdit = { editTarget = entry },
                             onDelete = { deleteTarget = entry },
                         )
@@ -766,7 +767,7 @@ internal fun DictionaryScreen(
                 when {
                     target == null -> onAdd(term)
                     target.record != null -> onEdit(target.record, term)
-                    else -> onEditLearned(target, term)
+                    else -> onEditLearned(target.key, target.heardForms, term)
                 }
                 showNewEditor = false
                 editTarget = null
@@ -786,7 +787,7 @@ internal fun DictionaryScreen(
             confirmButton = {
                 TextButton(onClick = {
                     selected = selected - entry.key
-                    onDelete(listOf(entry))
+                    onDelete(setOf(entry.key))
                     deleteTarget = null
                 }) { Text("Delete") }
             },
@@ -800,8 +801,8 @@ internal fun DictionaryScreen(
             text = { Text("This permanently removes the selected words from this phone.") },
             confirmButton = {
                 TextButton(onClick = {
-                    onDelete(selected.values.toList())
-                    selected = emptyMap()
+                    onDelete(selected)
+                    selected = emptySet()
                     confirmBulkDelete = false
                 }) { Text("Delete") }
             },

@@ -66,52 +66,52 @@ internal class CustomTermRepository(private val database: EnviousWisprDatabase) 
         revisions.distinct().sumOf { database.learnedDictionaryPairDao().dismiss(it) }
     }
 
+    /** The one list's rows as they are now, unfiltered, folded exactly as the screen folds them. Call inside a write. */
+    private suspend fun currentRows(): Map<String, DictionaryListEntry> =
+        dictionaryListEntries(list(), database.learnedDictionaryPairDao().active()).associateBy(DictionaryListEntry::key)
+
     /**
-     * Edit on a learned word makes it the user's own: in one write every fix currently learned for that word
-     * ([learnedForm], a normalizedLearnedForm) is dropped (not dismissed, so nothing is blocked) and [term] is added
-     * as a My Words entry. A refused add rolls the whole write back, fixes included.
+     * Edit on a learned word makes it the user's own. [key] is the row's DictionaryListEntry.key, resolved inside the
+     * write; a row that is gone or now belongs to a My Words entry is refused. Every fix currently learned for it is
+     * dropped (not dismissed, so nothing is blocked) and [term] is added as a My Words entry. A form learned after the
+     * editor opened (not in [shownHeard]) is kept as an alias rather than lost. A refused add rolls everything back.
      */
     suspend fun promoteLearned(
-        learnedForm: String,
+        key: String,
         term: CustomTerm,
+        shownHeard: Collection<String> = term.aliases,
         nowMs: Long = System.currentTimeMillis(),
-    ): CustomTermRecord {
-        val normalized = normalizeForStorage(term)
-        return withVocabularyWrite {
-            val revisions = learnedRevisionsFor(setOf(learnedForm))
-            check(revisions.isNotEmpty()) { "That learned word was already removed" }
-            revisions.chunked(500).forEach { database.learnedDictionaryPairDao().forget(it) }
-            addInside(normalized, nowMs)
-        }
+    ): CustomTermRecord = withVocabularyWrite {
+        val row = currentRows()[key]?.takeIf { it.record == null }
+            ?: error("That word changed. Open it again to edit it.")
+        val shown = shownHeard.mapTo(mutableSetOf(), ::normalizedLearnedForm)
+        val arrived = row.heardForms.filter { normalizedLearnedForm(it) !in shown }
+        val aliases = (term.aliases + arrived).distinctBy(::normalizedLearnedForm)
+        val normalized = normalizeForStorage(term.copy(aliases = aliases))
+        row.learnedRevisions.chunked(500).forEach { database.learnedDictionaryPairDao().forget(it) }
+        addInside(normalized, nowMs)
     }
 
     /**
-     * One write for a selection from the one list. [learnedForms] are learned words: every fix currently learned for
-     * each is blocked (read inside the write, so a form learned after the user picked the row goes too).
-     * [attachedRevisions] are fixes shown on a deleted My Words row; they leave with it and may be learned again.
+     * Deletes rows of the one list by DictionaryListEntry.key, resolved against the current rows inside one write (a
+     * key that is gone, or whose word changed owner, is skipped). A learned-only word has every fix it has now
+     * blocked from being learned again; a My Words entry is deleted and the fixes shown on it leave with it.
+     * Returns how many rows were deleted.
      */
-    suspend fun deleteSelection(
-        ids: Collection<Long>,
-        learnedForms: Collection<String> = emptyList(),
-        attachedRevisions: Collection<String> = emptyList(),
-    ): Int {
-        val distinctIds = ids.distinct()
-        if (distinctIds.isEmpty() && learnedForms.isEmpty()) return 0
+    suspend fun deleteRows(keys: Collection<String>): Int {
+        if (keys.isEmpty()) return 0
         return withVocabularyWrite {
             val learned = database.learnedDictionaryPairDao()
+            val rows = currentRows()
+            val chosen = keys.toSet().mapNotNull(rows::get)
+            val (owned, learnedOnly) = chosen.partition { it.record != null }
             // Blocked first, inside the block, so the write's own cleanup can never forget them instead.
-            val words = learnedForms.toSet().count { form ->
-                learnedRevisionsFor(setOf(form)).sumOf { learned.dismiss(it) } > 0
-            }
-            attachedRevisions.distinct().chunked(500).forEach { learned.forget(it) }
-            words + if (distinctIds.isEmpty()) 0 else dao.deleteByIds(distinctIds)
+            learnedOnly.flatMap(DictionaryListEntry::learnedRevisions).forEach { learned.dismiss(it) }
+            owned.flatMap(DictionaryListEntry::learnedRevisions).chunked(500).forEach { learned.forget(it) }
+            owned.mapNotNull { it.record?.id }.chunked(500).forEach { dao.deleteByIds(it) }
+            chosen.size
         }
     }
-
-    private suspend fun learnedRevisionsFor(forms: Set<String>): List<String> =
-        database.learnedDictionaryPairDao().active()
-            .filter { pair -> pair.replacement?.let { normalizedLearnedForm(it) in forms } == true }
-            .map(LearnedDictionaryPair::revision)
 
     suspend fun forgetLearnedDismissals() = withVocabularyWrite {
         database.learnedDictionaryPairDao().forgetDismissals()

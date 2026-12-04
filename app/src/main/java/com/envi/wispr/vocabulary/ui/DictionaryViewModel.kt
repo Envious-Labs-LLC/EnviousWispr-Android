@@ -12,6 +12,8 @@ import com.envi.wispr.vocabulary.CustomTerm
 import com.envi.wispr.vocabulary.CustomTermRecord
 import com.envi.wispr.vocabulary.CustomTermRepository
 import com.envi.wispr.vocabulary.VocabularyTransfer
+import com.envi.wispr.vocabulary.DictionaryListEntry
+import com.envi.wispr.vocabulary.dictionaryListEntries
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -143,10 +145,13 @@ internal class DictionaryViewModel(
         }
     }
 
-    /** Edit on a learned word saves it as the user's own word (CustomTermRepository.promoteLearned). */
-    fun editLearned(entry: DictionaryListEntry, term: CustomTerm) {
+    /**
+     * Edit on a learned word saves it as the user's own word (CustomTermRepository.promoteLearned). [key] is the row's
+     * key and [shownHeard] the learned forms the editor showed, so a form learned while it was open is kept.
+     */
+    fun editLearned(key: String, shownHeard: List<String>, term: CustomTerm) {
         updateCustomTerms {
-            customTermRepository.promoteLearned(entry.learnedForm, term)
+            customTermRepository.promoteLearned(key, term, shownHeard)
             "Updated ${term.spelling.trim()}"
         }
     }
@@ -176,20 +181,12 @@ internal class DictionaryViewModel(
         }
     }
 
-    /**
-     * Deletes one row or a selection from the one list, in one write: My Words entries by id (their attached learned
-     * fixes leave with them), learned-only words by their form, so each is blocked from being learned again.
-     */
-    fun deleteEntries(entries: List<DictionaryListEntry>) {
+    /** Deletes one row or a selection from the one list by row key (CustomTermRepository.deleteRows). */
+    fun deleteEntries(keys: Set<String>) {
         updateCustomTerms {
-            val (owned, learnedOnly) = entries.partition { it.record != null }
-            val deleted = customTermRepository.deleteSelection(
-                ids = owned.map { it.record!!.id },
-                learnedForms = learnedOnly.map(DictionaryListEntry::learnedForm),
-                attachedRevisions = owned.flatMap(DictionaryListEntry::learnedRevisions),
-            )
-            check(deleted > 0) { if (entries.size == 1) "That word was already removed" else "Those words were already removed" }
-            entries.singleOrNull()?.let { "Deleted ${it.spelling}" } ?: "Deleted $deleted words"
+            val deleted = customTermRepository.deleteRows(keys)
+            check(deleted > 0) { if (keys.size == 1) "That word was already removed" else "Those words were already removed" }
+            if (deleted == 1) "Deleted 1 word" else "Deleted $deleted words"
         }
     }
 

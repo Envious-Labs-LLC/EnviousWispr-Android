@@ -1,8 +1,5 @@
-package com.envi.wispr.vocabulary.ui
+package com.envi.wispr.vocabulary
 
-import com.envi.wispr.vocabulary.CustomTermRecord
-import com.envi.wispr.vocabulary.LearnedDictionaryPair
-import com.envi.wispr.vocabulary.normalizedLearnedForm
 
 /**
  * One word in the Dictionary tab's single list, as on macOS: a My Words entry, a learned word, or a My Words entry

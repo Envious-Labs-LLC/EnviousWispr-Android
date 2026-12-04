@@ -87,6 +87,13 @@ internal fun parkedProvedAtPin(
  * own window, our own launcher window, or no window at all (the launch's brief gap). A window whose app cannot be
  * read ends it too.
  */
+/**
+ * #574: [EditorIdentity] of this node copy as it stands, no refresh and no IPC: an editor reusing the node id of the
+ * dictated one differs here.
+ */
+internal fun AccessibilityNodeInfo.editorIdentity(): EditorIdentity =
+    EditorIdentity(runCatching { uniqueId }.getOrNull(), className?.toString(), viewIdResourceName)
+
 internal fun refocusWindowMoved(focusedWindowId: Int?, waitWindowId: Int, focusedPackage: String?, ownPackage: String): Boolean = when {
     focusedWindowId == null || focusedWindowId == waitWindowId -> false
     focusedPackage == ownPackage -> false
@@ -318,7 +325,8 @@ internal class EditorTargetTracker(
      *
      * It is the insertion path's own pinned-node proof ([withPinnedNode]), never a focus search: Chrome's `findFocus`
      * answers a different node than the pinned editor while that editor still reports focus
-     * (`AccessibilityInsertionRunner.commitIneligibleReason`). The saved copy is refreshed and must be visible, editable
+     * (`AccessibilityInsertionRunner.commitIneligibleReason`). The saved copy is refreshed and must still carry its pinned
+     * identity ([EditorIdentity]) and be visible, editable
      * and focused, in its own window and package, with that window focused; only then, and only when it is not
      * protected, is its text read ([RearmFocusRead.of]), so no other field's text is ever inspected. Null when the
      * refresh fails, a call throws, or [authorized] (consent on, the wait still current) turns false: it is checked
@@ -330,6 +338,8 @@ internal class EditorTargetTracker(
      */
     fun rearmFocusProbe(target: AccessibilityNodeInfo, authorized: () -> Boolean): () -> RearmFocusRead? {
         val saved = AccessibilityNodeInfo.obtain(target)
+        // The target copy's identity as pinned, before any refresh: the refreshed node must still carry it.
+        val original = target.editorIdentity()
         val windowId = saved.windowId
         val packageName = saved.packageName?.toString()
         return probe@{
@@ -351,6 +361,7 @@ internal class EditorTargetTracker(
                         visible = saved.isVisibleToUser,
                         editable = saved.isEditable,
                         protected = saved.isLearningProtected(),
+                        sameEditor = original.admits(saved.editorIdentity()),
                         hint = { saved.isShowingHintText },
                         text = text,
                     )
@@ -368,20 +379,26 @@ internal class EditorTargetTracker(
         val node = pinnedTarget?.node ?: return null
         if (node.isLearningProtected()) return null
         val copy = AccessibilityNodeInfo.obtain(node)
-        val proof = pinnedTarget?.notes ?: return DictionaryEditTarget(copy, { true }, { source, _ -> source.isFocused })
+        // #574: a source with the same node id but another identity is another editor reusing the id, never the target.
+        val identity = copy.editorIdentity()
+        val proof = pinnedTarget?.notes
+            ?: return DictionaryEditTarget(copy, { true }, { source, _ -> identity.admits(source.editorIdentity()) && source.isFocused })
         val host = AccessibilityNodeInfo.obtain(proof.host)
         fun bodyStillCurrent(authorized: () -> Boolean): Boolean =
             !proof.departed && authorized() && host.refresh() && !host.isLearningProtected() && host.isFocused && authorized() && copy.refresh() && authorized() && copy.getParent(0) == host &&
                 copy.isEditable && !copy.isLearningProtected() && authorized() && host.window?.isFocused == true
         val evidenceBody = AccessibilityNodeInfo.obtain(copy)
         val evidenceHost = AccessibilityNodeInfo.obtain(host)
+        val hostIdentity = evidenceHost.editorIdentity()
         return DictionaryEditTarget(copy,
             { notesSessionLive(proof) },
             { source, authorized ->
                 // Notes emits keyboard edits from the focus holder. Only its original editable
                 // body supplies the corroborating text, after both identities are checked.
                 !proof.departed && proof.session.generation == proof.captured.generation &&
-                    (source == evidenceBody || source == evidenceHost) && authorized() && evidenceHost.refresh() &&
+                    (source == evidenceBody && identity.admits(source.editorIdentity()) ||
+                        source == evidenceHost && hostIdentity.admits(source.editorIdentity())) &&
+                    authorized() && evidenceHost.refresh() &&
                     !evidenceHost.isLearningProtected() && evidenceHost.isFocused && authorized() && evidenceHost.window?.isFocused == true &&
                     authorized() && evidenceBody.refresh() && evidenceBody.isEditable && !evidenceBody.isLearningProtected() &&
                     authorized() && evidenceBody.getParent(0) == evidenceHost

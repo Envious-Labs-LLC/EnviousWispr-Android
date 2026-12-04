@@ -40,9 +40,10 @@ class EditWatchRearmTest {
         visible: Boolean = true,
         editable: Boolean = true,
         protected: Boolean = false,
+        sameEditor: Boolean = true,
         showingHint: Boolean = false,
         text: String? = "I met Colton today. ",
-    ) = RearmFocusRead.of(window, pkg, windowId, packageName, windowFocused, inputFocused, visible, editable, protected,
+    ) = RearmFocusRead.of(window, pkg, windowId, packageName, windowFocused, inputFocused, visible, editable, protected, sameEditor,
         hint = { showingHint }, text = { textReads++; text })
 
     /** A text event's metadata; the watch is never handed the event's text while it waits. */
@@ -56,11 +57,17 @@ class EditWatchRearmTest {
     /** A focus event's time after the watch began ([waiting]'s evidence cutoff is 1_000), and when settle holds end. */
     private val AFTER = 1_150L
     private val SETTLED = 1_500L
+    private val FINAL = 1_550L
 
-    /** A passed gate's settle hold, ended with no focus event: the re-arm, judged on [learnable] at [SETTLED]. */
-    private fun armed(wait: EditWatchRearm<TextEventMeta>, step: RearmStep, learnable: Long): RearmStep.Rearm {
+    /**
+     * A passed gate's settle hold, ended with no focus event at [SETTLED], then the final proof launched and answered
+     * passing at [FINAL] with no focus event since: the re-arm, judged on [learnable].
+     */
+    private fun armed(wait: EditWatchRearm<TextEventMeta>, step: RearmStep, learnable: Long, text: String = dictated.text): RearmStep.Rearm {
         assertEquals(RearmStep.Settle, step)
-        return wait.settled(learnable, true, SETTLED) as RearmStep.Rearm
+        val final = wait.settled(learnable, true, SETTLED) as RearmStep.Prove
+        wait.proofLaunched(final.token)
+        return wait.answered(final.token, read(text = text), learnable, true, FINAL) as RearmStep.Rearm
     }
 
     /** A text event handed to the machine; a held one is kept as the metadata itself. */
@@ -97,7 +104,7 @@ class EditWatchRearmTest {
         assertEquals(12L, proof.generation)
         val rearm = armed(wait, wait.answered(proof.token, read(), 12L, true, 1_200L), 12L)
         assertEquals(12L, rearm.generation)
-        assertEquals("the chain starts when the settle hold ends", SETTLED, rearm.cutoff)
+        assertEquals("the chain starts when the final proof answers", FINAL, rearm.cutoff)
         assertEquals("the original deadline is the outer bound, never reset", 21_000L, rearm.deadline)
         assertEquals("I met Colton today. ", rearm.insertion.text)
         assertEquals(0, rearm.insertion.start)
@@ -122,7 +129,7 @@ class EditWatchRearmTest {
         assertEquals(RearmStep.Wait, wait.onFinish())
         assertEquals("awaiting_start", wait.state)
         val proof = wait.onStart(6L, pkg, optedOut = false, now = 1_150L) as RearmStep.Prove
-        val rearm = armed(wait, wait.answered(proof.token, read(text = "Search Colton schedule"), 6L, true, 1_200L), 6L)
+        val rearm = armed(wait, wait.answered(proof.token, read(text = "Search Colton schedule"), 6L, true, 1_200L), 6L, pasted.text)
         assertEquals("Colton" to "Koltyn", lesson(rearm, "Search Koltyn schedule"))
     }
 
@@ -231,7 +238,7 @@ class EditWatchRearmTest {
         // After the re-arm only events from the cutoff on are read: the chain begins when the settle hold ends.
         val wait = waiting()
         val rearm = armed(wait, wait.answered(prove(wait).token, read(), 12L, true, 1_200L), 12L)
-        assertEquals(SETTLED, rearm.cutoff)
+        assertEquals(FINAL, rearm.cutoff)
         val watch = sources.getValue("DictionaryEditWatch.kt")
         assertTrue(watch.contains("Observation(proved.insertion, waiting.target, proved.generation, waiting.takeId, proved.cutoff, proved.deadline, rearmed = true)"))
         assertTrue(watch.contains("event.eventTime < current.armedAt -> \"event_before_arm\""))
@@ -241,7 +248,7 @@ class EditWatchRearmTest {
         val pasted = ObservedInsertion("Draft: I met Colton today. ", 7, 27)
         val wait = waiting(RearmEntry.PASTE_VERIFIED, insertion = pasted, since = 4L)
         val proof = wait.onStart(5L, pkg, optedOut = false, now = 1_100L) as RearmStep.Prove
-        val rearm = armed(wait, wait.answered(proof.token, read(text = "Draft: I met Colton today. "), 5L, true, 1_200L), 5L)
+        val rearm = armed(wait, wait.answered(proof.token, read(text = "Draft: I met Colton today. "), 5L, true, 1_200L), 5L, pasted.text)
         val rejected = mutableListOf<String>()
         assertNull(FinishedEditCandidate.from(rearm.insertion, "Note: I met Colton today. ") { rejected += it })
         assertEquals(listOf("change_outside_dictated_span"), rejected)
@@ -500,12 +507,12 @@ class EditWatchRearmTest {
     @Test fun whichEventsTouchFocusAndWhatTheyMean() {
         val focused = const("TYPE_VIEW_FOCUSED")
         val windows = const("TYPE_WINDOWS_CHANGED")
-        assertEquals(FocusMove.REMEMBERED_VIEW, focusMove(focused, 0, remembered = true))
-        assertEquals(FocusMove.OTHER_VIEW, focusMove(focused, 0, remembered = false))
-        assertEquals(FocusMove.WINDOW, focusMove(windows, const("WINDOWS_CHANGE_FOCUSED"), remembered = false))
-        assertEquals(FocusMove.WINDOW, focusMove(windows, const("WINDOWS_CHANGE_ACTIVE"), remembered = false))
-        assertEquals(FocusMove.NONE, focusMove(windows, const("WINDOWS_CHANGE_TITLE"), remembered = false))
-        assertEquals(FocusMove.NONE, focusMove(const("TYPE_VIEW_CLICKED"), 0, remembered = true))
+        assertEquals(FocusMove.REMEMBERED_VIEW, focusMove(focused, remembered = true, ownWindowState = false))
+        assertEquals(FocusMove.OTHER_VIEW, focusMove(focused, remembered = false, ownWindowState = false))
+        // Every window change, whatever its kind (a bounds or title change may stand in for a replaced focus change).
+        assertEquals(FocusMove.WINDOW, focusMove(windows, remembered = false, ownWindowState = false))
+        assertEquals(FocusMove.WINDOW, focusMove(windows, remembered = false, ownWindowState = true))
+        assertEquals(FocusMove.NONE, focusMove(const("TYPE_VIEW_CLICKED"), remembered = true, ownWindowState = false))
         assertEquals(FocusSignal.AMBIGUOUS, focusSignal(FocusMove.WINDOW, onTarget = false))
         assertEquals(FocusSignal.DEPARTURE, focusSignal(FocusMove.REMEMBERED_VIEW, onTarget = false))
         assertEquals(FocusSignal.DEPARTURE, focusSignal(FocusMove.OTHER_VIEW, onTarget = false))
@@ -516,7 +523,7 @@ class EditWatchRearmTest {
         val prove = slice(watch, "private fun prove(", "\n    }\n")
         assertTrue(prove.indexOf("waiting.rearm.proofLaunched(token)") in 0 until prove.indexOf("sourceScope.launch {"))
         val service = sources.getValue("PasteAccessibilityService.kt")
-        assertTrue(service.contains("val focusMove = focusMove(event.eventType, event.windowChanges, remembered)"))
+        assertTrue(service.contains("val focusMove = focusMove(event.eventType, remembered, isOwnWindowState(packageName, event.packageName?.toString()))"))
         assertTrue(service.contains("if (focusMove != FocusMove.NONE) dictionaryWatch?.focusChanged(focusMove, event.eventTime, tracker::remembers)"))
     }
 
@@ -644,7 +651,7 @@ class EditWatchRearmTest {
         assertEquals(RearmStep.Cancel("deadline_passed"), resolved().activate(12L, true, 21_000L))
         val wait = resolved()
         val rearm = armed(wait, wait.activate(12L, true, 1_250L), 12L)
-        assertEquals("the chain starts when the settle hold ends", SETTLED, rearm.cutoff)
+        assertEquals("the chain starts when the final proof answers", FINAL, rearm.cutoff)
         val watch = sources.getValue("DictionaryEditWatch.kt")
         assertTrue(slice(watch, "private fun ownersCurrent(", "\n\n")
             .contains("DictionaryConsent.allowed && takeCurrent(waiting.takeId) && waiting.target.isCurrent()"))
@@ -715,7 +722,7 @@ class EditWatchRearmTest {
         assertEquals(RearmStep.Wait, wait.source(isTarget = false))
         assertEquals(RearmStep.Activate, wait.source(isTarget = false))
         val rearm = armed(wait, wait.activate(12L, true, 1_250L), 12L)
-        assertEquals(SETTLED, rearm.cutoff)
+        assertEquals(FINAL, rearm.cutoff)
         assertEquals("Colton" to "Koltyn", lesson(rearm, "I met Koltyn today. "))
         // With nothing held the proof re-arms at once, as before.
         val clean = waiting()
@@ -788,7 +795,7 @@ class EditWatchRearmTest {
             assertEquals(if (i < events.lastIndex) RearmStep.Wait else RearmStep.Activate, step)
         }
         val rearm = armed(wait, wait.activate(12L, true, 1_450L), 12L)
-        assertEquals(SETTLED, rearm.cutoff)
+        assertEquals(FINAL, rearm.cutoff)
         // The same straddle with the field's own edit last ends the wait.
         val own = waiting()
         var p = launched(own)
@@ -865,7 +872,9 @@ class EditWatchRearmTest {
         assertTrue(wait.takeHeld() === sibling)
         assertEquals(RearmStep.Activate, wait.onSourceAnswered(isTarget = false))
         assertEquals(RearmStep.Settle, wait.activate(12L, true, 1_550L))
-        assertEquals(SETTLED + 200, (wait.settled(12L, true, SETTLED + 200) as RearmStep.Rearm).cutoff)
+        val final = wait.settled(12L, true, SETTLED + 200) as RearmStep.Prove
+        wait.proofLaunched(final.token)
+        assertEquals(SETTLED + 250, (wait.answered(final.token, read(), 12L, true, SETTLED + 250) as RearmStep.Rearm).cutoff)
         val watch = sources.getValue("DictionaryEditWatch.kt")
         val step = slice(watch, "private fun step(", "\n    }\n")
         assertTrue(step.contains("main.postDelayed(settle, EditWatchRearm.SETTLE_MS)"))
@@ -904,7 +913,7 @@ class EditWatchRearmTest {
             text = { texts++; "I met Colton today. " },
         ) { focused, text ->
             builds++
-            RearmFocusRead.of(window, pkg, window, pkg, focused, true, true, true, false,
+            RearmFocusRead.of(window, pkg, window, pkg, focused, true, true, true, false, true,
                 hint = { if (revokeIn == "hint") consent = false; false }, text = text)
         }
         // Revoked during the blocked refresh: no further blocking call, no read built, no text.
@@ -974,12 +983,112 @@ class EditWatchRearmTest {
             refresh = { now = 21_000L; true },
             windowFocused = { true },
             text = { texts++; "I met Colton today. " },
-        ) { focused, text -> RearmFocusRead.of(window, pkg, window, pkg, focused, true, true, true, false, hint = { false }, text = text) }
+        ) { focused, text -> RearmFocusRead.of(window, pkg, window, pkg, focused, true, true, true, false, true, hint = { false }, text = text) }
         assertNull(read)
         assertEquals(0, texts)
         assertTrue(rearmReadAuthorized(true, true, 20_999L, 21_000L))
         assertTrue(!rearmReadAuthorized(false, true, 0L, 21_000L))
         assertTrue(!rearmReadAuthorized(true, false, 0L, 21_000L))
+    }
+
+    // ---- Codex round 8, finding 1: a quiet settle hold is not proof; a final proof decides ----------------------
+
+    @Test fun aWindowFocusLossDuringTheHoldDeliveredOnlyAsABoundsOrStateChangeDoesNotReArm() {
+        // The batch replaced the focus change with a bounds change: still a window change, so the hold re-proves.
+        assertEquals(FocusSignal.AMBIGUOUS, focusSignal(focusMove(const("TYPE_WINDOWS_CHANGED"), false, false), onTarget = false))
+        val bounds = passed()
+        assertEquals(RearmStep.Wait, bounds.onFocusSignal(FocusSignal.AMBIGUOUS, AFTER))
+        val again = bounds.settled(12L, true, SETTLED) as RearmStep.Prove
+        bounds.proofLaunched(again.token)
+        assertEquals(RearmStep.Cancel("window_not_focused"), bounds.answered(again.token, read(windowFocused = false), 12L, true, 1_600L))
+        // Another app's window state change counts too; our own app's does not, unless one of its fields is a target.
+        assertEquals(FocusMove.WINDOW, focusMove(const("TYPE_WINDOW_STATE_CHANGED"), false, ownWindowState = false))
+        assertEquals(FocusMove.NONE, focusMove(const("TYPE_WINDOW_STATE_CHANGED"), false, ownWindowState = true))
+        assertTrue(!isOwnWindowState("com.envi.wispr", pkg))
+        assertTrue(!isOwnWindowState("com.envi.wispr", null))
+        assertTrue(!isOwnWindowState("com.envi.wispr", ""))
+        assertTrue(isOwnWindowState("com.envi.wispr", "com.envi.wispr"))
+        OwnFieldAdmission.admit("envious_practice_field")
+        try { assertTrue(!isOwnWindowState("com.envi.wispr", "com.envi.wispr")) } finally { OwnFieldAdmission.withdraw("envious_practice_field") }
+        // No event delivered at all: the quiet hold launches a final proof, which reads the window unfocused.
+        val silent = passed()
+        val final = silent.settled(12L, true, SETTLED) as RearmStep.Prove
+        silent.proofLaunched(final.token)
+        assertEquals(RearmStep.Cancel("window_not_focused"), silent.answered(final.token, read(windowFocused = false), 12L, true, FINAL))
+    }
+
+    @Test fun aQuietHoldAndAPassingFinalProofReArmAndAFailingOneCancels() {
+        val quiet = passed()
+        val final = quiet.settled(12L, true, SETTLED) as RearmStep.Prove
+        assertEquals("a quiet hold alone never re-arms", "proving", quiet.state)
+        quiet.proofLaunched(final.token)
+        val rearm = quiet.answered(final.token, read(), 12L, true, FINAL) as RearmStep.Rearm
+        assertEquals(FINAL, rearm.cutoff)
+        assertEquals("Colton" to "Koltyn", lesson(rearm, "I met Koltyn today. "))
+        // The final proof fails: the wait ends.
+        val failing = passed()
+        val f = failing.settled(12L, true, SETTLED) as RearmStep.Prove
+        failing.proofLaunched(f.token)
+        assertEquals(RearmStep.Cancel("text_changed"), failing.answered(f.token, read(text = "I met Koltyn today. "), 12L, true, FINAL))
+        // Its gate is judged again on the final answer.
+        val moved = passed()
+        val m = moved.settled(12L, true, SETTLED) as RearmStep.Prove
+        moved.proofLaunched(m.token)
+        assertEquals(RearmStep.Cancel("input_generation_changed"), moved.answered(m.token, read(), 13L, true, FINAL))
+        // A window change while the final read runs: it re-proves (and never re-arms on that answer); a departure ends it.
+        val stale = passed()
+        val s = stale.settled(12L, true, SETTLED) as RearmStep.Prove
+        stale.proofLaunched(s.token)
+        stale.onFocusSignal(FocusSignal.AMBIGUOUS, FINAL)
+        assertTrue(stale.answered(s.token, read(), 12L, true, FINAL) is RearmStep.Prove)
+        val left = passed()
+        val l = left.settled(12L, true, SETTLED) as RearmStep.Prove
+        left.proofLaunched(l.token)
+        assertEquals(RearmStep.Cancel("focus_moved_during_proof"), left.onFocusSignal(FocusSignal.DEPARTURE, FINAL))
+    }
+
+    // ---- Codex round 8, finding 2: an editor reusing the dictated one's node id --------------------------------
+
+    @Test fun anEditorIdentityAdmitsOnlyWhatTheOriginalCarries() {
+        val original = EditorIdentity("compose:42", "android.widget.EditText", "com.linkedin.android:id/body")
+        assertTrue(original.admits(EditorIdentity("compose:42", "android.widget.EditText", "com.linkedin.android:id/body")))
+        assertTrue(!original.admits(EditorIdentity("compose:43", "android.widget.EditText", "com.linkedin.android:id/body")))
+        assertTrue(!original.admits(EditorIdentity(null, "android.widget.EditText", "com.linkedin.android:id/body")))
+        assertTrue(!original.admits(EditorIdentity("compose:42", "android.widget.TextView", "com.linkedin.android:id/body")))
+        assertTrue(!original.admits(EditorIdentity("compose:42", "android.widget.EditText", null)))
+        // A part the original lacks says nothing.
+        assertTrue(EditorIdentity(null, null, null).admits(EditorIdentity("x", "y", "z")))
+    }
+
+    @Test fun aRefreshedNodeWithAnotherUniqueIdReadsNoTextAndNeverReArms() {
+        val original = EditorIdentity("compose:42", "android.widget.EditText", null)
+        fun proof(now: EditorIdentity): RearmStep {
+            val wait = waiting()
+            val p = launched(wait)
+            val read = authorizedRearmRead({ true }, { true }, { true }, { textReads++; "I met Colton today. " }) { focused, text ->
+                RearmFocusRead.of(window, pkg, window, pkg, focused, true, true, true, false, original.admits(now), hint = { false }, text = text)
+            }
+            return wait.answered(p.token, read, 12L, true, 1_200L)
+        }
+        textReads = 0
+        assertEquals(RearmStep.Cancel("field_identity_changed"), proof(EditorIdentity("compose:7", "android.widget.EditText", null)))
+        assertEquals(RearmStep.Cancel("field_identity_changed"), proof(EditorIdentity(null, "android.widget.EditText", null)))
+        assertEquals(0, textReads)
+        assertEquals(RearmStep.Settle, proof(EditorIdentity("compose:42", "android.widget.EditText", null)))
+        assertEquals(1, textReads)
+        // Wiring: the original identity is taken from the target copy before any refresh, compared on the refreshed node,
+        // and every edit source is held to it.
+        val tracker = sources.getValue("EditorTargetTracker.kt")
+        val probe = slice(tracker, "fun rearmFocusProbe(", "\n    }\n")
+        assertTrue(probe.indexOf("val original = target.editorIdentity()") in 0 until probe.indexOf("authorizedRearmRead("))
+        assertTrue(probe.contains("sameEditor = original.admits(saved.editorIdentity()),"))
+        assertTrue(tracker.contains("EditorIdentity(runCatching { uniqueId }.getOrNull(), className?.toString(), viewIdResourceName)"))
+        val observed = slice(tracker, "fun pinnedObservationTarget(", "\n    }\n")
+        assertTrue(observed.contains("{ source, _ -> identity.admits(source.editorIdentity()) && source.isFocused }"))
+        assertTrue(observed.contains("source == evidenceBody && identity.admits(source.editorIdentity()) ||"))
+        assertTrue(observed.contains("source == evidenceHost && hostIdentity.admits(source.editorIdentity())"))
+        val watch = sources.getValue("DictionaryEditWatch.kt")
+        assertTrue(watch.contains("it == waiting.target.node && identity.admits(it.editorIdentity())"))
     }
 
     private fun const(name: String) = android.view.accessibility.AccessibilityEvent::class.java.getField(name).getInt(null)

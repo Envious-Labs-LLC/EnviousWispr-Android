@@ -92,6 +92,22 @@ internal fun armPlan(commitSessionLive: Boolean?, mark: InputWriteMark?, since: 
 }
 
 /**
+ * #574: what names an editor beyond its accessibility node id, which an app may reuse for a different editor: the app's
+ * own logical id (API 33+, null when the app sets none), its class and its view id. Plain values, read off a node with no
+ * IPC.
+ */
+internal class EditorIdentity(val uniqueId: String?, val className: String?, val viewId: String?) {
+    /**
+     * Whether [now] can be the same editor: every part this (the original) carries must match exactly, so a logical id
+     * the original had and [now] lacks or changes refuses. A part the original lacks says nothing.
+     */
+    fun admits(now: EditorIdentity): Boolean =
+        (uniqueId == null || now.uniqueId == uniqueId) &&
+            (className == null || now.className == className) &&
+            (viewId == null || now.viewId == viewId)
+}
+
+/**
  * One off-main read of the SAVED target node for a waiting watch ([EditorTargetTracker.rearmFocusProbe]): the node
  * copy refreshed, never a focus search. Plain values only. Build it with [of], which reads the node's text only once
  * the node is proved to be the dictated field.
@@ -106,6 +122,8 @@ internal class RearmFocusRead private constructor(
     val visible: Boolean,
     val editable: Boolean,
     val protected: Boolean,
+    /** The refreshed node still carries the original's identity ([EditorIdentity.admits]). */
+    val sameEditor: Boolean,
     val showingHint: Boolean,
     /** Null unless the node was proved to be the dictated field and unprotected. */
     val text: String?,
@@ -113,7 +131,8 @@ internal class RearmFocusRead private constructor(
     companion object {
         /**
          * The read, with [hint] and [text] asked ONLY when the node is in [expectedWindowId] and [expectedPackage], in a
-         * focused window, focused, visible, editable and not protected: text is read from the dictated field alone.
+         * focused window, focused, visible, editable, not protected and still the original editor ([sameEditor]): text
+         * is read from the dictated field alone.
          */
         fun of(
             expectedWindowId: Int,
@@ -125,12 +144,13 @@ internal class RearmFocusRead private constructor(
             visible: Boolean,
             editable: Boolean,
             protected: Boolean,
+            sameEditor: Boolean,
             hint: () -> Boolean,
             text: () -> String?,
         ): RearmFocusRead {
             val proved = windowId == expectedWindowId && packageName == expectedPackage && windowFocused &&
-                inputFocused && visible && editable && !protected
-            return RearmFocusRead(windowId, packageName, windowFocused, inputFocused, visible, editable, protected,
+                inputFocused && visible && editable && !protected && sameEditor
+            return RearmFocusRead(windowId, packageName, windowFocused, inputFocused, visible, editable, protected, sameEditor,
                 showingHint = proved && hint(), text = if (proved) text() else null)
         }
     }
@@ -161,8 +181,9 @@ internal sealed interface RearmStep {
     data object Activate : RearmStep
 
     /**
-     * The gate passed: hold activation for [EditWatchRearm.SETTLE_MS], then call [EditWatchRearm.settled]. The cached
-     * window list the proof read may lag a focus move; a window event arriving in this time re-proves instead.
+     * The gate passed: hold activation for [EditWatchRearm.SETTLE_MS], then call [EditWatchRearm.settled], which runs
+     * the final proof. The cached window list the proof read may lag a focus move; a window event arriving in this time
+     * re-proves instead.
      */
     data object Settle : RearmStep
 
@@ -191,10 +212,12 @@ internal sealed interface RearmStep {
  * window's removal or the deadline ends it. An ended wait answers [RearmStep.Wait] to everything, so a late answer
  * changes nothing.
  *
- * Every activation passes one gate ([gate]) twice: when the proof (and any held events) pass, and again after a
- * settle hold of [SETTLE_MS] ([settled]): deadline, focus revision, session and owners. Any window focus change (the
- * target's own included) during the read, the held events' resolution or the hold cannot decide alone, so the gate
- * re-proves (at most [MAX_REPROOFS] times) and only a fresh read decides.
+ * Every activation passes one gate ([gate]) three times: when the proof (and any held events) pass, after a settle
+ * hold of [SETTLE_MS] ([settled]), and on the answer of one FINAL proof launched when the hold ends: deadline, focus
+ * revision, session and owners. A quiet hold is not proof, since a window focus event may be replaced by a later window
+ * change of another kind; only the final read re-arms. Any window change (the target's own included) during a read,
+ * the held events' resolution or the hold cannot decide alone, so the gate re-proves (at most [MAX_REPROOFS] times)
+ * and only a fresh read decides.
  *
  * Why a settle hold rather than a fresh window read: on API 33+ every public window list
  * (`AccessibilityService.getWindows`, `getWindowsOnAllDisplays`) is served from the service's shared
@@ -219,7 +242,8 @@ internal class EditWatchRearm<E>(
 ) {
     private sealed interface Phase {
         data object AwaitingStart : Phase
-        class Proving(val generation: Long, val token: Int) : Phase {
+        /** [final]: the proof after the settle hold; its passing answer re-arms ([settled]). */
+        class Proving(val generation: Long, val token: Int, val final: Boolean = false) : Phase {
             /** Its off-main read has begun ([proofLaunched]); only from then can a focus change make it stale. */
             var launched = false
         }
@@ -394,6 +418,7 @@ internal class EditWatchRearm<E>(
             !read.windowFocused -> "window_not_focused"
             read.windowId != windowId -> "focus_in_other_window"
             read.packageName != packageName -> "focus_in_other_package"
+            !read.sameEditor -> "field_identity_changed"
             !read.inputFocused -> "field_not_input_focused"
             !read.visible -> "field_not_visible"
             !read.editable -> "field_not_editable"
@@ -408,7 +433,11 @@ internal class EditWatchRearm<E>(
             phase = Phase.Resolving(proved)
             return RearmStep.ResolveHeld
         }
-        return decide(proved, learnableGeneration, ownersCurrent, now)
+        if (!proving.final) return decide(proved, learnableGeneration, ownersCurrent, now)
+        // The final proof after the hold passed with no focus signal since it began: the gate once more, then the re-arm.
+        gate(proved, learnableGeneration, ownersCurrent, now)?.let { return it }
+        phase = Phase.Ended
+        return proved
     }
 
     /**
@@ -430,7 +459,10 @@ internal class EditWatchRearm<E>(
 
     /**
      * On main, when the settle hold ends: text events held during it are resolved first (then the gate and the hold run
-     * again); otherwise the gate is judged once more on fresh owners, session and time, and only then the re-arm.
+     * again); otherwise the gate is judged once more on fresh owners, session and time. A quiet hold is never proof on
+     * its own (Android may replace a pending window focus event with a later window change of another kind), so a
+     * passed gate launches one FINAL proof ([RearmStep.Prove]); only its passing answer, with no ambiguous or departing
+     * focus signal since its read began, re-arms ([answered]).
      */
     fun settled(learnableGeneration: Long?, ownersCurrent: Boolean, now: Long): RearmStep {
         val settling = phase as? Phase.Settling ?: return RearmStep.Wait
@@ -439,8 +471,9 @@ internal class EditWatchRearm<E>(
             return RearmStep.ResolveHeld
         }
         gate(settling.proved, learnableGeneration, ownersCurrent, now)?.let { return it }
-        phase = Phase.Ended
-        return settling.proved.copy(cutoff = now)
+        val token = ++tokens
+        phase = Phase.Proving(settling.proved.generation, token, final = true)
+        return RearmStep.Prove(settling.proved.generation, token)
     }
 
     /** The one activation gate: deadline, focus revision, session and owners. Null when it passes. */

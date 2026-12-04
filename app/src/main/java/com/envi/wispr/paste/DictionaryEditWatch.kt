@@ -350,12 +350,14 @@ internal class DictionaryEditWatch(
     private fun checkSource(waiting: Awaiting, snapshot: AccessibilityEvent) {
         if (waiting.sourceCheck || !sourceSlot.compareAndSet(false, true)) { cancel("text_event_during_source_read"); return }
         waiting.sourceCheck = true
+        // The target copy's identity, read now with no IPC: a source reusing its node id as another editor is a sibling.
+        val identity = waiting.target.node.editorIdentity()
         // Released once: after the call returns, or at completion when the job never ran its body.
         val held = AtomicBoolean(true)
         fun release() { if (held.compareAndSet(true, false)) sourceSlot.set(false) }
         sourceScope.launch {
             val isTarget = try {
-                if (awaiting === waiting) runCatching { snapshot.getSource(0)?.let { it == waiting.target.node } }.getOrNull() else null
+                if (awaiting === waiting) runCatching { snapshot.getSource(0)?.let { it == waiting.target.node && identity.admits(it.editorIdentity()) } }.getOrNull() else null
             } finally {
                 release()
             }
@@ -786,13 +788,23 @@ internal enum class FocusMove { NONE, REMEMBERED_VIEW, OTHER_VIEW, WINDOW }
 
 /**
  * #574: a view focus the tracker remembered may be the saved target's own (checked against the copies, no IPC); any
- * other view focus is a move; a window focus or active-window change names the window it is about. Metadata only.
+ * other view focus is a move. Every window change is a WINDOW move, whatever its change kind, as is a window state change
+ * unless it is [ownWindowState] ([isOwnWindowState]): the 50 ms batch can replace a pending focus change with a later
+ * bounds or title change, as [EditorTargetTracker.observeRefocusWindow] also assumes. Metadata only.
  */
-internal fun focusMove(eventType: Int, windowChanges: Int, remembered: Boolean): FocusMove = when {
-    eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED -> if (remembered) FocusMove.REMEMBERED_VIEW else FocusMove.OTHER_VIEW
-    eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED && windowChanges and FOCUS_WINDOW_CHANGES != 0 -> FocusMove.WINDOW
+internal fun focusMove(eventType: Int, remembered: Boolean, ownWindowState: Boolean): FocusMove = when (eventType) {
+    AccessibilityEvent.TYPE_VIEW_FOCUSED -> if (remembered) FocusMove.REMEMBERED_VIEW else FocusMove.OTHER_VIEW
+    AccessibilityEvent.TYPE_WINDOWS_CHANGED -> FocusMove.WINDOW
+    AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> if (ownWindowState) FocusMove.NONE else FocusMove.WINDOW
     else -> FocusMove.NONE
 }
+
+/**
+ * #574: a window state change from our own app while none of its fields is admitted as a target
+ * ([OwnFieldAdmission.searches]); a missing package is never our own.
+ */
+internal fun isOwnWindowState(self: String, packageName: String?): Boolean =
+    !packageName.isNullOrBlank() && !OwnFieldAdmission.searches(self, packageName)
 
 /**
  * #574: a COMMIT watch may wait for its field's next session only while nothing about the dictation has moved: no
@@ -810,6 +822,3 @@ internal fun isPristineForWait(
     nextGeneration: Boolean,
 ): Boolean = !sawFieldEdit && !candidate && !sourceReadInFlight && !deciding && textUnchanged && !delegated && !rearmed &&
     nextGeneration
-
-private const val FOCUS_WINDOW_CHANGES =
-    AccessibilityEvent.WINDOWS_CHANGE_FOCUSED or AccessibilityEvent.WINDOWS_CHANGE_ACTIVE

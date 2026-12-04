@@ -431,6 +431,16 @@ internal object SettingsSearchCatalog {
             synonymPhrases = listOf("app update", "check for updates"),
         ),
         SettingsSearchEntry(
+            id = "whats-new-rate-on-play",
+            target = SettingsSearchTarget.Page(SettingsPage.WhatsNew, sectionHint = "Rate EnviousWispr on Google Play"),
+            kind = SettingsSearchEntryKind.ACTION,
+            title = "Rate EnviousWispr on Google Play",
+            description = "Open What's New and tap Rate EnviousWispr on Google Play",
+            breadcrumb = "What's New",
+            keywords = listOf("rate", "rating", "review", "stars"),
+            synonymPhrases = listOf("leave a review", "rate the app", "write a review"),
+        ),
+        SettingsSearchEntry(
             id = "page-appearance",
             target = SettingsSearchTarget.Page(SettingsPage.Appearance),
             kind = SettingsSearchEntryKind.DESTINATION,

@@ -232,6 +232,7 @@ class TelemetryContractsTest {
             "app.launched", "install_referrer.received", "dictation.terminal", "insertion.terminal", "dictation.interrupted", "dictation.refused",
             "onboarding.stage_reached", "onboarding.completed", "onboarding.practice", "model_delivery.terminal",
             "settings.changed", "api_key.changed", "api_key.validation_completed",
+            "review_prompt.requested", "review_link.opened",
         )
         val built = listOf(
             AnalyticsEvent.AppLaunched("m", "16", false, true, true, true, true, 0, InstallSource.PLAY, false, emptyMap()).name,
@@ -247,6 +248,8 @@ class TelemetryContractsTest {
             AnalyticsEvent.SettingsChanged("filler_removal", "on", "off").name,
             AnalyticsEvent.ApiKeyChanged("openai", "save", "success").name,
             AnalyticsEvent.ApiKeyValidationCompleted("openai", "valid").name,
+            AnalyticsEvent.ReviewPromptRequested(com.envi.wispr.about.ReviewPromptResult.LAUNCH_CALLED).name,
+            AnalyticsEvent.ReviewLinkOpened(true).name,
         )
         assertEquals(names, built)
         // #307: the debug log prints only these names; every subclass literal is in the set, and nothing else is.

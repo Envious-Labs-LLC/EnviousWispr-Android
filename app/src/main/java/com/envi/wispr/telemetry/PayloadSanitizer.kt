@@ -43,6 +43,8 @@ internal object PayloadSanitizer {
         // #258: the pre-capture chain, ms since the owner accepted the start command.
         "settings_answer_ms", "matcher_ready_ms", "policy_loaded_ms", "admission_observed_ms", "bind_requested_ms",
         "live_received_ms",
+        // review_link.opened (#611), a boolean
+        "opened",
         // insertion.terminal
         "handoff", "route", "target_app", "latency_ms", "clipboard_outcome", "recovered",
         // app.launched and settings

@@ -1,0 +1,319 @@
+package com.envi.wispr.about
+
+import com.envi.wispr.telemetry.InstallSource
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.time.ZoneId
+import java.time.ZoneOffset
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * #611: who is asked for a Play rating, which opens may ask, and how one attempt ends. Decision and orchestration
+ * tests; Play itself is a double, so whether Google's card appears is the phone pass's question, not this file's.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class PlayReviewPromptTest {
+    private val day = TimeUnit.DAYS.toMillis(1)
+    private val utc: ZoneId = ZoneOffset.UTC
+    private val now = 1_800_000_000_000L
+    private val ready = ReviewPromptPrefs(onboardingComplete = true, lastAskedMs = null)
+
+    /** [count] rows spread over [days] distinct UTC days, the newest an hour ago. */
+    private fun rows(count: Int, days: Int): List<Long> = List(count) { i -> now - 3_600_000L - (i % days) * day }
+
+    private fun decide(prefs: ReviewPromptPrefs = ready, source: InstallSource = InstallSource.PLAY, rows: List<Long> = rows(10, 3), zone: ZoneId = utc) =
+        ReviewPolicy.decide(prefs, source, rows, now, zone)
+
+    @Test
+    fun anEstablishedPlayUserIsAsked() {
+        assertEquals(ReviewEligibility.Ask, decide())
+    }
+
+    @Test
+    fun everyHoldHasItsCase() {
+        assertEquals(ReviewEligibility.Hold(ReviewHold.ONBOARDING), decide(prefs = ready.copy(onboardingComplete = false)))
+        for (source in InstallSource.entries.filter { it != InstallSource.PLAY }) {
+            assertEquals(source.name, ReviewEligibility.Hold(ReviewHold.NOT_PLAY), decide(source = source))
+        }
+        assertEquals(ReviewEligibility.Hold(ReviewHold.ASKED_RECENTLY), decide(prefs = ready.copy(lastAskedMs = now - day)))
+        assertEquals(ReviewEligibility.Hold(ReviewHold.TOO_FEW_DICTATIONS), decide(rows = rows(9, 3)))
+        assertEquals(ReviewEligibility.Hold(ReviewHold.TOO_FEW_DAYS), decide(rows = rows(30, 2)))
+    }
+
+    @Test
+    fun theCooldownEndsAtExactlyNinetyDays() {
+        val cooldown = ReviewPolicy.COOLDOWN_MS
+        assertEquals(TimeUnit.DAYS.toMillis(90), cooldown)
+        assertEquals(ReviewEligibility.Hold(ReviewHold.ASKED_RECENTLY), decide(prefs = ready.copy(lastAskedMs = now - cooldown + 1)))
+        assertEquals(ReviewEligibility.Ask, decide(prefs = ready.copy(lastAskedMs = now - cooldown)))
+    }
+
+    @Test
+    fun aClockThatMovedBackNeverAsks() {
+        assertEquals("a reservation from the future holds", ReviewEligibility.Hold(ReviewHold.ASKED_RECENTLY), decide(prefs = ready.copy(lastAskedMs = now + day)))
+        val future = List(10) { now + (it + 1) * day }
+        assertEquals("rows dated after now do not count", ReviewEligibility.Hold(ReviewHold.TOO_FEW_DICTATIONS), decide(rows = rows(9, 3) + future))
+    }
+
+    @Test
+    fun daysAreLocalDatesInTheUsersZone() {
+        // Two rows either side of UTC midnight: one UTC day apart, the same day in New York.
+        val midnight = now - now % day
+        val split = List(5) { midnight - 60_000L } + List(5) { midnight + 60_000L } + listOf(midnight - 3 * day)
+        val nowAfter = midnight + 3_600_000L
+        assertEquals(ReviewEligibility.Ask, ReviewPolicy.decide(ready, InstallSource.PLAY, split, nowAfter, utc))
+        assertEquals(
+            ReviewEligibility.Hold(ReviewHold.TOO_FEW_DAYS),
+            ReviewPolicy.decide(ready, InstallSource.PLAY, split, nowAfter, ZoneId.of("America/New_York")),
+        )
+    }
+
+    @Test
+    fun anOldDayIsNeverHiddenBehindRecentRows() {
+        val recent = List(200) { now - 3_600_000L - (it % 2) * day }
+        assertEquals(ReviewEligibility.Ask, decide(rows = recent + (now - 400 * day)))
+    }
+
+    @Test
+    fun onlyAFreshOpenFromTheLauncherIconMayAsk() {
+        val main = android.content.Intent.ACTION_MAIN
+        fun open(restored: Boolean = false, action: String? = main, launcher: Boolean = true, data: Boolean = false, recents: Boolean = false, home: Boolean = true) =
+            isFreshLauncherOpen(restored, action, launcher, data, recents) { home }
+        assertTrue(open())
+        assertFalse("restored or recreated", open(restored = true))
+        assertFalse("a cold return from Recents replays the launcher intent", open(recents = true))
+        assertFalse("Android Settings' App info, Open sends the same intent from another app", open(home = false))
+        assertFalse("explicit intents: microphone redirect, polish notice, guide return", open(action = null, launcher = false))
+        assertFalse("MAIN without the launcher category", open(launcher = false))
+        assertFalse("an open carrying data", open(data = true))
+        var asked = false
+        isFreshLauncherOpen(false, null, false, false, false) { asked = true; true }
+        assertFalse("the sender's extras are read only for a launcher-shaped open", asked)
+        assertFalse(callerNamedReferrer(hasReferrerExtra = false, hasReferrerNameExtra = false))
+        assertTrue("a sender posing as the home app", callerNamedReferrer(hasReferrerExtra = true, hasReferrerNameExtra = false))
+        assertTrue(callerNamedReferrer(hasReferrerExtra = false, hasReferrerNameExtra = true))
+    }
+
+    /** One attempt's doubles; [run] drives it under a test dispatcher. */
+    private inner class Rig(
+        var prefs: ReviewPromptPrefs? = ready,
+        var source: InstallSource = InstallSource.PLAY,
+        var history: List<Long> = rows(10, 3),
+    ) {
+        val reports = mutableListOf<ReviewPromptResult>()
+        val reserved = mutableListOf<Long>()
+        var historyReads = 0
+        var foreground = true
+        var idle = true
+        var detaches = 0
+        var launches = 0
+        var failReserve = false
+        var onReserve: () -> Unit = {}
+        var historyFails = false
+        var updatePending = false
+        var request: suspend () -> ReviewFlow = { flow() }
+        val guard = AtomicBoolean(false)
+
+        val order = mutableListOf<String>()
+        fun flow() = ReviewFlow { launches++; order += "launch" }
+
+        fun attempt(dispatcher: kotlinx.coroutines.CoroutineDispatcher) = PlayReviewAttempt(
+            readPrefs = { prefs },
+            installSource = { source },
+            delivered = { historyReads++; if (historyFails) error("disk"); history },
+            modelUpdateQuestion = { updatePending },
+            reserve = { if (failReserve) error("disk full"); reserved += it; onReserve() },
+            gateway = { request() },
+            inForeground = { foreground },
+            nothingToInterrupt = { idle },
+            detachListeners = { detaches++; order += "detach" },
+            report = { reports += it },
+            clock = { now },
+            zone = { utc },
+            io = dispatcher,
+            inFlight = guard,
+        )
+    }
+
+    @Test
+    fun theAskPathReservesBeforeLaunchAndCountsTheLaunchWhenItReturns() = runTest {
+        val rig = Rig()
+        rig.attempt(StandardTestDispatcher(testScheduler)).run()
+        assertEquals(listOf(now), rig.reserved)
+        assertEquals(1, rig.launches)
+        assertEquals("counted when the call returns, never waiting on Play's completion", listOf(ReviewPromptResult.LAUNCH_CALLED), rig.reports)
+        assertFalse("the guard is released", rig.guard.get())
+        assertEquals("Play's card takes focus, so the listeners are gone before it launches", "detach", rig.order.first())
+        assertTrue(rig.order.indexOf("detach") < rig.order.indexOf("launch"))
+    }
+
+    @Test
+    fun aThrowingLaunchIsLaunchFailed() = runTest {
+        val rig = Rig()
+        rig.request = { ReviewFlow { error("play") } }
+        rig.attempt(StandardTestDispatcher(testScheduler)).run()
+        assertEquals(listOf(ReviewPromptResult.LAUNCH_FAILED), rig.reports)
+        assertEquals("the reservation stands", listOf(now), rig.reserved)
+    }
+
+    @Test
+    fun holdsSendNothingAndAHeldUserCostsNoHistoryRead() = runTest {
+        val rig = Rig(prefs = ready.copy(onboardingComplete = false))
+        rig.attempt(StandardTestDispatcher(testScheduler)).run()
+        assertEquals(0, rig.historyReads)
+        val few = Rig(history = rows(3, 3))
+        few.attempt(StandardTestDispatcher(testScheduler)).run()
+        assertTrue(rig.reports.isEmpty() && few.reports.isEmpty() && few.reserved.isEmpty() && few.launches == 0)
+    }
+
+    @Test
+    fun unreadableStorageNeverAsks() = runTest {
+        val noPrefs = Rig(prefs = null)
+        noPrefs.attempt(StandardTestDispatcher(testScheduler)).run()
+        val noHistory = Rig().apply { historyFails = true }
+        noHistory.attempt(StandardTestDispatcher(testScheduler)).run()
+        for (rig in listOf(noPrefs, noHistory)) {
+            assertTrue(rig.reports.isEmpty() && rig.reserved.isEmpty() && rig.launches == 0)
+            assertFalse(rig.guard.get())
+        }
+    }
+
+    @Test
+    fun aRequestThatFailsThrowsOrTimesOutWritesNothing() = runTest {
+        val failures: List<suspend () -> ReviewFlow> = listOf({ error("no play store") }, { awaitCancellation() })
+        for (failure in failures) {
+            val rig = Rig().apply { request = failure }
+            rig.attempt(StandardTestDispatcher(testScheduler)).run()
+            assertEquals(listOf(ReviewPromptResult.REQUEST_FAILED), rig.reports)
+            assertTrue(rig.reserved.isEmpty() && rig.launches == 0)
+            assertFalse(rig.guard.get())
+        }
+    }
+
+    @Test
+    fun aFailedReservationNeverLaunches() = runTest {
+        val rig = Rig().apply { failReserve = true }
+        rig.attempt(StandardTestDispatcher(testScheduler)).run()
+        assertEquals(listOf(ReviewPromptResult.COOLDOWN_WRITE_FAILED), rig.reports)
+        assertEquals(0, rig.launches)
+    }
+
+    @Test
+    fun leavingBeforeTheRequestSendsNothingAndLeavingLaterIsNotResumedOnce() = runTest {
+        val before = Rig().apply { foreground = false }
+        before.attempt(StandardTestDispatcher(testScheduler)).run()
+        assertTrue(before.reports.isEmpty() && before.reserved.isEmpty())
+
+        val duringRequest = Rig()
+        duringRequest.request = { duringRequest.foreground = false; duringRequest.flow() }
+        duringRequest.attempt(StandardTestDispatcher(testScheduler)).run()
+        assertTrue("left while Play prepared: no cooldown spent", duringRequest.reserved.isEmpty())
+        assertEquals(listOf(ReviewPromptResult.NOT_RESUMED), duringRequest.reports)
+
+        val afterReserve = Rig()
+        afterReserve.onReserve = { afterReserve.foreground = false }
+        afterReserve.attempt(StandardTestDispatcher(testScheduler)).run()
+        assertEquals("left during the reservation write: it is kept", listOf(now), afterReserve.reserved)
+        assertEquals(listOf(ReviewPromptResult.NOT_RESUMED), afterReserve.reports)
+        assertEquals(0, afterReserve.launches)
+    }
+
+    @Test
+    fun anEarlierPlayRequestStillOpenIsASilentHold() = runTest {
+        val rig = Rig()
+        rig.request = { throw PlayRequestStillOpen() }
+        rig.attempt(StandardTestDispatcher(testScheduler)).run()
+        assertTrue("Play was never asked, so no row and no cooldown", rig.reports.isEmpty() && rig.reserved.isEmpty())
+        assertFalse(rig.guard.get())
+    }
+
+    @Test
+    fun onlyAnInstallPlayItselfStartedCountsAsPlay() {
+        assertEquals(InstallSource.PLAY, reviewInstallSource("com.android.vending", "com.android.vending"))
+        assertEquals("a sideload whose record names Play", InstallSource.OTHER, reviewInstallSource("com.android.vending", "com.android.shell"))
+        assertEquals(InstallSource.OTHER, reviewInstallSource("com.android.vending", null))
+        assertEquals(InstallSource.NONE, reviewInstallSource(null, null))
+    }
+
+    @Test
+    fun aVisitShowingTheModelUpdateQuestionNeverShowsTheCard() = runTest {
+        val rig = Rig().apply { updatePending = true }
+        rig.attempt(StandardTestDispatcher(testScheduler)).run()
+        assertTrue(rig.reports.isEmpty() && rig.reserved.isEmpty() && rig.launches == 0)
+        assertFalse(rig.guard.get())
+    }
+
+    @Test
+    fun aDictationInProgressIsNeverInterrupted() = runTest {
+        val before = Rig().apply { idle = false }
+        before.attempt(StandardTestDispatcher(testScheduler)).run()
+        assertTrue("a take running at the start sends nothing", before.reports.isEmpty() && before.reserved.isEmpty() && before.launches == 0)
+
+        val during = Rig()
+        during.request = { during.idle = false; during.flow() }
+        during.attempt(StandardTestDispatcher(testScheduler)).run()
+        assertEquals("a take started while Play prepared: no launch", listOf(ReviewPromptResult.NOT_RESUMED), during.reports)
+        assertEquals(0, during.launches)
+        assertTrue("and no cooldown spent on an ask that never happened", during.reserved.isEmpty())
+    }
+
+    @Test
+    fun cancellationWhileTheRequestIsPendingIsNotResumedOnceAndNeverRestarts() = runTest {
+        val rig = Rig()
+        val started = CompletableDeferred<Unit>()
+        rig.request = { started.complete(Unit); awaitCancellation() }
+        val job = launch { rig.attempt(StandardTestDispatcher(testScheduler)).run() }
+        runCurrent()
+        assertTrue(started.isCompleted)
+        job.cancel()
+        advanceUntilIdle()
+        assertEquals(listOf(ReviewPromptResult.NOT_RESUMED), rig.reports)
+        assertTrue(rig.reserved.isEmpty() && rig.launches == 0)
+        assertFalse(rig.guard.get())
+    }
+
+    @Test
+    fun cancellationBeforeTheRequestSendsNothing() = runTest {
+        val rig = Rig()
+        val gate = CompletableDeferred<Unit>()
+        val slowPrefs = PlayReviewAttempt(
+            readPrefs = { gate.await(); ready }, installSource = { InstallSource.PLAY }, delivered = { rig.history },
+            reserve = { rig.reserved += it }, gateway = { rig.flow() }, modelUpdateQuestion = { false }, inForeground = { true }, nothingToInterrupt = { true }, detachListeners = {},
+            report = { rig.reports += it }, clock = { now }, zone = { utc }, io = StandardTestDispatcher(testScheduler), inFlight = rig.guard,
+        )
+        val job = launch { slowPrefs.run() }
+        runCurrent()
+        job.cancel()
+        advanceUntilIdle()
+        assertTrue(rig.reports.isEmpty())
+        assertFalse(rig.guard.get())
+    }
+
+    @Test
+    fun oneAttemptAtATime() = runTest {
+        val rig = Rig()
+        val held = CompletableDeferred<ReviewFlow>()
+        rig.request = { held.await() }
+        val first = launch { rig.attempt(StandardTestDispatcher(testScheduler)).run() }
+        runCurrent()
+        assertTrue(rig.guard.get())
+        rig.attempt(StandardTestDispatcher(testScheduler)).run()
+        assertEquals("the second attempt returned at the guard, before reading History", 1, rig.historyReads)
+        held.complete(rig.flow())
+        advanceUntilIdle()
+        first.join()
+        assertFalse(rig.guard.get())
+        assertEquals(listOf(ReviewPromptResult.LAUNCH_CALLED), rig.reports)
+    }
+}

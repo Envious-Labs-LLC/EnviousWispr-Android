@@ -40,6 +40,7 @@ class HistoryWriteQueueTest {
         override suspend fun insertDeletedTakes(takes: List<DeletedTake>) { takes.forEach { landed += "tombstone:${it.takeId}" } }
         override suspend fun isTakeDeleted(takeId: String): Boolean = false
         override suspend fun rowTakeIds(): List<String> = emptyList()
+        override suspend fun deliveredCreatedAtMs(nowMs: Long): List<Long> = emptyList()
         override suspend fun setKept(id: Long, kept: Boolean) = Unit
         override suspend fun delete(transcript: TranscriptEntity) = Unit
         override suspend fun deleteAll() = Unit

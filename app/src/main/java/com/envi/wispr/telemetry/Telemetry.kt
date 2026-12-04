@@ -2,6 +2,7 @@ package com.envi.wispr.telemetry
 
 import android.content.Context
 import android.os.Build
+import com.envi.wispr.about.ReviewRunLedger
 import com.envi.wispr.BuildConfig
 import com.envi.wispr.debug.DebugLogger
 import com.envi.wispr.history.EnviousWisprDatabase
@@ -130,7 +131,10 @@ internal object Telemetry {
      */
     private fun startMainProcessWork(app: Context, cfg: TelemetryConfig, freshInstall: Boolean) {
         val writer = runCatching {
-            TakeJournalWriter(EnviousWisprDatabase.get(app).takeJournalDao(), cfg.processRunId, ::capture)
+            TakeJournalWriter(
+                EnviousWisprDatabase.get(app).takeJournalDao(), cfg.processRunId, ::capture,
+                onEnding = ReviewRunLedger.RUN::ended,
+            )
         }.onFailure { DebugLogger.warn(TAG, "Take journal unavailable: ${it.javaClass.simpleName}") }.getOrNull()
         journalWriter = writer
         launchScope.launch {

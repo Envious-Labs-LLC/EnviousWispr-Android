@@ -127,6 +127,7 @@ class ModelBootstrapApplication : Application() {
                 },
                 scope = deliveryScope,
             ),
+            onDelivery = com.envi.wispr.about.ReviewRunLedger.RUN::delivered,
         )
     }
 

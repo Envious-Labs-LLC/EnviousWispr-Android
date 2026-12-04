@@ -5,6 +5,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,6 +46,19 @@ internal object ModelUpdatePromptCopy {
 }
 
 /**
+ * This screen's model-update decision (#611): null until [ModelUpdatePrompt] has checked, then whether it shows its
+ * question this visit. The one answer the rating card waits on, so the two never meet; scoped to the activity.
+ */
+internal class ModelUpdatePromptDecision : ViewModel() {
+    private val state = MutableStateFlow<Boolean?>(null)
+    val showsQuestion: StateFlow<Boolean?> = state.asStateFlow()
+
+    fun decided(shows: Boolean) {
+        if (state.value != true) state.value = shows
+    }
+}
+
+/**
  * Once per model revision, when the app opens off Wi-Fi with a model update pending and downloads set to Wi-Fi only:
  * "Download now" lets this revision use mobile data without changing the setting; "Wait for Wi-Fi" keeps it Wi-Fi only.
  * Either answer is remembered, and the model's card keeps offering mobile data while it waits.
@@ -50,6 +68,7 @@ internal fun ModelUpdatePrompt() {
     val context = LocalContext.current
     val preferences = remember { AppPreferences(context) }
     var content by remember { mutableStateOf<ModelUpdatePromptContent?>(null) }
+    val decision = viewModel<ModelUpdatePromptDecision>()
     LaunchedEffect(Unit) {
         content = withContext(Dispatchers.IO) {
             runCatching {
@@ -67,6 +86,7 @@ internal fun ModelUpdatePrompt() {
                 }?.let { ModelUpdatePromptCopy.of(it, keepsWorking = ModelStorage.usable(context, it) != null) }
             }.getOrNull()
         }
+        decision.decided(shows = content != null)
     }
     val shown = content ?: return
     fun answer(downloadNow: Boolean) {

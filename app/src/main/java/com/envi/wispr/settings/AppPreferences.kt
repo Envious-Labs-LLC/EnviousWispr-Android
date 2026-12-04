@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -20,7 +21,9 @@ import com.envi.wispr.ui.OnboardingStage
 import com.envi.wispr.audio.InputDevicePick
 import com.envi.wispr.vad.SilenceStopDetector
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import java.io.IOException
 
@@ -280,6 +283,27 @@ internal class AppPreferences internal constructor(
         }
     }
 
+    /**
+     * The Play rating prompt's inputs, read once from storage (#611). Null when the read fails: the prompt then
+     * stays quiet, so it never decides from the defaults [state] emits after an I/O error.
+     */
+    suspend fun readReviewPromptPrefs(): com.envi.wispr.about.ReviewPromptPrefs? = try {
+        val preferences = dataStore.data.first()
+        com.envi.wispr.about.ReviewPromptPrefs(
+            onboardingComplete = preferences[Keys.ONBOARDING_COMPLETE] ?: false,
+            lastAskedMs = preferences[Keys.REVIEW_PROMPT_LAST_ASKED_MS],
+        )
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        null
+    }
+
+    /** Reserves the Play rating prompt's 90-day cooldown before Play is asked to show its card (#611). */
+    suspend fun setReviewPromptLastAskedMs(nowMs: Long) {
+        dataStore.edit { it[Keys.REVIEW_PROMPT_LAST_ASKED_MS] = nowMs }
+    }
+
     suspend fun setSpeechProcessing(value: ProcessingPreference) {
         dataStore.edit { it[Keys.SPEECH_PROCESSING] = value.encode() }
     }
@@ -453,6 +477,7 @@ internal class AppPreferences internal constructor(
         val ONBOARDING_COMPLETE = booleanPreferencesKey("onboarding_complete")
         val ONBOARDING_DISMISSED = booleanPreferencesKey("onboarding_dismissed")
         val LAST_SEEN_WHATS_NEW_VERSION = stringPreferencesKey("last_seen_whats_new_version")
+        val REVIEW_PROMPT_LAST_ASKED_MS = longPreferencesKey("review_prompt_last_asked_ms")
         val SPEECH_PROCESSING = stringPreferencesKey("speech_processing")
         val DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
         val THEME_MODE = stringPreferencesKey("theme_mode")

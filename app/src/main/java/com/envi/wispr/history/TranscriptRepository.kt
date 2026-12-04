@@ -19,6 +19,9 @@ internal class TranscriptRepository(private val dao: TranscriptDao, private val 
 
     suspend fun setKept(id: Long, kept: Boolean) = dao.setKept(id, kept)
 
+    /** When each delivered dictation was made, for the Play rating prompt's eligibility (#611). */
+    suspend fun deliveredCreatedAtMs(nowMs: Long): List<Long> = dao.deliveredCreatedAtMs(nowMs)
+
     /** The user's delete (#288): the take's words stay deleted, whatever writes for it later. */
     suspend fun delete(transcript: TranscriptEntity) = dao.deleteForGood(transcript)
 

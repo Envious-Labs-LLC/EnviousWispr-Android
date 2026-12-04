@@ -2,6 +2,7 @@ package com.envi.wispr.telemetry
 
 import com.envi.wispr.debug.DebugLogger
 import com.envi.wispr.ui.TerminalReason
+import com.envi.wispr.ui.TerminalResult
 import com.envi.wispr.ui.TriggerSource
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -29,6 +30,8 @@ internal class TakeJournalWriter(
     private val processRunId: String,
     private val capture: (AnalyticsEvent) -> Unit,
     private val nowMs: () -> Long = System::currentTimeMillis,
+    /** Told of each ending the moment the owner hands it over, before any write is queued (#611's run ledger). */
+    private val onEnding: (takeId: String, result: TerminalResult) -> Unit = { _, _ -> },
 ) {
     private val queue = Channel<suspend () -> Unit>(Channel.UNLIMITED)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -79,6 +82,7 @@ internal class TakeJournalWriter(
      * nothing and sends nothing.
      */
     fun terminal(event: AnalyticsEvent.DictationTerminal) {
+        runCatching { onEnding(event.takeId, event.reason.result) }
         post {
             val changed = dao.commitTerminal(event.takeId, event.reason.result.wire, event.reason.name, nowMs())
             if (changed == 1) capture(event) else DebugLogger.warn(TAG, "Ending for an unadmitted or already ended take; nothing sent")
@@ -125,6 +129,7 @@ internal class TakeJournalWriter(
 
     companion object {
         private const val TAG = "TakeJournal"
+
         const val RETENTION_MS = 7L * 24 * 60 * 60 * 1000
     }
 }

@@ -490,9 +490,12 @@ internal class OnboardingSettlement(
 internal class TakeDeliveryObserver(
     val practice: PracticeTakeTracker,
     val settlement: OnboardingSettlement,
+    /** Told of each delivery first, for #611's run ledger. */
+    private val onDelivery: (takeId: String, result: String) -> Unit = { _, _ -> },
 ) {
     fun onTerminal(takeId: String, result: String) {
         if (takeId.isBlank()) return
+        runCatching { onDelivery(takeId, result) }
         runCatching { practice.onTerminal(takeId, result) }
         runCatching { settlement.onTerminal(takeId, result) }
     }

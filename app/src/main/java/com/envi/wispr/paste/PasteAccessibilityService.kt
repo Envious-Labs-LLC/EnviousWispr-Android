@@ -58,12 +58,6 @@ class PasteAccessibilityService : AccessibilityService() {
         private val STOP_MARKER_LOCK = Any()
         // TYPE_WINDOWS_CHANGED is how the floating bubble learns a docked keyboard came or went; it
         // needs FLAG_RETRIEVE_INTERACTIVE_WINDOWS and canRetrieveWindowContent, both already set.
-        /** Browsers that expose their page tree only to a service subscribed to scrolls (#604). */
-        private val WEB_TREE_PACKAGES = setOf("com.sec.android.app.sbrowser", "com.sec.android.app.sbrowser.beta")
-        /** Windows that never decide the scroll subscription: the Samsung keyboard can be an application window. */
-        private const val WEB_TREE_UNREAD_RETRIES = 3
-        private const val WEB_TREE_UNREAD_RETRY_MS = 750L
-        private val WEB_TREE_IGNORED_PACKAGES = setOf("com.samsung.android.honeyboard", "com.android.systemui")
         private const val BASE_EVENT_TYPES = AccessibilityEvent.TYPE_VIEW_FOCUSED or
             AccessibilityEvent.TYPE_VIEW_CLICKED or
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
@@ -338,12 +332,6 @@ class PasteAccessibilityService : AccessibilityService() {
     @Volatile private var dictionaryJudge: kotlinx.coroutines.Job? = null
     private var insertionContentEvents = false
     private var dictionaryEditEvents = false
-    /**
-     * Samsung Internet builds no web page tree for this service (#604): Chromium sizes its tree by what the running
-     * services subscribe to, and a scroll subscription asks for the complete tree. Held only while that browser's own
-     * app window was the last to change, so no other app pays for scroll events.
-     */
-    private var webTreeEvents = false
     private val dictionaryWatch = if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) {
         DictionaryEditWatch(mainHandler, historyScope, ::setDictionaryEvents, ::learnDictionaryEdit)
     } else null
@@ -363,7 +351,6 @@ class PasteAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         publishBinding(this)
         configureEventMode(includeContentChanges = false)
-        observeWebTreeApp(null)
         bubble.attach()
         DebugLogger.log(TAG, "Accessibility insertion service connected")
         bubble.discoverOnConnect()
@@ -499,7 +486,6 @@ class PasteAccessibilityService : AccessibilityService() {
             eventTypes = BASE_EVENT_TYPES
             if (includeContentChanges) eventTypes = eventTypes or AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
             if (dictionaryEditEvents) eventTypes = eventTypes or AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED
-            if (webTreeEvents) eventTypes = eventTypes or AccessibilityEvent.TYPE_VIEW_SCROLLED
             feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC
             // This is the only writer of serviceInfo, and it replaces the whole object on every
             // call, so the input method flag lives here or it is wiped at the first request (#141).
@@ -508,105 +494,6 @@ class PasteAccessibilityService : AccessibilityService() {
                 AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or
                 AccessibilityServiceInfo.FLAG_INPUT_METHOD_EDITOR
             notificationTimeout = 50
-        }
-    }
-
-    /**
-     * The web tree check's one worker (#604, Codex review r2): the focused app's root is read OFF main, at most one
-     * check at a time, and the thread exits when idle (`architecture-rules.md` RULE: no-idle-cost).
-     */
-    private val webTreeExecutor = java.util.concurrent.ThreadPoolExecutor(
-        0, 1, 5L, java.util.concurrent.TimeUnit.SECONDS, java.util.concurrent.LinkedBlockingQueue(),
-    ) { runnable -> Thread(runnable, "WebTreeCheck").apply { isDaemon = true } }
-    private var webTreeCheckRunning = false
-    private var webTreeCheckAgain = false
-    /** The focused application window the last conclusive check decided on, or null when none was conclusive. */
-    private var webTreeWindowId: Int? = null
-    /** The window a pending unread retry belongs to, and the retry itself; cancelled when focus moves (Codex r5). */
-    private var webTreeRetryWindowId: Int? = null
-    private var webTreeUnreadRetries = 0
-    private val webTreeRetry = Runnable { requestWebTreeCheck() }
-
-    /**
-     * Turns the scroll subscription on while a browser that needs it for its page tree holds input focus, and off when
-     * another app's window does (#604). Every window event compares the focused application window's id (the cached
-     * window list, as every window-focus question here) with the last conclusive one, and only a change asks the worker
-     * to read that window's app: the 50 ms batch can drop or replace any one event kind (Codex r4, r5), and an
-     * unfocused split-screen pane never changes the focused id (Codex r1, r3).
-     */
-    private fun observeWebTreeApp(event: AccessibilityEvent?) {
-        if (event != null && event.eventType != AccessibilityEvent.TYPE_WINDOWS_CHANGED &&
-            event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
-        ) return
-        val focusedId = focusedApplicationWindowId()
-        if (focusedId != null && focusedId == webTreeWindowId) return
-        if (focusedId != webTreeRetryWindowId) {
-            mainHandler.removeCallbacks(webTreeRetry)
-            webTreeRetryWindowId = null
-            webTreeUnreadRetries = 0
-        }
-        requestWebTreeCheck()
-    }
-
-    private fun focusedApplicationWindowId(): Int? = runCatching {
-        windows.firstOrNull { it.isFocused && it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION }?.id
-    }.getOrNull()
-
-    private fun requestWebTreeCheck() {
-        if (webTreeCheckRunning) {
-            webTreeCheckAgain = true
-            return
-        }
-        webTreeCheckRunning = true
-        runCatching {
-            webTreeExecutor.execute {
-                val read = runCatching {
-                    val focused = windows.firstOrNull { it.isFocused && it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION }
-                    WebTreeRead(focused?.id, focused?.root?.packageName?.toString())
-                }.getOrDefault(WebTreeRead(null, null))
-                mainHandler.post { finishWebTreeCheck(read) }
-            }
-        }.onFailure { webTreeCheckRunning = false }
-    }
-
-    /** One worker read: the focused application window (null when none holds focus) and its app (null when unread). */
-    private data class WebTreeRead(val windowId: Int?, val app: String?)
-
-    /**
-     * Main thread: apply one check's answer. No focused application window keeps the mode and asks nothing more. An
-     * unread root is asked again a few times, tied to its window, then counts as leaving the browser, so the
-     * subscription is never held on a guess (Codex r2, r3). Our own window (the take's start window) and the keyboard
-     * keep the mode: the browser is still the app being dictated into.
-     */
-    private fun finishWebTreeCheck(read: WebTreeRead) {
-        webTreeCheckRunning = false
-        val app = read.app
-        val want: Boolean? = when {
-            read.windowId == null -> null
-            app == null -> if (webTreeUnreadRetries < WEB_TREE_UNREAD_RETRIES) {
-                webTreeUnreadRetries++
-                webTreeRetryWindowId = read.windowId
-                mainHandler.removeCallbacks(webTreeRetry)
-                mainHandler.postDelayed(webTreeRetry, WEB_TREE_UNREAD_RETRY_MS)
-                null
-            } else false
-            !OwnFieldAdmission.searches(packageName, app) || app in WEB_TREE_IGNORED_PACKAGES -> null
-            else -> app in WEB_TREE_PACKAGES
-        }
-        if (read.windowId != null && app != null) {
-            webTreeWindowId = read.windowId
-            mainHandler.removeCallbacks(webTreeRetry)
-            webTreeRetryWindowId = null
-            webTreeUnreadRetries = 0
-        }
-        if (want != null && want != webTreeEvents) {
-            webTreeEvents = want
-            DebugLogger.log(TAG, "Web tree events ${if (want) "on" else "off"}")
-            configureEventMode(insertionContentEvents)
-        }
-        if (webTreeCheckAgain) {
-            webTreeCheckAgain = false
-            requestWebTreeCheck()
         }
     }
 
@@ -622,9 +509,6 @@ class PasteAccessibilityService : AccessibilityService() {
             dictionaryWatch?.onTextChanged(event)
             return
         }
-        // Subscribed only to make a browser build its page tree (#604); nothing here reads it.
-        if (event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) return
-        observeWebTreeApp(event)
         tracker.observeNotesDeparture(event)
         tracker.observeRefocusWindow(event)
         val remembered = tracker.rememberEditableTarget(event)
@@ -685,8 +569,6 @@ class PasteAccessibilityService : AccessibilityService() {
         // Retract the publication FIRST, so no reader sees a healthy binding on a dying service.
         if (instance === this) publishBinding(null)
         bubble.close()
-        mainHandler.removeCallbacks(webTreeRetry)
-        webTreeExecutor.shutdownNow()
         // The runner copies the words, enqueues the History outcome and requests a Toast while the service
         // is alive. An immediate process kill may lose the Toast. The History write goes on the
         // application's queue (#115).

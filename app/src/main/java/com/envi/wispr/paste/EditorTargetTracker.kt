@@ -670,12 +670,8 @@ internal class EditorTargetTracker(
             val node = if (originalReady) {
                 expected.node
             } else {
-                val focus = if (pinnedWindowRoot != null) {
-                    pinnedWindowRoot.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-                } else {
-                    runCatching { service.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
-                }
-                focus?.also {
+                // No root, no reacquisition: only the original node itself is read rootless (Codex r6).
+                pinnedWindowRoot?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.also {
                     reacquiredNode = it
                 } ?: run {
                     probeEditor(EditorProbe.code(originalRefreshed, expected.node, null, expected))

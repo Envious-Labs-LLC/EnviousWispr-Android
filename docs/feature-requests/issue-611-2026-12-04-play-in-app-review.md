@@ -138,7 +138,9 @@ Order: onboarding, install source, cooldown (a `lastAskedMs` after `now` holds),
 ### 3.3 Admission (which opens may ask)
 Only a FRESH launcher open: `SettingsActivity.onCreate` with `savedInstanceState == null` AND
 `intent.action == Intent.ACTION_MAIN` AND `intent.hasCategory(Intent.CATEGORY_LAUNCHER)` AND
-`intent.data == null` AND the intent does not carry `FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY` (a cold return from
+`intent.data == null` AND the sender is the default home app (`openedByHomeApp`: the activity's referrer
+against the resolved `CATEGORY_HOME` package, with a manifest `<queries>` entry for it; Android Settings'
+"App info, Open" sends the same launcher intent; code review round 15) AND the intent does not carry `FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY` (a cold return from
 Recents after the process died replays the launcher intent with a null bundle; code review round 4). Every other sender in the tree uses an explicit intent with no action and is excluded
 by construction: the microphone redirect (`VoiceInputActivity`), the polish-notice notification
 (`DictationNotificationController.showPolishNotice`), the accessibility guide return

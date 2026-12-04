@@ -3,6 +3,7 @@ package com.envi.wispr.about
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.view.ViewTreeObserver
 import android.view.accessibility.AccessibilityManager
 import androidx.activity.ComponentActivity
@@ -107,10 +108,31 @@ internal object ReviewPolicy {
  * Only a fresh open from the launcher icon may ask. Every other way into the app (the microphone redirect, the
  * polish notice, the accessibility guide's return) is an explicit intent with no action, a restored or recreated
  * activity has saved state, and a cold return from Recents replays the launcher intent with
- * `FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY`, which [fromRecents] carries.
+ * `FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY`, which [fromRecents] carries. The same launcher intent sent by Android
+ * Settings ("App info, Open") or another app is not a launcher open: [fromHomeApp] carries [openedByHomeApp].
  */
-internal fun isFreshLauncherOpen(restored: Boolean, action: String?, launcherCategory: Boolean, hasData: Boolean, fromRecents: Boolean): Boolean =
-    !restored && !fromRecents && action == Intent.ACTION_MAIN && launcherCategory && !hasData
+internal fun isFreshLauncherOpen(
+    restored: Boolean,
+    action: String?,
+    launcherCategory: Boolean,
+    hasData: Boolean,
+    fromRecents: Boolean,
+    fromHomeApp: Boolean,
+): Boolean = !restored && !fromRecents && fromHomeApp && action == Intent.ACTION_MAIN && launcherCategory && !hasData
+
+/**
+ * Whether the phone's own home screen opened us. Android Settings' "App info, Open" and any other app sends the
+ * same launcher intent, so the sender decides: the activity's referrer must be the default home app. Unknown either
+ * way (no referrer, no home app resolved) is not a launcher open.
+ */
+internal fun openedByHomeApp(activity: Activity): Boolean {
+    val sender = activity.referrer?.takeIf { it.scheme == "android-app" }?.host ?: return false
+    val home = activity.packageManager.resolveActivity(
+        Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
+        PackageManager.MATCH_DEFAULT_ONLY,
+    )?.activityInfo?.packageName ?: return false
+    return sender == home
+}
 
 /**
  * Play's prepared card. [launch] must not suspend. Its return is what we count: Play's later completion can be

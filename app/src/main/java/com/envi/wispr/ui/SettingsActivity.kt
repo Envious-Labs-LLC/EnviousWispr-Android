@@ -20,6 +20,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.envi.wispr.about.PlayReviewPrompt
 import com.envi.wispr.about.ReviewRunLedger
 import com.envi.wispr.about.isFreshLauncherOpen
+import com.envi.wispr.about.openedByHomeApp
 import com.envi.wispr.settings.AppPreferences
 import com.envi.wispr.telemetry.AnalyticsEvent
 import com.envi.wispr.telemetry.Telemetry
@@ -127,6 +128,7 @@ class SettingsActivity : ComponentActivity() {
                 launcherCategory = intent?.hasCategory(Intent.CATEGORY_LAUNCHER) == true,
                 hasData = intent?.data != null,
                 fromRecents = (intent?.flags ?: 0) and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0,
+                fromHomeApp = openedByHomeApp(this),
             )
         ) {
             reviewAttempt = PlayReviewPrompt.start(

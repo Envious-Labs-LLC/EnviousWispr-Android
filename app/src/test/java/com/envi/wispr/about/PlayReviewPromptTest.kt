@@ -88,12 +88,15 @@ class PlayReviewPromptTest {
     @Test
     fun onlyAFreshOpenFromTheLauncherIconMayAsk() {
         val main = android.content.Intent.ACTION_MAIN
-        assertTrue(isFreshLauncherOpen(restored = false, action = main, launcherCategory = true, hasData = false, fromRecents = false))
-        assertFalse("restored or recreated", isFreshLauncherOpen(restored = true, action = main, launcherCategory = true, hasData = false, fromRecents = false))
-        assertFalse("a cold return from Recents replays the launcher intent", isFreshLauncherOpen(false, main, true, false, fromRecents = true))
-        assertFalse("explicit intents: microphone redirect, polish notice, guide return", isFreshLauncherOpen(false, null, false, false, false))
-        assertFalse("MAIN without the launcher category", isFreshLauncherOpen(false, main, false, false, false))
-        assertFalse("an open carrying data", isFreshLauncherOpen(false, main, true, true, false))
+        fun open(restored: Boolean = false, action: String? = main, launcher: Boolean = true, data: Boolean = false, recents: Boolean = false, home: Boolean = true) =
+            isFreshLauncherOpen(restored, action, launcher, data, recents, home)
+        assertTrue(open())
+        assertFalse("restored or recreated", open(restored = true))
+        assertFalse("a cold return from Recents replays the launcher intent", open(recents = true))
+        assertFalse("Android Settings' App info, Open sends the same intent from another app", open(home = false))
+        assertFalse("explicit intents: microphone redirect, polish notice, guide return", open(action = null, launcher = false))
+        assertFalse("MAIN without the launcher category", open(launcher = false))
+        assertFalse("an open carrying data", open(data = true))
     }
 
     /** One attempt's doubles; [run] drives it under a test dispatcher. */

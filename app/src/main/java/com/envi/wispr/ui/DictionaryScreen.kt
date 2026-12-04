@@ -442,99 +442,101 @@ private fun DictionarySettingsDialog(
     blocked: List<BlockedLearnedFix>,
     message: String,
     error: String?,
+    resultId: Long,
     onAllow: (BlockedLearnedFix) -> Unit,
     onForgetAll: () -> Unit,
     onDismiss: () -> Unit,
     learningControls: @Composable () -> Unit,
 ) {
     var confirm by rememberSaveable { mutableStateOf(false) }
-    val shownOnOpen = rememberSaveable { message to error }
-    val fresh = (message to error) != shownOnOpen
+    // Only results that finished while the page was open, even one whose text repeats an earlier result (review r7 #1).
+    val openedAt = rememberSaveable { resultId }
+    val fresh = resultId > openedAt
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             shape = MaterialTheme.shapes.large,
             tonalElevation = 3.dp,
             modifier = Modifier.fillMaxWidth(0.94f).heightIn(max = 680.dp),
         ) {
-            Column(
-                Modifier.verticalScroll(rememberScrollState()).padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+            Column {
+                Column(
+                    Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            stringResource(R.string.dictionary_settings),
+                            style = MaterialTheme.typography.titleLarge,
+                            modifier = Modifier.weight(1f).semantics { heading() },
+                        )
+                        TextButton(onClick = onDismiss) { Text(stringResource(R.string.dictionary_settings_close)) }
+                    }
+                    learningControls()
+                    HorizontalDivider()
                     Text(
-                        stringResource(R.string.dictionary_settings),
-                        style = MaterialTheme.typography.titleLarge,
-                        modifier = Modifier.weight(1f).semantics { heading() },
+                        stringResource(R.string.dictionary_learning_memory),
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.semantics { heading() },
                     )
-                    TextButton(onClick = onDismiss) { Text(stringResource(R.string.dictionary_settings_close)) }
-                }
-                learningControls()
-                HorizontalDivider()
-                // Results of Allow and Forget all show here while the page covers the list (review r6 #4).
-                if (fresh && message.isNotBlank()) {
-                    Text(
-                        message,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                    )
-                }
-                error?.takeIf { fresh }?.let {
-                    Text(
-                        it,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                    )
-                }
-                Text(
-                    stringResource(R.string.dictionary_learning_memory),
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.semantics { heading() },
-                )
-                Text(stringResource(R.string.dictionary_learning_memory_note), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                val named = blocked.filter { it.replacement != null }
-                val unnamed = blocked.size - named.size
-                if (blocked.isEmpty()) {
-                    Text(stringResource(R.string.dictionary_learning_memory_empty), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                named.forEach { fix ->
-                    key(fix.revision) {
-                        val word = fix.replacement.orEmpty()
-                        val allow = stringResource(R.string.dictionary_learning_allow_description, fix.heard.orEmpty(), word)
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text(word, style = MaterialTheme.typography.bodyLarge)
-                                fix.heard?.let {
-                                    Text(
-                                        stringResource(R.string.dictionary_learning_blocked_heard, it),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
+                    Text(stringResource(R.string.dictionary_learning_memory_note), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    val named = blocked.filter { it.replacement != null }
+                    val unnamed = blocked.size - named.size
+                    if (blocked.isEmpty()) {
+                        Text(stringResource(R.string.dictionary_learning_memory_empty), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    named.forEach { fix ->
+                        key(fix.revision) {
+                            val word = fix.replacement.orEmpty()
+                            val allow = stringResource(R.string.dictionary_learning_allow_description, fix.heard.orEmpty(), word)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(word, style = MaterialTheme.typography.bodyLarge)
+                                    fix.heard?.let {
+                                        Text(
+                                            stringResource(R.string.dictionary_learning_blocked_heard, it),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
                                 }
+                                TextButton(
+                                    onClick = { onAllow(fix) },
+                                    modifier = Modifier.semantics { contentDescription = allow },
+                                ) { Text(stringResource(R.string.dictionary_learning_allow)) }
                             }
-                            TextButton(
-                                onClick = { onAllow(fix) },
-                                modifier = Modifier.semantics { contentDescription = allow },
-                            ) { Text(stringResource(R.string.dictionary_learning_allow)) }
+                        }
+                    }
+                    if (unnamed > 0) {
+                        Text(
+                            pluralStringResource(R.plurals.dictionary_learning_blocked_unnamed, unnamed, unnamed),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (blocked.isNotEmpty()) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                pluralStringResource(R.plurals.dictionary_learning_blocked, blocked.size, blocked.size),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = { confirm = true }) { Text(stringResource(R.string.dictionary_learning_forget_all)) }
                         }
                     }
                 }
-                if (unnamed > 0) {
+                // Results of Allow and Forget all, in a footer outside the scroll so they are seen wherever the user tapped
+                // (review r6 #4, r7 #2).
+                val result = if (!fresh) null else error ?: message.takeIf { it.isNotBlank() }
+                if (result != null) {
+                    HorizontalDivider()
                     Text(
-                        pluralStringResource(R.plurals.dictionary_learning_blocked_unnamed, unnamed, unnamed),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        result,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 12.dp)
+                            .semantics { liveRegion = LiveRegionMode.Polite },
                     )
-                }
-                if (blocked.isNotEmpty()) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            pluralStringResource(R.plurals.dictionary_learning_blocked, blocked.size, blocked.size),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.weight(1f),
-                        )
-                        TextButton(onClick = { confirm = true }) { Text(stringResource(R.string.dictionary_learning_forget_all)) }
-                    }
                 }
             }
         }
@@ -594,6 +596,7 @@ internal fun DictionaryScreen(
     onDelete: (Set<String>) -> Unit,
     onImport: (String) -> Unit,
     blocked: List<BlockedLearnedFix> = emptyList(),
+    resultId: Long = 0L,
     learningState: DictionaryConsent.State = DictionaryConsent.State.OFF,
     learningUseReady: Boolean = false,
     learningAutoPasteReady: Boolean = false,
@@ -951,6 +954,7 @@ internal fun DictionaryScreen(
             blocked = blocked,
             message = message,
             error = error,
+            resultId = resultId,
             onAllow = onAllowLearnedAgain,
             onForgetAll = onForgetDismissed,
             onDismiss = { showSettings = false },

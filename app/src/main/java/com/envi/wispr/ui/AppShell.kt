@@ -243,6 +243,7 @@ internal fun EnviousWisprApp(
                             onDelete = actions.dictionary.onDelete,
                             onImport = actions.dictionary.onImport,
                             blocked = state.dictionary.blocked,
+                            resultId = state.dictionary.resultId,
                             learningState = state.dictionary.learningState,
                             learningUseReady = state.dictionary.learningUseReady,
                             learningProgress = state.models.dictionaryProgress,

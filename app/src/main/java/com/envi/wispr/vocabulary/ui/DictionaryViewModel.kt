@@ -37,6 +37,8 @@ internal data class DictionaryUiState(
     val entries: List<DictionaryListEntry> = emptyList(),
     /** Learned fixes the user removed, which will not be learned again until forgotten; shown on Dictionary settings. */
     val blocked: List<BlockedLearnedFix> = emptyList(),
+    /** Counts finished word-list actions, so a page can show only results that arrived while it was open, even a repeated text. */
+    val resultId: Long = 0L,
     val learningState: DictionaryConsent.State = DictionaryConsent.State.OFF,
     /** Learned words can be applied to new dictation (the take route's checker verified). */
     val learningUseReady: Boolean = false,
@@ -60,6 +62,7 @@ internal class DictionaryViewModel(
     private val customTermSearch = MutableStateFlow("")
     private val customTermMessage = MutableStateFlow("")
     private val customTermError = MutableStateFlow<String?>(null)
+    private val customTermResultId = MutableStateFlow(0L)
     // (files retained, last Remove result), refreshed from disk, never from WorkManager (the model work owner observes that).
     private val learningFiles = MutableStateFlow(false to (null as String?))
 
@@ -93,6 +96,8 @@ internal class DictionaryViewModel(
         if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) customTermRepository.observeBlockedLearned() else flowOf(emptyList()),
     ) { common, blocked ->
         common.copy(blocked = blocked)
+    }.combine(customTermResultId) { common, id ->
+        common.copy(resultId = id)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
@@ -255,6 +260,7 @@ internal class DictionaryViewModel(
                     customTermError.value = failure.message ?: "Could not update custom terms"
                 },
             )
+            customTermResultId.value += 1
         }
     }
 

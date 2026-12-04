@@ -512,7 +512,7 @@ class PasteAccessibilityService : AccessibilityService() {
     private fun observeWebTreeApp(event: AccessibilityEvent) {
         if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val app = event.packageName?.toString() ?: return
-        if (app == packageName || app in WEB_TREE_IGNORED_PACKAGES) return
+        if (!OwnFieldAdmission.searches(packageName, app) || app in WEB_TREE_IGNORED_PACKAGES) return
         val applicationWindow = runCatching {
             windows.firstOrNull { it.id == event.windowId }?.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION
         }.getOrDefault(false)

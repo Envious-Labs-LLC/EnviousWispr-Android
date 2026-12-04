@@ -726,10 +726,8 @@ internal class EditorTargetTracker(
                     sibling?.let { it.isEditable && it != pinnedNode } == true
                 },
             )
-            if (refusal != null) {
-                probeEditor("refocus_declined=${refusal.name.lowercase()}")
-                return RefocusResult.DECLINED
-            }
+            refusal?.let { probeEditor("refocus_declined=${it.name.lowercase()}") }
+            if (refusal != null) return RefocusResult.DECLINED
         } catch (error: Exception) {
             probeEditor("refocus_declined=threw")
             return RefocusResult.DECLINED

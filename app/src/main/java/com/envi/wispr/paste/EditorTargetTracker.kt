@@ -232,6 +232,8 @@ internal class EditorTargetTracker(
         val uniqueId: String? = null,
         /** Pinned when focus returned, not at the take's start (#589): every read of it needs its window focused. */
         val late: Boolean = false,
+        /** #574: the pipe's opt-out record for this package at the pin; a write's mark is judged from it. */
+        val optOutMark: InputOptOutMark? = null,
     )
 
     private data class NotesPin(
@@ -303,6 +305,9 @@ internal class EditorTargetTracker(
 
     /** The accessibility view id of the pinned editor, or null when nothing is pinned or it has none. */
     val pinnedViewId: String? get() = pinnedTarget?.viewId
+
+    /** #574: the pipe's opt-out record taken when the editor was pinned, or null when nothing is pinned. */
+    val pinnedOptOutMark: InputOptOutMark? get() = pinnedTarget?.optOutMark
 
     /** #574, on main: the remembered editor is framework-equal to [node] (no IPC: `equals` compares ids). */
     fun remembers(node: AccessibilityNodeInfo): Boolean = lastTarget?.let { it.windowId == node.windowId && it.node == node } == true
@@ -568,6 +573,7 @@ internal class EditorTargetTracker(
             notes = notes,
             uniqueId = runCatching { target.node.uniqueId }.getOrNull(),
             late = role == "refocused",
+            optOutMark = (service.inputMethod as? EditorInputSession)?.optOutMark(target.packageName),
         )
         editorProbesLogged.clear()
         DebugLogger.log(TAG, "Pinned $role editor package=${target.packageName} window=${target.windowId}")

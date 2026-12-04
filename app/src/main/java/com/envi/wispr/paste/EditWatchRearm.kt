@@ -19,11 +19,26 @@ internal enum class RearmEntry { COMMIT_FINISHED, COMMIT_RESTARTED, PASTE_VERIFI
 internal class RearmStart(val generation: Long, val packageName: String?, val optedOut: Boolean)
 
 /**
- * The pipe as an insertion's write found it (#574): its generation, how many starts it had seen, and whether the
- * session live at the write asked for no personalized learning. That opt-out binds the whole take: a session the
- * editor starts afterwards without the flag cannot lift it.
+ * The pipe as an insertion's write found it (#574): its generation, how many starts it had seen, and whether any
+ * session from the pin through the write asked for no personalized learning ([stickyOptOut]). That opt-out binds the
+ * whole take: a session the editor starts afterwards without the flag cannot lift it.
  */
 internal class InputWriteMark(val generation: Long, val starts: Long, val optedOut: Boolean = false)
+
+/**
+ * The pipe's opt-out record for the pinned package, taken when the editor is pinned (#574): how many sessions for it had
+ * started with the no-personalized-learning flag ([optOutStarts]), and whether the session live at the pin had it.
+ */
+internal class InputOptOutMark(val packageName: String, val optOutStarts: Long, val liveOptedOut: Boolean)
+
+/**
+ * #574: whether any session for the pinned package, from the pin through the write, opted out of learning: the one live
+ * at the pin, any started since (even one already finished, as when an opted-out editor ends its session but still
+ * accepts a paste), or the one live at the write. With none seen and no session live at the write (a web box that never
+ * starts input), the later restart's own flags decide. With no pin record, only the live session is known.
+ */
+internal fun stickyOptOut(pin: InputOptOutMark?, optOutStartsNow: Long, liveOptedOutNow: Boolean): Boolean =
+    liveOptedOutNow || pin != null && (pin.liveOptedOut || optOutStartsNow > pin.optOutStarts)
 
 /** What the pipe did between an insertion's write and its verification (#574). */
 internal sealed interface InputSinceWrite {
@@ -177,9 +192,9 @@ internal sealed interface RearmStep {
  * changes nothing.
  *
  * Every activation passes one gate ([gate]) twice: when the proof (and any held events) pass, and again after a
- * settle hold of [SETTLE_MS] ([settled]): deadline, focus revision, session and owners. A window focus change
- * elsewhere during the read, the held events' resolution or the hold cannot decide alone, so the gate re-proves (at
- * most [MAX_REPROOFS] times) and only a fresh read decides.
+ * settle hold of [SETTLE_MS] ([settled]): deadline, focus revision, session and owners. Any window focus change (the
+ * target's own included) during the read, the held events' resolution or the hold cannot decide alone, so the gate
+ * re-proves (at most [MAX_REPROOFS] times) and only a fresh read decides.
  *
  * Why a settle hold rather than a fresh window read: on API 33+ every public window list
  * (`AccessibilityService.getWindows`, `getWindowsOnAllDisplays`) is served from the service's shared
@@ -468,17 +483,24 @@ internal class EditWatchRearm<E>(
 internal enum class FocusSignal { NONE, DEPARTURE, AMBIGUOUS }
 
 /**
- * #574: a view focus on another node is a departure; a view focus on the target, or a window change on the target's
- * own window (focus coming TO it, which Android may deliver after the regained input start), is nothing. A window
- * focus change on any other window is ambiguous: Android sends one for the window losing focus as well as for the
- * one gaining it, so it cannot decide alone and only a fresh proof does.
+ * #574: a view focus on another node is a departure; a view focus on the target is nothing. Every window focus change
+ * is ambiguous, the target's own window included: Android sends one for the window losing focus as well as for the one
+ * gaining it, and with a nonzero notification timeout it coalesces them by type, so the target's own focus-loss event
+ * may be the only one delivered. It cannot decide alone; only a fresh proof does.
  */
-internal fun focusSignal(move: FocusMove, eventWindowId: Int, targetWindowId: Int, onTarget: Boolean): FocusSignal = when (move) {
+internal fun focusSignal(move: FocusMove, onTarget: Boolean): FocusSignal = when (move) {
     FocusMove.NONE -> FocusSignal.NONE
     FocusMove.REMEMBERED_VIEW -> if (onTarget) FocusSignal.NONE else FocusSignal.DEPARTURE
     FocusMove.OTHER_VIEW -> FocusSignal.DEPARTURE
-    FocusMove.WINDOW -> if (eventWindowId == targetWindowId) FocusSignal.NONE else FocusSignal.AMBIGUOUS
+    FocusMove.WINDOW -> FocusSignal.AMBIGUOUS
 }
+
+/**
+ * #574: whether the proof's read may go on: the wait is still [current], consent is on, and [now] is before the watch's
+ * [deadline] (both uptime, the watch's own clock), so a read whose blocking call returns after the deadline reads no text.
+ */
+internal fun rearmReadAuthorized(current: Boolean, consent: Boolean, now: Long, deadline: Long): Boolean =
+    current && consent && now < deadline
 
 /**
  * #574: the proof's off-main read, ordered so that a revoked wait reads no text. [authorized] (consent on, the wait

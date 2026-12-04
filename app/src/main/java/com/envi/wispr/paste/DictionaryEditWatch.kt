@@ -227,14 +227,14 @@ internal class DictionaryEditWatch(
 
     /**
      * #574, on main: window focus or view focus moved, judged only while a watch waits, from the event's metadata with no
-     * IPC ([focusSignal]): another view taking focus ends a running proof; a window change elsewhere makes it stale, so
+     * IPC ([focusSignal]): another view taking focus ends a running proof; any window focus change (the target's own included) makes it stale, so
      * activation re-proves. [isTarget] says whether a remembered view focus is the saved target itself; [eventTime]
      * lets an event queued before the watch began be ignored.
      */
-    fun focusChanged(move: FocusMove, eventWindowId: Int, eventTime: Long, isTarget: (AccessibilityNodeInfo) -> Boolean) {
+    fun focusChanged(move: FocusMove, eventTime: Long, isTarget: (AccessibilityNodeInfo) -> Boolean) {
         val waiting = awaiting ?: return
         val onTarget = move == FocusMove.REMEMBERED_VIEW && runCatching { isTarget(waiting.target.node) }.getOrDefault(false)
-        step(waiting, waiting.rearm.onFocusSignal(focusSignal(move, eventWindowId, waiting.rearm.windowId, onTarget), eventTime))
+        step(waiting, waiting.rearm.onFocusSignal(focusSignal(move, onTarget), eventTime))
     }
 
     /** #574, on main: a window was removed. */
@@ -274,8 +274,10 @@ internal class DictionaryEditWatch(
         // A text event from before this start is still being traced to its source: prove once that answer is in.
         if (waiting.sourceCheck) { waiting.deferredProof = token; return }
         if (!sourceSlot.compareAndSet(false, true)) { cancel("source_slot_busy"); return }
-        // Checked by the probe after each blocking call and before any text is touched (read off main; both are volatile).
-        val authorized = { awaiting === waiting && DictionaryConsent.allowed }
+        // Checked by the probe after each blocking call and before any text is touched (read off main; all are volatile or
+        // fixed): the wait still current, consent on, and the watch deadline (uptime, the watch's clock) not passed.
+        val deadline = waiting.rearm.deadline
+        val authorized = { rearmReadAuthorized(awaiting === waiting, DictionaryConsent.allowed, SystemClock.uptimeMillis(), deadline) }
         val probe = runCatching { focusProbe(waiting.target.node, authorized) }.getOrNull()
         if (probe == null) {
             sourceSlot.set(false)

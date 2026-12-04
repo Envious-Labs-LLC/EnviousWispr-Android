@@ -420,9 +420,9 @@ class EditWatchRearmTest {
         assertTrue(verified.indexOf("attempt.watchArm(tick.route, pending.commitSession)") in 0 until verified.indexOf("finish(pending, InsertionOutcomeLine.Outcome.VERIFIED)"))
         assertTrue(verified.contains("onObservedInsertion?.invoke(owner, armed.first, armed.second, pending.writeMark)"))
         val commit = slice(runner, "override fun commit(payload: String): CommitOutcome {", "\n        }\n")
-        assertTrue(commit.indexOf("pending.writeMark = inputSession()?.writeMark()") in 0 until commit.indexOf("captured.connection.commitText(payload, 1, null)"))
+        assertTrue(commit.indexOf("pending.writeMark = inputSession()?.writeMark(tracker.pinnedOptOutMark)") in 0 until commit.indexOf("captured.connection.commitText(payload, 1, null)"))
         val paste = slice(runner, "override fun paste(", "\n        }\n")
-        assertTrue(paste.indexOf("pending.writeMark = inputSession()?.writeMark()") in 0 until paste.indexOf("node.performAction(AccessibilityNodeInfo.ACTION_PASTE)"))
+        assertTrue(paste.indexOf("pending.writeMark = inputSession()?.writeMark(tracker.pinnedOptOutMark)") in 0 until paste.indexOf("node.performAction(AccessibilityNodeInfo.ACTION_PASTE)"))
         val service = sources.getValue("PasteAccessibilityService.kt")
         val arm = slice(service, "private fun armDictionaryWatch(", "\n    }\n")
         assertTrue(arm.indexOf("tracker.pinnedObservationTarget()") in 0 until arm.indexOf("armPlan(captured?.let(session::isLive), writeMark, writeMark?.let(session::inputSince))"))
@@ -448,8 +448,10 @@ class EditWatchRearmTest {
         val allowed = InputWriteMark(generation = 11L, starts = 3L)
         assertTrue(armPlan(commitSessionLive = false, mark = allowed, since = inputSinceWrite(allowed, 4L, learnableStart)) is ArmPlan.Await)
         assertEquals(ArmPlan.WatchNow, armPlan(commitSessionLive = true, mark = allowed, since = InputSinceWrite.NoStart))
-        val mark = slice(sources.getValue("EditorInputSession.kt"), "fun writeMark(): InputWriteMark", "\n    )\n")
-        assertTrue(mark.contains("it.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING != 0"))
+        val session = sources.getValue("EditorInputSession.kt")
+        assertTrue(slice(session, "private fun liveOptedOut(", "\n\n").contains("it.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING != 0"))
+        assertTrue(slice(session, "fun writeMark(pin: InputOptOutMark?): InputWriteMark", "\n    )\n")
+            .contains("optedOut = stickyOptOut(pin, pin?.let { optOutStarts[it.packageName] } ?: 0L, liveOptedOut(null)),"))
     }
 
     // ---- Codex round 2, finding 2: no event text is inspected before the source is verified --------------
@@ -504,18 +506,18 @@ class EditWatchRearmTest {
         assertEquals(FocusMove.WINDOW, focusMove(windows, const("WINDOWS_CHANGE_ACTIVE"), remembered = false))
         assertEquals(FocusMove.NONE, focusMove(windows, const("WINDOWS_CHANGE_TITLE"), remembered = false))
         assertEquals(FocusMove.NONE, focusMove(const("TYPE_VIEW_CLICKED"), 0, remembered = true))
-        assertEquals(FocusSignal.AMBIGUOUS, focusSignal(FocusMove.WINDOW, eventWindowId = 8, targetWindowId = window, onTarget = false))
-        assertEquals(FocusSignal.DEPARTURE, focusSignal(FocusMove.REMEMBERED_VIEW, window, window, onTarget = false))
-        assertEquals(FocusSignal.DEPARTURE, focusSignal(FocusMove.OTHER_VIEW, window, window, onTarget = false))
-        assertEquals(FocusSignal.NONE, focusSignal(FocusMove.NONE, 8, window, onTarget = false))
+        assertEquals(FocusSignal.AMBIGUOUS, focusSignal(FocusMove.WINDOW, onTarget = false))
+        assertEquals(FocusSignal.DEPARTURE, focusSignal(FocusMove.REMEMBERED_VIEW, onTarget = false))
+        assertEquals(FocusSignal.DEPARTURE, focusSignal(FocusMove.OTHER_VIEW, onTarget = false))
+        assertEquals(FocusSignal.NONE, focusSignal(FocusMove.NONE, onTarget = false))
         val watch = sources.getValue("DictionaryEditWatch.kt")
         val changed = slice(watch, "fun focusChanged(", "\n    }\n")
-        assertTrue(changed.contains("step(waiting, waiting.rearm.onFocusSignal(focusSignal(move, eventWindowId, waiting.rearm.windowId, onTarget), eventTime))"))
+        assertTrue(changed.contains("step(waiting, waiting.rearm.onFocusSignal(focusSignal(move, onTarget), eventTime))"))
         val prove = slice(watch, "private fun prove(", "\n    }\n")
         assertTrue(prove.indexOf("waiting.rearm.proofLaunched(token)") in 0 until prove.indexOf("sourceScope.launch {"))
         val service = sources.getValue("PasteAccessibilityService.kt")
         assertTrue(service.contains("val focusMove = focusMove(event.eventType, event.windowChanges, remembered)"))
-        assertTrue(service.contains("if (focusMove != FocusMove.NONE) dictionaryWatch?.focusChanged(focusMove, event.windowId, event.eventTime, tracker::remembers)"))
+        assertTrue(service.contains("if (focusMove != FocusMove.NONE) dictionaryWatch?.focusChanged(focusMove, event.eventTime, tracker::remembers)"))
     }
 
     @Test fun a1ThePreviousWindowsDelayedFocusLossDuringTheProofReProvesAndTheFreshProofReArms() {
@@ -534,16 +536,26 @@ class EditWatchRearmTest {
         assertTrue(settling.answered(p.token, read(windowFocused = false), 12L, true, 1_200L) is RearmStep.Prove)
     }
 
-    @Test fun a2TheTargetWindowsOwnDelayedFocusEventIsNothing() {
-        assertEquals(FocusSignal.NONE, focusSignal(FocusMove.WINDOW, eventWindowId = window, targetWindowId = window, onTarget = false))
+    @Test fun a2TheTargetWindowsOwnDelayedFocusEventReProvesAndTheFreshProofReArms() {
+        // Coalesced by type, the target window's own focus event may be the only one delivered: never ignored.
+        assertEquals(FocusSignal.AMBIGUOUS, focusSignal(FocusMove.WINDOW, onTarget = false))
         val wait = waiting()
         val proof = launched(wait)
-        assertEquals(RearmStep.Wait, wait.onFocusSignal(FocusSignal.NONE, AFTER))
-        assertTrue(answer(wait, proof) == RearmStep.Settle)
+        assertEquals(RearmStep.Wait, wait.onFocusSignal(FocusSignal.AMBIGUOUS, AFTER))
+        val again = answer(wait, proof) as RearmStep.Prove
+        wait.proofLaunched(again.token)
+        assertEquals("Colton" to "Koltyn", lesson(armed(wait, answer(wait, again, now = 1_300L), 12L), "I met Koltyn today. "))
+        // The same event as the target's focus LOSS: the fresh proof reads the window unfocused and ends the wait.
+        val lost = waiting()
+        val p = launched(lost)
+        lost.onFocusSignal(FocusSignal.AMBIGUOUS, AFTER)
+        val fresh = answer(lost, p) as RearmStep.Prove
+        lost.proofLaunched(fresh.token)
+        assertEquals(RearmStep.Cancel("window_not_focused"), lost.answered(fresh.token, read(windowFocused = false), 12L, true, 1_300L))
     }
 
     @Test fun a3TheTargetNodesOwnDelayedViewFocusIsNothing() {
-        assertEquals(FocusSignal.NONE, focusSignal(FocusMove.REMEMBERED_VIEW, window, window, onTarget = true))
+        assertEquals(FocusSignal.NONE, focusSignal(FocusMove.REMEMBERED_VIEW, onTarget = true))
         assertEquals(RearmStep.Wait, waiting().onEditorFocused(isTarget = true, eventTime = AFTER))
     }
 
@@ -916,9 +928,58 @@ class EditWatchRearmTest {
         assertEquals(1, texts)
         val watch = sources.getValue("DictionaryEditWatch.kt")
         val prove = slice(watch, "private fun prove(", "\n    }\n")
-        assertTrue(prove.contains("val authorized = { awaiting === waiting && DictionaryConsent.allowed }"))
+        assertTrue(prove.contains("val authorized = { rearmReadAuthorized(awaiting === waiting, DictionaryConsent.allowed, SystemClock.uptimeMillis(), deadline) }"))
+        assertTrue(prove.contains("val deadline = waiting.rearm.deadline"))
         assertTrue(prove.contains("focusProbe(waiting.target.node, authorized)"))
         assertTrue(slice(sources.getValue("EditorTargetTracker.kt"), "fun rearmFocusProbe(", "\n    }\n").contains("authorized = authorized,"))
+    }
+
+    // ---- Codex round 7, finding 2: the opt-out is sticky from the pin through the write -------------------
+
+    /** The plan for a PASTE written with [pin] and the session state at the write, then judged on the restart's flags. */
+    private fun pasteLearns(pin: InputOptOutMark?, optOutStartsAtWrite: Long, liveOptedOutAtWrite: Boolean, restartOptedOut: Boolean): Boolean {
+        val mark = InputWriteMark(generation = 11L, starts = 3L, optedOut = stickyOptOut(pin, optOutStartsAtWrite, liveOptedOutAtWrite))
+        val plan = armPlan(commitSessionLive = null, mark = mark, since = InputSinceWrite.NoStart) as? ArmPlan.Await ?: return false
+        val wait = EditWatchRearm<TextEventMeta>(plan.entry, dictated, window, pkg, plan.sinceGeneration, 1_000L, 21_000L)
+        val proof = wait.onStart(12L, pkg, restartOptedOut, 1_100L) as? RearmStep.Prove ?: return false
+        return wait.answered(proof.token, read(), 12L, true, 1_200L) == RearmStep.Settle
+    }
+
+    @Test fun anOptOutSeenFromThePinThroughTheWriteRefusesWhateverTheRestartSays() {
+        // Opted-out session live at the pin, then finished; the paste lands with no session; the field restarts unflagged.
+        assertTrue(!pasteLearns(InputOptOutMark(pkg, 0L, liveOptedOut = true), 0L, liveOptedOutAtWrite = false, restartOptedOut = false))
+        // An opted-out session started and finished between the pin and the write.
+        assertTrue(!pasteLearns(InputOptOutMark(pkg, 2L, liveOptedOut = false), 3L, liveOptedOutAtWrite = false, restartOptedOut = false))
+        // DuckDuckGo: no session seen before the write; the unflagged restart decides, and learns.
+        assertTrue(pasteLearns(InputOptOutMark(pkg, 0L, liveOptedOut = false), 0L, liveOptedOutAtWrite = false, restartOptedOut = false))
+        // The same with a flagged restart learns nothing.
+        assertTrue(!pasteLearns(InputOptOutMark(pkg, 0L, liveOptedOut = false), 0L, liveOptedOutAtWrite = false, restartOptedOut = true))
+        // A live unflagged session at the write learns; a live flagged one does not.
+        assertEquals(ArmPlan.WatchNow, armPlan(true, InputWriteMark(11L, 3L, stickyOptOut(InputOptOutMark(pkg, 0L, false), 0L, false)), InputSinceWrite.NoStart))
+        assertTrue(armPlan(true, InputWriteMark(11L, 3L, stickyOptOut(InputOptOutMark(pkg, 0L, false), 0L, true)), InputSinceWrite.NoStart) is ArmPlan.Refuse)
+        // The record is taken at the pin, counted at every flagged start, and read at the write.
+        val session = sources.getValue("EditorInputSession.kt")
+        assertTrue(session.contains("if (start.optedOut) attribute.packageName?.let { optOutStarts[it] = (optOutStarts[it] ?: 0L) + 1 }"))
+        assertTrue(sources.getValue("EditorTargetTracker.kt").contains("optOutMark = (service.inputMethod as? EditorInputSession)?.optOutMark(target.packageName),"))
+    }
+
+    // ---- Codex round 7, finding 3: the watch deadline guards the probe's text read ---------------------------
+
+    @Test fun aProbeWhoseRefreshReturnsAfterTheDeadlineReadsNoText() {
+        var now = 20_900L
+        var texts = 0
+        val authorized = { rearmReadAuthorized(current = true, consent = true, now = now, deadline = 21_000L) }
+        val read = authorizedRearmRead(
+            authorized = authorized,
+            refresh = { now = 21_000L; true },
+            windowFocused = { true },
+            text = { texts++; "I met Colton today. " },
+        ) { focused, text -> RearmFocusRead.of(window, pkg, window, pkg, focused, true, true, true, false, hint = { false }, text = text) }
+        assertNull(read)
+        assertEquals(0, texts)
+        assertTrue(rearmReadAuthorized(true, true, 20_999L, 21_000L))
+        assertTrue(!rearmReadAuthorized(false, true, 0L, 21_000L))
+        assertTrue(!rearmReadAuthorized(true, false, 0L, 21_000L))
     }
 
     private fun const(name: String) = android.view.accessibility.AccessibilityEvent::class.java.getField(name).getInt(null)

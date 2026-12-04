@@ -72,15 +72,24 @@ internal class EditorInputSession(service: AccessibilityService) : InputMethod(s
     private var starts = 0L
     private var lastStart: RearmStart? = null
 
+    /** #574: per package, how many sessions started with the no-personalized-learning flag (a handful of packages). */
+    private val optOutStarts = HashMap<String, Long>()
+
+    private fun liveOptedOut(packageName: String?): Boolean = currentInputStarted && currentInputEditorInfo?.let {
+        (packageName == null || it.packageName == packageName) && it.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING != 0
+    } == true
+
+    /** #574, on main: the opt-out record for [packageName] at the pin ([InputOptOutMark]). */
+    fun optOutMark(packageName: String): InputOptOutMark =
+        InputOptOutMark(packageName, optOutStarts[packageName] ?: 0L, liveOptedOut(packageName))
+
     /**
-     * #574, on main: the pipe as a write finds it, taken immediately before the write, with the live session's
-     * no-personalized-learning flag ([InputWriteMark.optedOut]).
+     * #574, on main: the pipe as a write finds it, taken immediately before the write. [InputWriteMark.optedOut] is
+     * sticky from the pin ([pin], [stickyOptOut]): any session for the pinned package that opted out since then refuses.
      */
-    fun writeMark(): InputWriteMark = InputWriteMark(
+    fun writeMark(pin: InputOptOutMark?): InputWriteMark = InputWriteMark(
         generation, starts,
-        optedOut = currentInputStarted && currentInputEditorInfo?.let {
-            it.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING != 0
-        } == true,
+        optedOut = stickyOptOut(pin, pin?.let { optOutStarts[it.packageName] } ?: 0L, liveOptedOut(null)),
     )
 
     /** #574, on main: what the pipe did since [mark] ([inputSinceWrite]). */
@@ -103,6 +112,7 @@ internal class EditorInputSession(service: AccessibilityService) : InputMethod(s
             attribute.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING != 0)
         starts += 1
         lastStart = start
+        if (start.optedOut) attribute.packageName?.let { optOutStarts[it] = (optOutStarts[it] ?: 0L) + 1 }
         // #574: told after the generation moved, so a waiting watch judges this start by its own generation.
         dictionaryWatch?.inputStarted(start.generation, start.packageName, start.optedOut)
         DebugLogger.debug(TAG, "Input started on the pipe: package=${attribute.packageName} restarting=$restarting generation=$generation")

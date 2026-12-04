@@ -480,7 +480,7 @@ internal class AccessibilityInsertionRunner(
             if (if (requiresVerifiedCommit) !tracker.beginNotesCommit(captured) else !tracker.pinnedWindowFocused()) {
                 return CommitOutcome.SESSION_CHANGED
             }
-            pending.writeMark = inputSession()?.writeMark()
+            pending.writeMark = inputSession()?.writeMark(tracker.pinnedOptOutMark)
             captured.connection.commitText(payload, 1, null)
             return CommitOutcome.SENT
         }
@@ -561,7 +561,7 @@ internal class AccessibilityInsertionRunner(
                         !tracker.pinnedWindowFocused() -> PasteOutcome.TARGET_GONE
                         else -> {
                             asked = true
-                            pending.writeMark = inputSession()?.writeMark()
+                            pending.writeMark = inputSession()?.writeMark(tracker.pinnedOptOutMark)
                             if (node.performAction(AccessibilityNodeInfo.ACTION_PASTE)) {
                                 PasteOutcome.ACCEPTED
                             } else {

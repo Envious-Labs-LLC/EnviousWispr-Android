@@ -304,7 +304,7 @@ internal fun EnviousWisprApp(
                         )
                     }
                     is Screen.Page -> when (current.page) {
-                        SettingsPage.WhatsNew -> WhatsNewPage(onSeen = actions.shell.onMarkWhatsNewSeen)
+                        SettingsPage.WhatsNew -> WhatsNewPage(onSeen = actions.shell.onMarkWhatsNewSeen, onRatedOnPlay = actions.shell.onRatedOnPlay)
                         SettingsPage.Appearance -> AppearancePage(
                             preferences = preferences,
                             bubbleVisibility = state.bubbleVisibility,

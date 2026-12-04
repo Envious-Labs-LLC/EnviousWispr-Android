@@ -61,6 +61,12 @@ internal class HistoryRecoveryCoordinator(
     fun recordAdmitted() { audio?.recordAdmitted() }
     fun ordinaryEnded() { audio?.requestCleanup() }
 
+    /**
+     * Whether any recovery is running: the History scan or an audio replay (#611: the rating card never opens over
+     * one, so a recovered take is never cancelled by the card taking the screen).
+     */
+    val busy: Boolean get() = audio?.busy == true || synchronized(lock) { current?.isActive == true || pending?.isActive == true }
+
     /** The run most recently started (it may be done), and the follow-up not yet begun. Guarded by [lock]. */
     private var current: Deferred<Outcome>? = null
     private var pending: Deferred<Outcome>? = null

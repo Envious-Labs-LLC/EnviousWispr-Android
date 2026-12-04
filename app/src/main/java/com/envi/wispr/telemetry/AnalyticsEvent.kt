@@ -32,6 +32,7 @@ internal sealed class AnalyticsEvent(val name: String) {
             "app.launched", "install_referrer.received", "dictation.terminal", "insertion.terminal", "dictation.interrupted", "dictation.refused",
             "onboarding.stage_reached", "onboarding.completed", "onboarding.practice", "model_delivery.terminal",
             "settings.changed", "api_key.changed", "api_key.validation_completed",
+            "review_prompt.requested", "review_link.opened",
         )
     }
 
@@ -243,5 +244,18 @@ internal sealed class AnalyticsEvent(val name: String) {
 
     class ApiKeyValidationCompleted(val provider: String, val result: String) : AnalyticsEvent("api_key.validation_completed") {
         override fun properties(): Map<String, Any?> = mapOf("provider" to provider, "result" to result)
+    }
+
+    /**
+     * One per Play rating attempt that reached Play (#611). [result] says how far our side got; Play never tells an
+     * app whether its card appeared or whether the user rated, so no value claims either.
+     */
+    class ReviewPromptRequested(val result: com.envi.wispr.about.ReviewPromptResult) : AnalyticsEvent("review_prompt.requested") {
+        override fun properties(): Map<String, Any?> = mapOf("result" to result.wire)
+    }
+
+    /** The What's New "Rate" button (#611): [opened] is whether the Play listing (or its web page) was handed off. */
+    class ReviewLinkOpened(val opened: Boolean) : AnalyticsEvent("review_link.opened") {
+        override fun properties(): Map<String, Any?> = mapOf("opened" to opened)
     }
 }

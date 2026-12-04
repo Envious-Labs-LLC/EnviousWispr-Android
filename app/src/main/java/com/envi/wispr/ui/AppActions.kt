@@ -45,6 +45,8 @@ internal class ShellActions(
     /** The tab whose model card shows, or null for none (#255); `ModelWorkViewModel.show`. */
     val onShowModels: (AppDestination?) -> Unit,
     val onMarkWhatsNewSeen: () -> Unit = {},
+    /** What's New's Rate button tapped (#611); `opened` is whether the Play listing was handed off. */
+    val onRatedOnPlay: (opened: Boolean) -> Unit = {},
 )
 
 /** Launching a system permission or settings screen; read by onboarding, the Microphone page and the Permissions page. */

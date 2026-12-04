@@ -94,11 +94,12 @@ internal object PostHogSchema {
         "app_version" to ValueRule.Shaped(LABEL_SHAPE), "app" to ValueRule.Shaped(LABEL_SHAPE),
         "environment" to ValueRule.Shaped(LABEL_SHAPE),
 
-        // dictation.terminal, dictation.refused, insertion.terminal, the api_key rows
+        // dictation.terminal, dictation.refused, insertion.terminal, the api_key rows, review_prompt.requested
         "result" to ValueRule.Closed(
             TerminalResult.entries.map { it.wire }.toSet() +
                 InsertionResultKind.entries.map { it.stored } +
-                ApiKeyTelemetry.CHANGE_RESULTS + ApiKeyTelemetry.CHECK_RESULTS,
+                ApiKeyTelemetry.CHANGE_RESULTS + ApiKeyTelemetry.CHECK_RESULTS +
+                com.envi.wispr.about.ReviewPromptResult.entries.map { it.wire },
         ),
         // dictation.terminal (a FAILED ending's name), dictation.refused, model_delivery.terminal
         "reason" to ValueRule.Closed(

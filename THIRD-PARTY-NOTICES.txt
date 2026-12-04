@@ -51,7 +51,7 @@ MNN
 PART 2 - MAVEN DEPENDENCIES ON THE RELEASE RUNTIME CLASSPATH
 ===========================================================
 
-178 components, each with the licence its own POM declares.
+180 components, each with the licence its own POM declares.
 
   androidx.activity:activity:1.10.1                                 Apache-2.0
   androidx.activity:activity-compose:1.10.1                         Apache-2.0
@@ -192,6 +192,8 @@ PART 2 - MAVEN DEPENDENCIES ON THE RELEASE RUNTIME CLASSPATH
   com.google.android.gms:play-services-base:18.5.0                  Android Software Development Kit License
   com.google.android.gms:play-services-basement:18.4.0              Android Software Development Kit License
   com.google.android.gms:play-services-tasks:18.2.0                 Android Software Development Kit License
+  com.google.android.play:core-common:2.0.4                         Play Core Software Development Kit Terms of Service
+  com.google.android.play:review:2.0.2                              Play Core Software Development Kit Terms of Service
   com.google.code.gson:gson:2.10.1                                  Apache-2.0
   com.google.firebase:firebase-annotations:16.0.0                   Apache-2.0
   com.google.firebase:firebase-components:16.1.0                    Apache-2.0
@@ -252,6 +254,11 @@ of terms that can change would become a second version of them.
       com.google.mlkit:common:18.11.0
       com.google.mlkit:language-id:17.0.6
       com.google.mlkit:language-id-common:16.1.0
+
+  Play Core Software Development Kit Terms of Service
+      https://developer.android.com/guide/playcore/license
+      com.google.android.play:core-common:2.0.4
+      com.google.android.play:review:2.0.2
 
   Qualcomm Terms of Use
       https://www.qualcomm.com/site/terms-of-use

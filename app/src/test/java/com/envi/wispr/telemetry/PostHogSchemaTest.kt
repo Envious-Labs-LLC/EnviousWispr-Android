@@ -41,7 +41,7 @@ class PostHogSchemaTest {
         "app_build", "telemetry_policy_version",
         "live_after_ms", "recording_s", "asr_ms", "asr_chars", "peak_amplitude", "polish_ms", "polish_status",
         "settings_answer_ms", "matcher_ready_ms", "policy_loaded_ms", "admission_observed_ms", "bind_requested_ms",
-        "live_received_ms", "latency_ms", "recovered",
+        "live_received_ms", "latency_ms", "recovered", "opened",
         "polish_queue_ms", "polish_generation_ms", "polish_last_load_ms", "polish_last_load_age_ms",
         "polish_last_load_major_faults", "polish_wait_ms",
         "is_fresh_install", "models_ready", "accessibility_granted", "mic_granted", "onboarding_complete",
@@ -55,8 +55,8 @@ class PostHogSchemaTest {
         assertEquals("the two lists are disjoint", emptySet<String>(), numberOrBooleanKeys intersect ruled)
         assertEquals("every rule is for an allowed key", emptySet<String>(), ruled - PayloadSanitizer.allowedKeys)
         assertEquals("every allowed key is one or the other", PayloadSanitizer.allowedKeys, numberOrBooleanKeys + ruled)
-        assertEquals(107, PayloadSanitizer.allowedKeys.size)
-        assertEquals(38, numberOrBooleanKeys.size)
+        assertEquals(108, PayloadSanitizer.allowedKeys.size)
+        assertEquals(39, numberOrBooleanKeys.size)
     }
 
     @Test
@@ -269,6 +269,17 @@ class PostHogSchemaTest {
         for (result in ApiKeyTelemetry.CHANGE_RESULTS) assertKept("result", result)
         for (action in ApiKeyTelemetry.ACTIONS) assertKept("action", action)
         for (provider in Provider.entries) assertKept("provider", provider.name.lowercase())
+    }
+
+    @Test
+    fun everyReviewPromptResultAndTheRateLinkLeave() {
+        for (result in com.envi.wispr.about.ReviewPromptResult.entries) {
+            val event = AnalyticsEvent.ReviewPromptRequested(result)
+            assertEquals(mapOf("result" to result.wire), PayloadSanitizer.sanitizeProperties(event.properties()))
+        }
+        for (opened in listOf(true, false)) {
+            assertEquals(mapOf("opened" to opened), PayloadSanitizer.sanitizeProperties(AnalyticsEvent.ReviewLinkOpened(opened).properties()))
+        }
     }
 
     @Test

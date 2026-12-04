@@ -30,8 +30,21 @@ internal data class AppUiState(
      * AI Polish keeps its own gate (`ProviderSettingsUiState.loading`) and never holds this one.
      */
     val loading: Boolean
-        get() = !(shell.loaded && history.loaded && dictionary.loaded && readiness.loaded)
+        get() = !screenLoaded(shell, history, dictionary, readiness)
 
     val shouldShowOnboarding: Boolean
         get() = !loading && shell.shouldShowOnboarding
+
+    companion object {
+        /**
+         * The one rule for "past the loading view", read by [loading] and by the rating card's wait (#611), so a
+         * prerequisite added here changes both and a changed signature breaks every caller.
+         */
+        fun screenLoaded(
+            shell: EnviousWisprUiState,
+            history: HistoryUiState,
+            dictionary: DictionaryUiState,
+            readiness: ReadinessUiState,
+        ): Boolean = shell.loaded && history.loaded && dictionary.loaded && readiness.loaded
+    }
 }

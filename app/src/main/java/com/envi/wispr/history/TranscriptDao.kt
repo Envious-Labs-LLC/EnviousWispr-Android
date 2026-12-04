@@ -41,6 +41,21 @@ internal interface TranscriptDao {
     @Query("SELECT EXISTS(SELECT 1 FROM deleted_takes WHERE takeId = :takeId)")
     suspend fun isTakeDeleted(takeId: String): Boolean
 
+    /**
+     * When each delivered dictation was made (#611): completed, not interrupted, dated no later than [nowMs], and
+     * committed or pasted into the editor. An allowlist, so a new outcome is not counted until it is named here:
+     * the stale-unrouted recovery (`delivery_unknown`), a history-only audio recovery and every clipboard copy are
+     * out. A copy to the clipboard as the designed destination is stored exactly like a fallback copy, so it is
+     * not counted either: a clipboard-only user is not asked and keeps What's New's Rate button. No limit, so an
+     * older day is never hidden behind recent rows.
+     */
+    @Query(
+        "SELECT createdAtMs FROM transcripts WHERE status = '${TranscriptEntity.STATUS_COMPLETED}' " +
+            "AND interrupted = 0 AND createdAtMs <= :nowMs AND insertionResult IN " +
+            "('${InsertionResults.COMMITTED}', '${InsertionResults.PASTED}')",
+    )
+    suspend fun deliveredCreatedAtMs(nowMs: Long): List<Long>
+
     @Query("SELECT takeId FROM transcripts WHERE takeId IS NOT NULL")
     suspend fun rowTakeIds(): List<String>
 

@@ -101,6 +101,14 @@ class TakeJournalWriterTest {
     }
 
     @Test
+    fun theRunLedgerHearsEachEndingBeforeAnyWriteIsQueued() {
+        val heard = mutableListOf<String>()
+        val writer = TakeJournalWriter(FakeDao(), "run-1", {}, onEnding = { id, result -> heard += "$id:${result.wire}" })
+        writer.terminal(terminal("t-bad", TerminalReason.ASR_BIND_FAILED))
+        assertEquals("heard synchronously, not on the queue", listOf("t-bad:failed"), heard)
+    }
+
+    @Test
     fun anEndingWhoseCommitChangedNoRowSendsNothing() {
         val dao = FakeDao(commitRows = 0)
         val captured = java.util.concurrent.CopyOnWriteArrayList<String>()

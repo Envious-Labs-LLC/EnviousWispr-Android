@@ -6,7 +6,7 @@ import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '../../../..');
-const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || '/Users/m4pro_sv/Developer/EnviousLabs/envious-reels-ads/node_modules/playwright/index.mjs');
+const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || '/Users/m4pro_sv/Developer/EnviousLabs/EnviousMarketing/tools/envious-reels-ads/node_modules/playwright/index.mjs');
 const MIME = { '.html': 'text/html', '.png': 'image/png', '.ttf': 'font/ttf', '.json': 'application/json' };
 // serve the repo root so the frame can load the app's own font files
 const srv = http.createServer((q, s) => {

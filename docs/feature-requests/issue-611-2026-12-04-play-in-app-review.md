@@ -172,7 +172,9 @@ listener cancels it on the first focus loss. It is never restarted on resume or 
 3. Authoritative read: new `AppPreferences.readReviewPromptPrefs(): ReviewPromptPrefs?` reading
    `dataStore.data.first()` once; an exception returns null and ends the attempt (never `state`, which emits
    defaults on an I/O error).
-4. `gate`, then the DAO read (exception ends the attempt), then `decide`. A `Hold` ends silently: holds are
+4. `gate`, then, off main, any pending model update holds the visit (`ModelUpdates.owed` over every model: the
+   model-update question may be owed and always comes first; wider than the question, fails closed; round 22),
+   then the DAO read (exception ends the attempt), then `decide`. A `Hold` ends silently: holds are
    the normal case on every open and send no row.
 5. Play's manager is built only here, after every hold passed (an ineligible visit never touches Play; a build
    failure is `request_failed`; confirming review). At most one Play request open per process: our timeout ends only our wait, so a Play that never answers is

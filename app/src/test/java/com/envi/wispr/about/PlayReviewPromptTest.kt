@@ -121,6 +121,7 @@ class PlayReviewPromptTest {
         var failReserve = false
         var onReserve: () -> Unit = {}
         var historyFails = false
+        var updatePending = false
         var request: suspend () -> ReviewFlow = { flow() }
         val guard = AtomicBoolean(false)
 
@@ -131,6 +132,7 @@ class PlayReviewPromptTest {
             readPrefs = { prefs },
             installSource = { source },
             delivered = { historyReads++; if (historyFails) error("disk"); history },
+            modelUpdatePending = { updatePending },
             reserve = { if (failReserve) error("disk full"); reserved += it; onReserve() },
             gateway = { request() },
             inForeground = { foreground },
@@ -237,6 +239,14 @@ class PlayReviewPromptTest {
     }
 
     @Test
+    fun aPendingModelUpdateLetsItsQuestionGoFirst() = runTest {
+        val rig = Rig().apply { updatePending = true }
+        rig.attempt(StandardTestDispatcher(testScheduler)).run()
+        assertTrue(rig.reports.isEmpty() && rig.reserved.isEmpty() && rig.launches == 0)
+        assertFalse(rig.guard.get())
+    }
+
+    @Test
     fun aDictationInProgressIsNeverInterrupted() = runTest {
         val before = Rig().apply { idle = false }
         before.attempt(StandardTestDispatcher(testScheduler)).run()
@@ -271,7 +281,7 @@ class PlayReviewPromptTest {
         val gate = CompletableDeferred<Unit>()
         val slowPrefs = PlayReviewAttempt(
             readPrefs = { gate.await(); ready }, installSource = { InstallSource.PLAY }, delivered = { rig.history },
-            reserve = { rig.reserved += it }, gateway = { rig.flow() }, inForeground = { true }, nothingToInterrupt = { true }, detachListeners = {},
+            reserve = { rig.reserved += it }, gateway = { rig.flow() }, modelUpdatePending = { false }, inForeground = { true }, nothingToInterrupt = { true }, detachListeners = {},
             report = { rig.reports += it }, clock = { now }, zone = { utc }, io = StandardTestDispatcher(testScheduler), inFlight = rig.guard,
         )
         val job = launch { slowPrefs.run() }

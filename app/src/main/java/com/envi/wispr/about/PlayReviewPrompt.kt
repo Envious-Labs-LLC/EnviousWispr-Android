@@ -12,6 +12,9 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.lifecycleScope
 import com.envi.wispr.history.TranscriptRepository
 import com.envi.wispr.models.ModelBootstrapApplication
+import com.envi.wispr.models.ModelManifest
+import com.envi.wispr.models.ModelStorage
+import com.envi.wispr.models.ModelUpdates
 import com.envi.wispr.paste.AccessibilityPermission
 import com.envi.wispr.paste.PasteAccessibilityService
 import com.envi.wispr.settings.AppPreferences
@@ -175,6 +178,11 @@ internal class PlayReviewAttempt(
     private val readPrefs: suspend () -> ReviewPromptPrefs?,
     private val installSource: () -> InstallSource,
     private val delivered: suspend (nowMs: Long) -> List<Long>,
+    /**
+     * True when any model update is pending (read off main): the visit may owe the model-update question, which
+     * always comes first, so the card waits for a later visit. Covers more than the question itself (fails closed).
+     */
+    private val modelUpdatePending: () -> Boolean,
     private val reserve: suspend (nowMs: Long) -> Unit,
     private val gateway: ReviewGateway,
     private val inForeground: () -> Boolean,
@@ -211,7 +219,9 @@ internal class PlayReviewAttempt(
             if (ReviewPolicy.gate(prefs, source, nowMs) != null) return
             // The read and the day count both run off the main thread.
             val eligibility = try {
-                withContext(io) { ReviewPolicy.decide(prefs, source, delivered(nowMs), nowMs, zoneId) }
+                withContext(io) {
+                    if (modelUpdatePending()) null else ReviewPolicy.decide(prefs, source, delivered(nowMs), nowMs, zoneId)
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -321,6 +331,10 @@ internal object PlayReviewPrompt {
                     readPrefs = prefs::readReviewPromptPrefs,
                     installSource = { InstallSource.of(activity) },
                     delivered = history::deliveredCreatedAtMs,
+                    modelUpdatePending = {
+                        val root = ModelStorage.root(activity)
+                        ModelManifest.all.any { ModelUpdates.owed(root, it) }
+                    },
                     reserve = prefs::setReviewPromptLastAskedMs,
                     gateway = playReviewGateway({ ReviewManagerFactory.create(activity.applicationContext) }, activity),
                     inForeground = { isForeground(activity) },

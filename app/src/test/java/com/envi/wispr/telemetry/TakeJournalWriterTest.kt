@@ -52,6 +52,7 @@ class TakeJournalWriterTest {
         override suspend fun commitTerminal(takeId: String, result: String, reason: String, atMs: Long): Int { record("terminal:$takeId:$result:$reason"); return commitRows }
         override suspend fun openFromOtherRuns(currentRunId: String): List<TakeJournalEntry> { record("open:$currentRunId"); return open }
         override suspend fun find(takeId: String): TakeJournalEntry? = null
+        override suspend fun endingsOutside(runId: String, fine: List<String>): Int = 0
         override suspend fun takeIdForTranscript(transcriptId: Long): String? = if (transcriptId == 42L) "take-42" else null
         override suspend fun insertionTakeIdsToKeep(cutoffMs: Long): List<String> = listOf("kept")
         override suspend fun prune(cutoffMs: Long, keep: List<String>): Int { record("prune:" + keep.joinToString(",")); return 0 }

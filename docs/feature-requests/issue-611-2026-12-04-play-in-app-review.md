@@ -167,7 +167,10 @@ listener cancels it on the first focus loss. It is never restarted on resume or 
 3. Authoritative read: new `AppPreferences.readReviewPromptPrefs(): ReviewPromptPrefs?` reading
    `dataStore.data.first()` once; an exception returns null and ends the attempt (never `state`, which emits
    defaults on an I/O error).
-4. `gate`, then the DAO read (exception ends the attempt), then `decide`. A `Hold` ends silently: holds are
+4. `gate`, then, off main, the take journal: any take of THIS process run that ended outside
+   `ReviewPolicy.FINE_ENDINGS` (completed, cancelled, discarded, no_speech) holds the card, as issue #611 asks
+   ("no failed take in that run"; `TakeJournalDao.endingsOutside`; no run id or a failed read also holds;
+   code review round 7). Then the DAO read (exception ends the attempt), then `decide`. A `Hold` ends silently: holds are
    the normal case on every open and send no row.
 5. `requestReviewFlow()` awaited with `withTimeoutOrNull(5_000)`; cancellation propagates. Failure, timeout or
    synchronous exception: row `request_failed`, nothing written. From this step on, a cancellation before the
@@ -177,7 +180,9 @@ listener cancels it on the first focus loss. It is never restarted on resume or 
 7. On main, recheck RESUMED, window focus, an idle take and no insertion waiting for its editor
    (`PasteAccessibilityService.insertionPending`; a split-screen History retry keeps our app focused; code
    review round 5) and no dictionary Undo notice on screen (`PasteAccessibilityService.undoNoticeShowing`, a
-   non-focusable overlay; code review round 6); if any is lost (or the job was cancelled after step 6), keep the
+   non-focusable overlay; code review round 6) and no screen reader exploring by touch
+   (`AccessibilityManager.isTouchExplorationEnabled`: its actions reach no touch callback, so a TalkBack user is
+   never asked and keeps the Rate button; code review round 7); if any is lost (or the job was cancelled after step 6), keep the
    reservation and send `not_resumed`.
 8. After the final foreground check, on main and without suspending: detach the pause and focus listeners (the
    card itself takes focus), then `launchReviewFlow(activity, info)`. A synchronous exception: `launch_failed`.

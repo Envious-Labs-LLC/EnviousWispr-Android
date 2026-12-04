@@ -74,6 +74,10 @@ internal interface TakeJournalDao {
     @Query("SELECT * FROM take_journal WHERE terminal_result IS NULL AND process_run_id != :currentRunId")
     suspend fun openFromOtherRuns(currentRunId: String): List<TakeJournalEntry>
 
+    /** Takes this process run ended with any result outside [fine] (#611: the rating card never follows one). */
+    @Query("SELECT COUNT(*) FROM take_journal WHERE process_run_id = :runId AND terminal_result IS NOT NULL AND terminal_result NOT IN (:fine)")
+    suspend fun endingsOutside(runId: String, fine: List<String>): Int
+
     @Query("SELECT * FROM take_journal WHERE take_id = :takeId")
     suspend fun find(takeId: String): TakeJournalEntry?
 

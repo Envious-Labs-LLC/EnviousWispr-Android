@@ -3,6 +3,7 @@ package com.envi.wispr.about
 import android.app.Activity
 import android.content.Intent
 import android.view.ViewTreeObserver
+import android.view.accessibility.AccessibilityManager
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -14,6 +15,8 @@ import com.envi.wispr.shortcuts.RecordingOverlayState
 import com.envi.wispr.telemetry.AnalyticsEvent
 import com.envi.wispr.telemetry.InstallSource
 import com.envi.wispr.telemetry.Telemetry
+import com.envi.wispr.ui.TerminalResult
+import com.google.android.play.core.review.ReviewInfo
 import com.google.android.play.core.review.ReviewManagerFactory
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -21,6 +24,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -30,6 +34,7 @@ import java.time.Instant
 import java.time.ZoneId
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -60,6 +65,13 @@ internal enum class ReviewPromptResult(val wire: String) {
 }
 
 internal object ReviewPolicy {
+    /**
+     * The endings that do not stop this run's card: a delivered take, one the user cancelled or discarded, and
+     * silence. Every other ending (a failure, an interruption, speech that came back empty) holds it.
+     */
+    val FINE_ENDINGS: List<String> =
+        listOf(TerminalResult.COMPLETED, TerminalResult.CANCELLED, TerminalResult.DISCARDED, TerminalResult.NO_SPEECH).map { it.wire }
+
     const val MIN_COMPLETED = 10
     const val MIN_DAYS = 3
     val COOLDOWN_MS: Long = TimeUnit.DAYS.toMillis(90)
@@ -124,15 +136,18 @@ internal class PlayReviewAttempt(
     private val readPrefs: suspend () -> ReviewPromptPrefs?,
     private val installSource: () -> InstallSource,
     private val delivered: suspend (nowMs: Long) -> List<Long>,
+    /** True when a take in this process run ended badly (#611: never ask after a failure); a throw also holds. */
+    private val failedThisRun: suspend () -> Boolean,
     private val reserve: suspend (nowMs: Long) -> Unit,
     private val gateway: ReviewGateway,
     private val inForeground: () -> Boolean,
     /**
      * True when no dictation is starting, recording or processing, no insertion (a History retry included) is
-     * waiting for its editor, and no dictionary Undo notice is on screen: the card never lands on a take, a
-     * delivery, or another of our surfaces.
+     * waiting for its editor, no dictionary Undo notice is on screen, and no screen reader is exploring the app
+     * (its actions reach no touch callback, so its users are never asked): the card never lands on a take, a
+     * delivery, another of our surfaces, or someone at work.
      */
-    private val dictationIdle: () -> Boolean,
+    private val nothingToInterrupt: () -> Boolean,
     private val detachListeners: () -> Unit,
     private val report: (ReviewPromptResult) -> Unit,
     private val clock: () -> Long = System::currentTimeMillis,
@@ -158,14 +173,16 @@ internal class PlayReviewAttempt(
             if (ReviewPolicy.gate(prefs, source, nowMs) != null) return
             // The read and the day count both run off the main thread.
             val eligibility = try {
-                withContext(io) { ReviewPolicy.decide(prefs, source, delivered(nowMs), nowMs, zoneId) }
+                withContext(io) {
+                    if (failedThisRun()) null else ReviewPolicy.decide(prefs, source, delivered(nowMs), nowMs, zoneId)
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
                 return
             }
             if (eligibility != ReviewEligibility.Ask) return
-            if (!inForeground() || !dictationIdle()) return
+            if (!inForeground() || !nothingToInterrupt()) return
             requestStarted = true
             val flow = try {
                 withTimeoutOrNull(requestTimeoutMs) { gateway.request() }
@@ -187,7 +204,7 @@ internal class PlayReviewAttempt(
                 return
             }
             // From here to the launch call nothing suspends, so no cancellation can land between check and launch.
-            if (!inForeground() || !dictationIdle()) {
+            if (!inForeground() || !nothingToInterrupt()) {
                 send(ReviewPromptResult.NOT_RESUMED)
                 return
             }
@@ -225,8 +242,15 @@ internal object PlayReviewPrompt {
      * restart it. The caller cancels the returned job on the user's first touch or key in the app: someone busy
      * (typing a History search, say) is never interrupted, and before the cooldown is reserved that costs nothing.
      */
-    fun start(activity: ComponentActivity, shellLoaded: Flow<Boolean>, prefs: AppPreferences, history: TranscriptRepository): Job =
+    fun start(
+        activity: ComponentActivity,
+        shellLoaded: Flow<Boolean>,
+        prefs: AppPreferences,
+        history: TranscriptRepository,
+        failedThisRun: suspend () -> Boolean,
+    ): Job =
         activity.lifecycleScope.launch {
+            val accessibility = activity.getSystemService(AccessibilityManager::class.java)
             val job = coroutineContext[Job] ?: return@launch
             val pause = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_PAUSE) job.cancel() }
             val focus = ViewTreeObserver.OnWindowFocusChangeListener { focused -> if (!focused) job.cancel() }
@@ -250,11 +274,13 @@ internal object PlayReviewPrompt {
                     readPrefs = prefs::readReviewPromptPrefs,
                     installSource = { InstallSource.of(activity) },
                     delivered = history::deliveredCreatedAtMs,
+                    failedThisRun = failedThisRun,
                     reserve = prefs::setReviewPromptLastAskedMs,
                     gateway = playGateway(activity),
                     inForeground = { isForeground(activity) },
-                    dictationIdle = {
-                        RecordingOverlayState.snapshots.value.phase == RecordingOverlayState.Phase.IDLE &&
+                    nothingToInterrupt = {
+                        accessibility?.isTouchExplorationEnabled == false &&
+                            RecordingOverlayState.snapshots.value.phase == RecordingOverlayState.Phase.IDLE &&
                             !PasteAccessibilityService.insertionPending &&
                             !PasteAccessibilityService.undoNoticeShowing
                     },
@@ -273,10 +299,15 @@ internal object PlayReviewPrompt {
     /** Play's manager. Nothing listens for the launch's completion, so nothing outlives the call. */
     private fun playGateway(activity: Activity) = ReviewGateway {
         val manager = ReviewManagerFactory.create(activity.applicationContext)
-        val info = suspendCancellableCoroutine { continuation ->
+        val info = suspendCancellableCoroutine<ReviewInfo> { continuation ->
+            // Play's Task cannot drop a listener, so the listener holds only this slot, emptied on cancellation:
+            // a late answer never keeps a closed screen alive.
+            val slot = AtomicReference<CancellableContinuation<ReviewInfo>?>(continuation)
+            continuation.invokeOnCancellation { slot.set(null) }
             manager.requestReviewFlow().addOnCompleteListener { task ->
-                if (task.isSuccessful) continuation.resume(task.result)
-                else continuation.resumeWithException(task.exception ?: IllegalStateException("review request failed"))
+                val waiting = slot.getAndSet(null) ?: return@addOnCompleteListener
+                if (task.isSuccessful) waiting.resume(task.result)
+                else waiting.resumeWithException(task.exception ?: IllegalStateException("review request failed"))
             }
         }
         ReviewFlow { manager.launchReviewFlow(activity, info) }

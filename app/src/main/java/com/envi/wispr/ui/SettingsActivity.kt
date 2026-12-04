@@ -18,6 +18,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.envi.wispr.about.PlayReviewPrompt
+import com.envi.wispr.about.ReviewPolicy
 import com.envi.wispr.about.isFreshLauncherOpen
 import com.envi.wispr.settings.AppPreferences
 import com.envi.wispr.telemetry.AnalyticsEvent
@@ -133,6 +134,12 @@ class SettingsActivity : ComponentActivity() {
                 shellLoaded = shellViewModel.state.map { it.loaded },
                 prefs = AppPreferences(applicationContext),
                 history = TranscriptRepository(EnviousWisprDatabase.get(applicationContext).transcriptDao()),
+                failedThisRun = {
+                    // No run id yet means the journal cannot answer: hold rather than guess.
+                    val runId = Telemetry.processRunId
+                    runId == null || EnviousWisprDatabase.get(applicationContext).takeJournalDao()
+                        .endingsOutside(runId, ReviewPolicy.FINE_ENDINGS) > 0
+                },
             )
         }
 

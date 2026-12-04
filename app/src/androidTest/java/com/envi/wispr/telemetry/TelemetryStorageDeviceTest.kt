@@ -101,6 +101,18 @@ class TelemetryStorageDeviceTest {
     }
 
     @Test
+    fun onlyThisRunsBadEndingsHoldTheRatingCard() = runBlocking {
+        val fine = listOf("completed", "cancelled", "discarded", "no_speech")
+        dao.admit(entry("now-done", run = "run-now")); dao.commitTerminal("now-done", "completed", "COMPLETED", 1L)
+        dao.admit(entry("now-quiet", run = "run-now")); dao.commitTerminal("now-quiet", "no_speech", "NO_SPEECH", 2L)
+        dao.admit(entry("now-open", run = "run-now"))
+        dao.admit(entry("old-failed", run = "run-old")); dao.commitTerminal("old-failed", "failed", "ASR_FAILED", 3L)
+        assertEquals(0, dao.endingsOutside("run-now", fine))
+        dao.admit(entry("now-failed", run = "run-now")); dao.commitTerminal("now-failed", "failed", "ASR_FAILED", 4L)
+        assertEquals(1, dao.endingsOutside("run-now", fine))
+    }
+
+    @Test
     fun theTranscriptAssociationIsWrittenOnceAndFoundByTranscript() = runBlocking {
         dao.admit(entry("t3"))
         assertEquals(1, dao.associateTranscript("t3", 42L))

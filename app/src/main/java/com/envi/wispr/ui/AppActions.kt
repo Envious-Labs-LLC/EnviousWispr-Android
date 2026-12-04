@@ -95,6 +95,7 @@ internal class DictionaryActions(
     val onEditLearned: (String, List<String>, CustomTerm) -> Unit = { _, _, _ -> },
     val onForgetDismissed: () -> Unit = {},
     val onAllowLearnedAgain: (com.envi.wispr.vocabulary.BlockedLearnedFix) -> Unit = {},
+    val onClearLearningMemoryResult: () -> Unit = {},
     val onPreviewContacts: suspend () -> ContactsImportPlan = { ContactsImportPlan.EMPTY },
     val onApplyContacts: (ContactsImportPlan) -> Unit = {},
 )

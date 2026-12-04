@@ -80,6 +80,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.LiveRegionMode
 import com.envi.wispr.vocabulary.BlockedLearnedFix
+import com.envi.wispr.vocabulary.ui.LearningMemoryResult
 import androidx.compose.ui.semantics.heading
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.Surface
@@ -440,18 +441,13 @@ private fun DictionaryLearningControls(
 @Composable
 private fun DictionarySettingsDialog(
     blocked: List<BlockedLearnedFix>,
-    message: String,
-    error: String?,
-    resultId: Long,
+    result: LearningMemoryResult?,
     onAllow: (BlockedLearnedFix) -> Unit,
     onForgetAll: () -> Unit,
     onDismiss: () -> Unit,
     learningControls: @Composable () -> Unit,
 ) {
     var confirm by rememberSaveable { mutableStateOf(false) }
-    // Only results that finished while the page was open, even one whose text repeats an earlier result (review r7 #1).
-    val openedAt = rememberSaveable { resultId }
-    val fresh = resultId > openedAt
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             shape = MaterialTheme.shapes.large,
@@ -525,13 +521,12 @@ private fun DictionarySettingsDialog(
                 }
                 // Results of Allow and Forget all, in a footer outside the scroll so they are seen wherever the user tapped
                 // (review r6 #4, r7 #2).
-                val result = if (!fresh) null else error ?: message.takeIf { it.isNotBlank() }
                 if (result != null) {
                     HorizontalDivider()
                     Text(
-                        result,
+                        result.message,
                         style = MaterialTheme.typography.labelLarge,
-                        color = if (error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                        color = if (result.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 20.dp, vertical = 12.dp)
@@ -596,7 +591,8 @@ internal fun DictionaryScreen(
     onDelete: (Set<String>) -> Unit,
     onImport: (String) -> Unit,
     blocked: List<BlockedLearnedFix> = emptyList(),
-    resultId: Long = 0L,
+    learningMemoryResult: LearningMemoryResult? = null,
+    onClearLearningMemoryResult: () -> Unit = {},
     learningState: DictionaryConsent.State = DictionaryConsent.State.OFF,
     learningUseReady: Boolean = false,
     learningAutoPasteReady: Boolean = false,
@@ -816,7 +812,10 @@ internal fun DictionaryScreen(
                 if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) {
                     val settingsLabel = stringResource(R.string.dictionary_settings)
                     OutlinedButton(
-                        onClick = { showSettings = true },
+                        onClick = {
+                            onClearLearningMemoryResult()
+                            showSettings = true
+                        },
                         contentPadding = pillPadding,
                         modifier = Modifier.semantics { contentDescription = settingsLabel },
                     ) { GearGlyph() }
@@ -952,9 +951,7 @@ internal fun DictionaryScreen(
     if (showSettings && BuildConfig.DICTIONARY_LEARNING_AVAILABLE) {
         DictionarySettingsDialog(
             blocked = blocked,
-            message = message,
-            error = error,
-            resultId = resultId,
+            result = learningMemoryResult,
             onAllow = onAllowLearnedAgain,
             onForgetAll = onForgetDismissed,
             onDismiss = { showSettings = false },

@@ -28,6 +28,9 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/** One Allow or Forget all outcome on Dictionary settings; [id] makes a repeated text a new result. */
+internal data class LearningMemoryResult(val id: Long, val message: String, val isError: Boolean)
+
 /** The Dictionary tab's state (#218). */
 internal data class DictionaryUiState(
     /** False only in the initial value; every value built from a real emission sets it, an empty list included. */
@@ -37,8 +40,8 @@ internal data class DictionaryUiState(
     val entries: List<DictionaryListEntry> = emptyList(),
     /** Learned fixes the user removed, which will not be learned again until forgotten; shown on Dictionary settings. */
     val blocked: List<BlockedLearnedFix> = emptyList(),
-    /** Counts finished word-list actions, so a page can show only results that arrived while it was open, even a repeated text. */
-    val resultId: Long = 0L,
+    /** The last Allow or Forget all on Dictionary settings; cleared whenever that page opens. Never a word-list result. */
+    val learningMemoryResult: LearningMemoryResult? = null,
     val learningState: DictionaryConsent.State = DictionaryConsent.State.OFF,
     /** Learned words can be applied to new dictation (the take route's checker verified). */
     val learningUseReady: Boolean = false,
@@ -62,7 +65,8 @@ internal class DictionaryViewModel(
     private val customTermSearch = MutableStateFlow("")
     private val customTermMessage = MutableStateFlow("")
     private val customTermError = MutableStateFlow<String?>(null)
-    private val customTermResultId = MutableStateFlow(0L)
+    private val learningMemoryResult = MutableStateFlow<LearningMemoryResult?>(null)
+    private var learningMemoryResults = 0L
     // (files retained, last Remove result), refreshed from disk, never from WorkManager (the model work owner observes that).
     private val learningFiles = MutableStateFlow(false to (null as String?))
 
@@ -96,8 +100,8 @@ internal class DictionaryViewModel(
         if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) customTermRepository.observeBlockedLearned() else flowOf(emptyList()),
     ) { common, blocked ->
         common.copy(blocked = blocked)
-    }.combine(customTermResultId) { common, id ->
-        common.copy(resultId = id)
+    }.combine(learningMemoryResult) { common, result ->
+        common.copy(learningMemoryResult = result)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
@@ -163,7 +167,7 @@ internal class DictionaryViewModel(
     }
 
     fun forgetDismissed() {
-        updateCustomTerms {
+        updateLearningMemory {
             customTermRepository.forgetLearnedDismissals()
             "Blocked words can be learned again"
         }
@@ -171,12 +175,34 @@ internal class DictionaryViewModel(
 
     /** Unblocks one fix from Dictionary settings, so it may be learned again. */
     fun allowLearnedAgain(fix: BlockedLearnedFix) {
-        updateCustomTerms {
+        updateLearningMemory {
             if (customTermRepository.forgetLearnedDismissal(fix.revision)) {
                 fix.replacement?.let { "$it can be learned again" } ?: "That fix can be learned again"
             } else {
                 "That fix was already allowed"
             }
+        }
+    }
+
+    /** Dictionary settings opened: an earlier result is not shown again (review r8). */
+    fun clearLearningMemoryResult() {
+        learningMemoryResult.value = null
+    }
+
+    /**
+     * Allow and Forget all report on Dictionary settings only, as one value assigned on completion (review r8 #2), so a
+     * word-list result never appears there and a result's text and identity always arrive together.
+     */
+    private fun updateLearningMemory(operation: suspend () -> String) {
+        viewModelScope.launch {
+            val result = runCatching { operation() }.fold(
+                onSuccess = { LearningMemoryResult(++learningMemoryResults, it, isError = false) },
+                onFailure = { failure ->
+                    if (failure is CancellationException) throw failure
+                    LearningMemoryResult(++learningMemoryResults, failure.message ?: "Could not update learning memory", isError = true)
+                },
+            )
+            learningMemoryResult.value = result
         }
     }
 
@@ -260,7 +286,6 @@ internal class DictionaryViewModel(
                     customTermError.value = failure.message ?: "Could not update custom terms"
                 },
             )
-            customTermResultId.value += 1
         }
     }
 

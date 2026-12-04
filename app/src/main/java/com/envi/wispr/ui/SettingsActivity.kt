@@ -219,6 +219,7 @@ class SettingsActivity : ComponentActivity() {
                             onEditLearned = dictionaryViewModel::editLearned,
                             onForgetDismissed = dictionaryViewModel::forgetDismissed,
                             onAllowLearnedAgain = dictionaryViewModel::allowLearnedAgain,
+                            onClearLearningMemoryResult = dictionaryViewModel::clearLearningMemoryResult,
                             onPreviewContacts = dictionaryViewModel::previewContactsImport,
                             onApplyContacts = dictionaryViewModel::applyContactsImport,
                         ),

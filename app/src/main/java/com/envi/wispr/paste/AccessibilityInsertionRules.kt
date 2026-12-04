@@ -349,6 +349,19 @@ internal object AccessibilityInsertionRules {
         if (text.indexOf(' ') < 0) text else text.replace(' ', ' ')
 
     /**
+     * The record a learning observation should read when [judge] verified [after] only through the trimmed trailing
+     * space (#495: Chrome's and Brave's address bars drop it): the same record with that one space removed from the
+     * payload, or null when the trimmed rule did not decide this read.
+     */
+    fun trimmedSpaceRecord(verification: Verification, after: EditorRead): Verification? {
+        val trimmed = trimmedTrailingSpaceCandidate(verification) ?: return null
+        val before = verification.beforeText ?: return null
+        val actual = after.text?.takeUnless { after.isShowingHintText } ?: return null
+        if (foldSpaces(actual) != foldSpaces(before) + trimmed) return null
+        return verification.copy(insertedText = verification.insertedText.dropLast(1), allowsTrimmedTrailingSpace = false)
+    }
+
+    /**
      * Whether [beforeWindow] captures the entire field up to a collapsed caret at document end and
      * agrees with [beforeText] and [selection] when the node exposed them.
      */

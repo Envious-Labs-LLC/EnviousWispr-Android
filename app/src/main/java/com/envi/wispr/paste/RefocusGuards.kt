@@ -24,7 +24,11 @@ internal object RefocusGuards {
         /** The pinned node advertises `ACTION_FOCUS`. */
         ADVERTISES_FOCUS,
 
-        /** A different editable node in that window holds input focus (the sibling case, not "nothing focused"). */
+        /**
+         * Input focus in that window is free to give back: a different editable node holds it (the sibling case, #201),
+         * or nothing does (#606: DuckDuckGo's address bar drops focus when the take's stop window opens). A non-editor
+         * holding focus is a control the user moved to, and is never taken from.
+         */
         SIBLING_HOLDS_FOCUS,
     }
 

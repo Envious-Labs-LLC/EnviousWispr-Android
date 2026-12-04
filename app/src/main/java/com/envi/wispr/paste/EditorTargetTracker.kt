@@ -208,6 +208,8 @@ internal class EditorTargetTracker(
          */
         const val PARKED_EVIDENCE_MS = 250L
         const val TAG = "PasteService"
+        /** How long a pinned window must hold no input focus before the refocus gives it back (#606). */
+        const val NOTHING_FOCUSED_GRACE_MS = 600L
     }
 
     private data class TargetSnapshot(
@@ -516,6 +518,7 @@ internal class EditorTargetTracker(
             late = role == "refocused",
         )
         editorProbesLogged.clear()
+        nothingFocusedSinceMs = -1L
         DebugLogger.log(TAG, "Pinned $role editor package=${target.packageName} window=${target.windowId}")
         return DictationTargetPin.PINNED
     }
@@ -694,7 +697,8 @@ internal class EditorTargetTracker(
      *   unfocused window, so the focus check is here; another app on top is never touched);
      * - the pinned node refreshes, is visible, editable and focusable, matches the pin, is not already
      *   focused, and advertises `ACTION_FOCUS`;
-     * - the window's input-focused node is a DIFFERENT editable node (a sibling holds focus, not "nothing").
+     * - the window's input-focused node is a DIFFERENT editable node (a sibling holds focus), or there is none
+     *   (#606: the field dropped focus when the stop window opened, and nothing took it).
      * Never changes text and never moves focus across windows.
      */
     fun refocusPinnedNode(): RefocusResult {
@@ -718,7 +722,7 @@ internal class EditorTargetTracker(
                 advertisesFocus = { pinnedNode.actionList.any { it.id == AccessibilityNodeInfo.ACTION_FOCUS } },
                 siblingHoldsFocus = {
                     sibling = windowRoot?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-                    sibling?.let { it.isEditable && it != pinnedNode } == true
+                    sibling.let { it == null && nothingFocusedLongEnough() || it != null && it.isEditable && it != pinnedNode }
                 },
             )
             refusal?.let { probeEditor("refocus_declined=${it.name.lowercase()}") }
@@ -739,6 +743,19 @@ internal class EditorTargetTracker(
         } catch (error: Exception) {
             RefocusResult.THREW
         }
+    }
+
+    /** When the pinned window was first seen with no input focus at all in this pin's refocus checks (#606). */
+    private var nothingFocusedSinceMs = -1L
+
+    /**
+     * Focus that nothing holds is given back only after [NOTHING_FOCUSED_GRACE_MS]: an app that drops focus for a moment
+     * (Telegram's blink, #589) takes it back itself and keeps the commit route, which a focus action would spend.
+     */
+    private fun nothingFocusedLongEnough(): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        if (nothingFocusedSinceMs < 0) nothingFocusedSinceMs = now
+        return now - nothingFocusedSinceMs >= NOTHING_FOCUSED_GRACE_MS
     }
 
     /** The editor probes logged for the current pin, so a take's 21 retries log each distinct shape once (#602, #605). */

@@ -99,7 +99,9 @@ Revised after Codex plan rounds 1 and 2 (all findings adopted).
 
 ### 3.1 Eligibility source
 Eligibility is defined over retained History. A row counts when `status = STATUS_COMPLETED` AND
-`interrupted = 0` AND `createdAtMs <= now`. This excludes the stale-unrouted recovery
+`interrupted = 0` AND `createdAtMs <= now` AND `insertionResult` is one of `committed`, `pasted` or `clipboard`
+(an allowlist, added in code review round 1: a history-only audio recovery is stored `completed` and must not
+count, and neither may a fallback copy). This excludes the stale-unrouted recovery
 (`TranscriptDao.recoverStaleUnroutedRows` writes `completed` with `interrupted = 1` and `delivery_unknown`).
 A verified manual recovery (`TranscriptRepository.markRecoveredInsertion`, `interrupted = false`) counts once
 at the take's original `createdAtMs`: the user did get those words. Onboarding practice rows are not
@@ -107,7 +109,7 @@ distinguishable in the entity and may contribute to both thresholds (count and d
 Eligibility uses the retained History snapshot at query time; a later deletion affects only the next attempt.
 
 New DAO read: `SELECT createdAtMs FROM transcripts WHERE status = 'completed' AND interrupted = 0 AND
-createdAtMs <= :nowMs` returning `List<Long>`; no LIMIT, so older days are never hidden (one-shot, on `IO`).
+createdAtMs <= :nowMs AND insertionResult IN (...)` returning `List<Long>`; no LIMIT, so older days are never hidden (one-shot, on `IO`).
 Day grouping happens in pure Kotlin with ONE `nowMs` and ONE `ZoneId` snapshot taken at the start of the
 attempt.
 

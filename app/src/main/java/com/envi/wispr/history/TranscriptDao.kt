@@ -42,13 +42,16 @@ internal interface TranscriptDao {
     suspend fun isTakeDeleted(takeId: String): Boolean
 
     /**
-     * When each delivered dictation was made (#611): completed and not interrupted, dated no later than [nowMs].
-     * Excludes the stale-unrouted recovery, which marks a row completed with `interrupted = 1`. No limit, so an
-     * older day is never hidden behind recent rows.
+     * When each delivered dictation was made (#611): completed, not interrupted, dated no later than [nowMs], and
+     * whose words reached their destination: committed or pasted into the editor, or placed on the clipboard as
+     * the designed destination. An allowlist, so a new outcome is not counted until it is named here: the
+     * stale-unrouted recovery (`delivery_unknown`), a history-only audio recovery and every fallback copy are out.
+     * No limit, so an older day is never hidden behind recent rows.
      */
     @Query(
         "SELECT createdAtMs FROM transcripts WHERE status = '${TranscriptEntity.STATUS_COMPLETED}' " +
-            "AND interrupted = 0 AND createdAtMs <= :nowMs",
+            "AND interrupted = 0 AND createdAtMs <= :nowMs AND insertionResult IN " +
+            "('${InsertionResults.COMMITTED}', '${InsertionResults.PASTED}', '${InsertionResults.CLIPBOARD}')",
     )
     suspend fun deliveredCreatedAtMs(nowMs: Long): List<Long>
 

@@ -46,8 +46,9 @@ class TranscriptRouteDaoTest {
 
     /**
      * #611: the Play rating prompt counts delivered dictations only. A stale neutral row that recovery reads as
-     * delivery unknown (completed, interrupted) does not count; a verified recovery insertion does; nothing
-     * unfinished or dated after now does.
+     * delivery unknown (completed, interrupted) does not count; a verified recovery insertion does; a history-only
+     * audio recovery, a fallback copy and anything unfinished or dated after now do not; the designed clipboard
+     * destination does.
      */
     @Test fun onlyDeliveredDictationsAreCountedForTheRatingPrompt() = runBlocking {
         val delivered = row(TranscriptEntity.STATUS_COMPLETED, InsertionResults.COMMITTED, 1_000L)
@@ -58,7 +59,10 @@ class TranscriptRouteDaoTest {
         TranscriptRepository(dao) { 9_500L }.markRecoveredInsertion(recovered, InsertionResults.PASTED)
         row(TranscriptEntity.STATUS_READY_FOR_INSERTION, "pending", 4_000L)
         row(TranscriptEntity.STATUS_COMPLETED, InsertionResults.COMMITTED, 20_000L)
-        assertEquals(listOf(1_000L, 3_000L), dao.deliveredCreatedAtMs(nowMs = 10_000L).sorted())
+        row(TranscriptEntity.STATUS_COMPLETED, InsertionResults.HISTORY_ONLY, 5_000L)
+        row(TranscriptEntity.STATUS_COMPLETED, InsertionResults.COPY_ONLY, 6_000L)
+        row(TranscriptEntity.STATUS_COMPLETED, InsertionResults.CLIPBOARD, 7_000L)
+        assertEquals(listOf(1_000L, 3_000L, 7_000L), dao.deliveredCreatedAtMs(nowMs = 10_000L).sorted())
         assertEquals(1_000L, read(delivered).createdAtMs)
     }
 

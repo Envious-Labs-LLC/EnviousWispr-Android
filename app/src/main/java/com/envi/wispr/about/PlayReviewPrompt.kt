@@ -199,28 +199,30 @@ internal object PlayReviewPrompt {
     private const val GRACE_MS = 1_500L
 
     /**
-     * Starts one attempt for this open once [shellLoaded] first reports true. The first pause or window-focus loss
-     * after that cancels it for good; returning does not restart it.
+     * Starts one attempt for this open once [shellLoaded] first reports true. The first pause from the moment it
+     * starts, or the first window-focus loss once the shell has loaded, cancels it for good; returning does not
+     * restart it.
      */
     fun start(activity: ComponentActivity, shellLoaded: Flow<Boolean>, prefs: AppPreferences, history: TranscriptRepository) {
         activity.lifecycleScope.launch {
-            shellLoaded.first { it }
             val job = coroutineContext[kotlinx.coroutines.Job] ?: return@launch
-            val decor = activity.window.decorView
-            val observer = decor.viewTreeObserver
-            val focus = ViewTreeObserver.OnWindowFocusChangeListener { focused -> if (!focused) job.cancel() }
             val pause = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_PAUSE) job.cancel() }
+            val focus = ViewTreeObserver.OnWindowFocusChangeListener { focused -> if (!focused) job.cancel() }
+            var focusObserver: ViewTreeObserver? = null
             var attached = true
             val detach = {
                 if (attached) {
                     attached = false
                     activity.lifecycle.removeObserver(pause)
-                    if (observer.isAlive) observer.removeOnWindowFocusChangeListener(focus)
+                    // A listener added before the view attached moves to the live observer, and the old one dies.
+                    val live = focusObserver?.takeIf { it.isAlive } ?: activity.window.decorView.viewTreeObserver
+                    if (focusObserver != null && live.isAlive) live.removeOnWindowFocusChangeListener(focus)
                 }
             }
-            activity.lifecycle.addObserver(pause)
-            observer.addOnWindowFocusChangeListener(focus)
+            activity.lifecycle.addObserver(pause) // From the start: a pause while the shell loads ends this visit's attempt.
             try {
+                shellLoaded.first { it }
+                focusObserver = activity.window.decorView.viewTreeObserver.also { it.addOnWindowFocusChangeListener(focus) }
                 delay(GRACE_MS)
                 PlayReviewAttempt(
                     readPrefs = prefs::readReviewPromptPrefs,

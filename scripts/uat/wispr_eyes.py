@@ -5055,8 +5055,20 @@ def _restore_one_here(entry):
         raise Blocked(f"there is no verified way to put {what!r} back, so it must not have been journaled")
 
 
-def restore(keep_frozen_threads=False):
+def journal_mark():
+    """What the book owes right now, for `restore(since=...)`: a caller's own run then pays only its own debts (#607)."""
+    with _journal_locked():
+        book = _journal_read()
+        if _migrate_locked(book, _attached_transports()):
+            _journal_write(book)
+        return {key: {tuple(entry) for entry in entries} for key, entries in book.items()}
+
+
+def restore(keep_frozen_threads=False, since=None):
     """Put back everything this session changed, and say what.
+
+    `since` is a `journal_mark()` taken at the start of a run: debts already owed then belong to the caller
+    (a switch it set before a batch of takes) and are kept, so a helper's cleanup cannot undo them (#607).
 
     `keep_frozen_threads=True` is for the one scene that needs a take WHILE a thread stays suspended
     (#213: the next start after a capture thread that never released its recorder). It restores and
@@ -5070,7 +5082,7 @@ def restore(keep_frozen_threads=False):
     meantime. Deciding and settling have to be one indivisible act.
     """
     with _journal_locked():
-        return _restore_locked(keep_frozen_threads)
+        return _restore_locked(keep_frozen_threads, since)
 
 
 def _frozen_thread_debt(entry):
@@ -5083,7 +5095,7 @@ def _frozen_thread_debt(entry):
         return False
 
 
-def _restore_locked(keep_frozen_threads=False):
+def _restore_locked(keep_frozen_threads=False, since=None):
     """Put back everything this session changed, and say what.
 
     An entry is removed ONLY after its restore was read back. A failure leaves it in the journal and
@@ -5121,6 +5133,9 @@ def _restore_locked(keep_frozen_threads=False):
         scope = "host" if key == "host" else transport_for.get(key, selected)
         where = "" if key in ("host", selected_key) else f" on {scope} [{key}]"
         for entry in list(_owed(scope)):
+            if since is not None and entry in since.get(key, ()):
+                done.append(f"{entry[0]} kept, owed before this run: {entry[1]}{where}")
+                continue
             if keep_frozen_threads and _frozen_thread_debt(entry):
                 done.append(f"{entry[0]} kept frozen, still owed: {entry[1]}{where}")
                 continue

@@ -350,6 +350,8 @@ internal class EditorTargetTracker(
                 // Only the latest move counts: a move onto an editor replaces an earlier park (Codex review n3).
                 lastFocusNode = AccessibilityNodeInfo.obtain(source)
                 lastFocusAtUptimeMs = event.eventTime
+                // A focus move in the pinned window ends any nothing-focused stretch: the next gap is timed from scratch (Codex r2 review 3).
+                if (pinnedTarget?.windowId == source.windowId) focusGap.reset()
             }
             refocusWait?.let { wait ->
                 val waitedNode = source.windowId == wait.windowId && source == wait.node
@@ -731,7 +733,7 @@ internal class EditorTargetTracker(
                     // nothing, so it refuses and its blocked time never counts toward the grace (Codex round 2 review 2).
                     val answeredInTime = SystemClock.elapsedRealtime() - askedAtMs <= FOCUS_READ_BUDGET_MS
                     answeredInTime &&
-                        sibling.let { it == null && nothingFocusedLongEnough() || it != null && it.isEditable && it != pinnedNode }
+                        sibling.let { it == null && noInputStarted() && nothingFocusedLongEnough() || it != null && it.isEditable && it != pinnedNode }
                 },
             )
             refusal?.let { probeEditor("refocus_declined=${it.name.lowercase()}") }
@@ -750,6 +752,8 @@ internal class EditorTargetTracker(
         // Asked again right before the action, uncached (#592): a pane switch whose window event is still queued on
         // main must not let ACTION_FOCUS pull focus in the departed pane (Codex m15, m16).
         if (!isInFocusedWindowUncached(expected.windowId)) return RefocusResult.DECLINED
+        // That query is a blocking system call: one that returns after the deadline must not lead to the action (Codex r2 review 3).
+        if (SystemClock.elapsedRealtime() >= deadlineMs) return RefocusResult.DECLINED
         // The one focus action. A throw here may have moved focus, so it is its own result.
         return try {
             if (pinnedNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)) RefocusResult.ACCEPTED else RefocusResult.REJECTED
@@ -767,6 +771,13 @@ internal class EditorTargetTracker(
      * which a focus action would spend.
      */
     private fun nothingFocusedLongEnough(): Boolean = focusGap.sawNothing(SystemClock.elapsedRealtime())
+
+    /**
+     * A null input-focus read is not proof alone: on Android 14+ a control marked accessibility-data-sensitive is hidden from
+     * this service while it holds focus (Codex r2 review 3). An editor holding input focus starts input on our own
+     * InputMethod even then, so "nothing focused" counts only while no input is started there. Unknown counts as started.
+     */
+    private fun noInputStarted(): Boolean = (service.inputMethod as? EditorInputSession)?.currentInputStarted == false
 
     /** The editor probes logged for the current pin, so a take's 21 retries log each distinct shape once (#602, #605). */
     private val editorProbesLogged = HashSet<String>()

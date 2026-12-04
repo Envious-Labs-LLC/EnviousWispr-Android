@@ -648,10 +648,7 @@ internal class EditorTargetTracker(
         }
         // A late pin never had the start's window-focus proof, so every read, the paste fallback included, asks again
         // (Codex review m12: the editor keeps its own focus flag in a window that lost input focus).
-        if ((requireWindowFocus || expected.late) && !isInFocusedWindow(expected.windowId)) {
-            probeEditor("window_unfocused")
-            return null
-        }
+        if ((requireWindowFocus || expected.late) && !isInFocusedWindow(expected.windowId)) return null
         // Gmail's compose opened from a link can answer no window root for the whole take (#603). The root is only
         // the way to reacquire a stale node; a pinned node that refreshes is read in its own live window without it.
         val pinnedWindowRoot = findPinnedWindowRoot(expected)
@@ -742,10 +739,7 @@ internal class EditorTargetTracker(
         }
         // Asked again right before the action, uncached (#592): a pane switch whose window event is still queued on
         // main must not let ACTION_FOCUS pull focus in the departed pane (Codex m15, m16).
-        if (!isInFocusedWindowUncached(expected.windowId)) {
-            probeEditor("refocus_declined=uncached_window_unfocused")
-            return RefocusResult.DECLINED
-        }
+        if (!isInFocusedWindowUncached(expected.windowId)) return RefocusResult.DECLINED
         // The one focus action. A throw here may have moved focus, so it is its own result.
         return try {
             if (pinnedNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)) RefocusResult.ACCEPTED else RefocusResult.REJECTED

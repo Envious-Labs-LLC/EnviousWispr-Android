@@ -208,10 +208,6 @@ internal class EditorTargetTracker(
          */
         const val PARKED_EVIDENCE_MS = 250L
         const val TAG = "PasteService"
-        /** How long a pinned window must hold no input focus before the refocus gives it back (#606). */
-        const val NOTHING_FOCUSED_GRACE_MS = 600L
-        /** A focus read slower than this is treated as unanswered (a stalled app's null is not "nothing focused"). */
-        const val FOCUS_READ_BUDGET_MS = 250L
     }
 
     private data class TargetSnapshot(
@@ -350,8 +346,6 @@ internal class EditorTargetTracker(
                 // Only the latest move counts: a move onto an editor replaces an earlier park (Codex review n3).
                 lastFocusNode = AccessibilityNodeInfo.obtain(source)
                 lastFocusAtUptimeMs = event.eventTime
-                // A focus move in the pinned window ends any nothing-focused stretch: the next gap is timed from scratch (Codex r2 review 3).
-                if (pinnedTarget?.windowId == source.windowId) focusGap.interrupt()
             }
             refocusWait?.let { wait ->
                 val waitedNode = source.windowId == wait.windowId && source == wait.node
@@ -522,7 +516,6 @@ internal class EditorTargetTracker(
             late = role == "refocused",
         )
         editorProbesLogged.clear()
-        focusGap.pin()
         DebugLogger.log(TAG, "Pinned $role editor package=${target.packageName} window=${target.windowId}")
         return DictationTargetPin.PINNED
     }
@@ -701,13 +694,10 @@ internal class EditorTargetTracker(
      *   unfocused window, so the focus check is here; another app on top is never touched);
      * - the pinned node refreshes, is visible, editable and focusable, matches the pin, is not already
      *   focused, and advertises `ACTION_FOCUS`;
-     * - the window's input-focused node is a DIFFERENT editable node (a sibling holds focus), or there is none
-     *   (#606: the field dropped focus when the stop window opened, and nothing took it).
+     * - the window's input-focused node is a DIFFERENT editable node (a sibling holds focus, not "nothing").
      * Never changes text and never moves focus across windows, and never acts at or after [deadlineMs] (elapsed realtime).
      */
     fun refocusPinnedNode(deadlineMs: Long): RefocusResult {
-        // A check that does not see "nothing focused" again breaks the gap (Codex round 2 review).
-        focusGap.beginCheck()
         val expected = pinnedTarget ?: return RefocusResult.DECLINED
         if (expected.notes != null) return RefocusResult.DECLINED
         val pinnedNode = expected.node
@@ -727,15 +717,8 @@ internal class EditorTargetTracker(
                 },
                 advertisesFocus = { pinnedNode.actionList.any { it.id == AccessibilityNodeInfo.ACTION_FOCUS } },
                 siblingHoldsFocus = {
-                    val askedAtMs = SystemClock.elapsedRealtime()
                     sibling = windowRoot?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-                    // A stalled app can answer null after a binder timeout though a node holds focus: a slow null proves
-                    // nothing, so it refuses and interrupts the gap; a sibling it returns is still an answer (Codex r2 reviews 2, 4).
-                    val answeredInTime = SystemClock.elapsedRealtime() - askedAtMs <= FOCUS_READ_BUDGET_MS
-                    sibling.let {
-                        it == null && answeredInTime && noInputStarted() && nothingFocusedLongEnough() ||
-                            it != null && it.isEditable && it != pinnedNode
-                    }
+                    sibling?.let { it.isEditable && it != pinnedNode } == true
                 },
             )
             refusal?.let { probeEditor("refocus_declined=${it.name.lowercase()}") }
@@ -747,14 +730,11 @@ internal class EditorTargetTracker(
             sibling?.recycle()
             windowRoot?.recycle()
         }
-        // The gap is spent here, whether the action follows or the checks below refuse it: no later check of this pin can
-        // refocus on it, so a pane switch and return never act on the old gap (Codex round 2 reviews 2, 4).
-        focusGap.interrupt()
         if (SystemClock.elapsedRealtime() >= deadlineMs) return RefocusResult.DECLINED
         // Asked again right before the action, uncached (#592): a pane switch whose window event is still queued on
         // main must not let ACTION_FOCUS pull focus in the departed pane (Codex m15, m16).
         if (!isInFocusedWindowUncached(expected.windowId)) return RefocusResult.DECLINED
-        // That query is a blocking system call: one that returns after the deadline must not lead to the action (Codex r2 review 3).
+        // That query is a blocking system call: one that returns after the deadline must not lead to the action.
         if (SystemClock.elapsedRealtime() >= deadlineMs) return RefocusResult.DECLINED
         // The one focus action. A throw here may have moved focus, so it is its own result.
         return try {
@@ -763,28 +743,6 @@ internal class EditorTargetTracker(
             RefocusResult.THREW
         }
     }
-
-    /** The current unbroken stretch of refocus checks that each saw no input focus in the pinned window (#606). */
-    private val focusGap = FocusGap(NOTHING_FOCUSED_GRACE_MS)
-
-    /**
-     * Focus that nothing holds is given back only after [NOTHING_FOCUSED_GRACE_MS] of checks that ALL saw nothing focused:
-     * an app that drops focus for a moment (Telegram's blink, #589) takes it back itself and keeps the commit route,
-     * which a focus action would spend.
-     */
-    private fun nothingFocusedLongEnough(): Boolean = focusGap.sawNothing(SystemClock.elapsedRealtime())
-
-    /** The insertion located the pinned editor with focus: focus came back, so no nothing-focused gap counts for this pin. */
-    fun pinnedEditorLocated() = focusGap.interrupt()
-
-    /**
-     * A null input-focus read is not proof alone: on Android 14+ a control marked accessibility-data-sensitive is hidden from
-     * this service while it holds focus (Codex r2 review 3). An editor holding input focus starts input on our own
-     * InputMethod even then, so "nothing focused" counts only while no input is started there. Unknown counts as started.
-     * A hidden NON-text control holds focus without input; [FocusGap] then still needs nothing seen focused from the first
-     * look after the take stopped, with no focus event in the window since the pin (Codex r2 review 4).
-     */
-    private fun noInputStarted(): Boolean = (service.inputMethod as? EditorInputSession)?.currentInputStarted == false
 
     /** The editor probes logged for the current pin, so a take's 21 retries log each distinct shape once (#602, #605). */
     private val editorProbesLogged = HashSet<String>()

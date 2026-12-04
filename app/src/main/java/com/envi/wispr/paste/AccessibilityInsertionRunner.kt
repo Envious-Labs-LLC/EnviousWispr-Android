@@ -380,7 +380,7 @@ internal class AccessibilityInsertionRunner(
                     read = AccessibilityInsertionRules.EditorRead(node.text?.toString(), hint),
                     selection = snapshot.selection,
                 )
-            }?.takeIf { tracker.pinnedWindowFocused() }?.also { tracker.pinnedEditorLocated() }
+            }?.takeIf { tracker.pinnedWindowFocused() }
 
         /** #201: one try to give focus back to the pinned field; a counts-only breadcrumb, never text. */
         override fun refocusOriginal(): RefocusResult {

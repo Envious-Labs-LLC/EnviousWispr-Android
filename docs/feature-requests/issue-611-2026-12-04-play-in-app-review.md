@@ -158,6 +158,9 @@ listener cancels it on the first focus loss. It is never restarted on resume or 
    the Play Task's completion. It prevents two simultaneous attempts in one process; it is never a permanent
    latch.
 2. Wait for the shell's first loaded frame (`shell.loaded`) with onboarding not showing, then `delay(1_500)`.
+   The user's first touch or key in the app (`SettingsActivity.onUserInteraction`) cancels the attempt for
+   this open: someone typing a History search is busy, and before the reservation that costs no cooldown
+   (code review round 6). The card therefore asks only someone who opened the app and paused.
    Before requesting, require the activity RESUMED with window focus AND no take in progress
    (`RecordingOverlayState.snapshots.value.phase == IDLE`, the session owner's own state, read only; a
    bubble-started take can be recording while the app opens; code review round 4).
@@ -173,7 +176,8 @@ listener cancels it on the first focus loss. It is never restarted on resume or 
    `cooldown_write_failed`, no launch.
 7. On main, recheck RESUMED, window focus, an idle take and no insertion waiting for its editor
    (`PasteAccessibilityService.insertionPending`; a split-screen History retry keeps our app focused; code
-   review round 5); if any is lost (or the job was cancelled after step 6), keep the
+   review round 5) and no dictionary Undo notice on screen (`PasteAccessibilityService.undoNoticeShowing`, a
+   non-focusable overlay; code review round 6); if any is lost (or the job was cancelled after step 6), keep the
    reservation and send `not_resumed`.
 8. After the final foreground check, on main and without suspending: detach the pause and focus listeners (the
    card itself takes focus), then `launchReviewFlow(activity, info)`. A synchronous exception: `launch_failed`.

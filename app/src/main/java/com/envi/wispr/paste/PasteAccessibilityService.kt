@@ -89,6 +89,9 @@ class PasteAccessibilityService : AccessibilityService() {
          */
         internal val insertionPending: Boolean get() = instance?.runner?.isPending == true
 
+        /** Whether the dictionary Undo notice is on screen. Read on main; false when no service is bound. */
+        internal val undoNoticeShowing: Boolean get() = instance?.dictionaryNotice?.isShowing == true
+
         /** Content-free traits of the editor most recently remembered or discovered by the service. */
         internal val observedField: StateFlow<FieldTraits?> = observedFieldState.asStateFlow()
 

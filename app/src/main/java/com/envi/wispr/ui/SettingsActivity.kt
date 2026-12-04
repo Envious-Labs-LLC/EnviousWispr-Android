@@ -35,6 +35,7 @@ import com.envi.wispr.providers.ui.PolishSettingsViewModel
 import com.envi.wispr.vocabulary.CustomTermRepository
 import com.envi.wispr.vocabulary.ui.DictionaryViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
@@ -44,6 +45,8 @@ import kotlinx.coroutines.withContext
 class SettingsActivity : ComponentActivity() {
     private var modelReadinessGeneration = 0L
     private var recoveryForeground: AutoCloseable? = null
+    /** This open's rating-card attempt (#611); the user's first touch or key cancels it. */
+    private var reviewAttempt: Job? = null
     // One view model per feature (#218), each built from its own dependencies only.
     private val shellViewModel: EnviousWisprViewModel by viewModels {
         EnviousWisprViewModel.Factory(appPreferences = AppPreferences(applicationContext))
@@ -125,7 +128,7 @@ class SettingsActivity : ComponentActivity() {
                 fromRecents = (intent?.flags ?: 0) and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0,
             )
         ) {
-            PlayReviewPrompt.start(
+            reviewAttempt = PlayReviewPrompt.start(
                 activity = this,
                 shellLoaded = shellViewModel.state.map { it.loaded },
                 prefs = AppPreferences(applicationContext),
@@ -277,6 +280,12 @@ class SettingsActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        reviewAttempt?.cancel()
+        reviewAttempt = null
     }
 
     override fun onStart() {

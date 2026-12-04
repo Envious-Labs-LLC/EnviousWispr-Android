@@ -18,6 +18,9 @@ internal class DictionaryUndoNotice(private val service: AccessibilityService, p
     private var current: View? = null
     private val expire = Runnable { close() }
 
+    /** Read on main, like every other call here. */
+    val isShowing: Boolean get() = current != null
+
     fun show(word: String, undo: () -> Unit) {
         close()
         val density = service.resources.displayMetrics.density

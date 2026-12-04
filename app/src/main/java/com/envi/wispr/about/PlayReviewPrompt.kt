@@ -21,6 +21,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -127,8 +128,9 @@ internal class PlayReviewAttempt(
     private val gateway: ReviewGateway,
     private val inForeground: () -> Boolean,
     /**
-     * True when no dictation is starting, recording or processing and no insertion (a History retry included) is
-     * waiting for its editor: the card never lands on a take or a delivery.
+     * True when no dictation is starting, recording or processing, no insertion (a History retry included) is
+     * waiting for its editor, and no dictionary Undo notice is on screen: the card never lands on a take, a
+     * delivery, or another of our surfaces.
      */
     private val dictationIdle: () -> Boolean,
     private val detachListeners: () -> Unit,
@@ -220,11 +222,12 @@ internal object PlayReviewPrompt {
     /**
      * Starts one attempt for this open once [shellLoaded] first reports true. The first pause from the moment it
      * starts, or the first window-focus loss once the shell has loaded, cancels it for good; returning does not
-     * restart it.
+     * restart it. The caller cancels the returned job on the user's first touch or key in the app: someone busy
+     * (typing a History search, say) is never interrupted, and before the cooldown is reserved that costs nothing.
      */
-    fun start(activity: ComponentActivity, shellLoaded: Flow<Boolean>, prefs: AppPreferences, history: TranscriptRepository) {
+    fun start(activity: ComponentActivity, shellLoaded: Flow<Boolean>, prefs: AppPreferences, history: TranscriptRepository): Job =
         activity.lifecycleScope.launch {
-            val job = coroutineContext[kotlinx.coroutines.Job] ?: return@launch
+            val job = coroutineContext[Job] ?: return@launch
             val pause = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_PAUSE) job.cancel() }
             val focus = ViewTreeObserver.OnWindowFocusChangeListener { focused -> if (!focused) job.cancel() }
             var focusObserver: ViewTreeObserver? = null
@@ -252,7 +255,8 @@ internal object PlayReviewPrompt {
                     inForeground = { isForeground(activity) },
                     dictationIdle = {
                         RecordingOverlayState.snapshots.value.phase == RecordingOverlayState.Phase.IDLE &&
-                            !PasteAccessibilityService.insertionPending
+                            !PasteAccessibilityService.insertionPending &&
+                            !PasteAccessibilityService.undoNoticeShowing
                     },
                     detachListeners = detach,
                     report = { Telemetry.capture(AnalyticsEvent.ReviewPromptRequested(it)) },
@@ -261,7 +265,6 @@ internal object PlayReviewPrompt {
                 detach()
             }
         }
-    }
 
     private fun isForeground(activity: Activity): Boolean =
         !activity.isFinishing && activity.hasWindowFocus() &&

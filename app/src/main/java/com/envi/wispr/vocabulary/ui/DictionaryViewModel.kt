@@ -23,9 +23,13 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
 import com.envi.wispr.BuildConfig
 import com.envi.wispr.dictionary.DictionaryConsent
+import com.envi.wispr.vocabulary.BlockedLearnedFix
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+/** One Allow or Forget all outcome on Dictionary settings; [id] makes a repeated text a new result. */
+internal data class LearningMemoryResult(val id: Long, val message: String, val isError: Boolean)
 
 /** The Dictionary tab's state (#218). */
 internal data class DictionaryUiState(
@@ -34,8 +38,10 @@ internal data class DictionaryUiState(
     val allTerms: List<CustomTermRecord> = emptyList(),
     /** The one word list, learned words folded in (dictionaryListEntries), filtered by [search]. */
     val entries: List<DictionaryListEntry> = emptyList(),
-    /** Learned fixes the user removed, which will not be learned again until forgotten. */
-    val blockedCount: Int = 0,
+    /** Learned fixes the user removed, which will not be learned again until forgotten; shown on Dictionary settings. */
+    val blocked: List<BlockedLearnedFix> = emptyList(),
+    /** The last Allow or Forget all on Dictionary settings; cleared whenever that page opens. Never a word-list result. */
+    val learningMemoryResult: LearningMemoryResult? = null,
     val learningState: DictionaryConsent.State = DictionaryConsent.State.OFF,
     /** Learned words can be applied to new dictation (the take route's checker verified). */
     val learningUseReady: Boolean = false,
@@ -59,6 +65,8 @@ internal class DictionaryViewModel(
     private val customTermSearch = MutableStateFlow("")
     private val customTermMessage = MutableStateFlow("")
     private val customTermError = MutableStateFlow<String?>(null)
+    private val learningMemoryResult = MutableStateFlow<LearningMemoryResult?>(null)
+    private var learningMemoryResults = 0L
     // (files retained, last Remove result), refreshed from disk, never from WorkManager (the model work owner observes that).
     private val learningFiles = MutableStateFlow(false to (null as String?))
 
@@ -89,9 +97,11 @@ internal class DictionaryViewModel(
     }.combine(DictionaryConsent.missingBase) { common, base ->
         common.copy(learningMissingBase = base?.let { "${it.displayName} (${com.envi.wispr.ui.formatModelBytes(it.files.sumOf { f -> f.expectedBytes })})" })
     }.combine(
-        if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) customTermRepository.observeDismissedLearnedCount() else flowOf(0),
+        if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) customTermRepository.observeBlockedLearned() else flowOf(emptyList()),
     ) { common, blocked ->
-        common.copy(blockedCount = blocked)
+        common.copy(blocked = blocked)
+    }.combine(learningMemoryResult) { common, result ->
+        common.copy(learningMemoryResult = result)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
@@ -157,9 +167,42 @@ internal class DictionaryViewModel(
     }
 
     fun forgetDismissed() {
-        updateCustomTerms {
+        updateLearningMemory {
             customTermRepository.forgetLearnedDismissals()
             "Blocked words can be learned again"
+        }
+    }
+
+    /** Unblocks one fix from Dictionary settings, so it may be learned again. */
+    fun allowLearnedAgain(fix: BlockedLearnedFix) {
+        updateLearningMemory {
+            if (customTermRepository.forgetLearnedDismissal(fix.revision)) {
+                fix.replacement?.let { "$it can be learned again" } ?: "That fix can be learned again"
+            } else {
+                "That fix was already allowed"
+            }
+        }
+    }
+
+    /** Dictionary settings opened: an earlier result is not shown again (review r8). */
+    fun clearLearningMemoryResult() {
+        learningMemoryResult.value = null
+    }
+
+    /**
+     * Allow and Forget all report on Dictionary settings only, as one value assigned on completion (review r8 #2), so a
+     * word-list result never appears there and a result's text and identity always arrive together.
+     */
+    private fun updateLearningMemory(operation: suspend () -> String) {
+        viewModelScope.launch {
+            val result = runCatching { operation() }.fold(
+                onSuccess = { LearningMemoryResult(++learningMemoryResults, it, isError = false) },
+                onFailure = { failure ->
+                    if (failure is CancellationException) throw failure
+                    LearningMemoryResult(++learningMemoryResults, failure.message ?: "Could not update learning memory", isError = true)
+                },
+            )
+            learningMemoryResult.value = result
         }
     }
 

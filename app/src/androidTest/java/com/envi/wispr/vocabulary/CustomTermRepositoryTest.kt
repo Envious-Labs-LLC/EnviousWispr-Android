@@ -3,6 +3,7 @@ package com.envi.wispr.vocabulary
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.envi.wispr.history.EnviousWisprDatabase
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -236,5 +237,31 @@ class CustomTermRepositoryTest {
         assertNull("a deleted learned word is not learned again", repository.saveLearned("Kerav", "Kairav"))
         repository.forgetLearnedDismissals()
         assertNotNull("forgetting blocked words lets it be learned again", repository.saveLearned("Kerav", "Kairav"))
+    }
+
+    /** A blocked fix keeps its words for Dictionary settings, stays blocked, and one Allow unblocks only it. */
+    @Test fun aBlockedFixIsNamedAndCanBeAllowedAlone() = runBlocking {
+        val kerav = checkNotNull(repository.saveLearned("Kerav", "Kairav"))
+        val soltan = checkNotNull(repository.saveLearned("Soltan", "Zoltan"))
+        assertEquals(2, repository.dismissLearned(listOf(kerav.revision, soltan.revision)))
+        assertTrue("a blocked fix is not a learned word", database.learnedDictionaryPairDao().active().isEmpty())
+        val blocked = repository.observeBlockedLearned().first()
+        assertEquals(
+            listOf(BlockedLearnedFix(kerav.revision, "Kerav", "Kairav"), BlockedLearnedFix(soltan.revision, "Soltan", "Zoltan")),
+            blocked,
+        )
+        assertNull("still blocked", repository.saveLearned("Kerav", "Kairav"))
+        assertTrue(repository.forgetLearnedDismissal(kerav.revision))
+        assertEquals("already allowed", false, repository.forgetLearnedDismissal(kerav.revision))
+        assertNotNull("allowed again", repository.saveLearned("Kerav", "Kairav"))
+        assertNull("the other block stays", repository.saveLearned("Soltan", "Zoltan"))
+
+        val odd = checkNotNull(repository.saveLearned("Ke\u001Frav", "Kai:rav")) { "user text with separator-like characters" }
+        assertEquals(1, repository.dismissLearned(listOf(odd.revision)))
+        assertEquals(
+            "SQLite's hex label round-trips any text",
+            BlockedLearnedFix(odd.revision, "Ke\u001Frav", "Kai:rav"),
+            repository.observeBlockedLearned().first().single { it.revision == odd.revision },
+        )
     }
 }

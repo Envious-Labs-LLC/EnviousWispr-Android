@@ -133,6 +133,9 @@ internal class AccessibilityInsertionRunner(
         recoveryHadPriorUncertain: Boolean = false,
         timeoutMs: Long = INSERTION_TIMEOUT_MS,
     ): InsertionHandoff {
+        // Delivery admission closes the take's late pin discovery first (#603): whatever this answers, a probe answer
+        // arriving later can never pin after the words went to the clipboard.
+        tracker.endLatePinDiscovery()
         // Three separate refusals. Merging them into one answer is what made a crashed service and
         // a back-to-back dictation indistinguishable from the log and from the History row.
         if (text.isBlank()) {

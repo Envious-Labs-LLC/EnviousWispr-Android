@@ -1,11 +1,16 @@
 package com.envi.wispr.paste
 
 import android.accessibilityservice.AccessibilityService
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import com.envi.wispr.debug.DebugLogger
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 /** The remembered editor's app and password flag, for the bubble only (#523); content-free. */
 internal data class FieldTraits(val packageName: String, val passwordField: Boolean)
@@ -177,13 +182,41 @@ internal fun fieldAdoptionStep(epochCurrent: Boolean, candidateAdmitted: Boolean
     else -> FieldAdoptionStep.NO_FIELD
 }
 
+/** Whether [node] still carries the pinned editor's identity: its package, window, class, and view id when it had one. */
+internal fun nodeMatchesPin(node: AccessibilityNodeInfo, pinnedPackage: String, windowId: Int, className: String, viewId: String?): Boolean {
+    if (node.packageName?.toString() != pinnedPackage) return false
+    if (node.windowId != windowId) return false
+    if (node.className?.toString().orEmpty() != className) return false
+    return viewId == null || node.viewIdResourceName == viewId
+}
+
+/**
+ * The direct refresh of an editor pinned through the late pin's discovery (#603), whose window gives no root to read:
+ * the exact saved node is refreshed (the same refresh the normal path makes first) and must still be visible, editable,
+ * focused and the pinned identity. Null when it may be used, else a content-free code. Never searches for another node.
+ */
+internal fun refreshDiscoveredNode(
+    node: AccessibilityNodeInfo,
+    pinnedPackage: String,
+    windowId: Int,
+    className: String,
+    viewId: String?,
+): String? = when {
+    !node.refresh() -> "refresh_failed"
+    !node.isVisibleToUser -> "not_visible"
+    !node.isEditable -> "not_editable"
+    !node.isFocused -> EditorRule.NOT_FOCUSED
+    !nodeMatchesPin(node, pinnedPackage, windowId, className, viewId) -> "identity_changed"
+    else -> null
+}
+
 /**
  * Which editor a dictation aims at (#217): the editor the user last focused (remembered), and the editor a
  * take pinned (the one its words go to). Both the pin and the floating bubble ask this one owner the same
  * question, which editor is focused in the window that holds input focus, so they cannot disagree.
  *
  * Every call runs on the service's main thread, except the blocking half of the bubble's check
- * ([fieldProbe]), which runs off main and touches none of this state. The node copies this holds are its
+ * ([fieldProbe]) and the late pin's probe ([probeFocusedEditor], #603), which run off main and touch none of this state. The node copies this holds are its
  * own: it recycles them, and a caller reads the pinned editor only through [withPinnedNode] and the three
  * read-only properties.
  */
@@ -207,6 +240,11 @@ internal class EditorTargetTracker(
          * a person cannot move focus and then press the side button and have its window open within this (Codex n4).
          */
         const val PARKED_EVIDENCE_MS = 250L
+        /**
+         * How long a late pin probe's answer waits on main before it is judged (#603): two of the service's 50 ms event
+         * batches (`notificationTimeout`), so a focus or window event from before the probe's sample is delivered first.
+         */
+        const val LATE_PIN_SETTLE_MS = 100L
         const val TAG = "PasteService"
     }
 
@@ -232,7 +270,29 @@ internal class EditorTargetTracker(
         val uniqueId: String? = null,
         /** Pinned when focus returned, not at the take's start (#589): every read of it needs its window focused. */
         val late: Boolean = false,
+        /**
+         * Pinned through the late pin's discovery, in a window that gave no root (#603): every read refreshes this exact
+         * node and nothing else ([refreshDiscoveredNode]); no sibling refocus. Always [late] as well.
+         */
+        val discovered: Boolean = false,
     )
+
+    /** The search for the focused editor (#603): found, or a focused window whose root Android did not give, or neither. */
+    private sealed interface FocusedSearch {
+        val found: TargetSnapshot? get() = (this as? Found)?.target
+
+        class Found(val target: TargetSnapshot) : FocusedSearch
+
+        class MissingRoot(val windowId: Int) : FocusedSearch
+
+        data object None : FocusedSearch
+    }
+
+    /**
+     * What the take's start knew when it armed a late pin discovery (#603), read on main with no accessibility call:
+     * the focus-event revision, and the keyboard pipe's session if input was started on it.
+     */
+    private class LatePinEvidence(val focusRevision: Int, val pipe: EditorInputSession.Captured?)
 
     private data class NotesPin(
         val host: AccessibilityNodeInfo,
@@ -278,6 +338,29 @@ internal class EditorTargetTracker(
     /** The node the last delivered focus event named, editor or not, and that event's time (uptime), #589. */
     private var lastFocusNode: AccessibilityNodeInfo? = null
     private var lastFocusAtUptimeMs = 0L
+
+    /** Bumped by every delivered focus event of an app the service searches, whether or not it carries a source (#603). */
+    private var focusRevision = 0
+
+    /**
+     * The one thread a late pin probe blocks on (#603). One worker at most; it exits after a few idle seconds, so
+     * nothing is resident at idle (`architecture-rules.md` RULE: no-idle-cost). Shut down at [close].
+     */
+    private val discoveryExecutor = ThreadPoolExecutor(0, 1, 5L, TimeUnit.SECONDS, LinkedBlockingQueue()) { runnable ->
+        Thread(runnable, "LatePinProbe").apply { isDaemon = true }
+    }
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val latePinDiscovery = LatePinDiscovery<AccessibilityNodeInfo, LatePinEvidence>(
+        background = { discoveryExecutor.execute(it) },
+        mainAfter = { runnable, delayMs -> mainHandler.postDelayed(runnable, delayMs) },
+        now = SystemClock::elapsedRealtime,
+        budgetMs = REFOCUS_WAIT_MS,
+        settleMs = LATE_PIN_SETTLE_MS,
+        probe = ::probeFocusedEditor,
+        adopt = ::adoptDiscovered,
+        release = AccessibilityNodeInfo::recycle,
+        log = { DebugLogger.log(TAG, it) },
+    )
 
     val notesConnection: EditorInputSession.Captured? get() = pinnedTarget?.notes?.captured
 
@@ -337,6 +420,8 @@ internal class EditorTargetTracker(
     fun rememberEditableTarget(event: AccessibilityEvent): Boolean {
         val eventPackage = event.packageName?.toString().orEmpty()
         if (!OwnFieldAdmission.searches(service.packageName, eventPackage)) return false
+        // Counted before the source is read: a window that gives no root can give no event source either (#603).
+        if (event.eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED) focusRevision++
 
         val source = event.source ?: return false
         try {
@@ -413,6 +498,7 @@ internal class EditorTargetTracker(
     fun pinTarget(insertionPending: Boolean): DictationTargetPin {
         if (insertionPending) return DictationTargetPin.INSERTION_BUSY
         endRefocusWait()
+        latePinDiscovery.end()
         pinnedTarget?.let { existing ->
             if (existing.notes == null && existing.node.refresh() && (editorRejection(existing.node) == null) && isInFocusedWindow(existing.windowId)) {
                 return DictationTargetPin.PINNED
@@ -438,9 +524,10 @@ internal class EditorTargetTracker(
             // Content-free codes from these same reads, logged when nothing is pinned (#589: Gmail and Telegram
             // started from the side button found no editor while the bubble's start found one).
             val trace = StringBuilder()
-            target = findFocusedEditableTarget({ service.windows }, ::isInFocusedWindow, trace = trace) { root ->
+            val search = findFocusedEditableTarget({ service.windows }, ::isInFocusedWindow, trace = trace) { root ->
                 if (root.packageName == SamsungNotesBody.PACKAGE) searchedNotes = true
             }
+            target = search.found
             if (target == null) {
                 DebugLogger.log(
                     TAG,
@@ -455,6 +542,9 @@ internal class EditorTargetTracker(
             if (target == null && lastRejection == EditorRule.NOT_FOCUSED) {
                 lastTarget?.takeIf(::armRefocusWait)?.let { return pinResolvedTarget(it, "refocused") }
             }
+            // The focused window gave no root (#603): the take starts unpinned and asks Android for its focused node
+            // off main; the answer may pin it late. Never beside a refocus wait, which already owns this take's pin.
+            if (search is FocusedSearch.MissingRoot && refocusWait == null) armLatePinDiscovery(search.windowId)
             clearTarget()
             lastTarget = target
             notifyObservedField()
@@ -492,7 +582,7 @@ internal class EditorTargetTracker(
         return pinResolvedTarget(target, "recovery")
     }
 
-    private fun pinResolvedTarget(target: TargetSnapshot, role: String): DictationTargetPin {
+    private fun pinResolvedTarget(target: TargetSnapshot, role: String, discovered: Boolean = false): DictationTargetPin {
         val notes = target.notesHost?.let { host ->
             val session = service.inputMethod as? EditorInputSession ?: return DictationTargetPin.NO_TARGET
             val captured = session.capture() ?: return DictationTargetPin.NO_TARGET
@@ -514,9 +604,10 @@ internal class EditorTargetTracker(
             notes = notes,
             uniqueId = runCatching { target.node.uniqueId }.getOrNull(),
             late = role == "refocused",
+            discovered = discovered && role == "refocused",
         )
         editorProbesLogged.clear()
-        DebugLogger.log(TAG, "Pinned $role editor package=${target.packageName} window=${target.windowId}")
+        DebugLogger.log(TAG, "Pinned $role editor package=${target.packageName} window=${target.windowId} discovered=$discovered")
         return DictationTargetPin.PINNED
     }
 
@@ -576,7 +667,7 @@ internal class EditorTargetTracker(
             if (!stillFocused && discover) {
                 // One fresh window-focus read confirms a discovered editor; the traversal itself used the snapshot.
                 found = runCatching {
-                    findFocusedEditableTarget({ windows }, inSnapshotFocus)?.let { candidate ->
+                    findFocusedEditableTarget({ windows }, inSnapshotFocus).found?.let { candidate ->
                         if (isInFocusedWindow(candidate.windowId)) {
                             candidate
                         } else {
@@ -649,6 +740,15 @@ internal class EditorTargetTracker(
         // A late pin never had the start's window-focus proof, so every read, the paste fallback included, asks again
         // (Codex review m12: the editor keeps its own focus flag in a window that lost input focus).
         if ((requireWindowFocus || expected.late) && !isInFocusedWindow(expected.windowId)) return null
+        // A pin discovered in a window that gives no root (#603) proves the exact saved node by refreshing it, before
+        // any root is looked up: the root may stay null for the whole take, and no other node may stand in for it.
+        if (expected.discovered) {
+            refreshDiscoveredNode(expected.node, expected.packageName, expected.windowId, expected.className, expected.viewId)?.let {
+                probeEditor("discovered_$it")
+                return null
+            }
+            return block(expected.node)
+        }
         val pinnedWindowRoot = findPinnedWindowRoot(expected) ?: run {
             probeEditor("root_missing")
             return null
@@ -700,6 +800,8 @@ internal class EditorTargetTracker(
     fun refocusPinnedNode(): RefocusResult {
         val expected = pinnedTarget ?: return RefocusResult.DECLINED
         if (expected.notes != null) return RefocusResult.DECLINED
+        // A discovered pin (#603) has no root to prove a sibling holds focus, so focus is never pulled for it.
+        if (expected.discovered) return RefocusResult.DECLINED
         val pinnedNode = expected.node
         var windowRoot: AccessibilityNodeInfo? = null
         var sibling: AccessibilityNodeInfo? = null
@@ -848,12 +950,23 @@ internal class EditorTargetTracker(
 
     fun clearPinnedTarget() {
         endRefocusWait()
+        latePinDiscovery.end()
         pinnedTarget?.node?.recycle()
         pinnedTarget = null
     }
 
+    /**
+     * Delivery admission (#603), on main: the take's late pin discovery ends here whatever it is doing, so an answer
+     * arriving after the words went to the clipboard can never pin.
+     */
+    fun endLatePinDiscovery() {
+        latePinDiscovery.end()
+    }
+
     /** Releases both node copies: the pin, then the remembered editor. Safe to call twice. */
     fun close() {
+        latePinDiscovery.close()
+        discoveryExecutor.shutdownNow()
         clearPinnedTarget()
         lastFocusNode?.recycle()
         lastFocusNode = null
@@ -862,12 +975,13 @@ internal class EditorTargetTracker(
     }
 
     /** The pin's search: the live window list and a live focus read for each question, as before #561. */
-    private fun findFocusedEditableTarget(): TargetSnapshot? = findFocusedEditableTarget({ service.windows }, ::isInFocusedWindow, allowNotesBody = false)
+    private fun findFocusedEditableTarget(): TargetSnapshot? = findFocusedEditableTarget({ service.windows }, ::isInFocusedWindow, allowNotesBody = false).found
 
     /**
      * The search for the editor focused in the window that holds input focus. [windows] and [inFocusedWindow]
      * are the window list and the window-focus question: live reads for the pin, the check's one snapshot for
-     * the bubble's probe.
+     * the bubble's probe. With no editor found it names the one focused window Android gave no root for, if that
+     * is the only focused window ([latePinWindow], #603).
      */
     private fun findFocusedEditableTarget(
         windows: () -> List<AccessibilityWindowInfo>,
@@ -875,7 +989,7 @@ internal class EditorTargetTracker(
         allowNotesBody: Boolean = true,
         trace: StringBuilder? = null,
         onFocusedRoot: (AccessibilityNodeInfo) -> Unit = {},
-    ): TargetSnapshot? {
+    ): FocusedSearch {
         // Only the window that currently holds input focus may supply the pin. An editor in a background
         // window keeps its own focus flag, so an unfiltered search could rediscover a stale editor in an
         // unfocused window and pin it, sending the words to the app the user just left (Codex review,
@@ -889,7 +1003,7 @@ internal class EditorTargetTracker(
                 trace?.append("active=${root.windowId}:")
                 findFocusedEditableTarget(root, allowNotesBody, trace)?.let { target ->
                     activeRoot.recycle()
-                    return target
+                    return FocusedSearch.Found(target)
                 }
             } else {
                 trace?.append("active=${root.windowId}:window_unfocused ")
@@ -899,6 +1013,7 @@ internal class EditorTargetTracker(
         activeRoot?.recycle()
 
         var focusedWindows = 0
+        var rootlessWindowId: Int? = null
         for (window in windows()) {
             if (!window.isFocused) continue
             focusedWindows++
@@ -909,16 +1024,17 @@ internal class EditorTargetTracker(
             val root = window.root
             if (root == null) {
                 trace?.append("w${window.id}:root_null ")
+                rootlessWindowId = window.id
                 continue
             }
             onFocusedRoot(root)
             trace?.append("w${window.id}:")
             val target = findFocusedEditableTarget(root, allowNotesBody, trace)
             root.recycle()
-            if (target != null) return target
+            if (target != null) return FocusedSearch.Found(target)
         }
         trace?.append("focusedWindows=$focusedWindows")
-        return null
+        return latePinWindow(focusedWindows, rootlessWindowId)?.let { FocusedSearch.MissingRoot(it) } ?: FocusedSearch.None
     }
 
     private fun findFocusedEditableTarget(
@@ -1065,6 +1181,94 @@ internal class EditorTargetTracker(
         refocusWait = null
     }
 
+    /**
+     * On main, at the take's start (#603): Gmail's compose window opened from a `mailto:` link holds input focus but
+     * Android gives no root for it, so the search could not read its editor. Arms the take's late pin discovery for
+     * that window, with the evidence the start can read without an accessibility call. The probe itself runs off main.
+     */
+    private fun armLatePinDiscovery(windowId: Int) {
+        val pipe = (service.inputMethod as? EditorInputSession)?.capture()
+        DebugLogger.log(TAG, "Late pin discovery armed: window=$windowId pipe=${pipe != null}")
+        latePinDiscovery.arm(windowId, LatePinEvidence(focusRevision, pipe))
+    }
+
+    /**
+     * OFF MAIN (#603): asks Android for the input-focused node directly, which needs no window root. Android searches
+     * every window, so a node outside [windowId] is never refreshed and is answered as such for main to refuse. The
+     * window-focus read follows the node's refresh. Reads and writes nothing of this tracker.
+     */
+    private fun probeFocusedEditor(windowId: Int): LatePinSample<AccessibilityNodeInfo>? {
+        val node = service.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return null
+        val refreshed = runCatching { node.windowId == windowId && node.refresh() }.getOrDefault(false)
+        return LatePinSample(
+            node = node,
+            windowId = node.windowId,
+            packageName = node.packageName?.toString(),
+            className = node.className?.toString().orEmpty(),
+            viewId = node.viewIdResourceName,
+            refreshed = refreshed,
+            editable = refreshed && node.isEditable,
+            focused = refreshed && node.isFocused,
+            visible = refreshed && node.isVisibleToUser,
+            windowFocused = refreshed && isInFocusedWindow(windowId),
+        )
+    }
+
+    /**
+     * On main, with a probe answer that arrived in time for the armed wait (#603). Judged by [latePinAdoption] from the
+     * probe's read and what main knows: admission read now, no pin since, no focus event since the pin, and pin-time
+     * evidence that the node is the take's field. The evidence is the keyboard pipe's session, started for the node's
+     * app at the pin and still the same session now (a field switch restarts it), or the last focus event before the
+     * pin naming this very node. Makes no accessibility call. Owns [sample]'s node.
+     */
+    private fun adoptDiscovered(wait: LatePinDiscovery.Wait<LatePinEvidence>, sample: LatePinSample<AccessibilityNodeInfo>) {
+        val evidence = wait.context
+        val appPackage = sample.packageName
+        val admitted = OwnFieldAdmission.searches(service.packageName, appPackage) &&
+            OwnFieldAdmission.accepts(service.packageName, appPackage, sample.viewId)
+        val pipe = evidence.pipe
+        val pipeHeld = pipe != null && appPackage != null && pipe.packageName == appPackage &&
+            (service.inputMethod as? EditorInputSession)?.isLive(pipe) == true
+        val outcome = latePinAdoption(
+            alreadyPinned = pinnedTarget != null,
+            sameWindow = sample.windowId == wait.windowId,
+            windowFocused = sample.windowFocused,
+            rejection = if (!sample.refreshed) "refresh_failed" else EditorRule.rejection(sample.editable, sample.focused, sample.visible, admitted),
+            focusMoved = focusRevision != evidence.focusRevision,
+            corroborated = pipeHeld || lastFocusNode?.let { it == sample.node } == true,
+        )
+        DebugLogger.log(TAG, "Late pin discovery ended: check=$outcome")
+        try {
+            if (outcome != PIN_OK || appPackage == null) return
+            val snapshot = TargetSnapshot(
+                node = sample.node,
+                packageName = appPackage,
+                windowId = sample.windowId,
+                className = sample.className,
+                viewId = sample.viewId,
+                capturedAtMs = SystemClock.elapsedRealtime(),
+            )
+            if (pinResolvedTarget(snapshot, "refocused", discovered = true) == DictationTargetPin.PINNED) onLatePin(LatePin(sample.viewId))
+        } finally {
+            sample.node.recycle()
+        }
+    }
+
+    /**
+     * On main, for every window event while a late pin discovery is armed (#603): the armed window no longer holding
+     * input focus ends it. Reads the window list only, never a root.
+     */
+    fun observeLatePinWindow(event: AccessibilityEvent) {
+        val windowId = latePinDiscovery.armedWindowId ?: return
+        if (event.eventType != AccessibilityEvent.TYPE_WINDOWS_CHANGED &&
+            event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+        ) return
+        if (!isInFocusedWindow(windowId)) {
+            DebugLogger.log(TAG, "Late pin discovery ended: check=window_moved")
+            latePinDiscovery.end()
+        }
+    }
+
     /** [PIN_OK] when the remembered editor may be reused as is, else why not; refreshes it once. */
     private fun rememberedRejection(target: TargetSnapshot): String {
         if (!target.node.refresh()) return "refresh_failed"
@@ -1127,10 +1331,6 @@ internal class EditorTargetTracker(
             expectedWindowId = token.windowId,
         )
 
-    private fun matchesPinnedTarget(node: AccessibilityNodeInfo, token: TargetToken): Boolean {
-        if (node.packageName?.toString() != token.packageName) return false
-        if (node.windowId != token.windowId) return false
-        if (node.className?.toString().orEmpty() != token.className) return false
-        return token.viewId == null || node.viewIdResourceName == token.viewId
-    }
+    private fun matchesPinnedTarget(node: AccessibilityNodeInfo, token: TargetToken): Boolean =
+        nodeMatchesPin(node, token.packageName, token.windowId, token.className, token.viewId)
 }

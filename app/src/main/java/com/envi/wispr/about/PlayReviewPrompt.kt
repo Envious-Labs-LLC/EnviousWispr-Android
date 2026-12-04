@@ -273,14 +273,14 @@ internal object PlayReviewPrompt {
     private const val GRACE_MS = 1_500L
 
     /**
-     * Starts one attempt for this open once [shellLoaded] first reports true. The first pause from the moment it
+     * Starts one attempt for this open once [screenReady] first reports true (the screen past its loading view). The first pause from the moment it
      * starts, or the first window-focus loss from the moment it starts, cancels it for good; returning does not
      * restart it. The caller cancels the returned job on the user's first touch or key in the app: someone busy
      * (typing a History search, say) is never interrupted, and before the cooldown is reserved that costs nothing.
      */
     fun start(
         activity: ComponentActivity,
-        shellLoaded: Flow<Boolean>,
+        screenReady: Flow<Boolean>,
         prefs: AppPreferences,
         history: TranscriptRepository,
         runWentWell: () -> Boolean,
@@ -306,7 +306,7 @@ internal object PlayReviewPrompt {
             activity.lifecycle.addObserver(pause)
             focusObserver = activity.window.decorView.viewTreeObserver.also { it.addOnWindowFocusChangeListener(focus) }
             try {
-                shellLoaded.first { it }
+                screenReady.first { it }
                 delay(GRACE_MS)
                 PlayReviewAttempt(
                     readPrefs = prefs::readReviewPromptPrefs,

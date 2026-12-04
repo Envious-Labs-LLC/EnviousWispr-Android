@@ -160,7 +160,8 @@ listener cancels it on the first focus loss. It is never restarted on resume or 
    exactly once in the attempt's `finally` (which also detaches both listeners on every exit) and never by
    the Play Task's completion. It prevents two simultaneous attempts in one process; it is never a permanent
    latch.
-2. Wait for the shell's first loaded frame (`shell.loaded`) with onboarding not showing, then `delay(1_500)`.
+2. Wait until the screen is past its loading view (the same four states as `AppUiState.loading`: shell,
+   History, Dictionary and readiness loaded; code review round 18) with onboarding not showing, then `delay(1_500)`.
    The user's first touch or key in the app (`SettingsActivity.onUserInteraction`) cancels the attempt for
    this open: someone typing a History search is busy, and before the reservation that costs no cooldown
    (code review round 6). The card therefore asks only someone who opened the app and paused.

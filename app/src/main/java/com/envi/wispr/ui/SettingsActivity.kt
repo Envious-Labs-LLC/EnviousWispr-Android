@@ -38,6 +38,7 @@ import com.envi.wispr.vocabulary.CustomTermRepository
 import com.envi.wispr.vocabulary.ui.DictionaryViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
@@ -133,7 +134,10 @@ class SettingsActivity : ComponentActivity() {
         ) {
             reviewAttempt = PlayReviewPrompt.start(
                 activity = this,
-                shellLoaded = shellViewModel.state.map { it.loaded },
+                // The same four the screen waits on (`AppUiState.loading`): never over "Preparing EnviousWispr".
+                screenReady = combine(
+                    shellViewModel.state, historyViewModel.state, dictionaryViewModel.state, readinessViewModel.state,
+                ) { shell, history, dictionary, readiness -> shell.loaded && history.loaded && dictionary.loaded && readiness.loaded },
                 prefs = AppPreferences(applicationContext),
                 history = TranscriptRepository(EnviousWisprDatabase.get(applicationContext).transcriptDao()),
                 // No journal means no one reported this run's endings: hold rather than guess.

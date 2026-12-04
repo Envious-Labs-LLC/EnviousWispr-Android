@@ -239,6 +239,14 @@ class PlayReviewPromptTest {
     }
 
     @Test
+    fun onlyAnInstallPlayItselfStartedCountsAsPlay() {
+        assertEquals(InstallSource.PLAY, reviewInstallSource("com.android.vending", "com.android.vending"))
+        assertEquals("a sideload whose record names Play", InstallSource.OTHER, reviewInstallSource("com.android.vending", "com.android.shell"))
+        assertEquals(InstallSource.OTHER, reviewInstallSource("com.android.vending", null))
+        assertEquals(InstallSource.NONE, reviewInstallSource(null, null))
+    }
+
+    @Test
     fun aPendingModelUpdateLetsItsQuestionGoFirst() = runTest {
         val rig = Rig().apply { updatePending = true }
         rig.attempt(StandardTestDispatcher(testScheduler)).run()

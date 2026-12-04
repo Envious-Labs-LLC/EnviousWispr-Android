@@ -124,6 +124,25 @@ internal fun isFreshLauncherOpen(
     fromHomeApp: () -> Boolean,
 ): Boolean = !restored && !fromRecents && action == Intent.ACTION_MAIN && launcherCategory && !hasData && fromHomeApp()
 
+/**
+ * The rating card's install source: Play only when Play both is the installer of record and started the install.
+ * The installer of record can be set by hand (`adb install -i com.android.vending`) without Play doing anything;
+ * the initiating installer cannot. Telemetry keeps its own classification ([InstallSource.of]).
+ */
+internal fun reviewInstallSource(installer: String?, initiator: String?): InstallSource {
+    val recorded = InstallSource.from(installer)
+    return if (recorded == InstallSource.PLAY && initiator != PLAY_STORE_PACKAGE) InstallSource.OTHER else recorded
+}
+
+private fun reviewInstallSource(context: android.content.Context): InstallSource = try {
+    val info = context.packageManager.getInstallSourceInfo(context.packageName)
+    reviewInstallSource(info.installingPackageName, info.initiatingPackageName)
+} catch (_: Exception) {
+    InstallSource.UNKNOWN
+}
+
+private const val PLAY_STORE_PACKAGE = "com.android.vending"
+
 /** A referrer the sender supplied itself, rather than Android's record of the caller: never trusted. */
 internal fun callerNamedReferrer(hasReferrerExtra: Boolean, hasReferrerNameExtra: Boolean): Boolean =
     hasReferrerExtra || hasReferrerNameExtra
@@ -329,7 +348,7 @@ internal object PlayReviewPrompt {
                 delay(GRACE_MS)
                 PlayReviewAttempt(
                     readPrefs = prefs::readReviewPromptPrefs,
-                    installSource = { InstallSource.of(activity) },
+                    installSource = { reviewInstallSource(activity) },
                     delivered = history::deliveredCreatedAtMs,
                     modelUpdatePending = {
                         val root = ModelStorage.root(activity)

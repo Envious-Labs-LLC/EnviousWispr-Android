@@ -136,6 +136,8 @@ Order: onboarding, install source, cooldown (a `lastAskedMs` after `now` holds),
 `gate` runs before the Room read so a held user costs no query.
 
 ### 3.3 Admission (which opens may ask)
+Play means Play both recorded and started the install (`reviewInstallSource`: the installer of record can be
+set by hand, the initiating installer cannot; telemetry's own `InstallSource.of` is unchanged; confirming review 2).
 Never on a blocked phone (`DeviceTier.BLOCKED`: the unsupported-phone screen is the only surface; confirming
 review). Only a FRESH launcher open: `SettingsActivity.onCreate` with `savedInstanceState == null` AND
 `intent.action == Intent.ACTION_MAIN` AND `intent.hasCategory(Intent.CATEGORY_LAUNCHER)` AND

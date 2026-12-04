@@ -209,8 +209,7 @@ internal object AccessibilityInsertionRules {
         if (isSingleInsertion(before, selection, inserted, actual)) {
             return Judgement.VERIFIED
         }
-        val trimmedInserted = trimmedTrailingSpaceCandidate(verification)
-        if (trimmedInserted != null && actual == before + trimmedInserted) {
+        if (landedWithTrimmedSpace(verification, before, actual)) {
             return Judgement.VERIFIED
         }
         return Judgement.MISS
@@ -354,11 +353,16 @@ internal object AccessibilityInsertionRules {
      * payload, or null when the trimmed rule did not decide this read.
      */
     fun trimmedSpaceRecord(verification: Verification, after: EditorRead): Verification? {
-        val trimmed = trimmedTrailingSpaceCandidate(verification) ?: return null
         val before = verification.beforeText ?: return null
         val actual = after.text?.takeUnless { after.isShowingHintText } ?: return null
-        if (foldSpaces(actual) != foldSpaces(before) + trimmed) return null
+        if (!landedWithTrimmedSpace(verification, foldSpaces(before), foldSpaces(actual))) return null
         return verification.copy(insertedText = verification.insertedText.dropLast(1), allowsTrimmedTrailingSpace = false)
+    }
+
+    /** The one trimmed-space match [judge] and [trimmedSpaceRecord] share, on space-folded texts (#495, Codex r2 review 6). */
+    private fun landedWithTrimmedSpace(verification: Verification, foldedBefore: String, foldedActual: String): Boolean {
+        val trimmed = trimmedTrailingSpaceCandidate(verification) ?: return false
+        return foldedActual == foldedBefore + trimmed
     }
 
     /**

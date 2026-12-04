@@ -136,7 +136,7 @@ class PinRefocusWaitTest {
 
     @Test
     fun `the refocus fallback asks for window focus again right before its focus action`() {
-        val refocus = PasteSources.slice(tracker, "fun refocusPinnedNode(deadlineMs: Long): RefocusResult {", "\n    }\n")
+        val refocus = PasteSources.slice(tracker, "fun refocusPinnedNode(): RefocusResult {", "\n    }\n")
         val again = refocus.lastIndexOf("if (!isInFocusedWindowUncached(expected.windowId)) return RefocusResult.DECLINED")
         assertTrue(again > refocus.indexOf("siblingHoldsFocus") && again < refocus.indexOf("performAction(AccessibilityNodeInfo.ACTION_FOCUS)"))
     }

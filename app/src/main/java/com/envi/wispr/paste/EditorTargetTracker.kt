@@ -695,9 +695,9 @@ internal class EditorTargetTracker(
      * - the pinned node refreshes, is visible, editable and focusable, matches the pin, is not already
      *   focused, and advertises `ACTION_FOCUS`;
      * - the window's input-focused node is a DIFFERENT editable node (a sibling holds focus, not "nothing").
-     * Never changes text and never moves focus across windows, and never acts at or after [deadlineMs] (elapsed realtime).
+     * Never changes text and never moves focus across windows.
      */
-    fun refocusPinnedNode(deadlineMs: Long): RefocusResult {
+    fun refocusPinnedNode(): RefocusResult {
         val expected = pinnedTarget ?: return RefocusResult.DECLINED
         if (expected.notes != null) return RefocusResult.DECLINED
         val pinnedNode = expected.node
@@ -730,12 +730,9 @@ internal class EditorTargetTracker(
             sibling?.recycle()
             windowRoot?.recycle()
         }
-        if (SystemClock.elapsedRealtime() >= deadlineMs) return RefocusResult.DECLINED
         // Asked again right before the action, uncached (#592): a pane switch whose window event is still queued on
         // main must not let ACTION_FOCUS pull focus in the departed pane (Codex m15, m16).
         if (!isInFocusedWindowUncached(expected.windowId)) return RefocusResult.DECLINED
-        // That query is a blocking system call: one that returns after the deadline must not lead to the action.
-        if (SystemClock.elapsedRealtime() >= deadlineMs) return RefocusResult.DECLINED
         // The one focus action. A throw here may have moved focus, so it is its own result.
         return try {
             if (pinnedNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)) RefocusResult.ACCEPTED else RefocusResult.REJECTED

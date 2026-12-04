@@ -16,6 +16,7 @@ import com.envi.wispr.telemetry.AnalyticsEvent
 import com.envi.wispr.telemetry.InstallSource
 import com.envi.wispr.telemetry.Telemetry
 import com.google.android.play.core.review.ReviewInfo
+import com.google.android.play.core.review.ReviewManager
 import com.google.android.play.core.review.ReviewManagerFactory
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -265,7 +266,7 @@ internal object PlayReviewPrompt {
                     installSource = { InstallSource.of(activity) },
                     delivered = history::deliveredCreatedAtMs,
                     reserve = prefs::setReviewPromptLastAskedMs,
-                    gateway = playGateway(activity),
+                    gateway = playReviewGateway(ReviewManagerFactory.create(activity.applicationContext), activity),
                     inForeground = { isForeground(activity) },
                     nothingToInterrupt = {
                         !badEndingThisRun() &&
@@ -285,21 +286,24 @@ internal object PlayReviewPrompt {
     private fun isForeground(activity: Activity): Boolean =
         !activity.isFinishing && activity.hasWindowFocus() &&
             (activity as? ComponentActivity)?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.RESUMED) == true
+}
 
-    /** Play's manager. Nothing listens for the launch's completion, so nothing outlives the call. */
-    private fun playGateway(activity: Activity) = ReviewGateway {
-        val manager = ReviewManagerFactory.create(activity.applicationContext)
-        val info = suspendCancellableCoroutine<ReviewInfo> { continuation ->
-            // Play's Task cannot drop a listener, so the listener holds only this slot, emptied on cancellation:
-            // a late answer never keeps a closed screen alive.
-            val slot = AtomicReference<CancellableContinuation<ReviewInfo>?>(continuation)
-            continuation.invokeOnCancellation { slot.set(null) }
-            manager.requestReviewFlow().addOnCompleteListener { task ->
-                val waiting = slot.getAndSet(null) ?: return@addOnCompleteListener
-                if (task.isSuccessful) waiting.resume(task.result)
-                else waiting.resumeWithException(task.exception ?: IllegalStateException("review request failed"))
-            }
+/**
+ * Play's request and launch over [manager] (the real one, or Play's `FakeReviewManager` in a device test). The
+ * prepared [ReviewInfo] goes to the launch unchanged. Nothing listens for the launch's completion, so nothing
+ * outlives the call.
+ */
+internal fun playReviewGateway(manager: ReviewManager, activity: Activity) = ReviewGateway {
+    val info = suspendCancellableCoroutine<ReviewInfo> { continuation ->
+        // Play's Task cannot drop a listener, so the listener holds only this slot, emptied on cancellation:
+        // a late answer never keeps a closed screen alive.
+        val slot = AtomicReference<CancellableContinuation<ReviewInfo>?>(continuation)
+        continuation.invokeOnCancellation { slot.set(null) }
+        manager.requestReviewFlow().addOnCompleteListener { task ->
+            val waiting = slot.getAndSet(null) ?: return@addOnCompleteListener
+            if (task.isSuccessful) waiting.resume(task.result)
+            else waiting.resumeWithException(task.exception ?: IllegalStateException("review request failed"))
         }
-        ReviewFlow { manager.launchReviewFlow(activity, info) }
     }
+    ReviewFlow { manager.launchReviewFlow(activity, info) }
 }

@@ -19,6 +19,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.envi.wispr.about.PlayReviewPrompt
 import com.envi.wispr.about.isFreshLauncherOpen
+import com.envi.wispr.models.ModelBootstrapApplication
 import com.envi.wispr.settings.AppPreferences
 import com.envi.wispr.telemetry.AnalyticsEvent
 import com.envi.wispr.telemetry.Telemetry
@@ -134,7 +135,10 @@ class SettingsActivity : ComponentActivity() {
                 prefs = AppPreferences(applicationContext),
                 history = TranscriptRepository(EnviousWisprDatabase.get(applicationContext).transcriptDao()),
                 // No journal yet means no one can say how this run's takes ended: hold rather than guess.
-                badEndingThisRun = { Telemetry.journal?.badEndingThisRun ?: true },
+                badEndingThisRun = {
+                    (Telemetry.journal?.badEndingThisRun ?: true) ||
+                        ModelBootstrapApplication.takeDelivery(applicationContext).deliveryFailedThisRun
+                },
             )
         }
 

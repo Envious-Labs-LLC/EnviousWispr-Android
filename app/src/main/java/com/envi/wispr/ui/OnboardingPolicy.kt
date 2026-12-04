@@ -491,8 +491,17 @@ internal class TakeDeliveryObserver(
     val practice: PracticeTakeTracker,
     val settlement: OnboardingSettlement,
 ) {
+    /**
+     * Whether a take of this process run handed over words that did not land (#611: the rating card never follows a
+     * failure in the same run). Set before the fan-out, the moment the outcome arrives.
+     */
+    @Volatile
+    var deliveryFailedThisRun: Boolean = false
+        private set
+
     fun onTerminal(takeId: String, result: String) {
         if (takeId.isBlank()) return
+        if (isFailedDelivery(result)) deliveryFailedThisRun = true
         runCatching { practice.onTerminal(takeId, result) }
         runCatching { settlement.onTerminal(takeId, result) }
     }
@@ -500,6 +509,22 @@ internal class TakeDeliveryObserver(
     companion object {
         /** Explicit no-delivery sentinel for wordless endings and pre-handoff teardowns. */
         const val RESULT_NOT_DELIVERED = "not_delivered"
+
+        /**
+         * Words that should have reached the editor and did not, or could not be shown to have: every service
+         * fallback and the failed copy. The owner's own clipboard copy (which the clipboard route chooses on
+         * purpose), History-only recovery and a wordless ending are not delivery failures.
+         */
+        private val FAILED_DELIVERIES = setOf(
+            InsertionResults.INSERTION_FAILED,
+            InsertionResults.COPY_ONLY,
+            InsertionResults.COPY_ONLY_INTERRUPTED,
+            InsertionResults.COPY_ONLY_SERVICE_DESTROYED,
+            InsertionResults.COPY_ONLY_UNVERIFIED,
+            InsertionResults.UNVERIFIED_NOT_COPIED,
+        )
+
+        fun isFailedDelivery(result: String): Boolean = result in FAILED_DELIVERIES
     }
 }
 

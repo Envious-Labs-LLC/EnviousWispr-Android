@@ -178,7 +178,9 @@ listener cancels it on the first focus loss. It is never restarted on resume or 
    outside `TakeJournalWriter.FINE_ENDINGS`, completed, cancelled, discarded, no_speech, as issue #611 asks:
    "no failed take in that run". `TakeJournalWriter.badEndingThisRun` is set the moment the owner hands over
    the ending, before any write, so no queue lag opens a window; no journal yet also holds; code review rounds
-   7 and 8; checked before the request too), an idle take and no insertion waiting for its editor
+   7 and 8; checked before the request too), no failed delivery this run (`TakeDeliveryObserver.deliveryFailedThisRun`:
+   a take can end `completed` and its words still not land; every service fallback and a failed copy count, the
+   owner's own clipboard copy does not; code review round 9), an idle take and no insertion waiting for its editor
    (`PasteAccessibilityService.insertionPending`; a split-screen History retry keeps our app focused; code
    review round 5) and no dictionary Undo notice on screen (`PasteAccessibilityService.undoNoticeShowing`, a
    non-focusable overlay; code review round 6) and no screen reader exploring by touch
@@ -261,6 +263,8 @@ History rows are the source of truth for use; the DataStore key for the cooldown
 - Local `.claude/knowledge/telemetry.md` rows table.
 
 ## 11. Testing
+- `PlayReviewGatewayDeviceTest` (device): the production adapter `playReviewGateway` over Play's
+  `FakeReviewManager` (external) launches the very card Play prepared (code review round 9).
 - `PlayReviewPromptTest` (JVM, decision): each `ReviewHold`; boundaries 9/10 rows, 2/3 days, 90 days minus/plus
   one millisecond; a day split by timezone; future rows and future `lastAskedMs`; old days beyond any recent
   window still count.

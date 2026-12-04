@@ -12,6 +12,8 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import com.envi.wispr.insertion.InsertionResults
+import com.envi.wispr.ui.TakeDeliveryObserver
 import org.junit.Test
 import java.time.ZoneId
 import java.time.ZoneOffset
@@ -271,5 +273,19 @@ class PlayReviewPromptTest {
         first.join()
         assertFalse(rig.guard.get())
         assertEquals(listOf(ReviewPromptResult.LAUNCH_CALLED), rig.reports)
+    }
+
+    @Test
+    fun onlyWordsThatShouldHaveLandedAndDidNotCountAsAFailedDelivery() {
+        val failed = listOf(
+            InsertionResults.INSERTION_FAILED, InsertionResults.COPY_ONLY, InsertionResults.COPY_ONLY_INTERRUPTED,
+            InsertionResults.COPY_ONLY_SERVICE_DESTROYED, InsertionResults.COPY_ONLY_UNVERIFIED, InsertionResults.UNVERIFIED_NOT_COPIED,
+        )
+        val fine = listOf(
+            InsertionResults.COMMITTED, InsertionResults.PASTED, InsertionResults.CLIPBOARD, InsertionResults.HISTORY_ONLY,
+            TakeDeliveryObserver.RESULT_NOT_DELIVERED,
+        )
+        failed.forEach { assertTrue(it, TakeDeliveryObserver.isFailedDelivery(it)) }
+        fine.forEach { assertFalse(it, TakeDeliveryObserver.isFailedDelivery(it)) }
     }
 }

@@ -533,11 +533,8 @@ class PasteAccessibilityService : AccessibilityService() {
             event.windowChanges and AccessibilityEvent.WINDOWS_CHANGE_REMOVED != 0
         ) dictionaryWatch?.windowRemoved(event.windowId)
         // #574: the focus revision a running proof is judged against, from metadata only.
-        when (focusMove(event.eventType, event.windowChanges, remembered)) {
-            FocusMove.NONE -> Unit
-            FocusMove.REMEMBERED_VIEW -> dictionaryWatch?.focusChanged(tracker::remembers)
-            FocusMove.OTHER -> dictionaryWatch?.focusChanged(null)
-        }
+        val focusMove = focusMove(event.eventType, event.windowChanges, remembered)
+        if (focusMove != FocusMove.NONE) dictionaryWatch?.focusChanged(focusMove, event.windowId, tracker::remembers)
         bubble.updateBubbleFromEvent(event, remembered)
         runner.onAccessibilityEvent(event.packageName?.toString())
     }

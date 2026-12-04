@@ -136,6 +136,12 @@ internal sealed interface RearmStep {
     /** Resolve the text event's source off main; only the dictated field's own edit ends the wait. */
     data object CheckSource : RearmStep
 
+    /** Hold the text event, unread, until the proof answers; its source is resolved before any re-arm. */
+    data object Hold : RearmStep
+
+    /** The proof passed: resolve every held event's source off main, one at a time, before the re-arm. */
+    data object ResolveHeld : RearmStep
+
     /** Read the focused editor off main now; the answer must carry [token]. */
     data class Prove(val generation: Long, val token: Int) : RearmStep
 
@@ -176,17 +182,23 @@ internal class EditWatchRearm(
     private sealed interface Phase {
         data object AwaitingStart : Phase
         data class Proving(val generation: Long, val token: Int) : Phase
+        /** The proof passed; [proved] waits on the sources of [remaining] held text events. */
+        class Resolving(val proved: RearmStep.Rearm, var remaining: Int) : Phase
         data object Ended : Phase
     }
 
     private var phase: Phase = Phase.AwaitingStart
     private var tokens = 0
 
+    /** Text events held since the proof began, bounded by [MAX_HELD_TEXT_EVENTS]. */
+    private var held = 0
+
     /** Which phase the wait is in, for the expiry line (state only). */
     val state: String
         get() = when (phase) {
             Phase.AwaitingStart -> "awaiting_start"
             is Phase.Proving -> "proving"
+            is Phase.Resolving -> "resolving"
             Phase.Ended -> "ended"
         }
 
@@ -198,7 +210,7 @@ internal class EditWatchRearm(
     /** An input session started on the pipe at [generation] for [packageName]; [optedOut]: the editor asks for no learning. */
     fun onStart(generation: Long, packageName: String?, optedOut: Boolean, now: Long): RearmStep = when (phase) {
         Phase.Ended -> RearmStep.Wait
-        is Phase.Proving -> end("second_input_session")
+        is Phase.Proving, is Phase.Resolving -> end("second_input_session")
         Phase.AwaitingStart -> when {
             now >= deadline -> end("deadline_passed")
             generation <= sinceGeneration -> end("stale_input_generation")
@@ -215,32 +227,43 @@ internal class EditWatchRearm(
     /** An input session finished on the pipe. Before the start it only clears the way; during the read it moves the session. */
     fun onFinish(): RearmStep = when (phase) {
         Phase.Ended, Phase.AwaitingStart -> RearmStep.Wait
-        is Phase.Proving -> end("input_finished_during_proof")
+        is Phase.Proving, is Phase.Resolving -> end("input_finished_during_proof")
     }
 
     /**
      * A text-changed event, judged by its [TextEventMeta] alone: its text is never read here. Only one from the
      * target's window and package, at or after [evidenceSince], can matter, and only when its source is the dictated
-     * field (the exact-source rule the active watch uses): before the start its source is resolved
-     * ([RearmStep.CheckSource], answered by [onSourceAnswered]); during the proof's read it cannot be resolved beside
-     * the read, so it ends the wait.
+     * field (the exact-source rule the active watch uses): before the start its source is resolved at once
+     * ([RearmStep.CheckSource], answered by [onSourceAnswered]). From the start on it is held ([RearmStep.Hold]) and
+     * resolved after the proof passes ([RearmStep.ResolveHeld]), so a sibling's edit is ignored whenever it lands; more
+     * than [MAX_HELD_TEXT_EVENTS] held ends the wait.
      */
-    fun onTextEvent(event: TextEventMeta): RearmStep = when {
-        phase == Phase.Ended -> RearmStep.Wait
-        event.eventTime < evidenceSince || event.windowId != windowId || event.packageName != packageName -> RearmStep.Wait
-        phase is Phase.Proving -> end("text_event_during_proof")
-        else -> RearmStep.CheckSource
+    fun onTextEvent(event: TextEventMeta): RearmStep {
+        if (phase == Phase.Ended) return RearmStep.Wait
+        if (event.eventTime < evidenceSince || event.windowId != windowId || event.packageName != packageName) return RearmStep.Wait
+        val resolving = phase as? Phase.Resolving
+        if (phase !is Phase.Proving && resolving == null) return RearmStep.CheckSource
+        if (held >= MAX_HELD_TEXT_EVENTS) return end("text_events_overflow_during_proof")
+        held += 1
+        resolving?.let { it.remaining += 1 }
+        return RearmStep.Hold
     }
 
     /**
-     * The source of a [RearmStep.CheckSource] event, resolved off main: true, the dictated field (its own edit ends the
-     * wait); false, another node (ignored); null, unknown (missing source trust ends the wait).
+     * The source of a checked or held text event, resolved off main: true, the dictated field (its own edit ends the
+     * wait); false, another node (ignored); null, unknown (missing source trust ends the wait). The last held event's
+     * sibling answer releases the passed proof's re-arm.
      */
-    fun onSourceAnswered(isTarget: Boolean?): RearmStep = when {
-        phase == Phase.Ended -> RearmStep.Wait
-        isTarget == null -> end("text_event_source_unavailable")
-        isTarget -> end("text_event_while_awaiting_input")
-        else -> RearmStep.Wait
+    fun onSourceAnswered(isTarget: Boolean?): RearmStep {
+        val resolving = phase as? Phase.Resolving
+        return when {
+            phase == Phase.Ended -> RearmStep.Wait
+            isTarget == null -> end("text_event_source_unavailable")
+            isTarget -> end(if (resolving != null) "text_event_during_proof" else "text_event_while_awaiting_input")
+            resolving == null -> RearmStep.Wait
+            --resolving.remaining > 0 -> RearmStep.Wait
+            else -> { phase = Phase.Ended; resolving.proved }
+        }
     }
 
     /**
@@ -299,7 +322,17 @@ internal class EditWatchRearm(
             else -> null
         }
         if (failed != null) return end(failed)
+        val proved = RearmStep.Rearm(insertion, proving.generation, now, deadline)
+        if (held > 0) {
+            phase = Phase.Resolving(proved, held)
+            return RearmStep.ResolveHeld
+        }
         phase = Phase.Ended
-        return RearmStep.Rearm(insertion, proving.generation, now, deadline)
+        return proved
+    }
+
+    companion object {
+        /** Text events a proof may hold for source resolution; one more ends the wait. */
+        const val MAX_HELD_TEXT_EVENTS = 8
     }
 }

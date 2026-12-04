@@ -180,12 +180,10 @@ class UncachedWindowFocusTest {
         assertTrue(pinnedFocused.contains("if (!focused) target.notes?.departed = true"))
         assertFalse(pinnedFocused.contains("isInFocusedWindow("))
 
-        // 2. isInFocusedWindowUncached routes through uncachedWindowFocused and the counted gate over service::setCacheEnabled
-        // (#574: overlapping readers on and off main never undo each other; the gate restores the cache's own state).
+        // 2. isInFocusedWindowUncached routes through uncachedWindowFocused with service::setCacheEnabled.
         val uncachedHelper = PasteSources.slice(tracker, "private fun isInFocusedWindowUncached(windowId: Int): Boolean =", "\n    )")
-        assertTrue(uncachedHelper.contains("isCacheEnabled = { true }"))
-        assertTrue(uncachedHelper.contains("setCacheEnabled = cacheBypass::setCacheEnabled"))
-        assertTrue(tracker.contains("private val cacheBypass = CacheBypassGate(isEnabled = { service.isCacheEnabled }, setEnabled = service::setCacheEnabled)"))
+        assertTrue(uncachedHelper.contains("isCacheEnabled = { service.isCacheEnabled }"))
+        assertTrue(uncachedHelper.contains("setCacheEnabled = service::setCacheEnabled"))
         assertTrue(uncachedHelper.contains("focusedWhileUncached = { service.windows.any { it.id == windowId && it.isFocused } }"))
 
         // 3. Notes commit checks pinnedWindowFocused before latching pin.dispatched = true.

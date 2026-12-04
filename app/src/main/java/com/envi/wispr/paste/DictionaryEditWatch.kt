@@ -86,6 +86,9 @@ internal class DictionaryEditWatch(
         /** Window or focus moves delivered while waiting, and their count when the running proof began. */
         var focusMoves = 0
         var focusMovesAtProof = 0
+        /** Copies of the text events held during the proof ([RearmStep.Hold]), resolved one at a time after it passes. */
+        val held = ArrayDeque<AccessibilityEvent>()
+        var resolvingHeld = false
     }
 
     @Volatile private var watch: Observation? = null
@@ -219,14 +222,13 @@ internal class DictionaryEditWatch(
 
     /**
      * #574, on main: window focus or view focus moved. Counted only while a watch waits, from the event's metadata, with
-     * no IPC; a proof whose read started before the move is discarded when it answers. [isTarget] is given for a view
-     * focus the tracker remembered, and a focus landing on the saved target itself is not a move away; a window focus
-     * change (null) always counts.
+     * no IPC; a proof whose read started before a departure ([isFocusDeparture]) is discarded when it answers.
+     * [isTarget] says whether a remembered view focus is the saved target itself; [eventWindowId] is the event's window.
      */
-    fun focusChanged(isTarget: ((AccessibilityNodeInfo) -> Boolean)?) {
+    fun focusChanged(move: FocusMove, eventWindowId: Int, isTarget: (AccessibilityNodeInfo) -> Boolean) {
         val waiting = awaiting ?: return
-        val onTarget = isTarget != null && runCatching { isTarget(waiting.target.node) }.getOrDefault(false)
-        if (!onTarget) waiting.focusMoves += 1
+        val onTarget = move == FocusMove.REMEMBERED_VIEW && runCatching { isTarget(waiting.target.node) }.getOrDefault(false)
+        if (isFocusDeparture(move, eventWindowId, waiting.rearm.windowId, onTarget)) waiting.focusMoves += 1
     }
 
     /** #574, on main: a window was removed. */
@@ -241,6 +243,9 @@ internal class DictionaryEditWatch(
             RearmStep.Wait -> Unit
             // Only [onTextChanged] holds an event to resolve; any other path asking for a source has none to trust.
             RearmStep.CheckSource -> cancel("text_event_source_unavailable")
+            // Likewise only [onTextChanged] holds an event; nothing else is ever held.
+            RearmStep.Hold -> Unit
+            RearmStep.ResolveHeld -> { waiting.resolvingHeld = true; resolveNextHeld(waiting) }
             is RearmStep.Cancel -> cancel(next.check)
             is RearmStep.Prove -> prove(waiting, next.token)
             is RearmStep.Rearm -> rearm(waiting, next)
@@ -266,10 +271,24 @@ internal class DictionaryEditWatch(
         val timeout = Runnable { step(waiting, waiting.rearm.proofTimedOut(token)) }
         waiting.proofTimeout = timeout
         main.postDelayed(timeout, REARM_PROOF_MS)
+        // Released once, before the answer is posted, so the held events' source checks can take the slot.
+        val slotHeld = AtomicBoolean(true)
+        fun release() { if (slotHeld.compareAndSet(true, false)) sourceSlot.set(false) }
         sourceScope.launch {
-            val read = if (awaiting === waiting && DictionaryConsent.allowed) runCatching(probe).getOrNull() else null
+            val read = try {
+                if (awaiting === waiting && DictionaryConsent.allowed) runCatching(probe).getOrNull() else null
+            } finally {
+                release()
+            }
             main.post { proofAnswered(waiting, token, read) }
-        }.invokeOnCompletion { sourceSlot.set(false) }
+        }.invokeOnCompletion { release() }
+    }
+
+    /** #574: the next held text event's source, off main under [sourceSlot]; [sourceChecked] continues the chain. */
+    private fun resolveNextHeld(waiting: Awaiting) {
+        if (awaiting !== waiting || !waiting.resolvingHeld || waiting.sourceCheck) return
+        val next = waiting.held.removeFirstOrNull() ?: return
+        checkSource(waiting, next)
     }
 
     private fun proofAnswered(waiting: Awaiting, token: Int, read: RearmFocusRead?) {
@@ -316,6 +335,7 @@ internal class DictionaryEditWatch(
         if (awaiting !== waiting) return
         waiting.sourceCheck = false
         step(waiting, waiting.rearm.onSourceAnswered(isTarget))
+        resolveNextHeld(waiting)
         val deferred = waiting.deferredProof ?: return
         waiting.deferredProof = null
         if (awaiting === waiting) prove(waiting, deferred)
@@ -325,9 +345,12 @@ internal class DictionaryEditWatch(
         awaiting?.let { waiting ->
             // Metadata only (time, window, package): no text of a waiting watch's event is read, on main or off it. An
             // event that passes is traced to its source off main, and the dictated field's own edit ends the wait on that
-            // match alone, a space-type swap included.
+            // match alone, a space-type swap included. From the proof on, a passing event is held as an unread copy and
+            // resolved the same way once the proof passes.
             val next = waiting.rearm.onTextEvent(EventMeta(event))
-            if (next == RearmStep.CheckSource) checkSource(waiting, AccessibilityEvent(event)) else step(waiting, next)
+            if (next == RearmStep.CheckSource) checkSource(waiting, AccessibilityEvent(event))
+            else if (next == RearmStep.Hold) { waiting.held.addLast(AccessibilityEvent(event)); resolveNextHeld(waiting) }
+            else step(waiting, next)
             return
         }
         val current = watch ?: return
@@ -726,16 +749,28 @@ internal fun isFoldedNoOp(before: String?, after: String?, from: Int, added: Int
 }
 
 /** #574: how an event moves focus, for the revision a running re-arm proof is judged against. */
-internal enum class FocusMove { NONE, REMEMBERED_VIEW, OTHER }
+internal enum class FocusMove { NONE, REMEMBERED_VIEW, OTHER_VIEW, WINDOW }
 
 /**
  * #574: a view focus the tracker remembered may be the saved target's own (checked against the copies, no IPC); any
- * other view focus, and a window focus or active-window change, is a move. Metadata only.
+ * other view focus is a move; a window focus or active-window change names the window it is about. Metadata only.
  */
 internal fun focusMove(eventType: Int, windowChanges: Int, remembered: Boolean): FocusMove = when {
-    eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED -> if (remembered) FocusMove.REMEMBERED_VIEW else FocusMove.OTHER
-    eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED && windowChanges and FOCUS_WINDOW_CHANGES != 0 -> FocusMove.OTHER
+    eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED -> if (remembered) FocusMove.REMEMBERED_VIEW else FocusMove.OTHER_VIEW
+    eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED && windowChanges and FOCUS_WINDOW_CHANGES != 0 -> FocusMove.WINDOW
     else -> FocusMove.NONE
+}
+
+/**
+ * #574: whether a focus event departs from the dictated field. Focus coming TO the target (its own view, or a change
+ * on its own window, which Android may deliver after the regained input start) is not a move; a departure always
+ * changes focus on the window that gains it, so a change on any other window is one.
+ */
+internal fun isFocusDeparture(move: FocusMove, eventWindowId: Int, targetWindowId: Int, onTarget: Boolean): Boolean = when (move) {
+    FocusMove.NONE -> false
+    FocusMove.REMEMBERED_VIEW -> !onTarget
+    FocusMove.OTHER_VIEW -> true
+    FocusMove.WINDOW -> eventWindowId != targetWindowId
 }
 
 private const val FOCUS_WINDOW_CHANGES =

@@ -209,8 +209,7 @@ internal object AccessibilityInsertionRules {
         if (isSingleInsertion(before, selection, inserted, actual)) {
             return Judgement.VERIFIED
         }
-        val trimmedInserted = trimmedTrailingSpaceCandidate(verification)
-        if (trimmedInserted != null && actual == before + trimmedInserted) {
+        if (landedWithTrimmedSpace(verification, before, actual)) {
             return Judgement.VERIFIED
         }
         return Judgement.MISS
@@ -347,6 +346,24 @@ internal object AccessibilityInsertionRules {
     /** Gmail stores a typed space as U+00A0; every editor read is compared with it folded to U+0020. */
     internal fun foldSpaces(text: String): String =
         if (text.indexOf(' ') < 0) text else text.replace(' ', ' ')
+
+    /**
+     * The record a learning observation should read when [judge] verified [after] only through the trimmed trailing
+     * space (#495: Chrome's and Brave's address bars drop it): the same record with that one space removed from the
+     * payload, or null when the trimmed rule did not decide this read.
+     */
+    fun trimmedSpaceRecord(verification: Verification, after: EditorRead): Verification? {
+        val before = verification.beforeText ?: return null
+        val actual = after.text?.takeUnless { after.isShowingHintText } ?: return null
+        if (!landedWithTrimmedSpace(verification, foldSpaces(before), foldSpaces(actual))) return null
+        return verification.copy(insertedText = verification.insertedText.dropLast(1), allowsTrimmedTrailingSpace = false)
+    }
+
+    /** The one trimmed-space match [judge] and [trimmedSpaceRecord] share, on space-folded texts (#495, Codex r2 review 6). */
+    private fun landedWithTrimmedSpace(verification: Verification, foldedBefore: String, foldedActual: String): Boolean {
+        val trimmed = trimmedTrailingSpaceCandidate(verification) ?: return false
+        return foldedActual == foldedBefore + trimmed
+    }
 
     /**
      * Whether [beforeWindow] captures the entire field up to a collapsed caret at document end and

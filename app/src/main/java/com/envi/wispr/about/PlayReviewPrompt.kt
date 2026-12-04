@@ -120,6 +120,9 @@ internal fun interface ReviewFlow {
     fun launch()
 }
 
+/** Thrown before Play is asked when this process's earlier request has not answered: a silent hold, never a row. */
+internal class PlayRequestStillOpen : IllegalStateException("an earlier Play request is still open")
+
 /** Play's request, behind a seam so the attempt is tested without Play. Throws when Play cannot prepare a card. */
 internal fun interface ReviewGateway {
     suspend fun request(): ReviewFlow
@@ -182,6 +185,10 @@ internal class PlayReviewAttempt(
                 withTimeoutOrNull(requestTimeoutMs) { gateway.request() }
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (_: PlayRequestStillOpen) {
+                // Play was not asked: an earlier request is still open. A hold, so no row (one request, one row).
+                requestStarted = false
+                return
             } catch (_: Exception) {
                 null
             }
@@ -322,7 +329,7 @@ internal fun playReviewGateway(
 ) = ReviewGateway {
     // Our timeout ends only our wait; Play's own request may still be open. One at a time per process: a Play that
     // never answers is asked nothing more until it does (fails closed).
-    if (!outstanding.compareAndSet(false, true)) throw IllegalStateException("an earlier Play request is still open")
+    if (!outstanding.compareAndSet(false, true)) throw PlayRequestStillOpen()
     val info = suspendCancellableCoroutine<ReviewInfo> { continuation ->
         // Play's Task cannot drop a listener, so the listener holds only this slot, emptied on cancellation:
         // a late answer never keeps a closed screen alive.

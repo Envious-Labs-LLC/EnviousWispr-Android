@@ -170,7 +170,8 @@ listener cancels it on the first focus loss. It is never restarted on resume or 
 4. `gate`, then the DAO read (exception ends the attempt), then `decide`. A `Hold` ends silently: holds are
    the normal case on every open and send no row.
 5. At most one Play request open per process: our timeout ends only our wait, so a Play that never answers is
-   asked nothing more until it does (`request_failed`; code review round 13). `requestReviewFlow()` awaited with `withTimeoutOrNull(5_000)`; cancellation propagates. Failure, timeout or
+   asked nothing more until it does, a silent hold with no row since Play was not asked (`PlayRequestStillOpen`;
+   code review rounds 13 and 14). `requestReviewFlow()` awaited with `withTimeoutOrNull(5_000)`; cancellation propagates. Failure, timeout or
    synchronous exception: row `request_failed`, nothing written. From this step on, a cancellation before the
    launch call emits `not_resumed` exactly once (in a `NonCancellable` block).
 6. Recheck every step-7 condition first (Play may have taken seconds; a take started meanwhile ends the attempt

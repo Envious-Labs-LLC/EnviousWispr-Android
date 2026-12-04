@@ -219,6 +219,15 @@ class PlayReviewPromptTest {
     }
 
     @Test
+    fun anEarlierPlayRequestStillOpenIsASilentHold() = runTest {
+        val rig = Rig()
+        rig.request = { throw PlayRequestStillOpen() }
+        rig.attempt(StandardTestDispatcher(testScheduler)).run()
+        assertTrue("Play was never asked, so no row and no cooldown", rig.reports.isEmpty() && rig.reserved.isEmpty())
+        assertFalse(rig.guard.get())
+    }
+
+    @Test
     fun aDictationInProgressIsNeverInterrupted() = runTest {
         val before = Rig().apply { idle = false }
         before.attempt(StandardTestDispatcher(testScheduler)).run()

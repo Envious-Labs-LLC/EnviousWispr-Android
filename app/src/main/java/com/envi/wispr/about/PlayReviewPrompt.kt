@@ -78,10 +78,16 @@ internal object ReviewPolicy {
      */
     fun decide(prefs: ReviewPromptPrefs, source: InstallSource, completedAtMs: List<Long>, nowMs: Long, zone: ZoneId): ReviewEligibility {
         gate(prefs, source, nowMs)?.let { return ReviewEligibility.Hold(it) }
-        val delivered = completedAtMs.filter { it <= nowMs }
-        if (delivered.size < MIN_COMPLETED) return ReviewEligibility.Hold(ReviewHold.TOO_FEW_DICTATIONS)
-        val days = delivered.mapTo(HashSet()) { Instant.ofEpochMilli(it).atZone(zone).toLocalDate() }.size
-        return if (days < MIN_DAYS) ReviewEligibility.Hold(ReviewHold.TOO_FEW_DAYS) else ReviewEligibility.Ask
+        // One pass that stops once both thresholds are met, so a long History costs no more than it must.
+        var count = 0
+        val days = HashSet<java.time.LocalDate>()
+        for (createdAtMs in completedAtMs) {
+            if (createdAtMs > nowMs) continue
+            count++
+            if (days.size < MIN_DAYS) days += Instant.ofEpochMilli(createdAtMs).atZone(zone).toLocalDate()
+            if (count >= MIN_COMPLETED && days.size >= MIN_DAYS) return ReviewEligibility.Ask
+        }
+        return ReviewEligibility.Hold(if (count < MIN_COMPLETED) ReviewHold.TOO_FEW_DICTATIONS else ReviewHold.TOO_FEW_DAYS)
     }
 }
 
@@ -137,14 +143,15 @@ internal class PlayReviewAttempt(
             val prefs = readPrefs() ?: return
             val source = installSource()
             if (ReviewPolicy.gate(prefs, source, nowMs) != null) return
-            val rows = try {
-                withContext(io) { delivered(nowMs) }
+            // The read and the day count both run off the main thread.
+            val eligibility = try {
+                withContext(io) { ReviewPolicy.decide(prefs, source, delivered(nowMs), nowMs, zoneId) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
                 return
             }
-            if (ReviewPolicy.decide(prefs, source, rows, nowMs, zoneId) != ReviewEligibility.Ask) return
+            if (eligibility != ReviewEligibility.Ask) return
             if (!inForeground()) return
             requestStarted = true
             val flow = try {
@@ -173,10 +180,12 @@ internal class PlayReviewAttempt(
             }
             detachListeners() // Play's card takes focus; it must not cancel its own attempt.
             reported = true
+            // A local, so Play's pending callback holds only the telemetry function, never this attempt or the activity.
+            val sink = report
             try {
-                flow.launch { completed -> report(if (completed) ReviewPromptResult.LAUNCH_CALLED else ReviewPromptResult.LAUNCH_FAILED) }
+                flow.launch { completed -> sink(if (completed) ReviewPromptResult.LAUNCH_CALLED else ReviewPromptResult.LAUNCH_FAILED) }
             } catch (_: Exception) {
-                report(ReviewPromptResult.LAUNCH_FAILED)
+                sink(ReviewPromptResult.LAUNCH_FAILED)
             }
         } catch (cancelled: CancellationException) {
             if (requestStarted) send(ReviewPromptResult.NOT_RESUMED)

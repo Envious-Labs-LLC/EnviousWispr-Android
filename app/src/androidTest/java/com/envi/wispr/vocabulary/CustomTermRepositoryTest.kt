@@ -182,4 +182,59 @@ class CustomTermRepositoryTest {
         assertTrue(overflow.isFailure)
         assertEquals(2_000, repository.list().size)
     }
+
+    /** Edit on a learned word makes it the user's own word, and drops (does not block) its learned fix. */
+    @Test fun editingALearnedWordSavesItAsAMyWordsEntry() = runBlocking {
+        val pair = checkNotNull(repository.saveLearned("Kerav", "Kairav"))
+        val other = repository.add(CustomTerm("anand"))
+        val refused = runCatching { repository.promoteLearned("learned:kairav", CustomTerm("Anand", listOf("Kerav"))) }
+        assertTrue("saving onto an existing word is refused", refused.isFailure)
+        assertEquals("a refused save keeps the learned fix", listOf(pair), database.learnedDictionaryPairDao().active())
+
+        checkNotNull(repository.saveLearned("Kairo", "Kairav")) { "a form learned while the editor was open" }
+        val saved = repository.promoteLearned("learned:kairav", CustomTerm("Kairav", listOf("Kerav")), shownHeard = listOf("Kerav"))
+        assertEquals("the new form is kept, not lost", listOf("Kerav", "Kairo"), saved.term.aliases)
+        assertEquals(listOf(other, saved), repository.list())
+        assertEquals(0, database.learnedDictionaryPairDao().count())
+        val stale = runCatching { repository.promoteLearned("learned:kairav", CustomTerm("Other")) }
+        assertTrue("a learned word already gone is refused and nothing is added", stale.isFailure)
+        assertEquals(2, repository.list().size)
+    }
+
+    /** A form undone while the editor was open is not saved back as one of the user's aliases. */
+    @Test fun aFormUndoneWhileEditingIsNotSavedBack() = runBlocking {
+        val kerav = checkNotNull(repository.saveLearned("Kerav", "Kairav"))
+        checkNotNull(repository.saveLearned("Kairo", "Kairav"))
+        checkNotNull(repository.saveLearned("Kayrav", "Kairav"))
+        assertEquals(1, repository.dismissLearned(listOf(kerav.revision)))
+        val saved = repository.promoteLearned(
+            "learned:kairav",
+            CustomTerm("Kairav", listOf("Kerav", "Kairo", "Kairaw")),
+            shownHeard = listOf("Kerav", "Kairo", "Kayrav"),
+        )
+        assertEquals("undone and user-removed dropped, kept and typed saved", listOf("Kairo", "Kairaw"), saved.term.aliases)
+    }
+
+    /** A learned-only row picked before the word became one of the user's own is not deleted under its old key. */
+    @Test fun aRowThatChangedOwnerIsNotDeletedByItsOldKey() = runBlocking {
+        val pair = checkNotNull(repository.saveLearned("Kerav", "Kairav"))
+        val word = repository.add(CustomTerm("Kairav"))
+        assertEquals(0, repository.deleteRows(setOf("learned:kairav")))
+        assertEquals(listOf(pair), database.learnedDictionaryPairDao().active())
+        assertEquals(listOf(word), repository.list())
+    }
+
+    /** Deleting a selection removes My Words entries and blocks the learned words in one write. */
+    @Test fun deletingAMixedSelectionBlocksTheLearnedWords() = runBlocking {
+        val word = repository.add(CustomTerm("anand"))
+        checkNotNull(repository.saveLearned("Kerav", "Kairav"))
+        checkNotNull(repository.saveLearned("Kairo", "Kairav")) { "a second form learned after the row was picked" }
+        assertEquals(2, repository.deleteRows(setOf("term:${word.id}", "learned:kairav", "learned:gone")))
+        assertNull("every form of the word is blocked", repository.saveLearned("Kairo", "Kairav"))
+        assertTrue(repository.list().isEmpty())
+        assertTrue(database.learnedDictionaryPairDao().active().isEmpty())
+        assertNull("a deleted learned word is not learned again", repository.saveLearned("Kerav", "Kairav"))
+        repository.forgetLearnedDismissals()
+        assertNotNull("forgetting blocked words lets it be learned again", repository.saveLearned("Kerav", "Kairav"))
+    }
 }

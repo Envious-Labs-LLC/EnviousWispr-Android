@@ -3,8 +3,9 @@ package com.envi.wispr.ui
 import com.envi.wispr.BuildConfig
 import com.envi.wispr.dictionary.DictionaryConsent
 import com.envi.wispr.R
-import com.envi.wispr.vocabulary.LearnedDictionaryPair
+import com.envi.wispr.vocabulary.DictionaryListEntry
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import android.Manifest
 import android.app.Activity
@@ -57,8 +58,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -237,8 +240,20 @@ private fun ChevronGlyph() {
     }
 }
 
+/** The macOS sparkle that marks a word or form learned from the user's edits; read aloud as [label]. */
+@Composable
+private fun LearnedSparkle(label: String) {
+    Text(
+        "✦",
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.semantics { contentDescription = label },
+    )
+}
+
 /**
- * One term in the flat, divided vocabulary list: spelling, alias count, and an overflow menu.
+ * One word in the flat, divided vocabulary list: spelling, alias count, and an overflow menu. A word learned from the
+ * user's edits carries a small sparkle after its spelling, as on macOS; its row is otherwise the same.
  *
  * Tap toggles selection while [selectionMode] is active; a long press, or "Select" in the
  * overflow menu, starts selection from any row, matching the platform's own "select several, act
@@ -246,7 +261,7 @@ private fun ChevronGlyph() {
  */
 @Composable
 private fun DictionaryTermRow(
-    record: CustomTermRecord,
+    entry: DictionaryListEntry,
     selectionMode: Boolean,
     selected: Boolean,
     onToggleSelected: () -> Unit,
@@ -255,7 +270,8 @@ private fun DictionaryTermRow(
     onDelete: () -> Unit,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
-    val term = record.term
+    // The gesture block outlives recompositions with the same key, so it reads the newest entry's callback.
+    val latestLongPress by rememberUpdatedState(onLongPress)
     // Outside selection mode a tap does nothing, so it must not claim clickable semantics: a
     // no-op click still draws a ripple and makes TalkBack announce "double tap to activate" for
     // an activation that has no result. Long-press alone, via pointerInput, carries neither.
@@ -267,8 +283,8 @@ private fun DictionaryTermRow(
     val rowGestures = if (selectionMode) {
         Modifier.toggleable(value = selected, role = Role.Checkbox, onValueChange = { onToggleSelected() })
     } else {
-        Modifier.pointerInput(record.id) {
-            detectTapGestures(onLongPress = { onLongPress() })
+        Modifier.pointerInput(entry.key) {
+            detectTapGestures(onLongPress = { latestLongPress() })
         }
     }
     Row(
@@ -283,10 +299,15 @@ private fun DictionaryTermRow(
             Checkbox(checked = selected, onCheckedChange = null)
         }
         Column(Modifier.weight(1f)) {
-            Text(term.spelling, style = MaterialTheme.typography.titleMedium)
-            if (term.aliases.isNotEmpty()) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                // fill = false keeps room for the sparkle when a long spelling or a large font fills the row.
+                Text(entry.spelling, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f, fill = false))
+                if (entry.isLearned) LearnedSparkle(stringResource(R.string.dictionary_learned_marker))
+            }
+            val aliasCount = entry.aliasCount
+            if (aliasCount > 0) {
                 Text(
-                    if (term.aliases.size == 1) "1 alias" else "${term.aliases.size} aliases",
+                    if (aliasCount == 1) "1 alias" else "$aliasCount aliases",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.primary,
                 )
@@ -296,7 +317,7 @@ private fun DictionaryTermRow(
             Box {
                 IconButton(
                     onClick = { menuExpanded = true },
-                    modifier = Modifier.semantics { contentDescription = "More options for ${term.spelling}" },
+                    modifier = Modifier.semantics { contentDescription = "More options for ${entry.spelling}" },
                 ) { KebabGlyph() }
                 DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
                     DropdownMenuItem(text = { Text("Edit") }, onClick = { menuExpanded = false; onEdit() })
@@ -403,9 +424,43 @@ private fun DictionaryLearningControls(
     }
 }
 
+/**
+ * The self-learning section's "Learning memory" row, as on macOS: how many removed fixes are blocked from being
+ * learned again, and a confirmed "Forget all" that lets them be learned again. Shown only while something is blocked.
+ */
+@Composable
+private fun LearningMemoryRow(blockedCount: Int, onForget: () -> Unit) {
+    if (blockedCount <= 0) return
+    var confirm by rememberSaveable { mutableStateOf(false) }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(stringResource(R.string.dictionary_learning_memory), style = MaterialTheme.typography.bodyLarge)
+            Text(
+                pluralStringResource(R.plurals.dictionary_learning_blocked, blockedCount, blockedCount),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        TextButton(onClick = { confirm = true }) { Text(stringResource(R.string.dictionary_learning_forget_all)) }
+    }
+    if (confirm) {
+        AlertDialog(
+            onDismissRequest = { confirm = false },
+            title = { Text(stringResource(R.string.dictionary_learning_forget_title)) },
+            text = { Text(stringResource(R.string.dictionary_learning_forget_body)) },
+            dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirm = false
+                    onForget()
+                }) { Text(stringResource(R.string.dictionary_learning_forget)) }
+            },
+        )
+    }
+}
+
 @Composable
 internal fun DictionaryScreen(
-    terms: List<CustomTermRecord>,
+    entries: List<DictionaryListEntry>,
     allTerms: List<CustomTermRecord>,
     search: String,
     message: String,
@@ -413,10 +468,9 @@ internal fun DictionaryScreen(
     onSearchChange: (String) -> Unit,
     onAdd: (CustomTerm) -> Unit,
     onEdit: (CustomTermRecord, CustomTerm) -> Unit,
-    onDelete: (CustomTermRecord) -> Unit,
-    onBulkDelete: (Set<Long>) -> Unit,
+    onDelete: (Set<String>) -> Unit,
     onImport: (String) -> Unit,
-    learned: List<LearnedDictionaryPair> = emptyList(),
+    blockedCount: Int = 0,
     learningState: DictionaryConsent.State = DictionaryConsent.State.OFF,
     learningUseReady: Boolean = false,
     learningAutoPasteReady: Boolean = false,
@@ -431,7 +485,7 @@ internal fun DictionaryScreen(
     onRetryLearning: (() -> Unit)? = null,
     onLearningRemovalSettled: (() -> Unit)? = null,
     onSetLearningEnabled: (Boolean) -> Unit = {},
-    onRemoveLearned: (String) -> Unit = {},
+    onEditLearned: (String, List<String>, CustomTerm) -> Unit = { _, _, _ -> },
     onForgetDismissed: () -> Unit = {},
     onPreviewContacts: suspend () -> ContactsImportPlan = { ContactsImportPlan.EMPTY },
     onApplyContacts: (ContactsImportPlan) -> Unit = {},
@@ -521,10 +575,11 @@ internal fun DictionaryScreen(
             }
         }
     }
-    var selectedIds by remember { mutableStateOf(emptySet<Long>()) }
+    // Row keys only (DictionaryListEntry.key): a delete resolves them against the words as they are when it runs.
+    var selected by remember { mutableStateOf(emptySet<String>()) }
     var showNewEditor by remember { mutableStateOf(false) }
-    var editTarget by remember { mutableStateOf<CustomTermRecord?>(null) }
-    var deleteTarget by remember { mutableStateOf<CustomTermRecord?>(null) }
+    var editTarget by remember { mutableStateOf<DictionaryListEntry?>(null) }
+    var deleteTarget by remember { mutableStateOf<DictionaryListEntry?>(null) }
     var confirmBulkDelete by remember { mutableStateOf(false) }
     var showImport by remember { mutableStateOf(false) }
     var showImportPicker by remember { mutableStateOf(false) }
@@ -570,7 +625,7 @@ internal fun DictionaryScreen(
             }
         }
     }
-    val selectionMode = selectedIds.isNotEmpty()
+    val selectionMode = selected.isNotEmpty()
     ScreenContainer {
         if (selectionMode) {
             Row(
@@ -579,11 +634,11 @@ internal fun DictionaryScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    "${selectedIds.size} selected",
+                    "${selected.size} selected",
                     style = MaterialTheme.typography.labelLarge,
                     modifier = Modifier.weight(1f),
                 )
-                TextButton(onClick = { selectedIds = emptySet() }) { Text("Cancel") }
+                TextButton(onClick = { selected = emptySet() }) { Text("Cancel") }
                 OutlinedButton(onClick = { confirmBulkDelete = true }) { Text("Delete") }
             }
         } else {
@@ -647,28 +702,9 @@ internal fun DictionaryScreen(
         }
         if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) {
             DictionaryLearningControls(learningState, learningUseReady, learningAutoPasteReady, onSetLearningEnabled, onRemoveLearningFiles, learningProgress, learningMissingBase, onDownloadLearningBase, learningFilesRetained, learningRouteToConfirm, onConfirmLearningRoute, learningRemoval, onRetryLearning, onLearningRemovalSettled)
-            Text(stringResource(R.string.dictionary_auto_learned), style = MaterialTheme.typography.titleMedium)
-            learned.forEach { pair ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(pair.replacement.orEmpty(), style = MaterialTheme.typography.bodyLarge)
-                        Text(
-                            stringResource(R.string.dictionary_learned_from, pair.heard.orEmpty()),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    TextButton(onClick = { onRemoveLearned(pair.revision) }) {
-                        Text(stringResource(R.string.dictionary_remove_learned))
-                    }
-                }
-            }
-            if (search.isBlank()) {
-                TextButton(onClick = onForgetDismissed) {
-                    Text(stringResource(R.string.dictionary_forget_dismissed))
-                }
-            }
+            LearningMemoryRow(blockedCount, onForgetDismissed)
         }
-        if (terms.isEmpty()) {
+        if (entries.isEmpty()) {
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                 border = brandCardBorder(),
@@ -696,49 +732,62 @@ internal fun DictionaryScreen(
                 border = brandCardBorder(),
             ) {
                 Column {
-                    terms.forEachIndexed { index, record ->
+                    // Keyed, so a word added above an open menu never moves the menu to another word.
+                    entries.forEachIndexed { index, entry -> key(entry.key) {
                         DictionaryTermRow(
-                            record = record,
+                            entry = entry,
                             selectionMode = selectionMode,
-                            selected = record.id in selectedIds,
+                            selected = entry.key in selected,
                             onToggleSelected = {
-                                selectedIds = if (record.id in selectedIds) selectedIds - record.id
-                                else selectedIds + record.id
+                                selected = if (entry.key in selected) selected - entry.key else selected + entry.key
                             },
-                            onLongPress = { selectedIds = selectedIds + record.id },
-                            onEdit = { editTarget = record },
-                            onDelete = { deleteTarget = record },
+                            onLongPress = { selected = selected + entry.key },
+                            onEdit = { editTarget = entry },
+                            onDelete = { deleteTarget = entry },
                         )
-                        if (index < terms.lastIndex) HorizontalDivider()
-                    }
+                        if (index < entries.lastIndex) HorizontalDivider()
+                    } }
                 }
             }
         }
     }
 
     if (showNewEditor || editTarget != null) {
+        val target = editTarget
         CustomTermEditorDialog(
-            record = editTarget,
+            record = target?.record,
+            // A learned word opens prefilled with its spelling and heard forms; saving makes it the user's own.
+            learned = target?.takeIf { it.record == null }?.let { CustomTerm(it.spelling, it.heardForms) },
+            learnedHeard = target?.heardForms.orEmpty(),
             onDismiss = {
                 showNewEditor = false
                 editTarget = null
             },
             onSave = { term ->
-                editTarget?.let { onEdit(it, term) } ?: onAdd(term)
+                when {
+                    target == null -> onAdd(term)
+                    target.record != null -> onEdit(target.record, term)
+                    else -> onEditLearned(target.key, target.heardForms, term)
+                }
                 showNewEditor = false
                 editTarget = null
             },
         )
     }
-    deleteTarget?.let { record ->
+    deleteTarget?.let { entry ->
         AlertDialog(
             onDismissRequest = { deleteTarget = null },
-            title = { Text("Delete ${record.term.spelling}?") },
-            text = { Text("This removes the term and its aliases from this phone.") },
+            title = { Text("Delete ${entry.spelling}?") },
+            text = {
+                Text(
+                    if (entry.record == null) stringResource(R.string.dictionary_delete_learned_body)
+                    else "This removes the term and its aliases from this phone.",
+                )
+            },
             confirmButton = {
                 TextButton(onClick = {
-                    selectedIds -= record.id
-                    onDelete(record)
+                    selected = selected - entry.key
+                    onDelete(setOf(entry.key))
                     deleteTarget = null
                 }) { Text("Delete") }
             },
@@ -748,12 +797,12 @@ internal fun DictionaryScreen(
     if (confirmBulkDelete) {
         AlertDialog(
             onDismissRequest = { confirmBulkDelete = false },
-            title = { Text("Delete ${selectedIds.size} custom terms?") },
-            text = { Text("This permanently removes the selected terms from this phone.") },
+            title = { Text(if (selected.size == 1) "Delete 1 word?" else "Delete ${selected.size} words?") },
+            text = { Text("This permanently removes the selected words from this phone.") },
             confirmButton = {
                 TextButton(onClick = {
-                    onBulkDelete(selectedIds)
-                    selectedIds = emptySet()
+                    onDelete(selected)
+                    selected = emptySet()
                     confirmBulkDelete = false
                 }) { Text("Delete") }
             },
@@ -804,18 +853,24 @@ private fun CustomTermEditorDialog(
     record: CustomTermRecord?,
     onDismiss: () -> Unit,
     onSave: (CustomTerm) -> Unit,
+    learned: CustomTerm? = null,
+    learnedHeard: List<String> = emptyList(),
 ) {
-    val existing = record?.term
-    var spelling by remember(record?.id) { mutableStateOf(existing?.spelling.orEmpty()) }
-    var aliases by remember(record?.id) { mutableStateOf(existing?.aliases.orEmpty()) }
-    var newAlias by remember(record?.id) { mutableStateOf("") }
-    var matchStrictness by remember(record?.id) {
+    val existing = record?.term ?: learned
+    val stateKey = record?.id ?: learned?.spelling
+    var spelling by remember(stateKey) { mutableStateOf(existing?.spelling.orEmpty()) }
+    var aliases by remember(stateKey) { mutableStateOf(existing?.aliases.orEmpty()) }
+    var newAlias by remember(stateKey) { mutableStateOf("") }
+    var matchStrictness by remember(stateKey) {
         mutableStateOf(MatchStrictness.from(existing?.minSimilarityOverride))
     }
-    var error by remember { mutableStateOf<String?>(null) }
+    var error by remember(stateKey) { mutableStateOf<String?>(null) }
+    val learnedLabel = stringResource(R.string.dictionary_learned_marker)
+    // Forms learned for one of the user's own words are shown, marked and read-only; only authored aliases are saved.
+    val attachedLearned = if (learned == null) learnedHeard.filter { heard -> aliases.none { it.equals(heard, ignoreCase = true) } } else emptyList()
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (record == null) "Add custom term" else "Edit custom term") },
+        title = { Text(if (existing == null) "Add custom term" else "Edit custom term") },
         text = {
             Column(
                 modifier = Modifier
@@ -837,15 +892,45 @@ private fun CustomTermEditorDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                aliases.forEachIndexed { index, alias ->
+                if (learnedHeard.isNotEmpty()) {
+                    Text(
+                        stringResource(
+                            if (learned != null) R.string.dictionary_learned_edit_note else R.string.dictionary_learned_aliases_note,
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                attachedLearned.forEach { heard ->
                     Card(
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)),
+                        border = brandCardBorder(),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            LearnedSparkle(learnedLabel)
+                            Text(heard, modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+                aliases.forEachIndexed { index, alias ->
+                    val isLearned = learned != null && learnedHeard.any { it.equals(alias, ignoreCase = true) }
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (isLearned) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+                            else MaterialTheme.colorScheme.surfaceContainerLow,
+                        ),
                         border = brandCardBorder(),
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
+                            if (isLearned) LearnedSparkle(learnedLabel)
                             Text(alias, modifier = Modifier.weight(1f))
                             TextButton(onClick = { aliases = aliases.toMutableList().also { it.removeAt(index) } }) {
                                 Text("Remove")

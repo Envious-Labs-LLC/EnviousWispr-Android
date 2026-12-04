@@ -1,9 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="dictionary_auto_learned">Auto-learned</string>
-    <string name="dictionary_learned_from">Heard as %1$s</string>
-    <string name="dictionary_remove_learned">Remove</string>
-    <string name="dictionary_forget_dismissed">Forget dismissed corrections</string>
+    <string name="dictionary_learned_marker">learned from your edits</string>
+    <string name="dictionary_learned_aliases_note">Sparkled sound-alikes were learned from your edits.</string>
+    <string name="dictionary_learned_edit_note">Sparkled sound-alikes were learned from your edits. Saving makes this one of your own words.</string>
+    <string name="dictionary_delete_learned_body">EnviousWispr will not learn these fixes again.</string>
+    <string name="dictionary_learning_memory">Learning memory</string>
+    <plurals name="dictionary_learning_blocked">
+        <item quantity="one">%1$d blocked</item>
+        <item quantity="other">%1$d blocked</item>
+    </plurals>
+    <string name="dictionary_learning_forget_all">Forget all</string>
+    <string name="dictionary_learning_forget_title">Forget what EnviousWispr remembers about your fixes?</string>
+    <string name="dictionary_learning_forget_body">Blocked words may be learned again.</string>
+    <string name="dictionary_learning_forget">Forget</string>
     <string name="dictionary_added">Added to Dictionary · %1$s</string>
     <string name="dictionary_undo">Undo</string>
     <string name="dictionary_learning_title">Self-Learning Dictionary</string>

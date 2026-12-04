@@ -12,6 +12,8 @@ import com.envi.wispr.vocabulary.CustomTerm
 import com.envi.wispr.vocabulary.CustomTermRecord
 import com.envi.wispr.vocabulary.CustomTermRepository
 import com.envi.wispr.vocabulary.VocabularyTransfer
+import com.envi.wispr.vocabulary.DictionaryListEntry
+import com.envi.wispr.vocabulary.dictionaryListEntries
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,7 +23,6 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
 import com.envi.wispr.BuildConfig
 import com.envi.wispr.dictionary.DictionaryConsent
-import com.envi.wispr.vocabulary.LearnedDictionaryPair
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -31,7 +32,10 @@ internal data class DictionaryUiState(
     /** False only in the initial value; every value built from a real emission sets it, an empty list included. */
     val loaded: Boolean = false,
     val allTerms: List<CustomTermRecord> = emptyList(),
-    val learned: List<LearnedDictionaryPair> = emptyList(),
+    /** The one word list, learned words folded in (dictionaryListEntries), filtered by [search]. */
+    val entries: List<DictionaryListEntry> = emptyList(),
+    /** Learned fixes the user removed, which will not be learned again until forgotten. */
+    val blockedCount: Int = 0,
     val learningState: DictionaryConsent.State = DictionaryConsent.State.OFF,
     /** Learned words can be applied to new dictation (the take route's checker verified). */
     val learningUseReady: Boolean = false,
@@ -41,7 +45,6 @@ internal data class DictionaryUiState(
     val learningFilesRetained: Boolean = false,
     /** A newly needed checker download waiting for the user's confirmation (name and size), or null. */
     val learningRouteToConfirm: String? = null,
-    val terms: List<CustomTermRecord> = emptyList(),
     val totalCount: Int = 0,
     val search: String = "",
     val message: String = "",
@@ -69,16 +72,7 @@ internal class DictionaryViewModel(
         DictionaryUiState(
             loaded = true,
             allTerms = terms,
-            learned = learned.filter {
-                termSearch.isBlank() || it.replacement?.contains(termSearch, ignoreCase = true) == true ||
-                    it.heard?.contains(termSearch, ignoreCase = true) == true
-            },
-            terms = terms.filter { record ->
-                termSearch.isBlank() ||
-                    record.term.spelling.contains(termSearch, ignoreCase = true) ||
-                    record.term.aliases.any { it.contains(termSearch, ignoreCase = true) } ||
-                    record.term.category?.contains(termSearch, ignoreCase = true) == true
-            },
+            entries = dictionaryListEntries(terms, learned, termSearch),
             totalCount = terms.size,
             search = termSearch,
             message = termMessage,
@@ -94,6 +88,10 @@ internal class DictionaryViewModel(
         common.copy(learningRouteToConfirm = model?.let { "${it.displayName} (${com.envi.wispr.ui.formatModelBytes(it.files.sumOf { f -> f.expectedBytes })})" })
     }.combine(DictionaryConsent.missingBase) { common, base ->
         common.copy(learningMissingBase = base?.let { "${it.displayName} (${com.envi.wispr.ui.formatModelBytes(it.files.sumOf { f -> f.expectedBytes })})" })
+    }.combine(
+        if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) customTermRepository.observeDismissedLearnedCount() else flowOf(0),
+    ) { common, blocked ->
+        common.copy(blockedCount = blocked)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
@@ -147,16 +145,21 @@ internal class DictionaryViewModel(
         }
     }
 
-    fun removeLearned(revision: String) {
+    /**
+     * Edit on a learned word saves it as the user's own word (CustomTermRepository.promoteLearned). [key] is the row's
+     * key and [shownHeard] the learned forms the editor showed, so a form learned while it was open is kept.
+     */
+    fun editLearned(key: String, shownHeard: List<String>, term: CustomTerm) {
         updateCustomTerms {
-            if (customTermRepository.dismissLearned(revision)) "Removed learned word" else "Already removed"
+            customTermRepository.promoteLearned(key, term, shownHeard)
+            "Updated ${term.spelling.trim()}"
         }
     }
 
     fun forgetDismissed() {
         updateCustomTerms {
             customTermRepository.forgetLearnedDismissals()
-            "Forgot dismissed corrections"
+            "Blocked words can be learned again"
         }
     }
 
@@ -178,17 +181,12 @@ internal class DictionaryViewModel(
         }
     }
 
-    fun deleteCustomTerm(record: CustomTermRecord) {
+    /** Deletes one row or a selection from the one list by row key (CustomTermRepository.deleteRows). */
+    fun deleteEntries(keys: Set<String>) {
         updateCustomTerms {
-            check(customTermRepository.delete(record.id)) { "Custom term no longer exists" }
-            "Deleted ${record.term.spelling}"
-        }
-    }
-
-    fun bulkDeleteCustomTerms(ids: Set<Long>) {
-        updateCustomTerms {
-            val deleted = customTermRepository.bulkDelete(ids)
-            "Deleted $deleted custom ${if (deleted == 1) "term" else "terms"}"
+            val deleted = customTermRepository.deleteRows(keys)
+            check(deleted > 0) { if (keys.size == 1) "That word was already removed" else "Those words were already removed" }
+            if (deleted == 1) "Deleted 1 word" else "Deleted $deleted words"
         }
     }
 

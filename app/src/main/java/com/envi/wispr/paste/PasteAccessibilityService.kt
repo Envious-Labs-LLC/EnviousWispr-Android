@@ -461,7 +461,7 @@ class PasteAccessibilityService : AccessibilityService() {
             ) return@launch
             dictionaryNotice?.show(candidate.replacement) {
                 historyScope.launch {
-                    if (runCatching { repository.dismissLearned(learned.revision) }.getOrDefault(false)) {
+                    if (runCatching { repository.dismissLearned(listOf(learned.revision)) == 1 }.getOrDefault(false)) {
                         DebugLogger.log("DictionaryEdit", "Undid one pair")
                     }
                 }

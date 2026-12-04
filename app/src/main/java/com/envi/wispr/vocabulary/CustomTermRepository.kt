@@ -59,8 +59,65 @@ internal class CustomTermRepository(private val database: EnviousWisprDatabase) 
         }
     }
 
-    suspend fun dismissLearned(revision: String): Boolean = withVocabularyWrite {
-        database.learnedDictionaryPairDao().dismiss(revision) == 1
+    fun observeDismissedLearnedCount(): Flow<Int> = database.learnedDictionaryPairDao().observeDismissedCount()
+
+    /** Dictation's Undo: blocks the one fix it just learned, by revision. */
+    suspend fun dismissLearned(revisions: Collection<String>): Int = withVocabularyWrite {
+        revisions.distinct().sumOf { database.learnedDictionaryPairDao().dismiss(it) }
+    }
+
+    /** The one list's rows as they are now, unfiltered, folded exactly as the screen folds them. Call inside a write. */
+    private suspend fun currentRows(): Map<String, DictionaryListEntry> =
+        dictionaryListEntries(list(), database.learnedDictionaryPairDao().active()).associateBy(DictionaryListEntry::key)
+
+    /**
+     * Edit on a learned word makes it the user's own. [key] is the row's DictionaryListEntry.key, resolved inside the
+     * write; a row that is gone or now belongs to a My Words entry is refused. Every fix currently learned for it is
+     * dropped (not dismissed, so nothing is blocked) and [term] is added as a My Words entry. A refused add rolls
+     * everything back. The saved aliases are decided against the row as it is now, for every case of a heard form:
+     * - shown in the editor, kept by the user, still learned: saved;
+     * - shown and kept, but undone or removed since (no longer learned): dropped, so an Undo is never reversed;
+     * - shown and removed by the user: dropped;
+     * - learned after the editor opened (not in [shownHeard]): saved, so it is not lost;
+     * - typed by the user (not a shown form): saved.
+     */
+    suspend fun promoteLearned(
+        key: String,
+        term: CustomTerm,
+        shownHeard: Collection<String> = term.aliases,
+        nowMs: Long = System.currentTimeMillis(),
+    ): CustomTermRecord = withVocabularyWrite {
+        val row = currentRows()[key]?.takeIf { it.record == null }
+            ?: error("That word changed. Open it again to edit it.")
+        val shown = shownHeard.mapTo(mutableSetOf(), ::normalizedLearnedForm)
+        val current = row.heardForms.mapTo(mutableSetOf(), ::normalizedLearnedForm)
+        val kept = term.aliases.filter { alias -> normalizedLearnedForm(alias).let { it !in shown || it in current } }
+        val arrived = row.heardForms.filter { normalizedLearnedForm(it) !in shown }
+        val aliases = (kept + arrived).distinctBy(::normalizedLearnedForm)
+        val normalized = normalizeForStorage(term.copy(aliases = aliases))
+        row.learnedRevisions.chunked(500).forEach { database.learnedDictionaryPairDao().forget(it) }
+        addInside(normalized, nowMs)
+    }
+
+    /**
+     * Deletes rows of the one list by DictionaryListEntry.key, resolved against the current rows inside one write (a
+     * key that is gone, or whose word changed owner, is skipped). A learned-only word has every fix it has now
+     * blocked from being learned again; a My Words entry is deleted and the fixes shown on it leave with it.
+     * Returns how many rows were deleted.
+     */
+    suspend fun deleteRows(keys: Collection<String>): Int {
+        if (keys.isEmpty()) return 0
+        return withVocabularyWrite {
+            val learned = database.learnedDictionaryPairDao()
+            val rows = currentRows()
+            val chosen = keys.toSet().mapNotNull(rows::get)
+            val (owned, learnedOnly) = chosen.partition { it.record != null }
+            // Blocked first, inside the block, so the write's own cleanup can never forget them instead.
+            learnedOnly.flatMap(DictionaryListEntry::learnedRevisions).forEach { learned.dismiss(it) }
+            owned.flatMap(DictionaryListEntry::learnedRevisions).chunked(500).forEach { learned.forget(it) }
+            owned.mapNotNull { it.record?.id }.chunked(500).forEach { dao.deleteByIds(it) }
+            chosen.size
+        }
     }
 
     suspend fun forgetLearnedDismissals() = withVocabularyWrite {
@@ -113,13 +170,15 @@ internal class CustomTermRepository(private val database: EnviousWisprDatabase) 
 
     suspend fun add(term: CustomTerm, nowMs: Long = System.currentTimeMillis()): CustomTermRecord {
         val normalized = normalizeForStorage(term)
-        return withVocabularyWrite {
-            requireTermCapacity(1)
-            requireAliasCapacity(normalized.aliases.size)
-            ensureNoCollision(normalized)
-            val id = dao.insert(CustomTermEntity.fromCustomTerm(normalized, nowMs))
-            dao.findById(id)?.toRecord() ?: error("Inserted custom term disappeared")
-        }
+        return withVocabularyWrite { addInside(normalized, nowMs) }
+    }
+
+    private suspend fun addInside(normalized: CustomTerm, nowMs: Long): CustomTermRecord {
+        requireTermCapacity(1)
+        requireAliasCapacity(normalized.aliases.size)
+        ensureNoCollision(normalized)
+        val id = dao.insert(CustomTermEntity.fromCustomTerm(normalized, nowMs))
+        return dao.findById(id)?.toRecord() ?: error("Inserted custom term disappeared")
     }
 
     suspend fun edit(id: Long, term: CustomTerm, nowMs: Long = System.currentTimeMillis()): CustomTermRecord? {

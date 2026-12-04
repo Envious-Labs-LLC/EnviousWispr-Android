@@ -38,6 +38,10 @@ internal interface LearnedDictionaryPairDao {
     @Query("SELECT COUNT(*) FROM learned_dictionary_pairs")
     suspend fun count(): Int
 
+    /** Dismissed lessons: fixes the user removed, never learned again until forgotten. */
+    @Query("SELECT COUNT(*) FROM learned_dictionary_pairs WHERE heard IS NULL")
+    fun observeDismissedCount(): Flow<Int>
+
     @Insert
     suspend fun insert(pair: LearnedDictionaryPair)
 

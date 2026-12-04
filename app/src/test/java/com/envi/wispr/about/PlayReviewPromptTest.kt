@@ -112,11 +112,10 @@ class PlayReviewPromptTest {
         var failReserve = false
         var historyFails = false
         var request: suspend () -> ReviewFlow = { flow() }
-        var launchDone: ((Boolean) -> Unit)? = null
         val guard = AtomicBoolean(false)
 
         val order = mutableListOf<String>()
-        fun flow() = ReviewFlow { done -> launches++; order += "launch"; launchDone = done }
+        fun flow() = ReviewFlow { launches++; order += "launch" }
 
         fun attempt(dispatcher: kotlinx.coroutines.CoroutineDispatcher) = PlayReviewAttempt(
             readPrefs = { prefs },
@@ -136,26 +135,15 @@ class PlayReviewPromptTest {
     }
 
     @Test
-    fun theAskPathReservesBeforeLaunchAndReportsPlaysCompletion() = runTest {
+    fun theAskPathReservesBeforeLaunchAndCountsTheLaunchWhenItReturns() = runTest {
         val rig = Rig()
         rig.attempt(StandardTestDispatcher(testScheduler)).run()
         assertEquals(listOf(now), rig.reserved)
         assertEquals(1, rig.launches)
-        assertTrue("nothing is claimed before Play answers", rig.reports.isEmpty())
-        rig.launchDone!!(true)
-        assertEquals(listOf(ReviewPromptResult.LAUNCH_CALLED), rig.reports)
+        assertEquals("counted when the call returns, never waiting on Play's completion", listOf(ReviewPromptResult.LAUNCH_CALLED), rig.reports)
         assertFalse("the guard is released", rig.guard.get())
         assertEquals("Play's card takes focus, so the listeners are gone before it launches", "detach", rig.order.first())
         assertTrue(rig.order.indexOf("detach") < rig.order.indexOf("launch"))
-    }
-
-    @Test
-    fun aFailedPlayLaunchIsReportedAndKeepsTheReservation() = runTest {
-        val rig = Rig()
-        rig.attempt(StandardTestDispatcher(testScheduler)).run()
-        rig.launchDone!!(false)
-        assertEquals(listOf(ReviewPromptResult.LAUNCH_FAILED), rig.reports)
-        assertEquals(listOf(now), rig.reserved)
     }
 
     @Test
@@ -164,6 +152,7 @@ class PlayReviewPromptTest {
         rig.request = { ReviewFlow { error("play") } }
         rig.attempt(StandardTestDispatcher(testScheduler)).run()
         assertEquals(listOf(ReviewPromptResult.LAUNCH_FAILED), rig.reports)
+        assertEquals("the reservation stands", listOf(now), rig.reserved)
     }
 
     @Test
@@ -268,7 +257,7 @@ class PlayReviewPromptTest {
     }
 
     @Test
-    fun oneAttemptAtATimeAndAnOldPlayCompletionCannotReleaseANewerGuard() = runTest {
+    fun oneAttemptAtATime() = runTest {
         val rig = Rig()
         val held = CompletableDeferred<ReviewFlow>()
         rig.request = { held.await() }
@@ -281,12 +270,6 @@ class PlayReviewPromptTest {
         advanceUntilIdle()
         first.join()
         assertFalse(rig.guard.get())
-
-        // A newer attempt holds the guard; the older attempt's Play completion arrives now.
-        val oldDone = rig.launchDone!!
-        rig.guard.set(true)
-        oldDone(true)
-        assertTrue("Play's completion never touches the guard", rig.guard.get())
         assertEquals(listOf(ReviewPromptResult.LAUNCH_CALLED), rig.reports)
     }
 }

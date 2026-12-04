@@ -8,6 +8,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.lifecycleScope
 import com.envi.wispr.history.TranscriptRepository
+import com.envi.wispr.paste.PasteAccessibilityService
 import com.envi.wispr.settings.AppPreferences
 import com.envi.wispr.shortcuts.RecordingOverlayState
 import com.envi.wispr.telemetry.AnalyticsEvent
@@ -101,9 +102,12 @@ internal object ReviewPolicy {
 internal fun isFreshLauncherOpen(restored: Boolean, action: String?, launcherCategory: Boolean, hasData: Boolean, fromRecents: Boolean): Boolean =
     !restored && !fromRecents && action == Intent.ACTION_MAIN && launcherCategory && !hasData
 
-/** Play's prepared card. [launch] must not suspend; [done] reports whether Play's own flow completed. */
+/**
+ * Play's prepared card. [launch] must not suspend. Its return is what we count: Play's later completion can be
+ * lost (the task removed from Recents while the card is up) and says nothing about the card or a rating anyway.
+ */
 internal fun interface ReviewFlow {
-    fun launch(done: (Boolean) -> Unit)
+    fun launch()
 }
 
 /** Play's request, behind a seam so the attempt is tested without Play. Throws when Play cannot prepare a card. */
@@ -122,7 +126,10 @@ internal class PlayReviewAttempt(
     private val reserve: suspend (nowMs: Long) -> Unit,
     private val gateway: ReviewGateway,
     private val inForeground: () -> Boolean,
-    /** True when no dictation is starting, recording or processing: the card never lands on a take. */
+    /**
+     * True when no dictation is starting, recording or processing and no insertion (a History retry included) is
+     * waiting for its editor: the card never lands on a take or a delivery.
+     */
     private val dictationIdle: () -> Boolean,
     private val detachListeners: () -> Unit,
     private val report: (ReviewPromptResult) -> Unit,
@@ -183,14 +190,13 @@ internal class PlayReviewAttempt(
                 return
             }
             detachListeners() // Play's card takes focus; it must not cancel its own attempt.
-            reported = true
-            // A local, so Play's pending callback holds only the telemetry function, never this attempt or the activity.
-            val sink = report
-            try {
-                flow.launch { completed -> sink(if (completed) ReviewPromptResult.LAUNCH_CALLED else ReviewPromptResult.LAUNCH_FAILED) }
+            val launched = try {
+                flow.launch()
+                true
             } catch (_: Exception) {
-                sink(ReviewPromptResult.LAUNCH_FAILED)
+                false
             }
+            send(if (launched) ReviewPromptResult.LAUNCH_CALLED else ReviewPromptResult.LAUNCH_FAILED)
         } catch (cancelled: CancellationException) {
             if (requestStarted) send(ReviewPromptResult.NOT_RESUMED)
             throw cancelled
@@ -244,7 +250,10 @@ internal object PlayReviewPrompt {
                     reserve = prefs::setReviewPromptLastAskedMs,
                     gateway = playGateway(activity),
                     inForeground = { isForeground(activity) },
-                    dictationIdle = { RecordingOverlayState.snapshots.value.phase == RecordingOverlayState.Phase.IDLE },
+                    dictationIdle = {
+                        RecordingOverlayState.snapshots.value.phase == RecordingOverlayState.Phase.IDLE &&
+                            !PasteAccessibilityService.insertionPending
+                    },
                     detachListeners = detach,
                     report = { Telemetry.capture(AnalyticsEvent.ReviewPromptRequested(it)) },
                 ).run()
@@ -258,7 +267,7 @@ internal object PlayReviewPrompt {
         !activity.isFinishing && activity.hasWindowFocus() &&
             (activity as? ComponentActivity)?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.RESUMED) == true
 
-    /** Play's manager. The launch listener captures only `done`, never the activity. */
+    /** Play's manager. Nothing listens for the launch's completion, so nothing outlives the call. */
     private fun playGateway(activity: Activity) = ReviewGateway {
         val manager = ReviewManagerFactory.create(activity.applicationContext)
         val info = suspendCancellableCoroutine { continuation ->
@@ -267,6 +276,6 @@ internal object PlayReviewPrompt {
                 else continuation.resumeWithException(task.exception ?: IllegalStateException("review request failed"))
             }
         }
-        ReviewFlow { done -> manager.launchReviewFlow(activity, info).addOnCompleteListener { done(it.isSuccessful) } }
+        ReviewFlow { manager.launchReviewFlow(activity, info) }
     }
 }

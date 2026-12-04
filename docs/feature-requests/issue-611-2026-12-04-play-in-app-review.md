@@ -148,7 +148,7 @@ pure function (`isFreshLauncherOpen`) so it is unit-tested.
 
 ### 3.4 Attempt
 `PlayReviewPrompt(prefs: AppPreferences, history: TranscriptRepository, gateway: ReviewGateway, clock, zone)`,
-where `ReviewGateway` is a small internal interface over Play's `ReviewManager` (the real one wraps
+where `ReviewGateway` is a small internal interface over Play's `ReviewManager` (external) (the real one wraps
 `ReviewManagerFactory.create`; JVM tests use a double). One admitted launch starts ONE `Job` in
 `lifecycleScope`; a `LifecycleEventObserver` cancels that job on the first `ON_PAUSE` and a window-focus
 listener cancels it on the first focus loss. It is never restarted on resume or focus return.
@@ -171,11 +171,14 @@ listener cancels it on the first focus loss. It is never restarted on resume or 
    launch call emits `not_resumed` exactly once (in a `NonCancellable` block).
 6. Reserve the cooldown: `AppPreferences.setReviewPromptLastAskedMs(clock())`. Failure: row
    `cooldown_write_failed`, no launch.
-7. On main, recheck RESUMED, window focus and an idle take; if any is lost (or the job was cancelled after step 6), keep the
+7. On main, recheck RESUMED, window focus, an idle take and no insertion waiting for its editor
+   (`PasteAccessibilityService.insertionPending`; a split-screen History retry keeps our app focused; code
+   review round 5); if any is lost (or the job was cancelled after step 6), keep the
    reservation and send `not_resumed`.
 8. After the final foreground check, on main and without suspending: detach the pause and focus listeners (the
    card itself takes focus), then `launchReviewFlow(activity, info)`. A synchronous exception: `launch_failed`.
-   The Task's completion listener captures `launch_called` or `launch_failed` and holds no Activity reference.
+   The call returning sends `launch_called` at once; nothing listens for Play's completion, which can be lost when
+   the task is removed from Recents with the card up (code review round 5).
    Completion reveals neither display nor submission, so no row claims either.
 
 ### 3.5 Rate button
@@ -248,7 +251,7 @@ History rows are the source of truth for use; the DataStore key for the cooldown
 - Local `.claude/knowledge/telemetry.md` rows table.
 
 ## 11. Testing
-- `ReviewPolicyTest` (JVM, decision): each `ReviewHold`; boundaries 9/10 rows, 2/3 days, 90 days minus/plus
+- `PlayReviewPromptTest` (JVM, decision): each `ReviewHold`; boundaries 9/10 rows, 2/3 days, 90 days minus/plus
   one millisecond; a day split by timezone; future rows and future `lastAskedMs`; old days beyond any recent
   window still count.
 - `PlayReviewPromptTest` (JVM, orchestration with a `ReviewGateway` double and fake prefs): request failure,

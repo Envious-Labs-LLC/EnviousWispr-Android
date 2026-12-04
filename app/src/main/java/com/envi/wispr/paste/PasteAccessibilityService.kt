@@ -83,6 +83,12 @@ class PasteAccessibilityService : AccessibilityService() {
          */
         internal val isBound: StateFlow<Boolean> = boundState.asStateFlow()
 
+        /**
+         * Whether an insertion is waiting for its editor (a split-screen History retry can wait while our app keeps
+         * focus). Read on main, like the runner's own readers; false when no service is bound.
+         */
+        internal val insertionPending: Boolean get() = instance?.runner?.isPending == true
+
         /** Content-free traits of the editor most recently remembered or discovered by the service. */
         internal val observedField: StateFlow<FieldTraits?> = observedFieldState.asStateFlow()
 

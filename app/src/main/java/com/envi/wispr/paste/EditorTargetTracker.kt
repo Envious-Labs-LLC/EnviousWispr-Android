@@ -304,6 +304,47 @@ internal class EditorTargetTracker(
     /** The accessibility view id of the pinned editor, or null when nothing is pinned or it has none. */
     val pinnedViewId: String? get() = pinnedTarget?.viewId
 
+    /** #574, on main: the remembered editor is framework-equal to [node] (no IPC: `equals` compares ids). */
+    fun remembers(node: AccessibilityNodeInfo): Boolean = lastTarget?.let { it.windowId == node.windowId && it.node == node } == true
+
+    /**
+     * #574: the read a watch waiting for its field's next input session makes OFF MAIN. This half runs on main and only
+     * copies [target]; the returned half makes every blocking call (the window list, the root, `findFocus`, the node's
+     * own text) and reads or writes nothing of this tracker. It answers what holds input focus in [target]'s window
+     * now, or null when the window, its root or a focused node is missing or a call throws.
+     */
+    fun rearmFocusProbe(target: AccessibilityNodeInfo): () -> RearmFocusRead? {
+        val saved = AccessibilityNodeInfo.obtain(target)
+        val windowId = saved.windowId
+        return probe@{
+            var root: AccessibilityNodeInfo? = null
+            var focused: AccessibilityNodeInfo? = null
+            try {
+                val window = service.windows.firstOrNull { it.id == windowId } ?: return@probe null
+                root = window.root ?: return@probe null
+                val found = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return@probe null
+                focused = found
+                RearmFocusRead(
+                    sameNode = found == saved,
+                    windowId = found.windowId,
+                    packageName = found.packageName?.toString(),
+                    windowFocused = window.isFocused,
+                    inputFocused = found.isFocused,
+                    editable = found.isEditable,
+                    protected = found.isLearningProtected(),
+                    showingHint = found.isShowingHintText,
+                    text = found.text?.toString(),
+                )
+            } catch (_: Exception) {
+                null
+            } finally {
+                focused?.recycle()
+                root?.recycle()
+                saved.recycle()
+            }
+        }
+    }
+
     /** Copy only the already pinned identity. The edit observer must not refresh the node here. */
     fun pinnedObservationTarget(): DictionaryEditTarget? {
         val node = pinnedTarget?.node ?: return null

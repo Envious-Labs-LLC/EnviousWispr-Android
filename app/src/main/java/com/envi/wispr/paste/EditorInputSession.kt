@@ -65,6 +65,9 @@ internal class EditorInputSession(service: AccessibilityService) : InputMethod(s
         return captured.generation
     }
 
+    /** #574: the live session's generation when it is [packageName]'s and allows learning ([observationGeneration]), else null. */
+    fun learnableGeneration(packageName: String): Long? = capture()?.let { observationGeneration(packageName, it) }
+
     override fun onUpdateSelection(
         oldSelStart: Int, oldSelEnd: Int, newSelStart: Int, newSelEnd: Int, candidatesStart: Int, candidatesEnd: Int,
     ) {
@@ -78,7 +81,9 @@ internal class EditorInputSession(service: AccessibilityService) : InputMethod(s
         endLive()
         livePackage = attribute.packageName
         generation += 1
-        dictionaryWatch?.inputSessionChanged()
+        // #574: told after the generation moved, so a waiting watch judges this start by its own generation.
+        dictionaryWatch?.inputStarted(generation, attribute.packageName,
+            attribute.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING != 0)
         DebugLogger.debug(TAG, "Input started on the pipe: package=${attribute.packageName} restarting=$restarting generation=$generation")
     }
 
@@ -86,7 +91,7 @@ internal class EditorInputSession(service: AccessibilityService) : InputMethod(s
         super.onFinishInput()
         endLive()
         generation += 1
-        dictionaryWatch?.inputSessionChanged()
+        dictionaryWatch?.inputFinished(generation)
         DebugLogger.debug(TAG, "Input finished on the pipe: generation=$generation")
     }
 

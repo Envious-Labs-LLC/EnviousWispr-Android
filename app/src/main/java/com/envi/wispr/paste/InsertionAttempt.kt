@@ -129,6 +129,17 @@ internal interface EditorWrites {
     fun now(): Long
 }
 
+/** Which edit watch a verified insertion may start (#574), or the content-free check that withholds one. */
+internal sealed interface WatchArm<out S> {
+    /** Watch now, through the verified COMMIT session [session]. */
+    class Commit<S>(val observed: ObservedInsertion, val session: S) : WatchArm<S>
+
+    /** A NODE-verified PASTE the editor accepted: wait for the field's next input session before watching. */
+    class Paste(val observed: ObservedInsertion) : WatchArm<Nothing>
+
+    class Withheld(val check: String) : WatchArm<Nothing>
+}
+
 /**
  * One dictation's insertion: one route, one content write, then judging until the deadline (#141).
  *
@@ -226,6 +237,29 @@ internal class InsertionAttempt(
     /** A write was sent and not explicitly rejected, so the words may be in the field. */
     val written: Boolean
         get() = verification != null && returned != Returned.FALSE
+
+    /**
+     * #574: after a Verified tick on [verifiedRoute], which edit watch may start. A COMMIT needs its observation and the
+     * session it was verified through ([commitSession]); a trusted, unread commit never qualifies. A PASTE needs the
+     * editor's own TRUE, a NODE verification and one unambiguous observed span: delivery alone proves no span.
+     */
+    fun <S : Any> watchArm(verifiedRoute: InsertionRoute, commitSession: S?): WatchArm<S> {
+        val observed = observation
+        return when (verifiedRoute) {
+            InsertionRoute.COMMIT -> when {
+                evidence == Evidence.COMMIT_TRUSTED -> WatchArm.Withheld("commit_trusted_unread")
+                commitSession == null -> WatchArm.Withheld("no_verified_commit_session")
+                observed == null -> WatchArm.Withheld("no_observation reason=${observationRejection ?: "not_attempted"} evidence=$evidence")
+                else -> WatchArm.Commit(observed, commitSession)
+            }
+            InsertionRoute.PASTE -> when {
+                returned != Returned.TRUE -> WatchArm.Withheld("paste_not_accepted returned=$returned")
+                evidence != Evidence.NODE -> WatchArm.Withheld("paste_not_node_verified evidence=$evidence")
+                observed == null -> WatchArm.Withheld("no_observation reason=${observationRejection ?: "not_attempted"} evidence=$evidence")
+                else -> WatchArm.Paste(observed)
+            }
+        }
+    }
 
     fun tick(): Tick {
         attempts += 1

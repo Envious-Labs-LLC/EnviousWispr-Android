@@ -32,6 +32,12 @@ internal class DictionaryEditWatch(
     private val setListening: (Boolean) -> Unit,
     /** The finished fix, a one-time [confirm] that it still stands in the editor, and [stillWanted] checked right before the save. */
     private val onFinished: (FinishedEditCandidate, confirm: suspend () -> Boolean, stillWanted: suspend () -> Boolean) -> Job,
+    /** #574, on main: copies the target and returns the blocking read of the focused editor, run off main. */
+    private val focusProbe: (AccessibilityNodeInfo) -> () -> RearmFocusRead?,
+    /** #574, on main: the pipe's live, learnable session for a package ([EditorInputSession.learnableGeneration]). */
+    private val learnableGeneration: (String) -> Long?,
+    /** #574, on main: the take still owns learning and no newer insertion is pending. */
+    private val takeCurrent: (String) -> Boolean,
 ) {
     private class Observation(
         val insertion: ObservedInsertion,
@@ -40,6 +46,8 @@ internal class DictionaryEditWatch(
         val takeId: String,
         val armedAt: Long,
         @Volatile var deadline: Long,
+        /** #574: this chain began after an input restart; a further session change ends it. */
+        val rearmed: Boolean = false,
     ) {
         var eventRevision = 0
         @Volatile var text: String = insertion.text
@@ -65,7 +73,17 @@ internal class DictionaryEditWatch(
         var job: Job? = null
     }
 
+    /** #574: a watch waiting for its field's next input session; never set together with [watch]. */
+    private class Awaiting(
+        val rearm: EditWatchRearm,
+        val target: DictionaryEditTarget,
+        val takeId: String,
+    ) {
+        var proofTimeout: Runnable? = null
+    }
+
     @Volatile private var watch: Observation? = null
+    @Volatile private var awaiting: Awaiting? = null
     private val expire = Runnable { cancel(expiryReason()) }
     private var sourceReadInFlight = false
 
@@ -86,10 +104,38 @@ internal class DictionaryEditWatch(
     }
 
     /**
+     * #574: a verified PASTE watches nothing yet. It waits for the field's next input session, which must prove the same
+     * field with the same text ([EditWatchRearm]); [sinceGeneration] is the pipe's generation at verification.
+     */
+    fun awaitInput(insertion: ObservedInsertion, target: DictionaryEditTarget, sinceGeneration: Long, takeId: String) {
+        cancel("replaced_by_new_insertion")
+        // A delegated Notes body stays tied to its original session: a paste into it is not watched (unchanged).
+        if (target.eventHost != null) { DebugLogger.log(TAG, "Not watching: check=delegated_editor_paste", takeId); return }
+        if (sourceSlot.get()) { DebugLogger.log(TAG, "Not watching: check=source_slot_busy", takeId); return }
+        val packageName = target.node.packageName?.toString()
+            ?: run { DebugLogger.log(TAG, "Not watching: check=no_package_name", takeId); return }
+        val now = SystemClock.uptimeMillis()
+        val folded = ObservedInsertion(AccessibilityInsertionRules.foldSpaces(insertion.text), insertion.start, insertion.end)
+        val rearm = EditWatchRearm(RearmEntry.PASTE_VERIFIED, folded, target.node.windowId, packageName, sinceGeneration, now, now + WATCH_MS)
+        awaiting = Awaiting(rearm, target, takeId)
+        main.postAtTime(expire, now + WATCH_MS)
+        setListening(true)
+        DebugLogger.log(TAG, "Awaiting input entry=${rearm.entry} fieldChars=${insertion.text.length} insertedChars=${insertion.end - insertion.start}", takeId)
+    }
+
+    /**
      * Ends the watch. [check] names the code condition that ended it (with counts only, never field text): it states the
      * predicate that failed, not a guessed user action, so a tester reads exactly what the code observed.
      */
     fun cancel(check: String) {
+        awaiting?.let { waiting ->
+            awaiting = null
+            waiting.proofTimeout?.let(main::removeCallbacks)
+            DebugLogger.log(TAG, "Stopped awaiting input: check=$check entry=${waiting.rearm.entry}", waiting.takeId)
+            main.removeCallbacks(expire)
+            setListening(false)
+            return
+        }
         val current = watch ?: return
         watch = null
         note(current, if (current.confirmed) "Stopped watching confirmed fix: check=$check" else "Stopped watching: check=$check")
@@ -98,9 +144,125 @@ internal class DictionaryEditWatch(
         setListening(false)
     }
 
-    fun inputSessionChanged() = cancel("input_session_changed")
+    /**
+     * #574, on main: the pipe finished input; [generation] is the pipe's generation after the finish. A pristine ordinary
+     * COMMIT watch (no edit seen, none being read, no decision) waits for the next start instead of ending; any other
+     * watch ends as before.
+     */
+    fun inputFinished(generation: Long) {
+        awaiting?.let { step(it, it.rearm.onFinish()); return }
+        val current = watch ?: return
+        waitForInput(current, RearmEntry.COMMIT_FINISHED, generation)
+    }
+
+    /**
+     * #574, on main: the pipe started input at [generation] for [packageName]; [optedOut]: the editor asks for no
+     * personalized learning. A waiting watch judges it; a pristine COMMIT watch restarted without a finish waits and
+     * judges this same start.
+     */
+    fun inputStarted(generation: Long, packageName: String?, optedOut: Boolean) {
+        val waiting = awaiting ?: watch?.let { waitForInput(it, RearmEntry.COMMIT_RESTARTED, generation) } ?: return
+        step(waiting, waiting.rearm.onStart(generation, packageName, optedOut, SystemClock.uptimeMillis()))
+    }
+
+    /**
+     * Moves [current] into the wait, keeping its deadline and expiry, or ends it with input_session_changed and returns
+     * null. [generation] is the pipe's generation after the finish or start that ended the watched session, which must be
+     * the very next one.
+     */
+    private fun waitForInput(current: Observation, entry: RearmEntry, generation: Long): Awaiting? {
+        val packageName = current.target.node.packageName?.toString()
+        val pristine = current.candidate == null && !sourceReadInFlight && !current.deciding &&
+            current.text == current.insertion.text && current.target.eventHost == null && !current.rearmed &&
+            generation == current.inputGeneration + 1
+        if (!pristine || packageName == null) {
+            cancel("input_session_changed")
+            return null
+        }
+        // A restart's own start is the one the wait judges, so the wait begins just before it.
+        val since = when (entry) {
+            RearmEntry.COMMIT_RESTARTED -> generation - 1
+            RearmEntry.COMMIT_FINISHED, RearmEntry.PASTE_VERIFIED -> generation
+        }
+        val rearm = EditWatchRearm(entry, current.insertion, current.target.node.windowId, packageName,
+            since, current.armedAt, current.deadline)
+        val waiting = Awaiting(rearm, current.target, current.takeId)
+        // The expiry stays posted and listening stays on: the wait is the same watch, under the same deadline.
+        watch = null
+        awaiting = waiting
+        note(current, "Awaiting input entry=$entry")
+        return waiting
+    }
+
+    /** #574, on main: the tracker remembered an editor; [isTarget] says whether a node is the saved target. */
+    fun editorRemembered(isTarget: (AccessibilityNodeInfo) -> Boolean) {
+        val waiting = awaiting ?: return
+        step(waiting, waiting.rearm.onEditorFocused(runCatching { isTarget(waiting.target.node) }.getOrDefault(false)))
+    }
+
+    /** #574, on main: a window was removed. */
+    fun windowRemoved(windowId: Int) {
+        val waiting = awaiting ?: return
+        step(waiting, waiting.rearm.onWindowRemoved(windowId))
+    }
+
+    private fun step(waiting: Awaiting, next: RearmStep) {
+        if (awaiting !== waiting) return
+        when (next) {
+            RearmStep.Wait -> Unit
+            is RearmStep.Cancel -> cancel(next.check)
+            is RearmStep.Prove -> prove(waiting, next.token)
+            is RearmStep.Rearm -> rearm(waiting, next)
+        }
+    }
+
+    /**
+     * #574: the proof's blocking read, off main on [sourceScope] under [sourceSlot] like every source read here. The
+     * answer is applied on main only while [waiting] is still the wait; a read that outlives [REARM_PROOF_MS] ends the
+     * wait, and its answer, if it ever comes, is discarded.
+     */
+    private fun prove(waiting: Awaiting, token: Int) {
+        if (!sourceSlot.compareAndSet(false, true)) { cancel("source_slot_busy"); return }
+        val probe = runCatching { focusProbe(waiting.target.node) }.getOrNull()
+        if (probe == null) {
+            sourceSlot.set(false)
+            cancel("rearm_probe_unavailable")
+            return
+        }
+        val timeout = Runnable { step(waiting, waiting.rearm.proofTimedOut(token)) }
+        waiting.proofTimeout = timeout
+        main.postDelayed(timeout, REARM_PROOF_MS)
+        sourceScope.launch {
+            val read = if (awaiting === waiting && DictionaryConsent.allowed) runCatching(probe).getOrNull() else null
+            main.post { proofAnswered(waiting, token, read) }
+        }.invokeOnCompletion { sourceSlot.set(false) }
+    }
+
+    private fun proofAnswered(waiting: Awaiting, token: Int, read: RearmFocusRead?) {
+        if (awaiting !== waiting) return
+        waiting.proofTimeout?.let(main::removeCallbacks)
+        waiting.proofTimeout = null
+        val owners = DictionaryConsent.allowed && takeCurrent(waiting.takeId) && waiting.target.isCurrent()
+        val learnable = learnableGeneration(waiting.rearm.packageName)
+        step(waiting, waiting.rearm.answered(token, read, learnable, owners, SystemClock.uptimeMillis()))
+    }
+
+    /** #574: a fresh chain from the ORIGINAL text and span; only events from [RearmStep.Rearm.cutoff] on can correct it. */
+    private fun rearm(waiting: Awaiting, proved: RearmStep.Rearm) {
+        awaiting = null
+        // The expiry stays posted at the original deadline and listening stays on.
+        val observation = Observation(proved.insertion, waiting.target, proved.generation, waiting.takeId, proved.cutoff, proved.deadline, rearmed = true)
+        watch = observation
+        note(observation, "Watching edits after input restart entry=${waiting.rearm.entry} fieldChars=${proved.insertion.text.length}")
+    }
 
     fun onTextChanged(event: AccessibilityEvent) {
+        awaiting?.let { waiting ->
+            // A space-type swap changes nothing the proof compares; any other edit from the field ends the wait.
+            if (isFoldedNoOp(event.beforeText?.toString(), event.text.singleOrNull()?.toString(), event.fromIndex, event.addedCount, event.removedCount)) return
+            step(waiting, waiting.rearm.onTextEvent(event.eventTime, event.windowId, event.packageName?.toString()))
+            return
+        }
         val current = watch ?: return
         val early = when {
             event.eventTime < current.armedAt -> "event_before_arm"
@@ -390,6 +552,7 @@ internal class DictionaryEditWatch(
 
     /** The watch's state at expiry, by the flags the code holds (see onSelection for what finishes a candidate). */
     private fun expiryReason(): String {
+        awaiting?.let { return "deadline_passed state=awaiting_input phase=${it.rearm.state}" }
         val current = watch ?: return "deadline_passed"
         val state = when {
             current.deciding && current.job?.isActive == true -> "handed_off_job_active"
@@ -411,6 +574,8 @@ internal class DictionaryEditWatch(
     private companion object {
         const val TAG = "DictionaryEdit"
         const val WATCH_MS = 20_000L
+        /** #574: how long the re-arm proof's off-main read may take before the wait ends. */
+        const val REARM_PROOF_MS = 2_000L
         // The judge's whole budget plus margin for the language check and the save.
         const val SEND_CHECK_WAIT_MS = 1_000L
         const val CONFIRMED_HOLD_MS = com.envi.wispr.dictionary.DICTIONARY_EDIT_BUDGET_MS + 2_000L

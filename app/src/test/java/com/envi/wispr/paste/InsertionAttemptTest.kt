@@ -1130,4 +1130,71 @@ class InsertionAttemptTest {
         assertEquals(InsertionAttempt.Tick.Expired(written = true), longAttempt.tick())
         assertEquals(1, longBase.commits)
     }
+
+    // ---- #574: which verified insertion may start a dictionary edit watch --------------------------------
+
+    private fun observing(editor: EditorWrites, text: String) =
+        InsertionAttempt(editor, text, smartInsertion = false, deadlineMs = 2_500L, captureObservation = true)
+
+    /** DuckDuckGo's web box: the paste lands, the node shows it, and the span is unambiguous, so the watch waits for input. */
+    @Test fun anAcceptedNodeVerifiedPasteWaitsForTheFieldsNextInputSession() {
+        val editor = FakeEditor(field = "Meet ", selection = EditorSelection(5, 5))
+        val attempt = observing(editor, "Colton tomorrow")
+        assertEquals(InsertionAttempt.Tick.Verified(InsertionRoute.PASTE), attempt.tick())
+        val arm = attempt.watchArm<String>(InsertionRoute.PASTE, null)
+        assertTrue(arm is WatchArm.Paste)
+        val observed = (arm as WatchArm.Paste).observed
+        assertEquals("Meet Colton tomorrow", observed.text)
+        assertEquals(5, observed.start)
+        assertEquals(20, observed.end)
+    }
+
+    /** Delivery verification alone is not enough: a paste whose call threw is never watched, even when the node shows it. */
+    @Test fun aPasteWhoseCallThrewIsNeverWatchedEvenWhenTheNodeShowsIt() {
+        val base = FakeEditor(field = "Meet ", selection = EditorSelection(5, 5))
+        val throwing = object : EditorWrites by base {
+            override fun paste(expectedBaseline: String?, expectedSelection: EditorSelection?): PasteOutcome {
+                base.paste(expectedBaseline, expectedSelection)
+                throw IllegalStateException("binder died after the paste")
+            }
+        }
+        val attempt = observing(throwing, "Colton tomorrow")
+        assertEquals(InsertionAttempt.Tick.Verified(InsertionRoute.PASTE), attempt.tick())
+        assertEquals(InsertionAttempt.Returned.THREW, attempt.returned)
+        assertEquals("Meet Colton tomorrow", base.field)
+        val arm = attempt.watchArm<String>(InsertionRoute.PASTE, null)
+        assertEquals("paste_not_accepted returned=THREW", (arm as WatchArm.Withheld).check)
+    }
+
+    /** A repeated insertion has no single span: nothing can be learned from it. */
+    @Test fun anAmbiguousPastedSpliceIsNeverWatched() {
+        val editor = FakeEditor(field = "aaa", selection = EditorSelection(3, 3))
+        val attempt = observing(editor, "a")
+        assertEquals(InsertionAttempt.Tick.Verified(InsertionRoute.PASTE), attempt.tick())
+        assertEquals("aaaa", editor.field)
+        val arm = attempt.watchArm<String>(InsertionRoute.PASTE, null)
+        assertEquals("no_observation reason=inserted_text_ambiguous evidence=NODE", (arm as WatchArm.Withheld).check)
+    }
+
+    /** A commit trusted into an unreadable field shows no text: it is never watched, with or without its session. */
+    @Test fun aTrustedUnreadCommitIsNeverWatched() {
+        val editor = FakeEditor(commitEligible = true, surroundingAvailable = false, readThrowsAfterWrite = true)
+        val attempt = InsertionAttempt(editor, "and I will", smartInsertion = false, deadlineMs = 300L, captureObservation = true)
+        assertEquals(InsertionAttempt.Tick.Waiting, attempt.tick())
+        editor.clock = 300L
+        assertEquals(InsertionAttempt.Tick.Verified(InsertionRoute.COMMIT), attempt.tick())
+        assertEquals(InsertionAttempt.Evidence.COMMIT_TRUSTED, attempt.evidence)
+        assertEquals("commit_trusted_unread", (attempt.watchArm(InsertionRoute.COMMIT, "session") as WatchArm.Withheld).check)
+    }
+
+    /** The COMMIT watch still arms at once through its verified session, and never without one. */
+    @Test fun aReadCommitArmsThroughItsVerifiedSessionOnly() {
+        val editor = FakeEditor(field = "Meet ", selection = EditorSelection(5, 5), commitEligible = true)
+        val attempt = observing(editor, "Colton")
+        assertEquals(InsertionAttempt.Tick.Verified(InsertionRoute.COMMIT), attempt.tick())
+        val arm = attempt.watchArm(InsertionRoute.COMMIT, "session")
+        assertEquals("session", (arm as WatchArm.Commit).session)
+        assertEquals("Meet Colton", arm.observed.text)
+        assertEquals("no_verified_commit_session", (attempt.watchArm<String>(InsertionRoute.COMMIT, null) as WatchArm.Withheld).check)
+    }
 }

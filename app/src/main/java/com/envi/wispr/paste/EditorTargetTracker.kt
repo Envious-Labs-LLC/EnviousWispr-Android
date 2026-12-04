@@ -208,6 +208,11 @@ internal class EditorTargetTracker(
          */
         const val PARKED_EVIDENCE_MS = 250L
         const val TAG = "PasteService"
+        /**
+         * A window root that came back null faster than this was a plain absence (#603: Gmail's link compose), so the
+         * service's own input-focus read may be asked; a slower one timed out, and the app is not asked again on main.
+         */
+        const val PROMPT_ANSWER_MS = 300L
     }
 
     private data class TargetSnapshot(
@@ -651,7 +656,9 @@ internal class EditorTargetTracker(
         if ((requireWindowFocus || expected.late) && !isInFocusedWindow(expected.windowId)) return null
         // Gmail's compose opened from a link can answer no window root for the whole take (#603). The root is only
         // the way to reacquire a stale node; a pinned node that refreshes is read in its own live window without it.
+        val rootAskedAt = SystemClock.uptimeMillis()
         val pinnedWindowRoot = findPinnedWindowRoot(expected)
+        val rootAnsweredPromptly = SystemClock.uptimeMillis() - rootAskedAt <= PROMPT_ANSWER_MS
         var reacquiredNode: AccessibilityNodeInfo? = null
         try {
             val originalRefreshed = expected.node.refresh()
@@ -663,8 +670,10 @@ internal class EditorTargetTracker(
             } else {
                 val focus = if (pinnedWindowRoot != null) {
                     pinnedWindowRoot.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-                } else {
+                } else if (rootAnsweredPromptly) {
                     runCatching { service.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
+                } else {
+                    null
                 }
                 focus?.also {
                     reacquiredNode = it
@@ -913,9 +922,15 @@ internal class EditorTargetTracker(
                 trace?.append("w${window.id}:skipped_as_active ")
                 continue
             }
+            val rootAskedAt = SystemClock.uptimeMillis()
             val root = window.root
             if (root == null) {
                 trace?.append("w${window.id}:root_null ")
+                // A root that timed out means the app is not answering: never ask it again here, on main (Codex r4).
+                if (SystemClock.uptimeMillis() - rootAskedAt > PROMPT_ANSWER_MS) {
+                    trace?.append("w${window.id}:root_slow ")
+                    continue
+                }
                 // Gmail's compose opened from a link answers no window root at the take's start (#603). The service's
                 // own input-focus read still names the one input-focused node, and only a node in THIS focused
                 // window is taken, through the same editor rule as a root's search.

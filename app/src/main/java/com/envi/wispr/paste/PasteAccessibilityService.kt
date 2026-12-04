@@ -61,6 +61,7 @@ class PasteAccessibilityService : AccessibilityService() {
         /** Browsers that expose their page tree only to a service subscribed to scrolls (#604). */
         private val WEB_TREE_PACKAGES = setOf("com.sec.android.app.sbrowser", "com.sec.android.app.sbrowser.beta")
         /** Windows that never decide the scroll subscription: the Samsung keyboard can be an application window. */
+        private const val NO_APP_WINDOW = ""
         private const val WEB_TREE_UNREAD_RETRIES = 3
         private const val WEB_TREE_UNREAD_RETRY_MS = 750L
         private val WEB_TREE_IGNORED_PACKAGES = setOf("com.samsung.android.honeyboard", "com.android.systemui")
@@ -528,9 +529,11 @@ class PasteAccessibilityService : AccessibilityService() {
      * from the focused window itself, never an event's app: an unfocused split-screen pane asks nothing (Codex r1, r3).
      */
     private fun observeWebTreeApp(event: AccessibilityEvent?) {
-        if (event != null && (event.eventType != AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
-                event.windowChanges and AccessibilityEvent.WINDOWS_CHANGE_FOCUSED == 0)
-        ) return
+        // A replaced window can be reported as only added and removed, and the 50 ms batch can drop a focus change
+        // (Codex r4): any of the three asks again, still decided from the focused window.
+        val moves = AccessibilityEvent.WINDOWS_CHANGE_FOCUSED or AccessibilityEvent.WINDOWS_CHANGE_ADDED or
+            AccessibilityEvent.WINDOWS_CHANGE_REMOVED
+        if (event != null && (event.eventType != AccessibilityEvent.TYPE_WINDOWS_CHANGED || event.windowChanges and moves == 0)) return
         webTreeUnreadRetries = 0
         requestWebTreeCheck()
     }
@@ -543,9 +546,10 @@ class PasteAccessibilityService : AccessibilityService() {
         webTreeCheckRunning = true
         runCatching {
             webTreeExecutor.execute {
+                // NO_APP_WINDOW: no application window holds focus (a system window does), so there is nothing to retry.
                 val app = runCatching {
-                    windows.firstOrNull { it.isFocused && it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION }
-                        ?.root?.packageName?.toString()
+                    val focused = windows.firstOrNull { it.isFocused && it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION }
+                    if (focused == null) NO_APP_WINDOW else focused.root?.packageName?.toString()
                 }.getOrNull()
                 mainHandler.post { finishWebTreeCheck(app) }
             }
@@ -565,7 +569,7 @@ class PasteAccessibilityService : AccessibilityService() {
                 mainHandler.postDelayed({ requestWebTreeCheck() }, WEB_TREE_UNREAD_RETRY_MS)
                 null
             } else false
-            !OwnFieldAdmission.searches(packageName, app) || app in WEB_TREE_IGNORED_PACKAGES -> null
+            app == NO_APP_WINDOW || !OwnFieldAdmission.searches(packageName, app) || app in WEB_TREE_IGNORED_PACKAGES -> null
             else -> app in WEB_TREE_PACKAGES
         }
         if (want != null && want != webTreeEvents) {

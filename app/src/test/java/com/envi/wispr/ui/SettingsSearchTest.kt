@@ -42,6 +42,14 @@ class SettingsSearchTest {
     }
 
     @Test
+    fun ratingWordsFindTheRateButton() {
+        for (query in listOf("rate", "rating", "review", "leave a review")) {
+            val results = index.search(query = query, developerUnlocked = false)
+            assertEquals(query, "whats-new-rate-on-play", results.firstOrNull()?.entry?.id)
+        }
+    }
+
+    @Test
     fun exactTitleRanksTopResultAheadOfSecondaryHits() {
         val results = index.search(query = "Appearance", developerUnlocked = false)
         assertTrue("Expected non-empty results for Appearance", results.isNotEmpty())

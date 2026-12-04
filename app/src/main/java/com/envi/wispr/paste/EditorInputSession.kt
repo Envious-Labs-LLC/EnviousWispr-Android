@@ -40,6 +40,13 @@ internal class EditorInputSession(service: AccessibilityService) : InputMethod(s
     private var endedPackage: String? = null
     private var endedAtUptimeMs = 0L
 
+    /** #574: the live session's no-personalized-learning flag, and whether the last session to end had it. */
+    private var liveFlagged = false
+    private var endedFlagged = false
+
+    /** #574: per package, when its last flagged session ended (uptime; a handful of packages). */
+    private val optOutEndedAt = HashMap<String, Long>()
+
     /**
      * When this pipe last carried input for [packageName]: [nowUptimeMs] while it still does, else when that session
      * ended, or null when the last session to end was another package's. On main, like the framework's calls.
@@ -51,8 +58,14 @@ internal class EditorInputSession(service: AccessibilityService) : InputMethod(s
     }
 
     private fun endLive() {
-        livePackage?.let { endedPackage = it; endedAtUptimeMs = SystemClock.uptimeMillis() }
+        livePackage?.let {
+            endedPackage = it
+            endedAtUptimeMs = SystemClock.uptimeMillis()
+            endedFlagged = liveFlagged
+            if (liveFlagged) optOutEndedAt[it] = endedAtUptimeMs
+        }
         livePackage = null
+        liveFlagged = false
     }
 
     fun withDictionaryWatch(watch: DictionaryEditWatch?) = apply { dictionaryWatch = watch }
@@ -79,9 +92,21 @@ internal class EditorInputSession(service: AccessibilityService) : InputMethod(s
         (packageName == null || it.packageName == packageName) && it.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING != 0
     } == true
 
-    /** #574, on main: the opt-out record for [packageName] at the pin ([InputOptOutMark]). */
-    fun optOutMark(packageName: String): InputOptOutMark =
-        InputOptOutMark(packageName, optOutStarts[packageName] ?: 0L, liveOptedOut(packageName))
+    /**
+     * #574, on main: the opt-out record for [packageName] at the pin ([InputOptOutMark]), at [pinAtUptimeMs]: a flagged
+     * session for it live then, ended within [evidenceMs] before, or the last to end with none since ([optedOutAtPin]).
+     */
+    fun optOutMark(packageName: String, pinAtUptimeMs: Long, evidenceMs: Long): InputOptOutMark = InputOptOutMark(
+        packageName, optOutStarts[packageName] ?: 0L,
+        optedOutAtPin(
+            liveFlagged = liveOptedOut(packageName),
+            flaggedEndedAt = optOutEndedAt[packageName],
+            lastEndedFlagged = endedPackage == packageName && endedFlagged,
+            sessionLive = currentInputStarted,
+            pinAt = pinAtUptimeMs,
+            evidenceMs = evidenceMs,
+        ),
+    )
 
     /**
      * #574, on main: the pipe as a write finds it, taken immediately before the write. [InputWriteMark.optedOut] is
@@ -90,6 +115,7 @@ internal class EditorInputSession(service: AccessibilityService) : InputMethod(s
     fun writeMark(pin: InputOptOutMark?): InputWriteMark = InputWriteMark(
         generation, starts,
         optedOut = stickyOptOut(pin, pin?.let { optOutStarts[it.packageName] } ?: 0L, liveOptedOut(null)),
+        atUptime = SystemClock.uptimeMillis(),
     )
 
     /** #574, on main: what the pipe did since [mark] ([inputSinceWrite]). */
@@ -107,6 +133,7 @@ internal class EditorInputSession(service: AccessibilityService) : InputMethod(s
         // A start with no finish between ends the earlier session too.
         endLive()
         livePackage = attribute.packageName
+        liveFlagged = attribute.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING != 0
         generation += 1
         val start = RearmStart(generation, attribute.packageName,
             attribute.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING != 0)

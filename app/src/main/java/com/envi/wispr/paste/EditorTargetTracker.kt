@@ -235,8 +235,13 @@ internal class EditorTargetTracker(
         val className: String,
         val viewId: String?,
         val notes: NotesPin?,
-        /** The app's own logical id for the editor at pin time, when it sets one; read by the probe only (#602). */
-        val uniqueId: String? = null,
+        /**
+         * #574 (#602): the editor's identity at the pin ([EditorIdentity]: its logical id, class, view id), read off the
+         * pinned snapshot with no refresh. Immutable: verification, the wait's proof and every edit source are held to it.
+         */
+        val identity: EditorIdentity,
+        /** #574: the editor was a protected field at the pin; such a pin never feeds learning. */
+        val protectedAtPin: Boolean,
         /** Pinned when focus returned, not at the take's start (#589): every read of it needs its window focused. */
         val late: Boolean = false,
         /** #574: the pipe's opt-out record for this package at the pin; a write's mark is judged from it. */
@@ -316,6 +321,32 @@ internal class EditorTargetTracker(
     /** #574: the pipe's opt-out record taken when the editor was pinned, or null when nothing is pinned. */
     val pinnedOptOutMark: InputOptOutMark? get() = pinnedTarget?.optOutMark
 
+    /**
+     * #574, on main: the latest event time of a focus departure from the pinned editor (a view focus that is not the
+     * pinned editor's own) and of its window's removal, tracked from the pin on whatever the insertion's phase, so a
+     * verified insertion can be judged on what happened after its write ([movedSinceWrite]). Event times, uptime ms.
+     */
+    private var pinDepartedAt = Long.MIN_VALUE
+    private var pinWindowRemovedAt = Long.MIN_VALUE
+
+    /** #574, on main, for every focus event: records a departure from the pinned editor ([focusSignal]), no IPC. */
+    fun recordPinnedFocus(move: FocusMove, eventTime: Long) {
+        val pinned = pinnedTarget ?: return
+        val onTarget = move == FocusMove.REMEMBERED_VIEW && remembers(pinned.node)
+        if (focusSignal(move, onTarget) == FocusSignal.DEPARTURE) pinDepartedAt = maxOf(pinDepartedAt, eventTime)
+    }
+
+    /** #574, on main: a window was removed; recorded when it is the pinned editor's. */
+    fun recordWindowRemoved(windowId: Int, eventTime: Long) {
+        if (pinnedTarget?.windowId == windowId) pinWindowRemovedAt = maxOf(pinWindowRemovedAt, eventTime)
+    }
+
+    /** #574, on main: why focus moved off the pinned editor at or after [mark]'s write, or null ([movedSinceWrite]). */
+    fun pinnedMovedSince(mark: InputWriteMark): String? = movedSinceWrite(pinDepartedAt, pinWindowRemovedAt, mark.atUptime)
+
+    /** #574, on main: the pinned editor's node copy as last refreshed still carries its identity from the pin. No IPC. */
+    fun pinnedIdentityHolds(): Boolean = pinnedTarget?.let { it.identity.admits(it.node.editorIdentity()) } == true
+
     /** #574, on main: the remembered editor is framework-equal to [node] (no IPC: `equals` compares ids). */
     fun remembers(node: AccessibilityNodeInfo): Boolean = lastTarget?.let { it.windowId == node.windowId && it.node == node } == true
 
@@ -325,8 +356,8 @@ internal class EditorTargetTracker(
      *
      * It is the insertion path's own pinned-node proof ([withPinnedNode]), never a focus search: Chrome's `findFocus`
      * answers a different node than the pinned editor while that editor still reports focus
-     * (`AccessibilityInsertionRunner.commitIneligibleReason`). The saved copy is refreshed and must still carry its pinned
-     * identity ([EditorIdentity]) and be visible, editable
+     * (`AccessibilityInsertionRunner.commitIneligibleReason`). The saved copy is refreshed and must still carry the
+     * identity taken at the pin ([original]) and be visible, editable
      * and focused, in its own window and package, with that window focused; only then, and only when it is not
      * protected, is its text read ([RearmFocusRead.of]), so no other field's text is ever inspected. Null when the
      * refresh fails, a call throws, or [authorized] (consent on, the wait still current) turns false: it is checked
@@ -336,10 +367,8 @@ internal class EditorTargetTracker(
      * shares nothing with the insertion path's uncached reads (#592). A window departure the cache has not caught up
      * with is caught on main instead, by the watch's focus revision and settle hold ([EditWatchRearm.SETTLE_MS]).
      */
-    fun rearmFocusProbe(target: AccessibilityNodeInfo, authorized: () -> Boolean): () -> RearmFocusRead? {
+    fun rearmFocusProbe(target: AccessibilityNodeInfo, original: EditorIdentity, authorized: () -> Boolean): () -> RearmFocusRead? {
         val saved = AccessibilityNodeInfo.obtain(target)
-        // The target copy's identity as pinned, before any refresh: the refreshed node must still carry it.
-        val original = target.editorIdentity()
         val windowId = saved.windowId
         val packageName = saved.packageName?.toString()
         return probe@{
@@ -376,13 +405,15 @@ internal class EditorTargetTracker(
 
     /** Copy only the already pinned identity. The edit observer must not refresh the node here. */
     fun pinnedObservationTarget(): DictionaryEditTarget? {
-        val node = pinnedTarget?.node ?: return null
-        if (node.isLearningProtected()) return null
+        val token = pinnedTarget ?: return null
+        val node = token.node
+        // #574: protected at the pin or now, or no longer carrying the pin's identity: never a target.
+        if (token.protectedAtPin || node.isLearningProtected() || !token.identity.admits(node.editorIdentity())) return null
         val copy = AccessibilityNodeInfo.obtain(node)
         // #574: a source with the same node id but another identity is another editor reusing the id, never the target.
-        val identity = copy.editorIdentity()
-        val proof = pinnedTarget?.notes
-            ?: return DictionaryEditTarget(copy, { true }, { source, _ -> identity.admits(source.editorIdentity()) && source.isFocused })
+        val identity = token.identity
+        val proof = token.notes
+            ?: return DictionaryEditTarget(copy, identity, { true }, { source, _ -> identity.admits(source.editorIdentity()) && source.isFocused })
         val host = AccessibilityNodeInfo.obtain(proof.host)
         fun bodyStillCurrent(authorized: () -> Boolean): Boolean =
             !proof.departed && authorized() && host.refresh() && !host.isLearningProtected() && host.isFocused && authorized() && copy.refresh() && authorized() && copy.getParent(0) == host &&
@@ -390,7 +421,7 @@ internal class EditorTargetTracker(
         val evidenceBody = AccessibilityNodeInfo.obtain(copy)
         val evidenceHost = AccessibilityNodeInfo.obtain(host)
         val hostIdentity = evidenceHost.editorIdentity()
-        return DictionaryEditTarget(copy,
+        return DictionaryEditTarget(copy, identity,
             { notesSessionLive(proof) },
             { source, authorized ->
                 // Notes emits keyboard edits from the focus holder. Only its original editable
@@ -588,9 +619,11 @@ internal class EditorTargetTracker(
             className = target.className,
             viewId = target.viewId,
             notes = notes,
-            uniqueId = runCatching { target.node.uniqueId }.getOrNull(),
+            identity = target.node.editorIdentity(),
+            protectedAtPin = target.node.isLearningProtected(),
             late = role == "refocused",
-            optOutMark = (service.inputMethod as? EditorInputSession)?.optOutMark(target.packageName),
+            optOutMark = (service.inputMethod as? EditorInputSession)
+                ?.optOutMark(target.packageName, SystemClock.uptimeMillis(), PARKED_EVIDENCE_MS),
         )
         editorProbesLogged.clear()
         DebugLogger.log(TAG, "Pinned $role editor package=${target.packageName} window=${target.windowId}")
@@ -841,7 +874,7 @@ internal class EditorTargetTracker(
                 "focused=${candidate.isFocused} equal=${candidate == token.node} " +
                 "samePackage=${candidate.packageName?.toString() == token.packageName} sameWindow=${candidate.windowId == token.windowId} " +
                 "sameClass=${candidate.className?.toString().orEmpty() == token.className} " +
-                "viewId=${match(token.viewId, candidate.viewIdResourceName)} uniqueId=${match(token.uniqueId, candidate.uniqueId)}]"
+                "viewId=${match(token.viewId, candidate.viewIdResourceName)} uniqueId=${match(token.identity.uniqueId, candidate.uniqueId)}]"
         }
     }
 

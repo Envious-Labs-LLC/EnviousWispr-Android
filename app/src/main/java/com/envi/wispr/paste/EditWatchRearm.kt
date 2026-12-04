@@ -19,17 +19,49 @@ internal enum class RearmEntry { COMMIT_FINISHED, COMMIT_RESTARTED, PASTE_VERIFI
 internal class RearmStart(val generation: Long, val packageName: String?, val optedOut: Boolean)
 
 /**
- * The pipe as an insertion's write found it (#574): its generation, how many starts it had seen, and whether any
- * session from the pin through the write asked for no personalized learning ([stickyOptOut]). That opt-out binds the
- * whole take: a session the editor starts afterwards without the flag cannot lift it.
+ * The pipe as an insertion's write found it (#574): its generation, how many starts it had seen, whether any session
+ * from the pin through the write asked for no personalized learning ([stickyOptOut]), and when the write was made
+ * ([atUptime], uptime ms). That opt-out binds the whole take: a session the editor starts afterwards without the flag
+ * cannot lift it. Focus departures and window removals from [atUptime] on are judged against the pin
+ * ([movedSinceWrite]), whenever they are delivered.
  */
-internal class InputWriteMark(val generation: Long, val starts: Long, val optedOut: Boolean = false)
+internal class InputWriteMark(val generation: Long, val starts: Long, val optedOut: Boolean, val atUptime: Long)
 
 /**
  * The pipe's opt-out record for the pinned package, taken when the editor is pinned (#574): how many sessions for it had
- * started with the no-personalized-learning flag ([optOutStarts]), and whether the session live at the pin had it.
+ * started with the no-personalized-learning flag ([optOutStarts]), and whether the package was opted out at the pin
+ * ([optedOutAtPin]).
  */
-internal class InputOptOutMark(val packageName: String, val optOutStarts: Long, val liveOptedOut: Boolean)
+internal class InputOptOutMark(val packageName: String, val optOutStarts: Long, val optedOutAtPin: Boolean)
+
+/**
+ * #574: whether the pinned package was opted out of learning at the pin: its session live at the pin has the flag
+ * ([liveFlagged]); or a flagged session for it ended within [evidenceMs] before the pin ([flaggedEndedAt], the window
+ * [EditorInputSession.lastLiveAt] proves a pin by); or a flagged session for it was the last to end and none started
+ * since ([lastEndedFlagged], [sessionLive]), so nothing shows the field's next session will differ: continuity is
+ * uncertain and learning is declined.
+ */
+internal fun optedOutAtPin(
+    liveFlagged: Boolean,
+    flaggedEndedAt: Long?,
+    lastEndedFlagged: Boolean,
+    sessionLive: Boolean,
+    pinAt: Long,
+    evidenceMs: Long,
+): Boolean = liveFlagged ||
+    flaggedEndedAt != null && flaggedEndedAt <= pinAt && pinAt - flaggedEndedAt <= evidenceMs ||
+    lastEndedFlagged && !sessionLive
+
+/**
+ * #574: why a verified insertion may not wait for its field's next session because focus moved after the write: the
+ * latest focus departure from the pinned editor ([departedAt], a view focus elsewhere) or removal of its window
+ * ([windowRemovedAt]) is at or after the write ([writeAt]). Event times, uptime ms; null when neither happened.
+ */
+internal fun movedSinceWrite(departedAt: Long, windowRemovedAt: Long, writeAt: Long): String? = when {
+    departedAt >= writeAt -> "focus_moved_before_verify"
+    windowRemovedAt >= writeAt -> "target_window_removed_before_verify"
+    else -> null
+}
 
 /**
  * #574: whether any session for the pinned package, from the pin through the write, opted out of learning: the one live
@@ -38,7 +70,7 @@ internal class InputOptOutMark(val packageName: String, val optOutStarts: Long, 
  * starts input), the later restart's own flags decide. With no pin record, only the live session is known.
  */
 internal fun stickyOptOut(pin: InputOptOutMark?, optOutStartsNow: Long, liveOptedOutNow: Boolean): Boolean =
-    liveOptedOutNow || pin != null && (pin.liveOptedOut || optOutStartsNow > pin.optOutStarts)
+    liveOptedOutNow || pin != null && (pin.optedOutAtPin || optOutStartsNow > pin.optOutStarts)
 
 /** What the pipe did between an insertion's write and its verification (#574). */
 internal sealed interface InputSinceWrite {
@@ -225,8 +257,10 @@ internal sealed interface RearmStep {
  * insertion path's own uncached reads depend on (#592). The cache is fed by the same window events this watch
  * receives, so a focus move the cached read missed surfaces here as a window event within the hold.
  *
- * Focus events older than [evidenceSince] were queued before the watch began (the insertion runner's own refocus
- * before a paste, say) and are ignored, as text events are.
+ * Focus events older than [focusSince] (the write) were queued before the words went in (the insertion runner's own
+ * refocus before a paste, say) and are ignored. One from the write on but delivered only now, older than
+ * [evidenceSince], happened between the write and verification: a departure then ends the wait, as it would have had
+ * it been delivered before verification ([movedSinceWrite]).
  */
 internal class EditWatchRearm<E>(
     val entry: RearmEntry,
@@ -239,6 +273,8 @@ internal class EditWatchRearm<E>(
     /** Text events at or after this uptime are edits the watch never saw; earlier ones are the insertion's own. */
     private val evidenceSince: Long,
     val deadline: Long,
+    /** The write's uptime ([InputWriteMark.atUptime]), or the active watch's start: focus events from here on count. */
+    private val focusSince: Long,
 ) {
     private sealed interface Phase {
         data object AwaitingStart : Phase
@@ -354,10 +390,10 @@ internal class EditWatchRearm<E>(
     /**
      * A CONFIRMED focus move onto an editor ([isConfirmedEditorFocus]) at [eventTime]; [isTarget]: it is the saved
      * target. A move to another editor ends the wait, even if the user later returns; one queued before the watch began
-     * ([evidenceSince]) says nothing about it.
+     * ([focusSince]) says nothing about it.
      */
     fun onEditorFocused(isTarget: Boolean, eventTime: Long): RearmStep = when {
-        phase == Phase.Ended || isTarget || eventTime < evidenceSince -> RearmStep.Wait
+        phase == Phase.Ended || isTarget || eventTime < focusSince -> RearmStep.Wait
         else -> end("focus_moved_to_other_editor")
     }
 
@@ -371,10 +407,12 @@ internal class EditWatchRearm<E>(
      * A focus event during the wait, classified by [focusSignal]. A departure (another view took focus) ends a running
      * proof or a resolution; an ambiguous window change marks a launched proof, or a passed one still resolving, stale,
      * so activation re-proves instead; so does either during the settle hold. Before any start, neither matters: the
-     * proof reads focus itself. An event from before [evidenceSince] predates the watch and is ignored.
+     * proof reads focus itself. An event from before [focusSince] predates the write and is ignored; a departure from
+     * the write on that was delivered only after the wait began ([evidenceSince]) ends it, whatever the phase.
      */
     fun onFocusSignal(signal: FocusSignal, eventTime: Long): RearmStep {
-        if (eventTime < evidenceSince) return RearmStep.Wait
+        if (phase == Phase.Ended || eventTime < focusSince) return RearmStep.Wait
+        if (eventTime < evidenceSince) return if (signal == FocusSignal.DEPARTURE) end("focus_moved_before_verify") else RearmStep.Wait
         val running = (phase as? Phase.Proving)?.launched == true || phase is Phase.Resolving || phase is Phase.Settling
         return when (signal) {
             FocusSignal.NONE -> RearmStep.Wait

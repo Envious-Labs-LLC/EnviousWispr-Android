@@ -335,7 +335,7 @@ class PasteAccessibilityService : AccessibilityService() {
     private val dictionaryWatch = if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) {
         DictionaryEditWatch(
             mainHandler, historyScope, ::setDictionaryEvents, ::learnDictionaryEdit,
-            focusProbe = { node, authorized -> tracker.rearmFocusProbe(node, authorized) },
+            focusProbe = { node, identity, authorized -> tracker.rearmFocusProbe(node, identity, authorized) },
             learnableGeneration = { packageName -> editorInputSession?.learnableGeneration(packageName) },
             takeCurrent = { takeId -> takeId == dictionaryTakeId && !runner.isPending && instance === this },
         )
@@ -478,6 +478,8 @@ class PasteAccessibilityService : AccessibilityService() {
         fun skip(check: String) = DebugLogger.log("DictionaryEdit", "Not watching: check=$check", takeId)
         if (!DictionaryConsent.allowed) return skip("learning_not_allowed")
         if (dictionaryTakeId != takeId) return skip("take_not_registered_or_superseded")
+        // #574: the pinned node as last refreshed must still be the editor pinned ([EditorIdentity], taken at the pin).
+        if (!tracker.pinnedIdentityHolds()) return skip("field_identity_changed_before_verify")
         val target = tracker.pinnedObservationTarget() ?: return skip("no_observation_target")
         val packageName = target.node.packageName?.toString() ?: return skip("no_package_name")
         if (packageName == this.packageName) return skip("own_app_field")
@@ -490,7 +492,12 @@ class PasteAccessibilityService : AccessibilityService() {
                     ?: return skip("no_input_generation")
                 dictionaryWatch?.arm(evidence, target, generation, takeId)
             }
-            is ArmPlan.Await -> dictionaryWatch?.awaitInput(evidence, target, plan.entry, plan.sinceGeneration, plan.prior, takeId)
+            is ArmPlan.Await -> {
+                // An Await always has the write mark: focus that left the pinned editor after the write ends it here.
+                val mark = checkNotNull(writeMark)
+                tracker.pinnedMovedSince(mark)?.let { return skip(it) }
+                dictionaryWatch?.awaitInput(evidence, target, plan.entry, plan.sinceGeneration, plan.prior, takeId, mark.atUptime)
+            }
             is ArmPlan.Refuse -> skip(plan.check)
         }
     }
@@ -531,9 +538,14 @@ class PasteAccessibilityService : AccessibilityService() {
         if (isConfirmedEditorFocus(event.eventType, remembered)) dictionaryWatch?.editorRemembered(tracker::remembers, event.eventTime)
         if (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED &&
             event.windowChanges and AccessibilityEvent.WINDOWS_CHANGE_REMOVED != 0
-        ) dictionaryWatch?.windowRemoved(event.windowId)
-        // #574: the focus revision a running proof is judged against, from metadata only.
+        ) {
+            tracker.recordWindowRemoved(event.windowId, event.eventTime)
+            dictionaryWatch?.windowRemoved(event.windowId)
+        }
+        // #574: the focus revision a running proof is judged against, from metadata only. The tracker records departures
+        // from the pinned editor from the pin on, so a verified insertion is judged on every one after its write.
         val focusMove = focusMove(event.eventType, remembered, isOwnWindowState(packageName, event.packageName?.toString()))
+        tracker.recordPinnedFocus(focusMove, event.eventTime)
         if (focusMove != FocusMove.NONE) dictionaryWatch?.focusChanged(focusMove, event.eventTime, tracker::remembers)
         bubble.updateBubbleFromEvent(event, remembered)
         runner.onAccessibilityEvent(event.packageName?.toString())

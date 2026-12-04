@@ -18,6 +18,8 @@ import kotlinx.coroutines.launch
 /** Owned by a single verified insertion. Only this field may provide before/after edit evidence. */
 internal class DictionaryEditTarget(
     val node: AccessibilityNodeInfo,
+    /** #574: the editor's identity taken at the pin, immutable; the proof and every source check are held to it. */
+    val identity: EditorIdentity,
     val isCurrent: () -> Boolean,
     val acceptsSource: (AccessibilityNodeInfo, () -> Boolean) -> Boolean,
     val eventHost: AccessibilityNodeInfo? = null,
@@ -33,7 +35,7 @@ internal class DictionaryEditWatch(
     /** The finished fix, a one-time [confirm] that it still stands in the editor, and [stillWanted] checked right before the save. */
     private val onFinished: (FinishedEditCandidate, confirm: suspend () -> Boolean, stillWanted: suspend () -> Boolean) -> Job,
     /** #574, on main: copies the target and returns the blocking read of the focused editor, run off main. */
-    private val focusProbe: (AccessibilityNodeInfo, authorized: () -> Boolean) -> () -> RearmFocusRead?,
+    private val focusProbe: (AccessibilityNodeInfo, EditorIdentity, authorized: () -> Boolean) -> () -> RearmFocusRead?,
     /** #574, on main: the pipe's live, learnable session for a package ([EditorInputSession.learnableGeneration]). */
     private val learnableGeneration: (String) -> Long?,
     /** #574, on main: the take still owns learning and no newer insertion is pending. */
@@ -53,6 +55,8 @@ internal class DictionaryEditWatch(
         @Volatile var text: String = insertion.text
         /** #574: a change from the dictated field was accepted, even one later undone; such a watch never waits. */
         var sawFieldEdit = false
+        /** #574: focus departed from the dictated field while this watch ran ([focusChanged]); such a watch never waits. */
+        var departed = false
         var candidate: FinishedEditCandidate? = null
         var editTime = armedAt
         var hadOverlappingComposition = false
@@ -114,7 +118,8 @@ internal class DictionaryEditWatch(
      * #574: a verified PASTE, or a COMMIT whose session moved before verification, watches nothing yet. It waits for the
      * field's next input session after [sinceGeneration] (the pipe at the write), which must prove the same field with
      * the same text ([EditWatchRearm]). [prior] is a start the pipe already saw between the write and verification: it
-     * is judged now, exactly as if it had come after.
+     * is judged now, exactly as if it had come after. [writeAt] is the write's uptime ([InputWriteMark.atUptime]): a
+     * focus event from then on, delivered after this call, is judged as one delivered before verification would be.
      */
     fun awaitInput(
         insertion: ObservedInsertion,
@@ -123,6 +128,7 @@ internal class DictionaryEditWatch(
         sinceGeneration: Long,
         prior: RearmStart?,
         takeId: String,
+        writeAt: Long,
     ) {
         cancel("replaced_by_new_insertion")
         // A delegated Notes body stays tied to its original session: it is never watched across sessions (unchanged).
@@ -132,7 +138,8 @@ internal class DictionaryEditWatch(
             ?: run { DebugLogger.log(TAG, "Not watching: check=no_package_name", takeId); return }
         val now = SystemClock.uptimeMillis()
         val folded = ObservedInsertion(AccessibilityInsertionRules.foldSpaces(insertion.text), insertion.start, insertion.end)
-        val rearm = EditWatchRearm<AccessibilityEvent>(entry, folded, target.node.windowId, packageName, sinceGeneration, now, now + WATCH_MS)
+        val rearm = EditWatchRearm<AccessibilityEvent>(entry, folded, target.node.windowId, packageName, sinceGeneration, now, now + WATCH_MS,
+            focusSince = writeAt)
         val waiting = Awaiting(rearm, target, takeId)
         awaiting = waiting
         main.postAtTime(expire, now + WATCH_MS)
@@ -195,7 +202,7 @@ internal class DictionaryEditWatch(
             sawFieldEdit = current.sawFieldEdit, candidate = current.candidate != null, sourceReadInFlight = sourceReadInFlight,
             deciding = current.deciding, textUnchanged = current.text == current.insertion.text,
             delegated = current.target.eventHost != null, rearmed = current.rearmed,
-            nextGeneration = generation == current.inputGeneration + 1,
+            nextGeneration = generation == current.inputGeneration + 1, departed = current.departed,
         )
         if (!pristine || packageName == null) {
             cancel("input_session_changed")
@@ -207,7 +214,7 @@ internal class DictionaryEditWatch(
             RearmEntry.COMMIT_FINISHED, RearmEntry.PASTE_VERIFIED, RearmEntry.COMMIT_MOVED_BEFORE_VERIFY -> generation
         }
         val rearm = EditWatchRearm<AccessibilityEvent>(entry, current.insertion, current.target.node.windowId, packageName,
-            since, current.armedAt, current.deadline)
+            since, current.armedAt, current.deadline, focusSince = current.armedAt)
         val waiting = Awaiting(rearm, current.target, current.takeId)
         // The expiry stays posted and listening stays on: the wait is the same watch, under the same deadline.
         watch = null
@@ -232,7 +239,14 @@ internal class DictionaryEditWatch(
      * lets an event queued before the watch began be ignored.
      */
     fun focusChanged(move: FocusMove, eventTime: Long, isTarget: (AccessibilityNodeInfo) -> Boolean) {
-        val waiting = awaiting ?: return
+        val waiting = awaiting ?: run {
+            // An active watch records a departure, so it never waits for a later session (the chain from the write is
+            // kept by the tracker until verification, then here, then by the wait).
+            val current = watch ?: return
+            val onTarget = move == FocusMove.REMEMBERED_VIEW && runCatching { isTarget(current.target.node) }.getOrDefault(false)
+            if (eventTime >= current.armedAt && focusSignal(move, onTarget) == FocusSignal.DEPARTURE) current.departed = true
+            return
+        }
         val onTarget = move == FocusMove.REMEMBERED_VIEW && runCatching { isTarget(waiting.target.node) }.getOrDefault(false)
         step(waiting, waiting.rearm.onFocusSignal(focusSignal(move, onTarget), eventTime))
     }
@@ -278,7 +292,7 @@ internal class DictionaryEditWatch(
         // fixed): the wait still current, consent on, and the watch deadline (uptime, the watch's clock) not passed.
         val deadline = waiting.rearm.deadline
         val authorized = { rearmReadAuthorized(awaiting === waiting, DictionaryConsent.allowed, SystemClock.uptimeMillis(), deadline) }
-        val probe = runCatching { focusProbe(waiting.target.node, authorized) }.getOrNull()
+        val probe = runCatching { focusProbe(waiting.target.node, waiting.target.identity, authorized) }.getOrNull()
         if (probe == null) {
             sourceSlot.set(false)
             cancel("rearm_probe_unavailable")
@@ -350,8 +364,8 @@ internal class DictionaryEditWatch(
     private fun checkSource(waiting: Awaiting, snapshot: AccessibilityEvent) {
         if (waiting.sourceCheck || !sourceSlot.compareAndSet(false, true)) { cancel("text_event_during_source_read"); return }
         waiting.sourceCheck = true
-        // The target copy's identity, read now with no IPC: a source reusing its node id as another editor is a sibling.
-        val identity = waiting.target.node.editorIdentity()
+        // The identity taken at the pin: a source reusing the target's node id as another editor is a sibling.
+        val identity = waiting.target.identity
         // Released once: after the call returns, or at completion when the job never ran its body.
         val held = AtomicBoolean(true)
         fun release() { if (held.compareAndSet(true, false)) sourceSlot.set(false) }
@@ -809,7 +823,8 @@ internal fun isOwnWindowState(self: String, packageName: String?): Boolean =
 /**
  * #574: a COMMIT watch may wait for its field's next session only while nothing about the dictation has moved: no
  * change from the field ever accepted (an edit later undone included, so equal text alone is not enough), no candidate,
- * no source read or decision in flight, not delegated, not already re-armed, and the session change the very next one.
+ * no source read or decision in flight, not delegated, not already re-armed, focus never departed from the field while
+ * it was watched, and the session change the very next one.
  */
 internal fun isPristineForWait(
     sawFieldEdit: Boolean,
@@ -820,5 +835,6 @@ internal fun isPristineForWait(
     delegated: Boolean,
     rearmed: Boolean,
     nextGeneration: Boolean,
+    departed: Boolean,
 ): Boolean = !sawFieldEdit && !candidate && !sourceReadInFlight && !deciding && textUnchanged && !delegated && !rearmed &&
-    nextGeneration
+    nextGeneration && !departed

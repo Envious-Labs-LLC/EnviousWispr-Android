@@ -872,15 +872,14 @@ class EditWatchRearmTest {
         assertEquals(RearmStep.Cancel("owners_not_current"), passed().settled(12L, false, SETTLED))
         assertEquals(RearmStep.Cancel("input_generation_changed"), passed().settled(13L, true, SETTLED))
         assertEquals(RearmStep.Cancel("deadline_passed"), passed().settled(12L, true, 21_000L))
-        // A text event during the hold is held, resolved, and the gate and hold run again before the re-arm.
+        // A text event during the hold is held, resolved, and the gate runs again, then the final proof (no second hold).
         val wait = passed()
         val sibling = ev(1_250L, window, pkg)
         assertEquals(RearmStep.Hold, wait.text(sibling))
         assertEquals(RearmStep.ResolveHeld, wait.settled(12L, true, SETTLED))
         assertTrue(wait.takeHeld() === sibling)
         assertEquals(RearmStep.Activate, wait.onSourceAnswered(isTarget = false))
-        assertEquals(RearmStep.Settle, wait.activate(12L, true, 1_550L))
-        val final = wait.settled(12L, true, SETTLED + 200) as RearmStep.Prove
+        val final = wait.activate(12L, true, SETTLED + 200) as RearmStep.Prove
         wait.proofLaunched(final.token)
         assertEquals(SETTLED + 250, (wait.answered(final.token, read(), 12L, true, SETTLED + 250) as RearmStep.Rearm).cutoff)
         val watch = sources.getValue("DictionaryEditWatch.kt")
@@ -1472,7 +1471,7 @@ class EditWatchRearmTest {
         val resolve = slice(watch, "private fun resolveText(", "\n    }\n")
         val textRead = resolve.indexOf("snapshot.beforeText")
         assertTrue(textRead > resolve.indexOf("val isTarget = authorizedAtCheck && current.target.acceptsSource("))
-        assertTrue(resolve.contains("val text = if (isTarget && authorized()) {"))
+        assertTrue(resolve.contains("val text = if ((isTarget || sameEditor) && authorized()) {"))
         assertEquals("one beforeText read", 1, Regex("""beforeText""").findAll(resolve).count())
         // The space no-op is judged only on the field's own event.
         val judge = slice(watch, "private fun judge(", "\n    }\n")
@@ -1487,6 +1486,143 @@ class EditWatchRearmTest {
         assertTrue(next.indexOf("release()") in 0 until next.indexOf("main.post { accept(current, resolved) }"))
         // From the handoff on the save waits for every queued event.
         assertTrue(handler.contains("if (current.deciding && current.confirmedCheck == null) current.confirmedCheck = kotlinx.coroutines.CompletableDeferred()"))
+    }
+
+    // ---- Codex round 13 ------------------------------------------------------------------------------------------
+
+    @Test fun aVetoRecordedWhileTheSaveWaitsForTheWriteLockStillRefusesTheInsert() {
+        // The take's last word is asked inside the vocabulary transaction, immediately before the pair is inserted.
+        val repository = java.io.File("src/main/java/com/envi/wispr/vocabulary/CustomTermRepository.kt").readText()
+        val save = slice(repository, "suspend fun saveLearned(", "\n    }\n")
+        val inTransaction = save.substringAfter("return withVocabularyWrite {")
+        assertTrue(inTransaction.indexOf("refusal()?.let { return@withVocabularyWrite refuse(it) }") in
+            inTransaction.indexOf("learnedSaveRefusal(original, corrected, existing)") until inTransaction.indexOf("learned.insert(it)"))
+        // The service passes it into the write, under the consent mutex; the watch's answer is the record's veto, or a
+        // withdrawn fix.
+        val service = sources.getValue("PasteAccessibilityService.kt")
+        assertTrue(service.contains("DictionaryConsent.saveIfCurrent(saveToken, owner) { repository.saveLearned(candidate.original, candidate.replacement, owner, refusal) }"))
+        val watch = sources.getValue("DictionaryEditWatch.kt")
+        assertTrue(watch.contains("}, { saveRefusal(current) })"))
+        assertTrue(slice(watch, "private fun saveRefusal(", "\n\n").contains("current.continuity.veto() ?: \"fix_withdrawn\".takeIf { current.reverted }"))
+        // A break stamped before the confirmation and delivered while the save waited is on the record by then.
+        val r = record().apply { confirmIfUnbroken(1_300L) }
+        assertNull(r.veto())
+        r.departed(1_250L, "focus_moved")
+        assertEquals("focus_moved", r.veto())
+    }
+
+    @Test fun afterConfirmationTheDictatedEditorIsKnownByIdentityNotFocus() {
+        val watch = sources.getValue("DictionaryEditWatch.kt")
+        val resolve = slice(watch, "private fun resolveText(", "\n    }\n")
+        // Same node and pinned identity, focused or not: the dictated editor. An unreadable identity verifies nothing.
+        assertTrue(resolve.contains("runCatching { current.target.identity.admits(checkNotNull(source).editorIdentity()) }.getOrNull()"))
+        assertTrue(resolve.contains("val sameEditor = authorizedAtCheck && identityHolds == true"))
+        assertTrue(!slice(resolve, "val identityHolds =", "\n").contains("isFocused"))
+        // A sibling is provably another editor: another node, or the same node with another identity.
+        assertTrue(resolve.contains("val sibling = source != null && !isTarget && (!sameNode || identityHolds == false)"))
+        assertTrue(resolve.contains("val text = if ((isTarget || sameEditor) && authorized()) {"))
+        // The undo guard runs for it; anything unverified withdraws (the save is declined).
+        val handoff = slice(watch, "private fun judgeAfterHandoff(", "\n    }\n")
+        assertTrue(handoff.contains("if (resolved.ends != null || !(resolved.isTarget || resolved.sameEditor)) {"))
+        assertTrue(handoff.indexOf("if (resolved.ends != null || !(resolved.isTarget || resolved.sameEditor)) {") in
+            0 until handoff.indexOf("guardFix(current, eventBefore, change)"))
+        // Before confirmation the active watch still requires focus (the target's own acceptsSource).
+        val judge = slice(watch, "private fun judge(", "\n    }\n")
+        assertTrue(judge.contains("if (!resolved.isTarget) {"))
+        assertTrue(!judge.contains("sameEditor"))
+    }
+
+    @Test fun afterAVerifiedSendLaterTextIsDiscardedAndTheCheckAnswersTrue() {
+        val watch = sources.getValue("DictionaryEditWatch.kt")
+        val send = slice(watch, "private fun finishAfterSend(", "\n    }\n")
+        assertTrue(send.contains("current.queued.clear()"))
+        assertTrue(send.contains("it.complete(true)"))
+        // The Send itself, then: no new event is queued, nothing queued is resolved, and nothing withdraws the fix.
+        val handoff = slice(watch, "private fun judgeAfterHandoff(", "\n    }\n")
+        assertTrue(slice(handoff, "\"field_emptied\" -> {", "\n            }").let {
+            it.indexOf("current.sent = true") in 0 until it.indexOf("finishAfterSend(current)")
+        })
+        val handler = slice(watch, "fun onTextChanged(", "\n    }\n")
+        assertTrue(handler.indexOf("if (current.sent) return") in 0 until handler.indexOf("current.queued.addLast("))
+        val next = slice(watch, "private fun resolveNextText(", "\n    }\n")
+        assertTrue(next.indexOf("if (current.sent) { finishAfterSend(current); return }") in 0 until next.indexOf("current.queued.removeFirstOrNull()"))
+        val withdraw = slice(watch, "private fun withdrawConfirmed(", "\n    }\n")
+        assertTrue(withdraw.indexOf("if (current.sent) { finishAfterSend(current); return }") in 0 until withdraw.indexOf("current.reverted = true"))
+        // The continuity record still refuses on its own.
+        assertTrue(!keepsConfirmedFix(clearOk = true, reverted = false, invalidated = true, editorAgrees = false, sent = true))
+    }
+
+    @Test fun siblingEventsDuringTheFinalProofReArmOnceTheyResolveWithNoFurtherHold() {
+        val wait = passed()
+        val final = wait.settled(12L, true, SETTLED) as RearmStep.Prove
+        wait.proofLaunched(final.token)
+        assertEquals(RearmStep.Hold, wait.text(ev(SETTLED + 10, window, pkg)))
+        assertEquals(RearmStep.Hold, wait.text(ev(SETTLED + 20, window, pkg)))
+        assertEquals(RearmStep.ResolveHeld, wait.answered(final.token, read(), 12L, true, FINAL))
+        assertEquals(RearmStep.Wait, wait.source(isTarget = false))
+        assertEquals(RearmStep.Activate, wait.source(isTarget = false))
+        val rearm = wait.activate(12L, true, FINAL + 20) as RearmStep.Rearm
+        assertEquals(FINAL, rearm.cutoff)
+        assertEquals("ended", wait.state)
+        // The gate still decides at that activation.
+        val gated = passed()
+        val f2 = gated.settled(12L, true, SETTLED) as RearmStep.Prove
+        gated.proofLaunched(f2.token)
+        gated.text(ev(SETTLED + 10, window, pkg))
+        gated.answered(f2.token, read(), 12L, true, FINAL)
+        gated.source(isTarget = false)
+        assertEquals(RearmStep.Cancel("input_generation_changed"), gated.activate(13L, true, FINAL + 20))
+        // The field's own edit among them still ends the wait.
+        val own = passed()
+        val f3 = own.settled(12L, true, SETTLED) as RearmStep.Prove
+        own.proofLaunched(f3.token)
+        own.text(ev(SETTLED + 10, window, pkg))
+        own.answered(f3.token, read(), 12L, true, FINAL)
+        assertEquals(RearmStep.Cancel("text_event_during_proof"), own.source(isTarget = true))
+    }
+
+    @Test fun siblingEventsDuringTheSettleHoldGoStraightToTheFinalProof() {
+        val wait = passed()
+        assertEquals(RearmStep.Hold, wait.text(ev(1_300L, window, pkg)))
+        assertEquals(RearmStep.ResolveHeld, wait.settled(12L, true, SETTLED))
+        assertEquals(RearmStep.Activate, wait.source(isTarget = false))
+        val final = wait.activate(12L, true, SETTLED + 10) as RearmStep.Prove
+        wait.proofLaunched(final.token)
+        assertTrue(wait.answered(final.token, read(), 12L, true, FINAL) is RearmStep.Rearm)
+    }
+
+    @Test fun repeatedSiblingEventsInEveryPhaseCannotStallTheReArm() {
+        val wait = passed()
+        // A sibling in the hold, then one in the final proof: two resolutions, one final proof, the re-arm.
+        wait.text(ev(1_300L, window, pkg))
+        assertEquals(RearmStep.ResolveHeld, wait.settled(12L, true, SETTLED))
+        wait.source(isTarget = false)
+        val final = wait.activate(12L, true, SETTLED + 10) as RearmStep.Prove
+        wait.proofLaunched(final.token)
+        wait.text(ev(SETTLED + 20, window, pkg))
+        assertEquals(RearmStep.ResolveHeld, wait.answered(final.token, read(), 12L, true, FINAL))
+        wait.source(isTarget = false)
+        assertTrue(wait.activate(12L, true, FINAL + 10) is RearmStep.Rearm)
+    }
+
+    @Test fun everyTerminalPathOfAPendingInsertionClosesAnUnhandedContinuityRecord() {
+        val runner = sources.getValue("AccessibilityInsertionRunner.kt")
+        // One place ends a pending insertion, and it closes a record never handed to the service.
+        assertEquals("only endPending clears the pending insertion", 1, Regex("""pendingInsertion = null""").findAll(runner).count())
+        val end = slice(runner, "private fun endPending(", "\n    }\n")
+        assertTrue(end.contains("pendingInsertion = null"))
+        assertTrue(end.contains("if (!pending.continuityHandedOff) pending.continuity?.close()"))
+        // finish (verified, rejected, timed out) and finalizePending (abandoned, destroyed) both end through it.
+        assertTrue(slice(runner, "private fun finish(", "\n    }\n").contains("endPending(pending)"))
+        assertTrue(slice(runner, "private fun finalizePending(", "\n    }\n").contains("endPending(pending)"))
+        assertTrue(slice(runner, "fun abandon(reason: ServiceFallbackReason", "\n    }\n").contains("finalizePending(reason, outcome)"))
+        assertTrue(slice(runner, "fun close()", "\n    }\n").contains("finalizePending(ServiceFallbackReason.SERVICE_DESTROYED"))
+        // Every outcome of a tick that ends the attempt goes through finish.
+        val tick = slice(runner, "private fun tryPendingInsertion()", "\n    /** Ends the attempt")
+        listOf("Outcome.VERIFIED", "Outcome.UNVERIFIED").forEach { assertTrue("the tick ends $it through finish", tick.contains(it)) }
+        assertTrue(Regex("""finish\(\s*pending,""").findAll(tick).count() >= 3)
+        // A record handed over whose arming threw is closed there.
+        assertTrue(runner.contains(".onFailure { pending.continuity?.close();"))
     }
 
     private fun const(name: String) = android.view.accessibility.AccessibilityEvent::class.java.getField(name).getInt(null)

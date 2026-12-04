@@ -249,8 +249,18 @@ internal class AccessibilityInsertionRunner(
                 logNoWatch(pending, "insertion_not_written outcome=$outcome")
                 recordAndAnnounce(reason, pending)
             }
+            endPending(pending)
         }
+    }
+
+    /**
+     * The one way a pending insertion ends, on every terminal path ([finish]: verified, rejected, timed out;
+     * [finalizePending]: abandoned, destroyed). #574: a continuity record never handed to the service has no decision
+     * left to inform, so it is closed here.
+     */
+    private fun endPending(pending: PendingInsertion) {
         pendingInsertion = null
+        if (!pending.continuityHandedOff) pending.continuity?.close()
     }
 
     private fun tryPendingInsertion() {
@@ -339,9 +349,7 @@ internal class AccessibilityInsertionRunner(
 
     /** Ends the attempt, releases the pin, and writes the ONE content-free outcome line. */
     private fun finish(pending: PendingInsertion, outcome: InsertionOutcomeLine.Outcome) {
-        pendingInsertion = null
-        // #574: a record never handed to the service has no decision left to inform.
-        if (!pending.continuityHandedOff) pending.continuity?.close()
+        endPending(pending)
         val target = tracker.pinnedPackage
         pending.targetPackage = target
         tracker.clearPinnedTarget()

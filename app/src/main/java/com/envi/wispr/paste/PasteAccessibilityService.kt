@@ -371,7 +371,12 @@ class PasteAccessibilityService : AccessibilityService() {
 
     private val editLanguage by lazy { com.envi.wispr.polish.MlKitLanguageDetector(applicationContext) }
 
-    private fun learnDictionaryEdit(candidate: FinishedEditCandidate, confirm: suspend () -> Boolean, stillWanted: suspend () -> Boolean) =
+    private fun learnDictionaryEdit(
+        candidate: FinishedEditCandidate,
+        confirm: suspend () -> Boolean,
+        stillWanted: suspend () -> Boolean,
+        refusal: () -> String?,
+    ) =
         historyScope.launch(Dispatchers.Main.immediate) {
             val owner = dictionaryTakeId
             val saveToken = DictionaryConsent.currentSaveToken()
@@ -436,7 +441,7 @@ class PasteAccessibilityService : AccessibilityService() {
             if (!canSend()) { outcome("Not learned: check=cannot_send_before_save"); return@launch }
             val repository = CustomTermRepository(applicationContext)
             val saved = runCatching {
-                DictionaryConsent.saveIfCurrent(saveToken, owner) { repository.saveLearned(candidate.original, candidate.replacement, owner) }
+                DictionaryConsent.saveIfCurrent(saveToken, owner) { repository.saveLearned(candidate.original, candidate.replacement, owner, refusal) }
             }
             // Cancellation says nothing about whether the write committed: log it as unknown, then let it end the job.
             saved.exceptionOrNull()?.let {

@@ -370,11 +370,24 @@ internal class EditWatchRearm<E>(
             /** Its off-main read has begun ([proofLaunched]); only from then can a focus change make it stale. */
             var launched = false
         }
-        /** The proof passed; [proved] waits until every held text event's source is resolved. */
-        class Resolving(val proved: RearmStep.Rearm) : Phase
+        /**
+         * A proof passed (or a settle hold ended); [proved] waits until every held text event's source is resolved,
+         * then continues where it stood ([then]): held siblings never send a later phase back to an earlier one.
+         */
+        class Resolving(val proved: RearmStep.Rearm, val then: AfterHeld) : Phase
         /** The gate passed for [proved]; activation waits out the settle hold ([RearmStep.Settle]). */
         class Settling(val proved: RearmStep.Rearm) : Phase
         data object Ended : Phase
+    }
+
+    /** #574: what a passed proof does once its held text events all resolved to siblings ([activate]). */
+    private enum class AfterHeld {
+        /** A first proof passed: the gate, then the settle hold. */
+        SETTLE,
+        /** The settle hold ended: the gate, then the final proof (no second hold). */
+        FINAL_PROOF,
+        /** The final proof passed: the gate, then the re-arm (no further hold or proof). */
+        REARM,
     }
 
     private var phase: Phase = Phase.AwaitingStart
@@ -573,11 +586,16 @@ internal class EditWatchRearm<E>(
         if (failed != null) return end(failed)
         val proved = RearmStep.Rearm(insertion, proving.generation, now, deadline, guardFrom = startedAt)
         if (held.isNotEmpty()) {
-            phase = Phase.Resolving(proved)
+            phase = Phase.Resolving(proved, if (proving.final) AfterHeld.REARM else AfterHeld.SETTLE)
             return RearmStep.ResolveHeld
         }
         if (!proving.final) return decide(proved, learnableGeneration, ownersCurrent, now)
         // The final proof after the hold passed with no focus signal since it began: the gate once more, then the re-arm.
+        return rearmNow(proved, learnableGeneration, ownersCurrent, now)
+    }
+
+    /** The final proof passed and nothing is held: the gate once more, then the re-arm. */
+    private fun rearmNow(proved: RearmStep.Rearm, learnableGeneration: Long?, ownersCurrent: Boolean, now: Long): RearmStep {
         gate(proved, learnableGeneration, ownersCurrent, now)?.let { return it }
         phase = Phase.Ended
         return proved
@@ -585,12 +603,17 @@ internal class EditWatchRearm<E>(
 
     /**
      * On main, after every held event resolved to a sibling ([RearmStep.Activate]): the same activation gate as a proof
-     * with nothing held, judged on fresh owners, session and time.
+     * with nothing held, judged on fresh owners, session and time, then the step the proof had reached: a first proof
+     * settles, an ended hold runs the final proof, and a passed final proof re-arms. Sibling events never restart a hold.
      */
     fun activate(learnableGeneration: Long?, ownersCurrent: Boolean, now: Long): RearmStep {
         val resolving = phase as? Phase.Resolving ?: return RearmStep.Wait
         if (held.isNotEmpty() || resolvingHeld != null) return RearmStep.Wait
-        return decide(resolving.proved, learnableGeneration, ownersCurrent, now)
+        return when (resolving.then) {
+            AfterHeld.SETTLE -> decide(resolving.proved, learnableGeneration, ownersCurrent, now)
+            AfterHeld.FINAL_PROOF -> finalProof(resolving.proved, learnableGeneration, ownersCurrent, now)
+            AfterHeld.REARM -> rearmNow(resolving.proved, learnableGeneration, ownersCurrent, now)
+        }
     }
 
     /** The gate passed once: hold activation for the settle period ([RearmStep.Settle]). */
@@ -601,8 +624,8 @@ internal class EditWatchRearm<E>(
     }
 
     /**
-     * On main, when the settle hold ends: text events held during it are resolved first (then the gate and the hold run
-     * again); otherwise the gate is judged once more on fresh owners, session and time. A quiet hold is never proof on
+     * On main, when the settle hold ends: text events held during it are resolved first (then the gate and the final proof
+     * with no second hold); otherwise the gate is judged once more on fresh owners, session and time. A quiet hold is never proof on
      * its own (Android may replace a pending window focus event with a later window change of another kind), so a
      * passed gate launches one FINAL proof ([RearmStep.Prove]); only its passing answer, with no ambiguous or departing
      * focus signal since its read began, re-arms ([answered]).
@@ -610,13 +633,18 @@ internal class EditWatchRearm<E>(
     fun settled(learnableGeneration: Long?, ownersCurrent: Boolean, now: Long): RearmStep {
         val settling = phase as? Phase.Settling ?: return RearmStep.Wait
         if (held.isNotEmpty()) {
-            phase = Phase.Resolving(settling.proved)
+            phase = Phase.Resolving(settling.proved, AfterHeld.FINAL_PROOF)
             return RearmStep.ResolveHeld
         }
-        gate(settling.proved, learnableGeneration, ownersCurrent, now)?.let { return it }
+        return finalProof(settling.proved, learnableGeneration, ownersCurrent, now)
+    }
+
+    /** The hold ended: the gate once more, then the one FINAL proof. */
+    private fun finalProof(proved: RearmStep.Rearm, learnableGeneration: Long?, ownersCurrent: Boolean, now: Long): RearmStep {
+        gate(proved, learnableGeneration, ownersCurrent, now)?.let { return it }
         val token = ++tokens
-        phase = Phase.Proving(settling.proved.generation, token, final = true)
-        return RearmStep.Prove(settling.proved.generation, token)
+        phase = Phase.Proving(proved.generation, token, final = true)
+        return RearmStep.Prove(proved.generation, token)
     }
 
     /** The one activation gate: deadline, focus revision, session and owners. Null when it passes. */

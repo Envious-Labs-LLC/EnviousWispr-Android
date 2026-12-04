@@ -32,8 +32,13 @@ internal class DictionaryEditWatch(
     private val main: Handler,
     private val sourceScope: CoroutineScope,
     private val setListening: (Boolean) -> Unit,
-    /** The finished fix, a one-time [confirm] that it still stands in the editor, and [stillWanted] checked right before the save. */
-    private val onFinished: (FinishedEditCandidate, confirm: suspend () -> Boolean, stillWanted: suspend () -> Boolean) -> Job,
+    /**
+     * The finished fix, a one-time [confirm] that it still stands in the editor, [stillWanted] checked right before the
+     * save, and #574 [refusal]: why the take may no longer be saved (its continuity veto, or the fix withdrawn), checked
+     * once more inside the vocabulary write, immediately before the pair is inserted.
+     */
+    private val onFinished: (FinishedEditCandidate, confirm: suspend () -> Boolean, stillWanted: suspend () -> Boolean,
+        refusal: () -> String?) -> Job,
     /** #574, on main: copies the target and returns the blocking read of the focused editor, run off main. */
     private val focusProbe: (AccessibilityNodeInfo, EditorIdentity, authorized: () -> Boolean) -> () -> RearmFocusRead?,
     /** #574, on main: the pipe's live, learnable session for a package ([EditorInputSession.learnableGeneration]). */
@@ -450,6 +455,8 @@ internal class DictionaryEditWatch(
             if (current.confirmed) withdrawConfirmed(current, "text_events_overflow") else cancel("text_events_overflow")
             return
         }
+        // After a verified Send the fix's span is gone: later text, such as the next message, is not about it.
+        if (current.sent) return
         current.queued.addLast(AccessibilityEvent(event))
         // From the handoff on, the save waits for every queued event (one queued before confirmation is judged after it).
         if (current.deciding && current.confirmedCheck == null) current.confirmedCheck = kotlinx.coroutines.CompletableDeferred()
@@ -462,8 +469,13 @@ internal class DictionaryEditWatch(
     /** What one off-main source resolution found; text only for the dictated field's own event. */
     private class Resolved(
         val isTarget: Boolean,
-        /** The source was found and is another node (or the same node failing its identity or focus check). */
+        /** The source was found and is provably another editor: another node, or the same node with another identity. */
         val sibling: Boolean,
+        /**
+         * The source is the dictated editor by node and pinned identity, focused or not. After confirmation that is the
+         * undo guard's test ([judgeAfterHandoff]); before it, focus is still required ([isTarget]).
+         */
+        val sameEditor: Boolean = false,
         val eventTime: Long,
         val text: FieldText?,
         val missing: String,
@@ -479,6 +491,7 @@ internal class DictionaryEditWatch(
      */
     private fun resolveNextText(current: Observation) {
         if (current.readInFlight || !resolvable(current)) return
+        if (current.sent) { finishAfterSend(current); return }
         val snapshot = current.queued.removeFirstOrNull() ?: run {
             current.confirmedCheck?.let { current.confirmedCheck = null; it.complete(!current.reverted) }
             return
@@ -529,7 +542,10 @@ internal class DictionaryEditWatch(
             }
             return Resolved(isTarget = false, sibling = false, eventTime = snapshot.eventTime, text = null, missing = why, ignored = null, ends = why)
         }
-        val text = if (isTarget && authorized()) {
+        // Null: the identity could not be read, so the source cannot be verified either way.
+        val identityHolds = if (sameNode && !protected) runCatching { current.target.identity.admits(checkNotNull(source).editorIdentity()) }.getOrNull() else null
+        val sameEditor = authorizedAtCheck && identityHolds == true
+        val text = if ((isTarget || sameEditor) && authorized()) {
             FieldText(snapshot.beforeText?.toString(), snapshot.text.singleOrNull()?.toString(), snapshot.fromIndex, snapshot.addedCount, snapshot.removedCount)
         } else null
         val ignored = when {
@@ -539,8 +555,9 @@ internal class DictionaryEditWatch(
             !authorizedAtCheck -> "not_authorized"
             else -> "source_not_accepted"
         }
-        val sibling = source != null && !isTarget && (!sameNode || authorizedAtCheck)
-        return Resolved(isTarget, sibling, snapshot.eventTime, text, "not_authorized", ignored)
+        val sibling = source != null && !isTarget && (!sameNode || identityHolds == false)
+        return Resolved(isTarget = isTarget, sibling = sibling, sameEditor = sameEditor, eventTime = snapshot.eventTime, text = text,
+            missing = "not_authorized", ignored = ignored)
     }
 
     /** On main: one resolved event judged, then the next queued one resolved. */
@@ -554,10 +571,21 @@ internal class DictionaryEditWatch(
     }
 
     /**
+     * #589: the original editor's own clear (a Send) was verified: every later text event is discarded unread and the
+     * save's pending text check answers true. The continuity record still vetoes on its own ([saveRefusal]).
+     */
+    private fun finishAfterSend(current: Observation) {
+        current.queued.clear()
+        current.confirmedCheck?.let { current.confirmedCheck = null; it.complete(true) }
+    }
+
+    /**
      * #574: [current] no longer holds a confirmed fix: an event from the field undid it, or one could not be traced. The
      * save is refused ([keepsConfirmedFix]) and its pending check answered false.
      */
     private fun withdrawConfirmed(current: Observation, check: String) {
+        // A verified Send already decided the text side; only the continuity record can still refuse it.
+        if (current.sent) { finishAfterSend(current); return }
         current.reverted = true
         current.job?.cancel()
         current.queued.clear()
@@ -573,7 +601,12 @@ internal class DictionaryEditWatch(
     private fun judgeAfterHandoff(current: Observation, resolved: Resolved) {
         if (resolved.sibling) { resolved.ignored?.let { once(current, "Ignored text event: check=$it") }; return }
         if (!current.confirmed) { if (watch === current) cancel("text_event_in_window_after_handoff"); return }
-        if (resolved.ends != null || !resolved.isTarget) { withdrawConfirmed(current, resolved.ends ?: "text_event_source_unavailable_after_confirm"); return }
+        // The dictated editor by node and identity is the target here whether or not it holds focus; a source that cannot
+        // be verified either way declines the save.
+        if (resolved.ends != null || !(resolved.isTarget || resolved.sameEditor)) {
+            withdrawConfirmed(current, resolved.ends ?: "text_event_source_unverified_after_confirm")
+            return
+        }
         val text = resolved.text
         // In memory only: the field's own before and after text, read for whether the fixed span is untouched.
         val eventBefore = text?.before?.let(AccessibilityInsertionRules::foldSpaces)
@@ -586,6 +619,7 @@ internal class DictionaryEditWatch(
                 // The clear's source is the original editor, proven above: a Send.
                 current.sent = true
                 note(current, "Kept confirmed fix: check=clear_from_original_editor")
+                finishAfterSend(current)
                 if (watch === current) cancel("clear_from_original_editor")
             }
             else -> withdrawConfirmed(current, check)
@@ -731,8 +765,12 @@ internal class DictionaryEditWatch(
             val editorAgrees = withContext(Dispatchers.IO) { runCatching { editorStillAgrees(current) }.getOrDefault(false) }
             // A clear verified as the original editor's (a Send) outranks the snapshot, which may already show the next draft.
             keepsConfirmedFix(clearOk(), current.reverted, vetoed(), editorAgrees, current.sent)
-        })
+        }, { saveRefusal(current) })
     }
+
+    /** #574: why [current]'s confirmed fix may no longer be saved, read inside the vocabulary write; null to save. */
+    private fun saveRefusal(current: Observation): String? =
+        current.continuity.veto() ?: "fix_withdrawn".takeIf { current.reverted }
 
     /**
      * #589 undo guard after confirmation: null keeps the fix and moves its span; "field_emptied" keeps it (Send); any

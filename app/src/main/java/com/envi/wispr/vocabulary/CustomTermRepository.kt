@@ -31,8 +31,16 @@ internal class CustomTermRepository(private val database: EnviousWisprDatabase) 
             .takeIf { DictionaryVocabularyRevision.readable() == revision }
     }
 
-    /** The caller has already claimed a judged edit. The write competes with current manual terms. */
-    suspend fun saveLearned(heard: String, replacement: String, takeId: String? = null): LearnedDictionaryPair? {
+    /**
+     * The caller has already claimed a judged edit. The write competes with current manual terms. [refusal] is the
+     * caller's last word (#574: the take's continuity veto), asked inside the transaction immediately before the insert.
+     */
+    suspend fun saveLearned(
+        heard: String,
+        replacement: String,
+        takeId: String? = null,
+        refusal: () -> String? = { null },
+    ): LearnedDictionaryPair? {
         // Each refusal names its check (no words) with the take, so a tester can tell why an approved fix was not saved.
         fun refuse(check: String): LearnedDictionaryPair? = null.also { DebugLogger.log(LEARN_TAG, "Save refused: check=$check", takeId) }
         val original = heard.trim()
@@ -53,6 +61,7 @@ internal class CustomTermRepository(private val database: EnviousWisprDatabase) 
             if (learned.blocks(heardKey, replacementKey)) return@withVocabularyWrite refuse("heard_already_learned_or_pair_recorded")
             if (learned.count() >= MAX_TERMS) return@withVocabularyWrite refuse("learned_list_full")
             learnedSaveRefusal(original, corrected, existing)?.let { return@withVocabularyWrite refuse(it) }
+            refusal()?.let { return@withVocabularyWrite refuse(it) }
             LearnedDictionaryPair(heardKey, replacementKey, UUID.randomUUID().toString(), original, corrected).also {
                 learned.insert(it)
             }

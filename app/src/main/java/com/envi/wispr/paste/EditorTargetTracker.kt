@@ -228,6 +228,8 @@ internal class EditorTargetTracker(
         val className: String,
         val viewId: String?,
         val notes: NotesPin?,
+        /** The app's own logical id for the editor at pin time, when it sets one; read by the probe only (#602). */
+        val uniqueId: String? = null,
         /** Pinned when focus returned, not at the take's start (#589): every read of it needs its window focused. */
         val late: Boolean = false,
     )
@@ -510,8 +512,10 @@ internal class EditorTargetTracker(
             className = target.className,
             viewId = target.viewId,
             notes = notes,
+            uniqueId = runCatching { target.node.uniqueId }.getOrNull(),
             late = role == "refocused",
         )
+        editorProbesLogged.clear()
         DebugLogger.log(TAG, "Pinned $role editor package=${target.packageName} window=${target.windowId}")
         return DictationTargetPin.PINNED
     }
@@ -645,7 +649,10 @@ internal class EditorTargetTracker(
         // A late pin never had the start's window-focus proof, so every read, the paste fallback included, asks again
         // (Codex review m12: the editor keeps its own focus flag in a window that lost input focus).
         if ((requireWindowFocus || expected.late) && !isInFocusedWindow(expected.windowId)) return null
-        val pinnedWindowRoot = findPinnedWindowRoot(expected) ?: return null
+        val pinnedWindowRoot = findPinnedWindowRoot(expected) ?: run {
+            probeEditor("root_missing")
+            return null
+        }
         var reacquiredNode: AccessibilityNodeInfo? = null
         try {
             val originalRefreshed = expected.node.refresh()
@@ -657,7 +664,10 @@ internal class EditorTargetTracker(
             } else {
                 pinnedWindowRoot.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.also {
                     reacquiredNode = it
-                } ?: return null
+                } ?: run {
+                    probeEditor(EditorProbe.code(originalRefreshed, expected.node, null, expected))
+                    return null
+                }
             }
             if (node.isVisibleToUser && node.isEditable && node.isFocused &&
                 matchesPinnedTarget(node, expected) &&
@@ -668,6 +678,7 @@ internal class EditorTargetTracker(
                 }
                 return block(node)
             }
+            probeEditor(EditorProbe.code(originalRefreshed, expected.node, node, expected))
             return null
         } finally {
             reacquiredNode?.recycle()
@@ -710,8 +721,10 @@ internal class EditorTargetTracker(
                     sibling?.let { it.isEditable && it != pinnedNode } == true
                 },
             )
+            refusal?.let { probeEditor("refocus_declined=${it.name.lowercase()}") }
             if (refusal != null) return RefocusResult.DECLINED
         } catch (error: Exception) {
+            probeEditor("refocus_declined=threw")
             return RefocusResult.DECLINED
         } finally {
             sibling?.recycle()
@@ -725,6 +738,33 @@ internal class EditorTargetTracker(
             if (pinnedNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)) RefocusResult.ACCEPTED else RefocusResult.REJECTED
         } catch (error: Exception) {
             RefocusResult.THREW
+        }
+    }
+
+    /** The editor probes logged for the current pin, so a take's 21 retries log each distinct shape once (#602, #605). */
+    private val editorProbesLogged = HashSet<String>()
+
+    private fun probeEditor(code: String) {
+        if (editorProbesLogged.add(code)) DebugLogger.log(TAG, "Editor probe: $code")
+    }
+
+    private object EditorProbe {
+        /** Content-free: flags and identity matches only, never text (#602, #605 diagnostics). */
+        fun code(oldRefreshed: Boolean, old: AccessibilityNodeInfo, candidate: AccessibilityNodeInfo?, token: TargetToken): String {
+            val oldState = "old=[refresh=$oldRefreshed visible=${old.isVisibleToUser} editable=${old.isEditable} focused=${old.isFocused}]"
+            candidate ?: return "$oldState candidate=none"
+            fun match(pinned: String?, seen: String?) = when {
+                pinned == null && seen == null -> "absent"
+                pinned == seen -> "match"
+                pinned == null -> "pin_absent"
+                seen == null -> "seen_absent"
+                else -> "mismatch"
+            }
+            return "$oldState candidate=[editable=${candidate.isEditable} visible=${candidate.isVisibleToUser} " +
+                "focused=${candidate.isFocused} equal=${candidate == token.node} " +
+                "samePackage=${candidate.packageName?.toString() == token.packageName} sameWindow=${candidate.windowId == token.windowId} " +
+                "sameClass=${candidate.className?.toString().orEmpty() == token.className} " +
+                "viewId=${match(token.viewId, candidate.viewIdResourceName)} uniqueId=${match(token.uniqueId, candidate.uniqueId)}]"
         }
     }
 

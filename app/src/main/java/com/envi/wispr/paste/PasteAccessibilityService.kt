@@ -58,6 +58,10 @@ class PasteAccessibilityService : AccessibilityService() {
         private val STOP_MARKER_LOCK = Any()
         // TYPE_WINDOWS_CHANGED is how the floating bubble learns a docked keyboard came or went; it
         // needs FLAG_RETRIEVE_INTERACTIVE_WINDOWS and canRetrieveWindowContent, both already set.
+        /** Browsers that expose their page tree only to a service subscribed to scrolls (#604). */
+        private val WEB_TREE_PACKAGES = setOf("com.sec.android.app.sbrowser", "com.sec.android.app.sbrowser.beta")
+        /** Windows that never decide the scroll subscription: the Samsung keyboard can be an application window. */
+        private val WEB_TREE_IGNORED_PACKAGES = setOf("com.samsung.android.honeyboard", "com.android.systemui")
         private const val BASE_EVENT_TYPES = AccessibilityEvent.TYPE_VIEW_FOCUSED or
             AccessibilityEvent.TYPE_VIEW_CLICKED or
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
@@ -332,6 +336,12 @@ class PasteAccessibilityService : AccessibilityService() {
     @Volatile private var dictionaryJudge: kotlinx.coroutines.Job? = null
     private var insertionContentEvents = false
     private var dictionaryEditEvents = false
+    /**
+     * Samsung Internet builds no web page tree for this service (#604): Chromium sizes its tree by what the running
+     * services subscribe to, and a scroll subscription asks for the complete tree. Held only while that browser's own
+     * app window was the last to change, so no other app pays for scroll events.
+     */
+    private var webTreeEvents = false
     private val dictionaryWatch = if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) {
         DictionaryEditWatch(mainHandler, historyScope, ::setDictionaryEvents, ::learnDictionaryEdit)
     } else null
@@ -486,6 +496,7 @@ class PasteAccessibilityService : AccessibilityService() {
             eventTypes = BASE_EVENT_TYPES
             if (includeContentChanges) eventTypes = eventTypes or AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
             if (dictionaryEditEvents) eventTypes = eventTypes or AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED
+            if (webTreeEvents) eventTypes = eventTypes or AccessibilityEvent.TYPE_VIEW_SCROLLED
             feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC
             // This is the only writer of serviceInfo, and it replaces the whole object on every
             // call, so the input method flag lives here or it is wiped at the first request (#141).
@@ -495,6 +506,22 @@ class PasteAccessibilityService : AccessibilityService() {
                 AccessibilityServiceInfo.FLAG_INPUT_METHOD_EDITOR
             notificationTimeout = 50
         }
+    }
+
+    /** Turns the scroll subscription on in a browser that needs it for its page tree, and off in any other app (#604). */
+    private fun observeWebTreeApp(event: AccessibilityEvent) {
+        if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        val app = event.packageName?.toString() ?: return
+        if (app == packageName || app in WEB_TREE_IGNORED_PACKAGES) return
+        val applicationWindow = runCatching {
+            windows.firstOrNull { it.id == event.windowId }?.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION
+        }.getOrDefault(false)
+        if (!applicationWindow) return
+        val want = app in WEB_TREE_PACKAGES
+        if (want == webTreeEvents) return
+        webTreeEvents = want
+        DebugLogger.log(TAG, "Web tree events ${if (want) "on" else "off"}")
+        configureEventMode(insertionContentEvents)
     }
 
     /** The keyboard pipe: the framework asks for it once the input method flag is set. */
@@ -509,6 +536,9 @@ class PasteAccessibilityService : AccessibilityService() {
             dictionaryWatch?.onTextChanged(event)
             return
         }
+        // Subscribed only to make a browser build its page tree (#604); nothing here reads it.
+        if (event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) return
+        observeWebTreeApp(event)
         tracker.observeNotesDeparture(event)
         tracker.observeRefocusWindow(event)
         val remembered = tracker.rememberEditableTarget(event)

@@ -228,6 +228,8 @@ internal class EditorTargetTracker(
         val className: String,
         val viewId: String?,
         val notes: NotesPin?,
+        /** The app's own logical id for the editor at pin time, when it sets one; read by the probe only (#602). */
+        val uniqueId: String? = null,
         /** Pinned when focus returned, not at the take's start (#589): every read of it needs its window focused. */
         val late: Boolean = false,
     )
@@ -510,8 +512,10 @@ internal class EditorTargetTracker(
             className = target.className,
             viewId = target.viewId,
             notes = notes,
+            uniqueId = runCatching { target.node.uniqueId }.getOrNull(),
             late = role == "refocused",
         )
+        lastEditorProbe = null
         DebugLogger.log(TAG, "Pinned $role editor package=${target.packageName} window=${target.windowId}")
         return DictationTargetPin.PINNED
     }
@@ -644,8 +648,13 @@ internal class EditorTargetTracker(
         }
         // A late pin never had the start's window-focus proof, so every read, the paste fallback included, asks again
         // (Codex review m12: the editor keeps its own focus flag in a window that lost input focus).
-        if ((requireWindowFocus || expected.late) && !isInFocusedWindow(expected.windowId)) return null
-        val pinnedWindowRoot = findPinnedWindowRoot(expected) ?: return null
+        if ((requireWindowFocus || expected.late) && !isInFocusedWindow(expected.windowId)) {
+            probeEditor("window_unfocused")
+            return null
+        }
+        // Gmail's compose opened from a link can answer no window root for the whole take (#603). The root is only
+        // the way to reacquire a stale node; a pinned node that refreshes is read in its own live window without it.
+        val pinnedWindowRoot = findPinnedWindowRoot(expected)
         var reacquiredNode: AccessibilityNodeInfo? = null
         try {
             val originalRefreshed = expected.node.refresh()
@@ -655,9 +664,17 @@ internal class EditorTargetTracker(
             val node = if (originalReady) {
                 expected.node
             } else {
-                pinnedWindowRoot.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.also {
+                val focus = if (pinnedWindowRoot != null) {
+                    pinnedWindowRoot.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                } else {
+                    runCatching { service.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
+                }
+                focus?.also {
                     reacquiredNode = it
-                } ?: return null
+                } ?: run {
+                    probeEditor(EditorProbe.code(originalRefreshed, expected.node, null, expected))
+                    return null
+                }
             }
             if (node.isVisibleToUser && node.isEditable && node.isFocused &&
                 matchesPinnedTarget(node, expected) &&
@@ -666,12 +683,14 @@ internal class EditorTargetTracker(
                 if (node !== expected.node) {
                     DebugLogger.debug(TAG, "Reacquired the pinned editor after its node became stale")
                 }
+                lastEditorProbe = null
                 return block(node)
             }
+            probeEditor(EditorProbe.code(originalRefreshed, expected.node, node, expected))
             return null
         } finally {
             reacquiredNode?.recycle()
-            pinnedWindowRoot.recycle()
+            pinnedWindowRoot?.recycle()
         }
     }
 
@@ -710,8 +729,12 @@ internal class EditorTargetTracker(
                     sibling?.let { it.isEditable && it != pinnedNode } == true
                 },
             )
-            if (refusal != null) return RefocusResult.DECLINED
+            if (refusal != null) {
+                probeEditor("refocus_declined=${refusal.name.lowercase()}")
+                return RefocusResult.DECLINED
+            }
         } catch (error: Exception) {
+            probeEditor("refocus_declined=threw")
             return RefocusResult.DECLINED
         } finally {
             sibling?.recycle()
@@ -719,12 +742,44 @@ internal class EditorTargetTracker(
         }
         // Asked again right before the action, uncached (#592): a pane switch whose window event is still queued on
         // main must not let ACTION_FOCUS pull focus in the departed pane (Codex m15, m16).
-        if (!isInFocusedWindowUncached(expected.windowId)) return RefocusResult.DECLINED
+        if (!isInFocusedWindowUncached(expected.windowId)) {
+            probeEditor("refocus_declined=uncached_window_unfocused")
+            return RefocusResult.DECLINED
+        }
         // The one focus action. A throw here may have moved focus, so it is its own result.
         return try {
             if (pinnedNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)) RefocusResult.ACCEPTED else RefocusResult.REJECTED
         } catch (error: Exception) {
             RefocusResult.THREW
+        }
+    }
+
+    /** The last editor probe logged, so a take's 21 retries log one line per distinct shape (#602, #605). */
+    private var lastEditorProbe: String? = null
+
+    private fun probeEditor(code: String) {
+        if (code == lastEditorProbe) return
+        lastEditorProbe = code
+        DebugLogger.log(TAG, "Editor probe: $code")
+    }
+
+    private object EditorProbe {
+        /** Content-free: flags and identity matches only, never text (#602, #605 diagnostics). */
+        fun code(oldRefreshed: Boolean, old: AccessibilityNodeInfo, candidate: AccessibilityNodeInfo?, token: TargetToken): String {
+            val oldState = "old=[refresh=$oldRefreshed visible=${old.isVisibleToUser} editable=${old.isEditable} focused=${old.isFocused}]"
+            candidate ?: return "$oldState candidate=none"
+            fun match(pinned: String?, seen: String?) = when {
+                pinned == null && seen == null -> "absent"
+                pinned == seen -> "match"
+                pinned == null -> "pin_absent"
+                seen == null -> "seen_absent"
+                else -> "mismatch"
+            }
+            return "$oldState candidate=[editable=${candidate.isEditable} visible=${candidate.isVisibleToUser} " +
+                "focused=${candidate.isFocused} equal=${candidate == token.node} " +
+                "samePackage=${candidate.packageName?.toString() == token.packageName} sameWindow=${candidate.windowId == token.windowId} " +
+                "sameClass=${candidate.className?.toString().orEmpty() == token.className} " +
+                "viewId=${match(token.viewId, candidate.viewIdResourceName)} uniqueId=${match(token.uniqueId, candidate.uniqueId)}]"
         }
     }
 
@@ -869,6 +924,17 @@ internal class EditorTargetTracker(
             val root = window.root
             if (root == null) {
                 trace?.append("w${window.id}:root_null ")
+                // Gmail's compose opened from a link answers no window root at the take's start (#603). The service's
+                // own input-focus read still names the one input-focused node, and only a node in THIS focused
+                // window is taken, through the same editor rule as a root's search.
+                val focus = runCatching { service.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
+                if (focus != null && focus.windowId == window.id) {
+                    trace?.append("w${window.id}:service_focus:")
+                    findFocusedEditableTarget(focus, allowNotesBody, trace, alreadyFocused = true)?.let { return it }
+                } else {
+                    focus?.recycle()
+                    trace?.append("w${window.id}:service_focus_${if (focus == null) "none" else "other_window"} ")
+                }
                 continue
             }
             onFocusedRoot(root)
@@ -881,18 +947,24 @@ internal class EditorTargetTracker(
         return null
     }
 
+    /**
+     * [alreadyFocused]: [root] IS the input-focused node, read by the service itself because its window answered no
+     * root (#603); it is consumed (recycled) here like a found focus.
+     */
     private fun findFocusedEditableTarget(
         root: AccessibilityNodeInfo?,
         allowNotesBody: Boolean,
         trace: StringBuilder? = null,
+        alreadyFocused: Boolean = false,
     ): TargetSnapshot? {
         fun miss(code: String): TargetSnapshot? = null.also { trace?.append("$code ") }
         root ?: return miss("root_null")
         val rootPackage = root.packageName?.toString().orEmpty()
         if (!OwnFieldAdmission.searches(service.packageName, rootPackage)) {
+            if (alreadyFocused) root.recycle()
             return miss(if (rootPackage.isBlank()) "root_package_missing" else "own_window_not_admitted")
         }
-        val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return miss("no_input_focus")
+        val focused = (if (alreadyFocused) root else root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)) ?: return miss("no_input_focus")
         return try {
             val focusedPackage = focused.packageName?.toString().orEmpty()
             if (focusedPackage != rootPackage) return miss("focus_other_package")

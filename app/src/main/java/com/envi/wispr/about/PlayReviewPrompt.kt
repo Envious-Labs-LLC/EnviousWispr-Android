@@ -15,7 +15,6 @@ import com.envi.wispr.shortcuts.RecordingOverlayState
 import com.envi.wispr.telemetry.AnalyticsEvent
 import com.envi.wispr.telemetry.InstallSource
 import com.envi.wispr.telemetry.Telemetry
-import com.envi.wispr.ui.TerminalResult
 import com.google.android.play.core.review.ReviewInfo
 import com.google.android.play.core.review.ReviewManagerFactory
 import kotlinx.coroutines.CancellationException
@@ -65,12 +64,6 @@ internal enum class ReviewPromptResult(val wire: String) {
 }
 
 internal object ReviewPolicy {
-    /**
-     * The endings that do not stop this run's card: a delivered take, one the user cancelled or discarded, and
-     * silence. Every other ending (a failure, an interruption, speech that came back empty) holds it.
-     */
-    val FINE_ENDINGS: List<String> =
-        listOf(TerminalResult.COMPLETED, TerminalResult.CANCELLED, TerminalResult.DISCARDED, TerminalResult.NO_SPEECH).map { it.wire }
 
     const val MIN_COMPLETED = 10
     const val MIN_DAYS = 3
@@ -136,13 +129,12 @@ internal class PlayReviewAttempt(
     private val readPrefs: suspend () -> ReviewPromptPrefs?,
     private val installSource: () -> InstallSource,
     private val delivered: suspend (nowMs: Long) -> List<Long>,
-    /** True when a take in this process run ended badly (#611: never ask after a failure); a throw also holds. */
-    private val failedThisRun: suspend () -> Boolean,
     private val reserve: suspend (nowMs: Long) -> Unit,
     private val gateway: ReviewGateway,
     private val inForeground: () -> Boolean,
     /**
-     * True when no dictation is starting, recording or processing, no insertion (a History retry included) is
+     * True when no take of this process run has ended badly (#611), no dictation is starting, recording or
+     * processing, no insertion (a History retry included) is
      * waiting for its editor, no dictionary Undo notice is on screen, and no screen reader is exploring the app
      * (its actions reach no touch callback, so its users are never asked): the card never lands on a take, a
      * delivery, another of our surfaces, or someone at work.
@@ -173,9 +165,7 @@ internal class PlayReviewAttempt(
             if (ReviewPolicy.gate(prefs, source, nowMs) != null) return
             // The read and the day count both run off the main thread.
             val eligibility = try {
-                withContext(io) {
-                    if (failedThisRun()) null else ReviewPolicy.decide(prefs, source, delivered(nowMs), nowMs, zoneId)
-                }
+                withContext(io) { ReviewPolicy.decide(prefs, source, delivered(nowMs), nowMs, zoneId) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -247,7 +237,7 @@ internal object PlayReviewPrompt {
         shellLoaded: Flow<Boolean>,
         prefs: AppPreferences,
         history: TranscriptRepository,
-        failedThisRun: suspend () -> Boolean,
+        badEndingThisRun: () -> Boolean,
     ): Job =
         activity.lifecycleScope.launch {
             val accessibility = activity.getSystemService(AccessibilityManager::class.java)
@@ -274,12 +264,12 @@ internal object PlayReviewPrompt {
                     readPrefs = prefs::readReviewPromptPrefs,
                     installSource = { InstallSource.of(activity) },
                     delivered = history::deliveredCreatedAtMs,
-                    failedThisRun = failedThisRun,
                     reserve = prefs::setReviewPromptLastAskedMs,
                     gateway = playGateway(activity),
                     inForeground = { isForeground(activity) },
                     nothingToInterrupt = {
-                        accessibility?.isTouchExplorationEnabled == false &&
+                        !badEndingThisRun() &&
+                            accessibility?.isTouchExplorationEnabled == false &&
                             RecordingOverlayState.snapshots.value.phase == RecordingOverlayState.Phase.IDLE &&
                             !PasteAccessibilityService.insertionPending &&
                             !PasteAccessibilityService.undoNoticeShowing

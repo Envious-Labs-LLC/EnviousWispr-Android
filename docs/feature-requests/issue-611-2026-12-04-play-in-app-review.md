@@ -167,17 +167,18 @@ listener cancels it on the first focus loss. It is never restarted on resume or 
 3. Authoritative read: new `AppPreferences.readReviewPromptPrefs(): ReviewPromptPrefs?` reading
    `dataStore.data.first()` once; an exception returns null and ends the attempt (never `state`, which emits
    defaults on an I/O error).
-4. `gate`, then, off main, the take journal: any take of THIS process run that ended outside
-   `ReviewPolicy.FINE_ENDINGS` (completed, cancelled, discarded, no_speech) holds the card, as issue #611 asks
-   ("no failed take in that run"; `TakeJournalDao.endingsOutside`; no run id or a failed read also holds;
-   code review round 7). Then the DAO read (exception ends the attempt), then `decide`. A `Hold` ends silently: holds are
+4. `gate`, then the DAO read (exception ends the attempt), then `decide`. A `Hold` ends silently: holds are
    the normal case on every open and send no row.
 5. `requestReviewFlow()` awaited with `withTimeoutOrNull(5_000)`; cancellation propagates. Failure, timeout or
    synchronous exception: row `request_failed`, nothing written. From this step on, a cancellation before the
    launch call emits `not_resumed` exactly once (in a `NonCancellable` block).
 6. Reserve the cooldown: `AppPreferences.setReviewPromptLastAskedMs(clock())`. Failure: row
    `cooldown_write_failed`, no launch.
-7. On main, recheck RESUMED, window focus, an idle take and no insertion waiting for its editor
+7. On main, recheck RESUMED, window focus, no bad ending this run (any take of THIS process run that ended
+   outside `TakeJournalWriter.FINE_ENDINGS`, completed, cancelled, discarded, no_speech, as issue #611 asks:
+   "no failed take in that run". `TakeJournalWriter.badEndingThisRun` is set the moment the owner hands over
+   the ending, before any write, so no queue lag opens a window; no journal yet also holds; code review rounds
+   7 and 8; checked before the request too), an idle take and no insertion waiting for its editor
    (`PasteAccessibilityService.insertionPending`; a split-screen History retry keeps our app focused; code
    review round 5) and no dictionary Undo notice on screen (`PasteAccessibilityService.undoNoticeShowing`, a
    non-focusable overlay; code review round 6) and no screen reader exploring by touch

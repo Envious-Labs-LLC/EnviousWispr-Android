@@ -2,6 +2,7 @@ package com.envi.wispr.telemetry
 
 import com.envi.wispr.debug.DebugLogger
 import com.envi.wispr.ui.TerminalReason
+import com.envi.wispr.ui.TerminalResult
 import com.envi.wispr.ui.TriggerSource
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -30,6 +31,14 @@ internal class TakeJournalWriter(
     private val capture: (AnalyticsEvent) -> Unit,
     private val nowMs: () -> Long = System::currentTimeMillis,
 ) {
+    /**
+     * Whether a take of this process run ended outside [FINE_ENDINGS], set the moment the owner hands over the
+     * ending, before any write is queued (#611: the rating card never follows a failure in the same run).
+     */
+    @Volatile
+    var badEndingThisRun: Boolean = false
+        private set
+
     private val queue = Channel<suspend () -> Unit>(Channel.UNLIMITED)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -79,6 +88,7 @@ internal class TakeJournalWriter(
      * nothing and sends nothing.
      */
     fun terminal(event: AnalyticsEvent.DictationTerminal) {
+        if (event.reason.result !in FINE_ENDINGS) badEndingThisRun = true
         post {
             val changed = dao.commitTerminal(event.takeId, event.reason.result.wire, event.reason.name, nowMs())
             if (changed == 1) capture(event) else DebugLogger.warn(TAG, "Ending for an unadmitted or already ended take; nothing sent")
@@ -125,6 +135,10 @@ internal class TakeJournalWriter(
 
     companion object {
         private const val TAG = "TakeJournal"
+
+        /** A delivered take, one the user cancelled or discarded, and silence; every other ending is a bad one. */
+        val FINE_ENDINGS: Set<TerminalResult> =
+            setOf(TerminalResult.COMPLETED, TerminalResult.CANCELLED, TerminalResult.DISCARDED, TerminalResult.NO_SPEECH)
         const val RETENTION_MS = 7L * 24 * 60 * 60 * 1000
     }
 }

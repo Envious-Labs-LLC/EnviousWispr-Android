@@ -5,6 +5,7 @@ import com.envi.wispr.ui.TriggerSource
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.TimeUnit
@@ -52,7 +53,6 @@ class TakeJournalWriterTest {
         override suspend fun commitTerminal(takeId: String, result: String, reason: String, atMs: Long): Int { record("terminal:$takeId:$result:$reason"); return commitRows }
         override suspend fun openFromOtherRuns(currentRunId: String): List<TakeJournalEntry> { record("open:$currentRunId"); return open }
         override suspend fun find(takeId: String): TakeJournalEntry? = null
-        override suspend fun endingsOutside(runId: String, fine: List<String>): Int = 0
         override suspend fun takeIdForTranscript(transcriptId: Long): String? = if (transcriptId == 42L) "take-42" else null
         override suspend fun insertionTakeIdsToKeep(cutoffMs: Long): List<String> = listOf("kept")
         override suspend fun prune(cutoffMs: Long, keep: List<String>): Int { record("prune:" + keep.joinToString(",")); return 0 }
@@ -99,6 +99,16 @@ class TakeJournalWriterTest {
             dao.calls,
         )
         assertEquals(listOf("dictation.terminal:t1"), captured)
+    }
+
+    @Test
+    fun aBadEndingIsKnownTheMomentItIsHandedOverAndFineOnesNeverSetIt() {
+        val writer = TakeJournalWriter(FakeDao(), "run-1", {})
+        for (fine in listOf(TerminalReason.COMPLETED, TerminalReason.CANCELLED_RECORDING)) writer.terminal(terminal("t-$fine", fine))
+        assertFalse(writer.badEndingThisRun)
+        writer.terminal(terminal("t-bad", TerminalReason.ASR_BIND_FAILED))
+        assertTrue("set before the queued write runs", writer.badEndingThisRun)
+        assertEquals(setOf("completed", "cancelled", "discarded", "no_speech"), TakeJournalWriter.FINE_ENDINGS.map { it.wire }.toSet())
     }
 
     @Test

@@ -676,6 +676,23 @@ class AccessibilityInsertionRulesTest {
                 window("Hi team world", after = "!"),
             ),
         )
+        // The node judge refuses the trimmed space when the pre-write window had text after the caret, even with a
+        // node read that would otherwise pass as a trimmed append (Codex gate r8).
+        assertEquals(
+            Judgement.MISS,
+            AccessibilityInsertionRules.judge(
+                Verification(
+                    action = Action.COMMIT,
+                    beforeText = "Hi team",
+                    beforeWasHint = false,
+                    selection = EditorSelection(7, 7),
+                    insertedText = " world ",
+                    beforeWindow = window("Hi team", after = "!"),
+                    allowsTrimmedTrailingSpace = true,
+                ),
+                EditorRead("Hi team world", false),
+            ),
+        )
         assertEquals(
             Judgement.MISS,
             AccessibilityInsertionRules.judge(

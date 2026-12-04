@@ -30,7 +30,9 @@ internal fun dictionaryListEntries(
     learned: List<LearnedDictionaryPair>,
     search: String = "",
 ): List<DictionaryListEntry> {
+    // Sorted here, not by the caller's query, so the screen and the write fold to identical rows and spellings.
     val active = learned.filter { it.heard != null && it.replacement != null }
+        .sortedWith(compareBy({ it.replacement }, { it.revision }))
     val byForm = active.groupBy { normalizedLearnedForm(it.replacement!!) }
     val claimed = mutableSetOf<String>()
     val entries = terms.map { record ->

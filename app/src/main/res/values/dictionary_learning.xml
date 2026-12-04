@@ -3,7 +3,7 @@
     <string name="dictionary_learned_marker">learned from your edits</string>
     <string name="dictionary_learned_aliases_note">Sparkled sound-alikes were learned from your edits.</string>
     <string name="dictionary_learned_edit_note">Sparkled sound-alikes were learned from your edits. Saving makes this one of your own words.</string>
-    <string name="dictionary_delete_learned_body">EnviousWispr will not learn this fix again.</string>
+    <string name="dictionary_delete_learned_body">EnviousWispr will not learn these fixes again.</string>
     <string name="dictionary_learning_memory">Learning memory</string>
     <plurals name="dictionary_learning_blocked">
         <item quantity="one">%1$d blocked</item>

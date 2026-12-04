@@ -74,6 +74,8 @@ internal class DictionaryEditWatch(
         @Volatile var reverted = false
         // A clear of the original editor seen after confirmation (a Send): final, whatever is typed next.
         @Volatile var sent = false
+        // #574: the evidence this re-armed chain stands on failed ([invalidate]); no fix from it is saved.
+        @Volatile var invalidated = false
         // A clear whose source is being resolved: the save waits for this answer (true: the original editor).
         @Volatile var sendCheck: kotlinx.coroutines.CompletableDeferred<Boolean>? = null
         // The confirmed replacement's span in [text], moved as text changes before it.
@@ -175,6 +177,19 @@ internal class DictionaryEditWatch(
     }
 
     /**
+     * #574, on main: ends the watch because the evidence its chain was re-armed on no longer holds. Unlike [cancel], a
+     * fix already confirmed from this chain is withdrawn too: its job is cancelled and the save check refuses it
+     * ([keepsConfirmedFix]). An ordinary end (a Send, a later departure) keeps a confirmed fix as before.
+     */
+    private fun invalidate(check: String) {
+        watch?.let { current ->
+            current.invalidated = true
+            current.job?.cancel()
+        }
+        cancel(check)
+    }
+
+    /**
      * #574, on main: the pipe finished input; [generation] is the pipe's generation after the finish. A pristine ordinary
      * COMMIT watch (no edit seen, none being read, no decision) waits for the next start instead of ending; any other
      * watch ends as before.
@@ -231,9 +246,9 @@ internal class DictionaryEditWatch(
      * #574, on main: the tracker remembered an editor from a focus event at [eventTime]; [isTarget] says whether a node
      * is the saved target.
      */
-    fun editorRemembered(isTarget: (AccessibilityNodeInfo) -> Boolean, eventTime: Long) {
+    fun editorRemembered(isTarget: (AccessibilityNodeInfo, EditorIdentity) -> Boolean, eventTime: Long) {
         val waiting = awaiting ?: return
-        step(waiting, waiting.rearm.onEditorFocused(runCatching { isTarget(waiting.target.node) }.getOrDefault(false), eventTime))
+        step(waiting, waiting.rearm.onEditorFocused(runCatching { isTarget(waiting.target.node, waiting.target.identity) }.getOrDefault(false), eventTime))
     }
 
     /**
@@ -242,23 +257,23 @@ internal class DictionaryEditWatch(
      * activation re-proves. [isTarget] says whether a remembered view focus is the saved target itself; [eventTime]
      * lets an event queued before the watch began be ignored.
      */
-    fun focusChanged(move: FocusMove, eventTime: Long, isTarget: (AccessibilityNodeInfo) -> Boolean) {
+    fun focusChanged(move: FocusMove, eventTime: Long, isTarget: (AccessibilityNodeInfo, EditorIdentity) -> Boolean) {
         val waiting = awaiting ?: run {
             // An active watch records a departure, so it never waits for a later session (the chain from the write is
             // kept by the tracker until verification, then here, then by the wait).
             val current = watch ?: return
-            val onTarget = move == FocusMove.REMEMBERED_VIEW && runCatching { isTarget(current.target.node) }.getOrDefault(false)
+            val onTarget = move == FocusMove.REMEMBERED_VIEW && runCatching { isTarget(current.target.node, current.target.identity) }.getOrDefault(false)
             val signal = focusSignal(move, onTarget)
             // A re-armed chain's guard: a window change or departure stamped from the final proof's launch through the
             // guard cancels it outright, whenever delivered; the final read's cached window list may predate it.
             if (current.rearmed && cancelsAfterRearm(signal, eventTime, current.guardFrom, current.guardUntil)) {
-                cancel("focus_moved_after_rearm")
+                invalidate("focus_moved_after_rearm")
                 return
             }
             if (eventTime >= current.armedAt && signal == FocusSignal.DEPARTURE) current.departed = true
             return
         }
-        val onTarget = move == FocusMove.REMEMBERED_VIEW && runCatching { isTarget(waiting.target.node) }.getOrDefault(false)
+        val onTarget = move == FocusMove.REMEMBERED_VIEW && runCatching { isTarget(waiting.target.node, waiting.target.identity) }.getOrDefault(false)
         step(waiting, waiting.rearm.onFocusSignal(focusSignal(move, onTarget), eventTime))
     }
 
@@ -637,10 +652,10 @@ internal class DictionaryEditWatch(
             // after the editor read, since a clear can arrive during it.
             suspend fun clearOk(): Boolean =
                 current.sendCheck?.let { kotlinx.coroutines.withTimeoutOrNull(SEND_CHECK_WAIT_MS) { it.await() } ?: false } ?: true
-            if (!clearOk() || current.reverted) return@onFinished false
+            if (!keepsConfirmedFix(clearOk(), current.reverted, current.invalidated, editorAgrees = true, sent = false)) return@onFinished false
             val editorAgrees = withContext(Dispatchers.IO) { runCatching { editorStillAgrees(current) }.getOrDefault(false) }
             // A clear verified as the original editor's (a Send) outranks the snapshot, which may already show the next draft.
-            clearOk() && !current.reverted && (editorAgrees || current.sent)
+            keepsConfirmedFix(clearOk(), current.reverted, current.invalidated, editorAgrees, current.sent)
         })
     }
 
@@ -746,6 +761,14 @@ private class EventMeta(event: AccessibilityEvent) : TextEventMeta {
  * is: a click can name an editable that never takes input focus, so it says nothing about where input went. A start
  * for another field is caught by the proof itself.
  */
+/**
+ * Whether a confirmed fix is still saved, checked right before the save: every pending clear resolved as ours
+ * ([clearOk]), not undone ([reverted]), its re-arm evidence still standing ([invalidated], #574), and the editor still
+ * showing it or a Send seen ([sent]).
+ */
+internal fun keepsConfirmedFix(clearOk: Boolean, reverted: Boolean, invalidated: Boolean, editorAgrees: Boolean, sent: Boolean): Boolean =
+    clearOk && !reverted && !invalidated && (editorAgrees || sent)
+
 internal fun isConfirmedEditorFocus(eventType: Int, remembered: Boolean): Boolean =
     remembered && eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED
 

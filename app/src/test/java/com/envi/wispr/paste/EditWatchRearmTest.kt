@@ -295,7 +295,7 @@ class EditWatchRearmTest {
         assertEquals(false, isConfirmedEditorFocus(android.view.accessibility.AccessibilityEvent.TYPE_VIEW_FOCUSED, remembered = false))
         assertEquals(true, isConfirmedEditorFocus(android.view.accessibility.AccessibilityEvent.TYPE_VIEW_FOCUSED, remembered = true))
         val service = sources.getValue("PasteAccessibilityService.kt")
-        assertTrue(service.contains("if (isConfirmedEditorFocus(event.eventType, remembered)) dictionaryWatch?.editorRemembered(tracker::remembers, event.eventTime)"))
+        assertTrue(service.contains("if (isConfirmedEditorFocus(event.eventType, remembered)) dictionaryWatch?.editorRemembered(tracker::remembersAs, event.eventTime)"))
         val moved = waiting()
         assertEquals(RearmStep.Cancel("focus_moved_to_other_editor"), moved.onEditorFocused(isTarget = false, eventTime = AFTER))
     }
@@ -525,7 +525,7 @@ class EditWatchRearmTest {
         assertTrue(prove.indexOf("waiting.rearm.proofLaunched(token)") in 0 until prove.indexOf("sourceScope.launch {"))
         val service = sources.getValue("PasteAccessibilityService.kt")
         assertTrue(service.contains("val focusMove = focusMove(event.eventType, remembered, isOwnWindowState(packageName, event.packageName?.toString()))"))
-        assertTrue(service.contains("if (focusMove != FocusMove.NONE) dictionaryWatch?.focusChanged(focusMove, event.eventTime, tracker::remembers)"))
+        assertTrue(service.contains("if (focusMove != FocusMove.NONE) dictionaryWatch?.focusChanged(focusMove, event.eventTime, tracker::remembersAs)"))
     }
 
     @Test fun a1ThePreviousWindowsDelayedFocusLossDuringTheProofReProvesAndTheFreshProofReArms() {
@@ -1234,7 +1234,7 @@ class EditWatchRearmTest {
         // Delivered AFTER activation: the re-arm carries its guard, from the final read's launch through SETTLE_MS on.
         val wait = passed()
         val rearm = armed(wait, RearmStep.Settle, 12L)
-        assertEquals(SETTLED, rearm.guardFrom)
+        assertEquals("the guard begins at the accepted start", 1_100L, rearm.guardFrom)
         assertEquals(FINAL + EditWatchRearm.SETTLE_MS, rearm.guardUntil)
         // Stamped during the final read, delivered late: cancels. So does any window change or departure in the guard.
         assertTrue(cancelsAfterRearm(FocusSignal.AMBIGUOUS, SETTLED + 10, rearm.guardFrom, rearm.guardUntil))
@@ -1243,7 +1243,7 @@ class EditWatchRearmTest {
         assertTrue(cancelsAfterRearm(FocusSignal.AMBIGUOUS, FINAL + EditWatchRearm.SETTLE_MS - 1, rearm.guardFrom, rearm.guardUntil))
         // After the guard, before the final read, or the target's own focus: nothing (edits stay source-checked).
         assertTrue(!cancelsAfterRearm(FocusSignal.AMBIGUOUS, FINAL + EditWatchRearm.SETTLE_MS, rearm.guardFrom, rearm.guardUntil))
-        assertTrue(!cancelsAfterRearm(FocusSignal.DEPARTURE, SETTLED - 1, rearm.guardFrom, rearm.guardUntil))
+        assertTrue(!cancelsAfterRearm(FocusSignal.DEPARTURE, 1_099L, rearm.guardFrom, rearm.guardUntil))
         assertTrue(!cancelsAfterRearm(FocusSignal.NONE, FINAL + 10, rearm.guardFrom, rearm.guardUntil))
         // Wiring: the re-armed watch carries the guard, and a guarded signal cancels it outright before anything else.
         val watch = sources.getValue("DictionaryEditWatch.kt")
@@ -1251,7 +1251,7 @@ class EditWatchRearmTest {
         val changed = slice(watch, "fun focusChanged(", "\n    }\n")
         assertTrue(changed.indexOf("if (current.rearmed && cancelsAfterRearm(signal, eventTime, current.guardFrom, current.guardUntil)) {") in
             0 until changed.indexOf("current.departed = true"))
-        assertTrue(changed.contains("cancel(\"focus_moved_after_rearm\")"))
+        assertTrue(changed.contains("invalidate(\"focus_moved_after_rearm\")"))
     }
 
     // ---- Codex round 10, finding 2: a departure before any start ends the wait ----------------------------------
@@ -1283,6 +1283,62 @@ class EditWatchRearmTest {
         assertEquals(12L, proof.generation)
         // The finish comes after verification instead: the running proof ends on it.
         assertEquals(RearmStep.Cancel("input_finished_during_proof"), live.onFinish())
+    }
+
+    // ---- Codex round 11 ------------------------------------------------------------------------------------------
+
+    @Test fun aWindowChangeStampedMidHoldAndDeliveredAfterTheReArmCancelsIt() {
+        val wait = waiting()
+        val proof = prove(wait)
+        wait.proofLaunched(proof.token)
+        // The start was judged at 1_100 (prove), the hold began at 1_200 and the final proof launched at SETTLED.
+        val rearm = armed(wait, wait.answered(proof.token, read(), 12L, true, 1_200L), 12L)
+        // Stamped mid-hold, before the final proof launched, delivered only after activation: cancels.
+        assertTrue(cancelsAfterRearm(FocusSignal.AMBIGUOUS, 1_350L, rearm.guardFrom, rearm.guardUntil))
+        // And during the first proof itself.
+        assertTrue(cancelsAfterRearm(FocusSignal.DEPARTURE, 1_150L, rearm.guardFrom, rearm.guardUntil))
+        // Re-proofs keep the first start's time.
+        val again = waiting()
+        val first = launched(again)
+        again.onFocusSignal(FocusSignal.AMBIGUOUS, AFTER)
+        val second = answer(again, first) as RearmStep.Prove
+        again.proofLaunched(second.token)
+        assertEquals(1_100L, armed(again, answer(again, second, now = 1_300L), 12L).guardFrom)
+    }
+
+    @Test fun aGuardFailureWithdrawsAConfirmedFixAndAnOrdinaryEndKeepsIt() {
+        // A quick correction confirmed, then a guard-failing event invalidates the chain: nothing is saved.
+        assertTrue(!keepsConfirmedFix(clearOk = true, reverted = false, invalidated = true, editorAgrees = true, sent = false))
+        assertTrue(!keepsConfirmedFix(clearOk = true, reverted = false, invalidated = true, editorAgrees = false, sent = true))
+        // An ordinary end (a later departure, a Send) does not invalidate: saved as today.
+        assertTrue(keepsConfirmedFix(clearOk = true, reverted = false, invalidated = false, editorAgrees = true, sent = false))
+        assertTrue(keepsConfirmedFix(clearOk = true, reverted = false, invalidated = false, editorAgrees = false, sent = true))
+        assertTrue(!keepsConfirmedFix(clearOk = true, reverted = true, invalidated = false, editorAgrees = true, sent = false))
+        assertTrue(!keepsConfirmedFix(clearOk = false, reverted = false, invalidated = false, editorAgrees = true, sent = true))
+        val watch = sources.getValue("DictionaryEditWatch.kt")
+        val invalidate = slice(watch, "private fun invalidate(", "\n    }\n")
+        assertTrue(invalidate.indexOf("current.invalidated = true") in 0 until invalidate.indexOf("cancel(check)"))
+        assertTrue(invalidate.contains("current.job?.cancel()"))
+        // Both save checks read it; an ordinary cancel still keeps a confirmed job running.
+        assertTrue(watch.contains("if (!keepsConfirmedFix(clearOk(), current.reverted, current.invalidated, editorAgrees = true, sent = false)) return@onFinished false"))
+        assertTrue(watch.contains("keepsConfirmedFix(clearOk(), current.reverted, current.invalidated, editorAgrees, current.sent)"))
+        assertTrue(slice(watch, "fun cancel(check: String)", "\n    }\n").contains("if (!current.confirmed) current.job?.cancel()"))
+        // A later departure on a valid re-armed chain only marks it departed.
+        assertTrue(!cancelsAfterRearm(FocusSignal.DEPARTURE, FINAL + EditWatchRearm.SETTLE_MS + 1, 1_100L, FINAL + EditWatchRearm.SETTLE_MS))
+    }
+
+    @Test fun aRememberedNodeWithTheSameIdButAnotherIdentityIsADeparture() {
+        val pinned = EditorIdentity("compose:42", "android.widget.EditText", null)
+        // Same node id, another logical id: not the pinned editor, so the focus move is a departure.
+        val onTarget = pinned.admits(EditorIdentity("compose:9", "android.widget.EditText", null))
+        assertEquals(FocusSignal.DEPARTURE, focusSignal(FocusMove.REMEMBERED_VIEW, onTarget))
+        assertEquals(FocusSignal.NONE, focusSignal(FocusMove.REMEMBERED_VIEW, pinned.admits(EditorIdentity("compose:42", "android.widget.EditText", null))))
+        val tracker = sources.getValue("EditorTargetTracker.kt")
+        assertTrue(tracker.contains("lastTarget?.let { it.windowId == node.windowId && it.node == node && identity.admits(it.node.editorIdentity()) } == true"))
+        assertTrue(slice(tracker, "fun recordPinnedFocus(", "\n    }\n").contains("remembersAs(pinned.node, pinned.identity)"))
+        val watch = sources.getValue("DictionaryEditWatch.kt")
+        assertTrue(watch.contains("isTarget(waiting.target.node, waiting.target.identity)"))
+        assertTrue(watch.contains("isTarget(current.target.node, current.target.identity)"))
     }
 
     private fun const(name: String) = android.view.accessibility.AccessibilityEvent::class.java.getField(name).getInt(null)

@@ -535,7 +535,7 @@ class PasteAccessibilityService : AccessibilityService() {
         tracker.observeRefocusWindow(event)
         val remembered = tracker.rememberEditableTarget(event)
         // #574: both are no-ops unless a watch is waiting for its field's next input session; neither makes an IPC.
-        if (isConfirmedEditorFocus(event.eventType, remembered)) dictionaryWatch?.editorRemembered(tracker::remembers, event.eventTime)
+        if (isConfirmedEditorFocus(event.eventType, remembered)) dictionaryWatch?.editorRemembered(tracker::remembersAs, event.eventTime)
         if (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED &&
             event.windowChanges and AccessibilityEvent.WINDOWS_CHANGE_REMOVED != 0
         ) {
@@ -546,7 +546,7 @@ class PasteAccessibilityService : AccessibilityService() {
         // from the pinned editor from the pin on, so a verified insertion is judged on every one after its write.
         val focusMove = focusMove(event.eventType, remembered, isOwnWindowState(packageName, event.packageName?.toString()))
         tracker.recordPinnedFocus(focusMove, event.eventTime)
-        if (focusMove != FocusMove.NONE) dictionaryWatch?.focusChanged(focusMove, event.eventTime, tracker::remembers)
+        if (focusMove != FocusMove.NONE) dictionaryWatch?.focusChanged(focusMove, event.eventTime, tracker::remembersAs)
         bubble.updateBubbleFromEvent(event, remembered)
         runner.onAccessibilityEvent(event.packageName?.toString())
     }

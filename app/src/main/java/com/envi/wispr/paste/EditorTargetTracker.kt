@@ -332,7 +332,7 @@ internal class EditorTargetTracker(
     /** #574, on main, for every focus event: records a departure from the pinned editor ([focusSignal]), no IPC. */
     fun recordPinnedFocus(move: FocusMove, eventTime: Long) {
         val pinned = pinnedTarget ?: return
-        val onTarget = move == FocusMove.REMEMBERED_VIEW && remembers(pinned.node)
+        val onTarget = move == FocusMove.REMEMBERED_VIEW && remembersAs(pinned.node, pinned.identity)
         if (focusSignal(move, onTarget) == FocusSignal.DEPARTURE) pinDepartedAt = maxOf(pinDepartedAt, eventTime)
     }
 
@@ -349,6 +349,13 @@ internal class EditorTargetTracker(
 
     /** #574, on main: the remembered editor is framework-equal to [node] (no IPC: `equals` compares ids). */
     fun remembers(node: AccessibilityNodeInfo): Boolean = lastTarget?.let { it.windowId == node.windowId && it.node == node } == true
+
+    /**
+     * #574, on main: the remembered editor is [node] by framework equality AND carries [identity] ([EditorIdentity.admits],
+     * read off the remembered snapshot, no IPC): a node id reused by another editor is not the same editor.
+     */
+    fun remembersAs(node: AccessibilityNodeInfo, identity: EditorIdentity): Boolean =
+        lastTarget?.let { it.windowId == node.windowId && it.node == node && identity.admits(it.node.editorIdentity()) } == true
 
     /**
      * #574: the read a watch waiting for its field's next input session makes OFF MAIN. This half runs on main and only

@@ -235,8 +235,9 @@ internal sealed interface RearmStep {
         val cutoff: Long,
         val deadline: Long,
         /**
-         * When the final proof launched (uptime): a window change or departure stamped from here until [guardUntil] that
-         * reaches the re-armed watch, delivered before or after activation, cancels it ([cancelsAfterRearm]).
+         * When this activation sequence began (uptime): the accepted start, so its first proof, every re-proof, the
+         * settle hold and the final proof all lie after it. A window change or departure stamped from here until
+         * [guardUntil] that reaches the re-armed watch, delivered after activation, cancels it ([cancelsAfterRearm]).
          */
         val guardFrom: Long,
     ) : RearmStep {
@@ -292,7 +293,7 @@ internal class EditWatchRearm<E>(
     private sealed interface Phase {
         data object AwaitingStart : Phase
         /** [final]: the proof after the settle hold; its passing answer re-arms ([settled]). */
-        class Proving(val generation: Long, val token: Int, val final: Boolean = false, val launchedFrom: Long = 0L) : Phase {
+        class Proving(val generation: Long, val token: Int, val final: Boolean = false) : Phase {
             /** Its off-main read has begun ([proofLaunched]); only from then can a focus change make it stale. */
             var launched = false
         }
@@ -304,6 +305,9 @@ internal class EditWatchRearm<E>(
     }
 
     private var phase: Phase = Phase.AwaitingStart
+
+    /** When the accepted start was judged (uptime): the re-arm's guard begins here ([RearmStep.Rearm.guardFrom]). */
+    private var startedAt = Long.MIN_VALUE
     private var tokens = 0
 
     /**
@@ -343,6 +347,7 @@ internal class EditWatchRearm<E>(
             packageName != this.packageName -> end("foreign_input_session")
             optedOut -> end("input_opted_out_of_learning")
             else -> {
+                startedAt = now
                 val token = ++tokens
                 phase = Phase.Proving(generation, token)
                 RearmStep.Prove(generation, token)
@@ -493,7 +498,7 @@ internal class EditWatchRearm<E>(
             else -> null
         }
         if (failed != null) return end(failed)
-        val proved = RearmStep.Rearm(insertion, proving.generation, now, deadline, guardFrom = proving.launchedFrom)
+        val proved = RearmStep.Rearm(insertion, proving.generation, now, deadline, guardFrom = startedAt)
         if (held.isNotEmpty()) {
             phase = Phase.Resolving(proved)
             return RearmStep.ResolveHeld
@@ -537,7 +542,7 @@ internal class EditWatchRearm<E>(
         }
         gate(settling.proved, learnableGeneration, ownersCurrent, now)?.let { return it }
         val token = ++tokens
-        phase = Phase.Proving(settling.proved.generation, token, final = true, launchedFrom = now)
+        phase = Phase.Proving(settling.proved.generation, token, final = true)
         return RearmStep.Prove(settling.proved.generation, token)
     }
 

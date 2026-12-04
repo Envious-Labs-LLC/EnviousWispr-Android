@@ -120,12 +120,20 @@ internal fun isFreshLauncherOpen(
     fromHomeApp: Boolean,
 ): Boolean = !restored && !fromRecents && fromHomeApp && action == Intent.ACTION_MAIN && launcherCategory && !hasData
 
+/** A referrer the sender supplied itself, rather than Android's record of the caller: never trusted. */
+internal fun callerNamedReferrer(hasReferrerExtra: Boolean, hasReferrerNameExtra: Boolean): Boolean =
+    hasReferrerExtra || hasReferrerNameExtra
+
 /**
  * Whether the phone's own home screen opened us. Android Settings' "App info, Open" and any other app sends the
  * same launcher intent, so the sender decides: the activity's referrer must be the default home app. Unknown either
- * way (no referrer, no home app resolved) is not a launcher open.
+ * way (no referrer, no home app resolved, or a referrer the sender wrote itself) is not a launcher open.
  */
 internal fun openedByHomeApp(activity: Activity): Boolean {
+    // A sender may name its own referrer in these extras and pose as the home app; Android's record of the caller
+    // stands only when neither is present.
+    val extras = activity.intent?.extras
+    if (callerNamedReferrer(extras?.containsKey(Intent.EXTRA_REFERRER) == true, extras?.containsKey(Intent.EXTRA_REFERRER_NAME) == true)) return false
     val sender = activity.referrer?.takeIf { it.scheme == "android-app" }?.host ?: return false
     val home = activity.packageManager.resolveActivity(
         Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),

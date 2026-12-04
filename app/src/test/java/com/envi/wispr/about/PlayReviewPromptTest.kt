@@ -97,6 +97,9 @@ class PlayReviewPromptTest {
         assertFalse("explicit intents: microphone redirect, polish notice, guide return", open(action = null, launcher = false))
         assertFalse("MAIN without the launcher category", open(launcher = false))
         assertFalse("an open carrying data", open(data = true))
+        assertFalse(callerNamedReferrer(hasReferrerExtra = false, hasReferrerNameExtra = false))
+        assertTrue("a sender posing as the home app", callerNamedReferrer(hasReferrerExtra = true, hasReferrerNameExtra = false))
+        assertTrue(callerNamedReferrer(hasReferrerExtra = false, hasReferrerNameExtra = true))
     }
 
     /** One attempt's doubles; [run] drives it under a test dispatcher. */

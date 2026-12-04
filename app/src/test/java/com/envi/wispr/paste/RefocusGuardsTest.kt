@@ -56,7 +56,7 @@ class RefocusGuardsTest {
             ?: File("app/src/main/java/com/envi/wispr/paste/EditorTargetTracker.kt")).readText()
             .replace(Regex("""/\*.*?\*/""", RegexOption.DOT_MATCHES_ALL), "")
             .replace(Regex("""//[^\n]*"""), "")
-        val refocus = source.substringAfter("fun refocusPinnedNode(): RefocusResult {")
+        val refocus = source.substringAfter("fun refocusPinnedNode(deadlineMs: Long): RefocusResult {")
         assertTrue(
             "windowFocused must be the real focused-window check",
             Regex("""windowFocused\s*=\s*\{\s*isInFocusedWindow\(expected\.windowId\)\s*\}""").containsMatchIn(refocus),

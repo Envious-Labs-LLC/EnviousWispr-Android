@@ -210,6 +210,8 @@ internal class EditorTargetTracker(
         const val TAG = "PasteService"
         /** How long a pinned window must hold no input focus before the refocus gives it back (#606). */
         const val NOTHING_FOCUSED_GRACE_MS = 600L
+        /** A focus read slower than this is treated as unanswered (a stalled app's null is not "nothing focused"). */
+        const val FOCUS_READ_BUDGET_MS = 250L
     }
 
     private data class TargetSnapshot(
@@ -699,9 +701,9 @@ internal class EditorTargetTracker(
      *   focused, and advertises `ACTION_FOCUS`;
      * - the window's input-focused node is a DIFFERENT editable node (a sibling holds focus), or there is none
      *   (#606: the field dropped focus when the stop window opened, and nothing took it).
-     * Never changes text and never moves focus across windows.
+     * Never changes text and never moves focus across windows, and never acts at or after [deadlineMs] (elapsed realtime).
      */
-    fun refocusPinnedNode(): RefocusResult {
+    fun refocusPinnedNode(deadlineMs: Long): RefocusResult {
         // A check that does not see "nothing focused" again breaks the gap (Codex round 2 review).
         focusGap.beginCheck()
         val expected = pinnedTarget ?: return RefocusResult.DECLINED
@@ -723,8 +725,13 @@ internal class EditorTargetTracker(
                 },
                 advertisesFocus = { pinnedNode.actionList.any { it.id == AccessibilityNodeInfo.ACTION_FOCUS } },
                 siblingHoldsFocus = {
+                    val askedAtMs = SystemClock.elapsedRealtime()
                     sibling = windowRoot?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-                    sibling.let { it == null && nothingFocusedLongEnough() || it != null && it.isEditable && it != pinnedNode }
+                    // A stalled app can answer null after a binder timeout though a node holds focus: a slow answer proves
+                    // nothing, so it refuses and its blocked time never counts toward the grace (Codex round 2 review 2).
+                    val answeredInTime = SystemClock.elapsedRealtime() - askedAtMs <= FOCUS_READ_BUDGET_MS
+                    answeredInTime &&
+                        sibling.let { it == null && nothingFocusedLongEnough() || it != null && it.isEditable && it != pinnedNode }
                 },
             )
             refusal?.let { probeEditor("refocus_declined=${it.name.lowercase()}") }
@@ -736,6 +743,10 @@ internal class EditorTargetTracker(
             sibling?.recycle()
             windowRoot?.recycle()
         }
+        // The gap is spent here, whether the action follows or the checks below refuse it: a later check starts a fresh
+        // grace, so a pane switch and return never refocus on the old gap (Codex round 2 review 2).
+        focusGap.reset()
+        if (SystemClock.elapsedRealtime() >= deadlineMs) return RefocusResult.DECLINED
         // Asked again right before the action, uncached (#592): a pane switch whose window event is still queued on
         // main must not let ACTION_FOCUS pull focus in the departed pane (Codex m15, m16).
         if (!isInFocusedWindowUncached(expected.windowId)) return RefocusResult.DECLINED

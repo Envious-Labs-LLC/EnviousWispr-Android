@@ -221,7 +221,7 @@ class UncachedWindowFocusTest {
         assertFalse("paste's final window-focus gate must cover all pins, not only late pins", paste.contains("tracker.pinnedLate && !tracker.pinnedWindowFocused()"))
 
         // 5. Refocus ACTION_FOCUS checks isInFocusedWindowUncached right before performAction.
-        val refocus = PasteSources.slice(tracker, "fun refocusPinnedNode(): RefocusResult {", "\n    }\n")
+        val refocus = PasteSources.slice(tracker, "fun refocusPinnedNode(deadlineMs: Long): RefocusResult {", "\n    }\n")
         val refocusGate = refocus.lastIndexOf("if (!isInFocusedWindowUncached(expected.windowId)) return RefocusResult.DECLINED")
         assertTrue(refocusGate > refocus.indexOf("siblingHoldsFocus") && refocusGate < refocus.indexOf("performAction(AccessibilityNodeInfo.ACTION_FOCUS)"))
 

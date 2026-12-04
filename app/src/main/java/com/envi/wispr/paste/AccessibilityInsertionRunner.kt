@@ -387,7 +387,7 @@ internal class AccessibilityInsertionRunner(
             // History recovery (#17) waits for the remembered field to receive focus on its own
             // instead of pulling focus off another field the user tapped in split-screen.
             if (pending.recoveryTranscriptId != null) return RefocusResult.DECLINED
-            val result = tracker.refocusPinnedNode()
+            val result = tracker.refocusPinnedNode(pending.deadlineMs)
             if (result.sentAnAction) {
                 DebugLogger.log(TAG, "Refocus of the pinned editor: ${result.name.lowercase()}")
             } else {

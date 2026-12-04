@@ -532,6 +532,12 @@ class PasteAccessibilityService : AccessibilityService() {
         if (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED &&
             event.windowChanges and AccessibilityEvent.WINDOWS_CHANGE_REMOVED != 0
         ) dictionaryWatch?.windowRemoved(event.windowId)
+        // #574: the focus revision a running proof is judged against, from metadata only.
+        when (focusMove(event.eventType, event.windowChanges, remembered)) {
+            FocusMove.NONE -> Unit
+            FocusMove.REMEMBERED_VIEW -> dictionaryWatch?.focusChanged(tracker::remembers)
+            FocusMove.OTHER -> dictionaryWatch?.focusChanged(null)
+        }
         bubble.updateBubbleFromEvent(event, remembered)
         runner.onAccessibilityEvent(event.packageName?.toString())
     }

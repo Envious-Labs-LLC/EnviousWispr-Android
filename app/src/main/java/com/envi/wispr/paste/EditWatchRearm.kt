@@ -18,8 +18,12 @@ internal enum class RearmEntry { COMMIT_FINISHED, COMMIT_RESTARTED, PASTE_VERIFI
 /** One input start on the pipe, tagged with the generation it began (#574). */
 internal class RearmStart(val generation: Long, val packageName: String?, val optedOut: Boolean)
 
-/** The pipe as an insertion's write found it: its generation and how many starts it had seen (#574). */
-internal class InputWriteMark(val generation: Long, val starts: Long)
+/**
+ * The pipe as an insertion's write found it (#574): its generation, how many starts it had seen, and whether the
+ * session live at the write asked for no personalized learning. That opt-out binds the whole take: a session the
+ * editor starts afterwards without the flag cannot lift it.
+ */
+internal class InputWriteMark(val generation: Long, val starts: Long, val optedOut: Boolean = false)
 
 /** What the pipe did between an insertion's write and its verification (#574). */
 internal sealed interface InputSinceWrite {
@@ -60,6 +64,8 @@ internal sealed interface ArmPlan {
  * restarted in that gap is judged exactly as one restarted after verification, whichever order the callbacks came in.
  */
 internal fun armPlan(commitSessionLive: Boolean?, mark: InputWriteMark?, since: InputSinceWrite?): ArmPlan {
+    // Checked first, whatever any later session says: the field opted out when the words went in.
+    if (mark?.optedOut == true) return ArmPlan.Refuse("write_session_opted_out_of_learning")
     if (commitSessionLive == true) return ArmPlan.WatchNow
     if (mark == null || since == null) return ArmPlan.Refuse("no_write_mark")
     val entry = if (commitSessionLive == null) RearmEntry.PASTE_VERIFIED else RearmEntry.COMMIT_MOVED_BEFORE_VERIFY
@@ -113,6 +119,13 @@ internal class RearmFocusRead private constructor(
                 showingHint = proved && hint(), text = if (proved) text() else null)
         }
     }
+}
+
+/** A text event's metadata for a waiting watch (#574): when, which window, which package. Never its text. */
+internal interface TextEventMeta {
+    val eventTime: Long
+    val windowId: Int
+    val packageName: String?
 }
 
 /** What one input event, read, timeout or answer does to a waiting watch. */
@@ -206,15 +219,15 @@ internal class EditWatchRearm(
     }
 
     /**
-     * A text-changed event that is not a space-type no-op ([isFoldedNoOp] is the caller's filter). Only one from the
+     * A text-changed event, judged by its [TextEventMeta] alone: its text is never read here. Only one from the
      * target's window and package, at or after [evidenceSince], can matter, and only when its source is the dictated
      * field (the exact-source rule the active watch uses): before the start its source is resolved
      * ([RearmStep.CheckSource], answered by [onSourceAnswered]); during the proof's read it cannot be resolved beside
      * the read, so it ends the wait.
      */
-    fun onTextEvent(eventTime: Long, windowId: Int, packageName: String?): RearmStep = when {
+    fun onTextEvent(event: TextEventMeta): RearmStep = when {
         phase == Phase.Ended -> RearmStep.Wait
-        eventTime < evidenceSince || windowId != this.windowId || packageName != this.packageName -> RearmStep.Wait
+        event.eventTime < evidenceSince || event.windowId != windowId || event.packageName != packageName -> RearmStep.Wait
         phase is Phase.Proving -> end("text_event_during_proof")
         else -> RearmStep.CheckSource
     }
@@ -256,11 +269,20 @@ internal class EditWatchRearm(
      * package that allows learning ([EditorInputSession.learnableGeneration]), or null. [ownersCurrent]: consent, the
      * take, the target and no newer insertion are all still current.
      */
-    fun answered(token: Int, read: RearmFocusRead?, learnableGeneration: Long?, ownersCurrent: Boolean, now: Long): RearmStep {
+    fun answered(
+        token: Int,
+        read: RearmFocusRead?,
+        learnableGeneration: Long?,
+        ownersCurrent: Boolean,
+        now: Long,
+        focusMovedDuringProof: Boolean = false,
+    ): RearmStep {
         val proving = phase as? Phase.Proving ?: return RearmStep.Wait
         if (proving.token != token) return RearmStep.Wait
         val failed = when {
             now >= deadline -> "deadline_passed"
+            // A window or focus event delivered while the read ran: its window-focus answer may already be stale (#592).
+            focusMovedDuringProof -> "focus_moved_during_proof"
             read == null -> "rearm_read_failed"
             !read.windowFocused -> "window_not_focused"
             read.windowId != windowId -> "focus_in_other_window"

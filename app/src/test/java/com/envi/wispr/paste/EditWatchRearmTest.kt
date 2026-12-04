@@ -45,6 +45,11 @@ class EditWatchRearmTest {
     ) = RearmFocusRead.of(window, pkg, windowId, packageName, windowFocused, inputFocused, visible, editable, protected,
         hint = { showingHint }, text = { textReads++; text })
 
+    /** A text event's metadata; the watch is never handed the event's text while it waits. */
+    private class Meta(override val eventTime: Long, override val windowId: Int, override val packageName: String?) : TextEventMeta
+
+    private fun ev(time: Long, windowId: Int, packageName: String?): TextEventMeta = Meta(time, windowId, packageName)
+
     private fun prove(wait: EditWatchRearm, generation: Long = 12L): RearmStep.Prove =
         wait.onStart(generation, pkg, optedOut = false, now = 1_100L) as RearmStep.Prove
 
@@ -68,7 +73,7 @@ class EditWatchRearmTest {
     @Test fun aCommitWhoseSessionFinishedLearnsOnePairAfterTheSameFieldStartsAgain() {
         val wait = waiting(RearmEntry.COMMIT_FINISHED)
         // The commit's own text event, timed before the watch began, is the insertion, not an edit.
-        assertEquals(RearmStep.Wait, wait.onTextEvent(eventTime = 999L, windowId = window, packageName = pkg))
+        assertEquals(RearmStep.Wait, wait.onTextEvent(ev(999L, window, pkg)))
         val proof = prove(wait)
         assertEquals(12L, proof.generation)
         val rearm = wait.answered(proof.token, read(), learnableGeneration = 12L, ownersCurrent = true, now = 1_200L) as RearmStep.Rearm
@@ -193,15 +198,15 @@ class EditWatchRearmTest {
     @Test fun anEditBeforeTheReArmCannotSupplyTheCorrection() {
         // During the wait, an edit from the field itself (timed after the watch began) breaks the proof.
         val edited = waiting()
-        assertEquals(RearmStep.CheckSource, edited.onTextEvent(1_050L, window, pkg))
+        assertEquals(RearmStep.CheckSource, edited.onTextEvent(ev(1_050L, window, pkg)))
         assertEquals(RearmStep.Cancel("text_event_while_awaiting_input"), edited.onSourceAnswered(isTarget = true))
         // During the proof's read the source cannot be resolved beside it, so any such event ends the wait.
         val proving = waiting()
         prove(proving)
-        assertEquals(RearmStep.Cancel("text_event_during_proof"), proving.onTextEvent(1_150L, window, pkg))
+        assertEquals(RearmStep.Cancel("text_event_during_proof"), proving.onTextEvent(ev(1_150L, window, pkg)))
         // Another field's or app's text event says nothing about this one.
-        assertEquals(RearmStep.Wait, waiting().onTextEvent(1_050L, 8, pkg))
-        assertEquals(RearmStep.Wait, waiting().onTextEvent(1_050L, window, "com.other.app"))
+        assertEquals(RearmStep.Wait, waiting().onTextEvent(ev(1_050L, 8, pkg)))
+        assertEquals(RearmStep.Wait, waiting().onTextEvent(ev(1_050L, window, "com.other.app")))
         // After the re-arm only events from the cutoff on are read: the chain begins at the answer's time.
         val wait = waiting()
         val rearm = wait.answered(prove(wait).token, read(), 12L, true, 1_200L) as RearmStep.Rearm
@@ -235,7 +240,7 @@ class EditWatchRearmTest {
 
     @Test fun aSiblingsTextChangeInTheSameWindowDoesNotEndTheWaitAndTheFieldsOwnDoes() {
         val wait = waiting(RearmEntry.PASTE_VERIFIED, since = 4L)
-        assertEquals(RearmStep.CheckSource, wait.onTextEvent(1_050L, window, pkg))
+        assertEquals(RearmStep.CheckSource, wait.onTextEvent(ev(1_050L, window, pkg)))
         assertEquals("a sibling's edit is ignored", RearmStep.Wait, wait.onSourceAnswered(isTarget = false))
         // The wait goes on and still learns once from the dictated field.
         val proof = wait.onStart(5L, pkg, optedOut = false, now = 1_100L) as RearmStep.Prove
@@ -243,14 +248,14 @@ class EditWatchRearmTest {
         assertEquals("Colton" to "Koltyn", lesson(rearm, "I met Koltyn today. "))
         // The field's own edit, or one whose source cannot be resolved, ends it.
         val own = waiting()
-        assertEquals(RearmStep.CheckSource, own.onTextEvent(1_050L, window, pkg))
+        assertEquals(RearmStep.CheckSource, own.onTextEvent(ev(1_050L, window, pkg)))
         assertEquals(RearmStep.Cancel("text_event_while_awaiting_input"), own.onSourceAnswered(isTarget = true))
         val unknown = waiting()
-        assertEquals(RearmStep.CheckSource, unknown.onTextEvent(1_050L, window, pkg))
+        assertEquals(RearmStep.CheckSource, unknown.onTextEvent(ev(1_050L, window, pkg)))
         assertEquals(RearmStep.Cancel("text_event_source_unavailable"), unknown.onSourceAnswered(isTarget = null))
         // A source answer that lands after the start (the proof waits for it) is still applied.
         val late = waiting()
-        assertEquals(RearmStep.CheckSource, late.onTextEvent(1_050L, window, pkg))
+        assertEquals(RearmStep.CheckSource, late.onTextEvent(ev(1_050L, window, pkg)))
         prove(late)
         assertEquals(RearmStep.Cancel("text_event_while_awaiting_input"), late.onSourceAnswered(isTarget = true))
     }
@@ -390,5 +395,127 @@ class EditWatchRearmTest {
         assertTrue(arm.indexOf("tracker.pinnedObservationTarget()") in 0 until arm.indexOf("armPlan(captured?.let(session::isLive), writeMark, writeMark?.let(session::inputSince))"))
         assertTrue(arm.indexOf("if (packageName == this.packageName) return skip(\"own_app_field\")") in 0 until arm.indexOf("armPlan("))
         assertTrue(arm.contains("dictionaryWatch?.awaitInput(evidence, target, plan.entry, plan.sinceGeneration, plan.prior, takeId)"))
+    }
+
+    // ---- Codex round 2, finding 1: the opt-out at the write survives a restart -----------------------------
+
+    @Test fun aWriteIntoAnOptedOutSessionLearnsNothingWhateverTheNextSessionSays() {
+        val optedOut = InputWriteMark(generation = 11L, starts = 3L, optedOut = true)
+        val refused = "write_session_opted_out_of_learning"
+        // Order A: verified before the restart; nothing started since the write.
+        assertEquals(refused, (armPlan(commitSessionLive = false, mark = optedOut, since = InputSinceWrite.NoStart) as ArmPlan.Refuse).check)
+        assertEquals(refused, (armPlan(commitSessionLive = null, mark = optedOut, since = InputSinceWrite.NoStart) as ArmPlan.Refuse).check)
+        // Order B: a replacement session that allows learning started before verification.
+        val learnableStart = RearmStart(13L, pkg, optedOut = false)
+        assertEquals(refused, (armPlan(commitSessionLive = false, mark = optedOut, since = inputSinceWrite(optedOut, 4L, learnableStart)) as ArmPlan.Refuse).check)
+        assertEquals(refused, (armPlan(commitSessionLive = null, mark = optedOut, since = inputSinceWrite(optedOut, 4L, learnableStart)) as ArmPlan.Refuse).check)
+        // A commit whose session is still live does not watch either.
+        assertEquals(refused, (armPlan(commitSessionLive = true, mark = optedOut, since = InputSinceWrite.NoStart) as ArmPlan.Refuse).check)
+        // The same write into a session that allows learning waits: the refusal is the opt-out's alone.
+        val allowed = InputWriteMark(generation = 11L, starts = 3L)
+        assertTrue(armPlan(commitSessionLive = false, mark = allowed, since = inputSinceWrite(allowed, 4L, learnableStart)) is ArmPlan.Await)
+        assertEquals(ArmPlan.WatchNow, armPlan(commitSessionLive = true, mark = allowed, since = InputSinceWrite.NoStart))
+        val mark = slice(sources.getValue("EditorInputSession.kt"), "fun writeMark(): InputWriteMark", "\n    )\n")
+        assertTrue(mark.contains("it.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING != 0"))
+    }
+
+    // ---- Codex round 2, finding 2: no event text is inspected before the source is verified --------------
+
+    /** Metadata whose every read is counted; the interface has no text, so the machine cannot read any. */
+    private class CountedMeta(private val time: Long, private val window: Int, private val pkg: String?) : TextEventMeta {
+        var reads = 0
+        override val eventTime: Long get() = time.also { reads++ }
+        override val windowId: Int get() = window.also { reads++ }
+        override val packageName: String? get() = pkg.also { reads++ }
+    }
+
+    @Test fun aWaitingWatchReadsOnlyMetadataFromAnyTextEvent() {
+        assertEquals("the metadata a waiting watch is handed has no text accessor", 0,
+            TextEventMeta::class.java.methods.count { it.name.contains("text", ignoreCase = true) })
+        // Metadata-failing (other window, other package, before the watch) and sibling events: judged on metadata.
+        val failing = listOf(CountedMeta(1_050L, 8, pkg), CountedMeta(1_050L, window, "com.other.app"), CountedMeta(999L, window, pkg))
+        failing.forEach { assertEquals(RearmStep.Wait, waiting().onTextEvent(it)) }
+        assertTrue("each was judged on its metadata", failing.all { it.reads > 0 })
+        val sibling = waiting()
+        assertEquals(RearmStep.CheckSource, sibling.onTextEvent(CountedMeta(1_050L, window, pkg)))
+        assertEquals(RearmStep.Wait, sibling.onSourceAnswered(isTarget = false))
+        // On main the waiting branch hands over metadata and reads none of the event's text, not even for a space no-op.
+        val watch = sources.getValue("DictionaryEditWatch.kt")
+        val handler = slice(watch, "fun onTextChanged(", "\n    }\n")
+        val branch = slice(handler, "awaiting?.let { waiting ->", "\n            return\n")
+        assertTrue(branch.contains("waiting.rearm.onTextEvent(EventMeta(event))"))
+        listOf("isFoldedNoOp", "beforeText", "event.text", "addedCount", "removedCount", "fromIndex").forEach {
+            assertTrue("the waiting branch reads no $it", !branch.contains(it))
+        }
+        assertTrue("nothing reads the event before the waiting branch",
+            slice(handler, "fun onTextChanged(", "awaiting?.let { waiting ->").count { it == '.' } == 0)
+        val meta = slice(watch, "private class EventMeta(", "\n}\n")
+        listOf(".text", "beforeText", "contentDescription").forEach { assertTrue("the metadata copy reads no $it", !meta.contains(it)) }
+    }
+
+    // ---- Codex round 2, finding 3: window focus read uncached, and a move during the proof discards it ---
+
+    @Test fun aWindowFocusChangeDuringTheProofReArmsNothing() {
+        val moved = waiting()
+        val proof = prove(moved)
+        assertEquals(RearmStep.Cancel("focus_moved_during_proof"),
+            moved.answered(proof.token, read(), 12L, true, 1_200L, focusMovedDuringProof = true))
+        val still = waiting()
+        assertTrue("the same answer with no move re-arms",
+            still.answered(prove(still).token, read(), 12L, true, 1_200L, focusMovedDuringProof = false) is RearmStep.Rearm)
+        // Which events move focus: any view focus, and a window focus or active-window change; nothing else.
+        val event = android.view.accessibility.AccessibilityEvent::class.java
+        fun const(name: String) = event.getField(name).getInt(null)
+        val focused = const("TYPE_VIEW_FOCUSED")
+        val windows = const("TYPE_WINDOWS_CHANGED")
+        assertEquals(FocusMove.REMEMBERED_VIEW, focusMove(focused, 0, remembered = true))
+        assertEquals(FocusMove.OTHER, focusMove(focused, 0, remembered = false))
+        assertEquals(FocusMove.OTHER, focusMove(windows, const("WINDOWS_CHANGE_FOCUSED"), remembered = false))
+        assertEquals(FocusMove.OTHER, focusMove(windows, const("WINDOWS_CHANGE_ACTIVE"), remembered = false))
+        assertEquals(FocusMove.NONE, focusMove(windows, const("WINDOWS_CHANGE_TITLE"), remembered = false))
+        assertEquals(FocusMove.NONE, focusMove(const("TYPE_VIEW_CLICKED"), 0, remembered = true))
+        // The revision is taken as the proof launches and compared on main as its answer is applied.
+        val watch = sources.getValue("DictionaryEditWatch.kt")
+        val prove = slice(watch, "private fun prove(", "\n    }\n")
+        assertTrue(prove.indexOf("waiting.focusMovesAtProof = waiting.focusMoves") in 0 until prove.indexOf("sourceScope.launch {"))
+        assertTrue(slice(watch, "private fun proofAnswered(", "\n    }\n")
+            .contains("focusMovedDuringProof = waiting.focusMoves != waiting.focusMovesAtProof"))
+        val changed = slice(watch, "fun focusChanged(", "\n    }\n")
+        assertTrue(changed.contains("val waiting = awaiting ?: return"))
+        assertTrue(changed.contains("if (!onTarget) waiting.focusMoves += 1"))
+        val service = sources.getValue("PasteAccessibilityService.kt")
+        assertTrue(service.contains("when (focusMove(event.eventType, event.windowChanges, remembered))"))
+        assertTrue(service.contains("FocusMove.REMEMBERED_VIEW -> dictionaryWatch?.focusChanged(tracker::remembers)"))
+        assertTrue(service.contains("FocusMove.OTHER -> dictionaryWatch?.focusChanged(null)"))
+        // The probe reads window focus uncached, inside the half that runs off main.
+        val probe = slice(sources.getValue("EditorTargetTracker.kt"), "fun rearmFocusProbe(", "\n    }\n")
+        assertTrue(probe.indexOf("return probe@{") in 0 until probe.indexOf("windowFocused = isInFocusedWindowUncached(windowId)"))
+    }
+
+    @Test fun overlappingUncachedReadersRestoreTheCacheOnceAfterTheLastLeaves() {
+        var enabled = true
+        val calls = mutableListOf<Boolean>()
+        val gate = CacheBypassGate(isEnabled = { enabled }, setEnabled = { calls += it; enabled = it; true })
+        assertTrue(gate.setCacheEnabled(false))
+        assertTrue(gate.setCacheEnabled(false))
+        assertEquals(listOf(false), calls)
+        gate.setCacheEnabled(true)
+        assertEquals("a reader still inside keeps the cache off", false, enabled)
+        gate.setCacheEnabled(true)
+        assertEquals(listOf(false, true), calls)
+        assertEquals(true, enabled)
+        gate.setCacheEnabled(true)
+        assertEquals("a stray restore with no reader inside changes nothing", listOf(false, true), calls)
+    }
+
+    @Test fun aCacheAlreadyOffStaysOffAndAFailedDisableFailsClosed() {
+        var enabled = false
+        val gate = CacheBypassGate(isEnabled = { enabled }, setEnabled = { enabled = it; true })
+        assertTrue(gate.setCacheEnabled(false))
+        gate.setCacheEnabled(true)
+        assertEquals("a cache that was off before stays off", false, enabled)
+        val failing = CacheBypassGate(isEnabled = { true }, setEnabled = { false })
+        assertEquals(false, uncachedWindowFocused(isCacheEnabled = { true }, setCacheEnabled = failing::setCacheEnabled,
+            focusedWhileUncached = { true }))
     }
 }

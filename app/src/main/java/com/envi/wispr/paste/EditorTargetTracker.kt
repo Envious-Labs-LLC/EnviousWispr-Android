@@ -166,6 +166,41 @@ internal fun uncachedWindowFocused(
 }
 
 /**
+ * #574: one service's readers of [uncachedWindowFocused], counted so overlapping readers never undo each other. The
+ * edit watch's proof reads uncached focus OFF main while an insertion may read it on main; with two plain toggles the
+ * second reader could see the cache already off, skip its restore, and the first could re-enable the cache under the
+ * second's read. Here the first reader in disables the cache and remembers its state, and the last reader out restores
+ * it, exactly once. The lock covers only the counter and the toggle, never a window read.
+ *
+ * Pass [setCacheEnabled] as the helper's `setCacheEnabled` and `{ true }` as its `isCacheEnabled`: every reader then
+ * leaves through `setCacheEnabled(true)`, and the gate alone decides whether the cache is turned back on.
+ */
+internal class CacheBypassGate(
+    private val isEnabled: () -> Boolean,
+    private val setEnabled: (Boolean) -> Boolean,
+) {
+    private var readers = 0
+    private var restore = false
+    private var disabled = false
+
+    @Synchronized
+    fun setCacheEnabled(enabled: Boolean): Boolean {
+        if (!enabled) {
+            readers += 1
+            if (readers == 1) {
+                restore = runCatching { isEnabled() }.getOrDefault(false)
+                disabled = runCatching { setEnabled(false) }.getOrDefault(false)
+            }
+            return disabled
+        }
+        if (readers == 0) return true
+        readers -= 1
+        if (readers == 0 && restore) runCatching { setEnabled(true) }
+        return true
+    }
+}
+
+/**
  * The adoption decision (#561). [epochCurrent]: the remembered editor is still the one the probe copied.
  * [candidateAdmitted]: null when the probe found no editor, else whether the candidate (the refreshed
  * remembered editor or a discovered one) still passes [OwnFieldAdmission] read ON MAIN, so a field of our
@@ -314,9 +349,9 @@ internal class EditorTargetTracker(
      * It is the insertion path's own pinned-node proof ([withPinnedNode]), never a focus search: Chrome's `findFocus`
      * answers a different node than the pinned editor while that editor still reports focus
      * (`AccessibilityInsertionRunner.commitIneligibleReason`). The saved copy is refreshed and must be visible, editable
-     * and focused, in its own window and package, with that window focused; only then, and only when it is not
-     * protected, is its text read ([RearmFocusRead.of]), so no other field's text is ever inspected. Null when the
-     * refresh fails or a call throws.
+     * and focused, in its own window and package, with that window's focus read uncached (#592, through [cacheBypass]);
+     * only then, and only when it is not protected, is its text read ([RearmFocusRead.of]), so no other field's text is
+     * ever inspected. Null when the refresh fails or a call throws.
      */
     fun rearmFocusProbe(target: AccessibilityNodeInfo): () -> RearmFocusRead? {
         val saved = AccessibilityNodeInfo.obtain(target)
@@ -330,7 +365,7 @@ internal class EditorTargetTracker(
                     expectedPackage = packageName,
                     windowId = saved.windowId,
                     packageName = saved.packageName?.toString(),
-                    windowFocused = isInFocusedWindow(windowId),
+                    windowFocused = isInFocusedWindowUncached(windowId),
                     inputFocused = saved.isFocused,
                     visible = saved.isVisibleToUser,
                     editable = saved.isEditable,
@@ -1132,9 +1167,12 @@ internal class EditorTargetTracker(
         service.windows.any { it.id == windowId && it.isFocused }
     }.getOrDefault(false)
 
+    /** #574: the write path on main and the edit watch's proof off main share one counted cache bypass. */
+    private val cacheBypass = CacheBypassGate(isEnabled = { service.isCacheEnabled }, setEnabled = service::setCacheEnabled)
+
     private fun isInFocusedWindowUncached(windowId: Int): Boolean = uncachedWindowFocused(
-        isCacheEnabled = { service.isCacheEnabled },
-        setCacheEnabled = service::setCacheEnabled,
+        isCacheEnabled = { true },
+        setCacheEnabled = cacheBypass::setCacheEnabled,
         focusedWhileUncached = { service.windows.any { it.id == windowId && it.isFocused } },
     )
 

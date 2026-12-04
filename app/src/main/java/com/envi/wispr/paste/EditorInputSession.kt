@@ -72,8 +72,16 @@ internal class EditorInputSession(service: AccessibilityService) : InputMethod(s
     private var starts = 0L
     private var lastStart: RearmStart? = null
 
-    /** #574, on main: the pipe as a write finds it, taken immediately before the write. */
-    fun writeMark(): InputWriteMark = InputWriteMark(generation, starts)
+    /**
+     * #574, on main: the pipe as a write finds it, taken immediately before the write, with the live session's
+     * no-personalized-learning flag ([InputWriteMark.optedOut]).
+     */
+    fun writeMark(): InputWriteMark = InputWriteMark(
+        generation, starts,
+        optedOut = currentInputStarted && currentInputEditorInfo?.let {
+            it.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING != 0
+        } == true,
+    )
 
     /** #574, on main: what the pipe did since [mark] ([inputSinceWrite]). */
     fun inputSince(mark: InputWriteMark): InputSinceWrite = inputSinceWrite(mark, starts, lastStart)

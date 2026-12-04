@@ -92,8 +92,8 @@ internal class AccessibilityInsertionRunner(
 
         /** The input session captured at the eligibility check; the commit and its judge use only this. */
         var commitSession: EditorInputSession.Captured? = null
-        /** The last commit refusal logged for this take; content-free shape only (#606). */
-        var lastCommitRefusal: String? = null
+        /** The commit refusals logged for this take, each once; content-free shapes only (#606). */
+        val commitRefusalsLogged = HashSet<String>()
         var previousClipboard: ClipData? = null
         var previousClipboardCaptured: Boolean = false
         var clipboardOverwritten: Boolean = false
@@ -409,10 +409,7 @@ internal class AccessibilityInsertionRunner(
             val reason = commitIneligibleReason()
             if (reason != null) {
                 // One line per distinct refusal in a take (#606: DuckDuckGo's boxes went by paste with no reason logged).
-                if (reason != pending.lastCommitRefusal) {
-                    pending.lastCommitRefusal = reason
-                    DebugLogger.log(TAG, "Commit route not eligible: $reason")
-                }
+                if (pending.commitRefusalsLogged.add(reason)) DebugLogger.log(TAG, "Commit route not eligible: $reason")
                 return false
             }
             return true

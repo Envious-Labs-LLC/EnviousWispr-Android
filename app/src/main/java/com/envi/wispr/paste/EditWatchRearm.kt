@@ -142,6 +142,9 @@ internal sealed interface RearmStep {
     /** The proof passed: resolve every held event's source off main, one at a time, before the re-arm. */
     data object ResolveHeld : RearmStep
 
+    /** Every held event was a sibling's: judge activation now with fresh owners, session and time ([EditWatchRearm.activate]). */
+    data object Activate : RearmStep
+
     /** Read the focused editor off main now; the answer must carry [token]. */
     data class Prove(val generation: Long, val token: Int) : RearmStep
 
@@ -166,6 +169,10 @@ internal sealed interface RearmStep {
  * a finish during the read, a text event from the field during the wait, another editor taking focus, the target
  * window's removal or the deadline ends it. An ended wait answers [RearmStep.Wait] to everything, so a late answer
  * changes nothing.
+ *
+ * Every activation passes one gate ([decide]) at the moment of the re-arm: deadline, focus revision, session and
+ * owners. A window focus change elsewhere during the read or the held events' resolution cannot decide alone, so the
+ * gate re-proves (at most [MAX_REPROOFS] times) and only a fresh read decides.
  */
 internal class EditWatchRearm(
     val entry: RearmEntry,
@@ -181,7 +188,10 @@ internal class EditWatchRearm(
 ) {
     private sealed interface Phase {
         data object AwaitingStart : Phase
-        data class Proving(val generation: Long, val token: Int) : Phase
+        class Proving(val generation: Long, val token: Int) : Phase {
+            /** Its off-main read has begun ([proofLaunched]); only from then can a focus change make it stale. */
+            var launched = false
+        }
         /** The proof passed; [proved] waits on the sources of [remaining] held text events. */
         class Resolving(val proved: RearmStep.Rearm, var remaining: Int) : Phase
         data object Ended : Phase
@@ -192,6 +202,10 @@ internal class EditWatchRearm(
 
     /** Text events held since the proof began, bounded by [MAX_HELD_TEXT_EVENTS]. */
     private var held = 0
+
+    /** An ambiguous window focus change arrived after the running proof's read began; only a fresh proof decides. */
+    private var focusStale = false
+    private var reproofs = 0
 
     /** Which phase the wait is in, for the expiry line (state only). */
     val state: String
@@ -262,7 +276,7 @@ internal class EditWatchRearm(
             isTarget -> end(if (resolving != null) "text_event_during_proof" else "text_event_while_awaiting_input")
             resolving == null -> RearmStep.Wait
             --resolving.remaining > 0 -> RearmStep.Wait
-            else -> { phase = Phase.Ended; resolving.proved }
+            else -> RearmStep.Activate
         }
     }
 
@@ -279,6 +293,27 @@ internal class EditWatchRearm(
     fun onWindowRemoved(windowId: Int): RearmStep = when {
         phase == Phase.Ended || windowId != this.windowId -> RearmStep.Wait
         else -> end("target_window_removed")
+    }
+
+    /**
+     * A focus event during the wait, classified by [focusSignal]. A departure (another view took focus) ends a running
+     * proof or a resolution; an ambiguous window change marks a launched proof, or a passed one still resolving, stale,
+     * so activation re-proves instead. Before any start, neither matters: the proof reads focus itself.
+     */
+    fun onFocusSignal(signal: FocusSignal): RearmStep {
+        val running = (phase as? Phase.Proving)?.launched == true || phase is Phase.Resolving
+        return when (signal) {
+            FocusSignal.NONE -> RearmStep.Wait
+            FocusSignal.DEPARTURE -> if (running) end("focus_moved_during_proof") else RearmStep.Wait
+            FocusSignal.AMBIGUOUS -> { if (running) focusStale = true; RearmStep.Wait }
+        }
+    }
+
+    /** The watch launched the off-main read for [token]; focus changes from here on can make it stale. */
+    fun proofLaunched(token: Int) {
+        val proving = phase as? Phase.Proving ?: return
+        if (proving.token != token) return
+        proving.launched = true
     }
 
     /** The off-main read for [token] did not answer in time; its answer, if it ever comes, is discarded. */
@@ -298,14 +333,13 @@ internal class EditWatchRearm(
         learnableGeneration: Long?,
         ownersCurrent: Boolean,
         now: Long,
-        focusMovedDuringProof: Boolean = false,
     ): RearmStep {
         val proving = phase as? Phase.Proving ?: return RearmStep.Wait
         if (proving.token != token) return RearmStep.Wait
+        if (now >= deadline) return end("deadline_passed")
+        // A window focus change landed while the read ran: its answer may predate it, so only a fresh read decides.
+        if (focusStale) return reprove(proving.generation)
         val failed = when {
-            now >= deadline -> "deadline_passed"
-            // A window or focus event delivered while the read ran: its window-focus answer may already be stale (#592).
-            focusMovedDuringProof -> "focus_moved_during_proof"
             read == null -> "rearm_read_failed"
             !read.windowFocused -> "window_not_focused"
             read.windowId != windowId -> "focus_in_other_window"
@@ -316,9 +350,6 @@ internal class EditWatchRearm(
             read.protected -> "protected_field"
             read.showingHint || read.text == null -> "text_unreadable"
             AccessibilityInsertionRules.foldSpaces(read.text) != insertion.text -> "text_changed"
-            learnableGeneration == null -> "input_not_learnable"
-            learnableGeneration != proving.generation -> "input_generation_changed"
-            !ownersCurrent -> "owners_not_current"
             else -> null
         }
         if (failed != null) return end(failed)
@@ -327,12 +358,66 @@ internal class EditWatchRearm(
             phase = Phase.Resolving(proved, held)
             return RearmStep.ResolveHeld
         }
+        return decide(proved, learnableGeneration, ownersCurrent, now)
+    }
+
+    /**
+     * On main, after every held event resolved to a sibling ([RearmStep.Activate]): the same activation gate as a proof
+     * with nothing held, judged on fresh owners, session and time.
+     */
+    fun activate(learnableGeneration: Long?, ownersCurrent: Boolean, now: Long): RearmStep {
+        val resolving = phase as? Phase.Resolving ?: return RearmStep.Wait
+        if (resolving.remaining > 0) return RearmStep.Wait
+        return decide(resolving.proved, learnableGeneration, ownersCurrent, now)
+    }
+
+    /** The one activation gate: deadline, focus revision, session and owners, all re-checked at the moment of the re-arm. */
+    private fun decide(proved: RearmStep.Rearm, learnableGeneration: Long?, ownersCurrent: Boolean, now: Long): RearmStep {
+        val failed = when {
+            now >= deadline -> "deadline_passed"
+            focusStale -> return reprove(proved.generation)
+            learnableGeneration == null -> "input_not_learnable"
+            learnableGeneration != proved.generation -> "input_generation_changed"
+            !ownersCurrent -> "owners_not_current"
+            else -> null
+        }
+        if (failed != null) return end(failed)
         phase = Phase.Ended
-        return proved
+        return proved.copy(cutoff = now)
+    }
+
+    /** Reads focus and text once more for the same start, at most [MAX_REPROOFS] times per wait. */
+    private fun reprove(generation: Long): RearmStep {
+        if (reproofs >= MAX_REPROOFS) return end("focus_unsettled_after_reproofs")
+        reproofs += 1
+        held = 0
+        focusStale = false
+        val token = ++tokens
+        phase = Phase.Proving(generation, token)
+        return RearmStep.Prove(generation, token)
     }
 
     companion object {
         /** Text events a proof may hold for source resolution; one more ends the wait. */
         const val MAX_HELD_TEXT_EVENTS = 8
+
+        /** Fresh proofs a wait may run after an ambiguous window focus change; one more unsettled ends it. */
+        const val MAX_REPROOFS = 2
     }
+}
+
+/** #574: what a focus event means for a waiting watch ([EditWatchRearm.onFocusSignal]). */
+internal enum class FocusSignal { NONE, DEPARTURE, AMBIGUOUS }
+
+/**
+ * #574: a view focus on another node is a departure; a view focus on the target, or a window change on the target's
+ * own window (focus coming TO it, which Android may deliver after the regained input start), is nothing. A window
+ * focus change on any other window is ambiguous: Android sends one for the window losing focus as well as for the
+ * one gaining it, so it cannot decide alone and only a fresh proof does.
+ */
+internal fun focusSignal(move: FocusMove, eventWindowId: Int, targetWindowId: Int, onTarget: Boolean): FocusSignal = when (move) {
+    FocusMove.NONE -> FocusSignal.NONE
+    FocusMove.REMEMBERED_VIEW -> if (onTarget) FocusSignal.NONE else FocusSignal.DEPARTURE
+    FocusMove.OTHER_VIEW -> FocusSignal.DEPARTURE
+    FocusMove.WINDOW -> if (eventWindowId == targetWindowId) FocusSignal.NONE else FocusSignal.AMBIGUOUS
 }

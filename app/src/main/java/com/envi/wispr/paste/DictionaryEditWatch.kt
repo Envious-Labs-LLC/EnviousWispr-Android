@@ -51,6 +51,8 @@ internal class DictionaryEditWatch(
     ) {
         var eventRevision = 0
         @Volatile var text: String = insertion.text
+        /** #574: a change from the dictated field was accepted, even one later undone; such a watch never waits. */
+        var sawFieldEdit = false
         var candidate: FinishedEditCandidate? = null
         var editTime = armedAt
         var hadOverlappingComposition = false
@@ -83,9 +85,6 @@ internal class DictionaryEditWatch(
         /** A text event's source is being resolved off main; a proof asked meanwhile waits for it ([deferredProof]). */
         var sourceCheck = false
         var deferredProof: Int? = null
-        /** Window or focus moves delivered while waiting, and their count when the running proof began. */
-        var focusMoves = 0
-        var focusMovesAtProof = 0
         /** Copies of the text events held during the proof ([RearmStep.Hold]), resolved one at a time after it passes. */
         val held = ArrayDeque<AccessibilityEvent>()
         var resolvingHeld = false
@@ -192,9 +191,12 @@ internal class DictionaryEditWatch(
      */
     private fun waitForInput(current: Observation, entry: RearmEntry, generation: Long): Awaiting? {
         val packageName = current.target.node.packageName?.toString()
-        val pristine = current.candidate == null && !sourceReadInFlight && !current.deciding &&
-            current.text == current.insertion.text && current.target.eventHost == null && !current.rearmed &&
-            generation == current.inputGeneration + 1
+        val pristine = isPristineForWait(
+            sawFieldEdit = current.sawFieldEdit, candidate = current.candidate != null, sourceReadInFlight = sourceReadInFlight,
+            deciding = current.deciding, textUnchanged = current.text == current.insertion.text,
+            delegated = current.target.eventHost != null, rearmed = current.rearmed,
+            nextGeneration = generation == current.inputGeneration + 1,
+        )
         if (!pristine || packageName == null) {
             cancel("input_session_changed")
             return null
@@ -221,14 +223,14 @@ internal class DictionaryEditWatch(
     }
 
     /**
-     * #574, on main: window focus or view focus moved. Counted only while a watch waits, from the event's metadata, with
-     * no IPC; a proof whose read started before a departure ([isFocusDeparture]) is discarded when it answers.
-     * [isTarget] says whether a remembered view focus is the saved target itself; [eventWindowId] is the event's window.
+     * #574, on main: window focus or view focus moved, judged only while a watch waits, from the event's metadata with no
+     * IPC ([focusSignal]): another view taking focus ends a running proof; a window change elsewhere makes it stale, so
+     * activation re-proves. [isTarget] says whether a remembered view focus is the saved target itself.
      */
     fun focusChanged(move: FocusMove, eventWindowId: Int, isTarget: (AccessibilityNodeInfo) -> Boolean) {
         val waiting = awaiting ?: return
         val onTarget = move == FocusMove.REMEMBERED_VIEW && runCatching { isTarget(waiting.target.node) }.getOrDefault(false)
-        if (isFocusDeparture(move, eventWindowId, waiting.rearm.windowId, onTarget)) waiting.focusMoves += 1
+        step(waiting, waiting.rearm.onFocusSignal(focusSignal(move, eventWindowId, waiting.rearm.windowId, onTarget)))
     }
 
     /** #574, on main: a window was removed. */
@@ -246,8 +248,10 @@ internal class DictionaryEditWatch(
             // Likewise only [onTextChanged] holds an event; nothing else is ever held.
             RearmStep.Hold -> Unit
             RearmStep.ResolveHeld -> { waiting.resolvingHeld = true; resolveNextHeld(waiting) }
+            RearmStep.Activate -> activate(waiting)
             is RearmStep.Cancel -> cancel(next.check)
-            is RearmStep.Prove -> prove(waiting, next.token)
+            // A re-proof holds its text events again until it passes.
+            is RearmStep.Prove -> { waiting.resolvingHeld = false; prove(waiting, next.token) }
             is RearmStep.Rearm -> rearm(waiting, next)
         }
     }
@@ -267,7 +271,7 @@ internal class DictionaryEditWatch(
             cancel("rearm_probe_unavailable")
             return
         }
-        waiting.focusMovesAtProof = waiting.focusMoves
+        waiting.rearm.proofLaunched(token)
         val timeout = Runnable { step(waiting, waiting.rearm.proofTimedOut(token)) }
         waiting.proofTimeout = timeout
         main.postDelayed(timeout, REARM_PROOF_MS)
@@ -295,11 +299,19 @@ internal class DictionaryEditWatch(
         if (awaiting !== waiting) return
         waiting.proofTimeout?.let(main::removeCallbacks)
         waiting.proofTimeout = null
-        val owners = DictionaryConsent.allowed && takeCurrent(waiting.takeId) && waiting.target.isCurrent()
-        val learnable = learnableGeneration(waiting.rearm.packageName)
-        step(waiting, waiting.rearm.answered(token, read, learnable, owners, SystemClock.uptimeMillis(),
-            focusMovedDuringProof = waiting.focusMoves != waiting.focusMovesAtProof))
+        step(waiting, waiting.rearm.answered(token, read, learnableGeneration(waiting.rearm.packageName), ownersCurrent(waiting),
+            SystemClock.uptimeMillis()))
     }
+
+    /** #574: every held event was a sibling's; the activation gate is judged again on owners and session read now. */
+    private fun activate(waiting: Awaiting) {
+        step(waiting, waiting.rearm.activate(learnableGeneration(waiting.rearm.packageName), ownersCurrent(waiting),
+            SystemClock.uptimeMillis()))
+    }
+
+    /** Consent, the take (no newer insertion, nothing pending) and the saved target are all still current. */
+    private fun ownersCurrent(waiting: Awaiting): Boolean =
+        DictionaryConsent.allowed && takeCurrent(waiting.takeId) && waiting.target.isCurrent()
 
     /** #574: a fresh chain from the ORIGINAL text and span; only events from [RearmStep.Rearm.cutoff] on can correct it. */
     private fun rearm(waiting: Awaiting, proved: RearmStep.Rearm) {
@@ -481,6 +493,7 @@ internal class DictionaryEditWatch(
             cancel(why ?: missing)
             return
         }
+        if (read.second != current.text) current.sawFieldEdit = true
         current.text = read.second
         var rejected = "unknown"
         current.candidate = FinishedEditCandidate.from(current.insertion, current.text) { rejected = it }
@@ -762,16 +775,21 @@ internal fun focusMove(eventType: Int, windowChanges: Int, remembered: Boolean):
 }
 
 /**
- * #574: whether a focus event departs from the dictated field. Focus coming TO the target (its own view, or a change
- * on its own window, which Android may deliver after the regained input start) is not a move; a departure always
- * changes focus on the window that gains it, so a change on any other window is one.
+ * #574: a COMMIT watch may wait for its field's next session only while nothing about the dictation has moved: no
+ * change from the field ever accepted (an edit later undone included, so equal text alone is not enough), no candidate,
+ * no source read or decision in flight, not delegated, not already re-armed, and the session change the very next one.
  */
-internal fun isFocusDeparture(move: FocusMove, eventWindowId: Int, targetWindowId: Int, onTarget: Boolean): Boolean = when (move) {
-    FocusMove.NONE -> false
-    FocusMove.REMEMBERED_VIEW -> !onTarget
-    FocusMove.OTHER_VIEW -> true
-    FocusMove.WINDOW -> eventWindowId != targetWindowId
-}
+internal fun isPristineForWait(
+    sawFieldEdit: Boolean,
+    candidate: Boolean,
+    sourceReadInFlight: Boolean,
+    deciding: Boolean,
+    textUnchanged: Boolean,
+    delegated: Boolean,
+    rearmed: Boolean,
+    nextGeneration: Boolean,
+): Boolean = !sawFieldEdit && !candidate && !sourceReadInFlight && !deciding && textUnchanged && !delegated && !rearmed &&
+    nextGeneration
 
 private const val FOCUS_WINDOW_CHANGES =
     AccessibilityEvent.WINDOWS_CHANGE_FOCUSED or AccessibilityEvent.WINDOWS_CHANGE_ACTIVE

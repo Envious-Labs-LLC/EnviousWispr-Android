@@ -77,6 +77,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.LiveRegionMode
 import com.envi.wispr.vocabulary.BlockedLearnedFix
 import androidx.compose.ui.semantics.heading
 import androidx.compose.foundation.layout.heightIn
@@ -438,12 +440,16 @@ private fun DictionaryLearningControls(
 @Composable
 private fun DictionarySettingsDialog(
     blocked: List<BlockedLearnedFix>,
+    message: String,
+    error: String?,
     onAllow: (BlockedLearnedFix) -> Unit,
     onForgetAll: () -> Unit,
     onDismiss: () -> Unit,
     learningControls: @Composable () -> Unit,
 ) {
     var confirm by rememberSaveable { mutableStateOf(false) }
+    val shownOnOpen = rememberSaveable { message to error }
+    val fresh = (message to error) != shownOnOpen
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             shape = MaterialTheme.shapes.large,
@@ -464,6 +470,23 @@ private fun DictionarySettingsDialog(
                 }
                 learningControls()
                 HorizontalDivider()
+                // Results of Allow and Forget all show here while the page covers the list (review r6 #4).
+                if (fresh && message.isNotBlank()) {
+                    Text(
+                        message,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                }
+                error?.takeIf { fresh }?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                }
                 Text(
                     stringResource(R.string.dictionary_learning_memory),
                     style = MaterialTheme.typography.titleMedium,
@@ -478,7 +501,7 @@ private fun DictionarySettingsDialog(
                 named.forEach { fix ->
                     key(fix.revision) {
                         val word = fix.replacement.orEmpty()
-                        val allow = stringResource(R.string.dictionary_learning_allow_description, word)
+                        val allow = stringResource(R.string.dictionary_learning_allow_description, fix.heard.orEmpty(), word)
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text(word, style = MaterialTheme.typography.bodyLarge)
@@ -744,40 +767,48 @@ internal fun DictionaryScreen(
                 OutlinedButton(onClick = { confirmBulkDelete = true }) { Text("Delete") }
             }
         } else {
+            // The gear sits outside the scrolling row, so large text or a narrow screen cannot push the only way into
+            // Dictionary settings off screen (review r6 #3).
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                OutlinedButton(onClick = { showNewEditor = true }, contentPadding = pillPadding) {
-                    PlusGlyph()
-                    Spacer(Modifier.width(4.dp))
-                    Text("Add", style = MaterialTheme.typography.labelMedium)
-                }
-                OutlinedButton(onClick = { showImportPicker = true }, contentPadding = pillPadding) {
-                    UploadGlyph()
-                    Spacer(Modifier.width(4.dp))
-                    Text("Import", style = MaterialTheme.typography.labelMedium)
-                }
-                OutlinedButton(
-                    contentPadding = pillPadding,
-                    enabled = allTerms.isNotEmpty(),
-                    // Writes a FILE, and no longer the clipboard. A clipboard CAN be pasted into a
-                    // message and carried that way, so it was not useless; it is just not a backup.
-                    // It survives nothing, it is gone the next time anything is copied, and an hour of
-                    // word-building deserves better than that.
-                    //
-                    // It also closes a window rather than handling it. Overwriting the clipboard made
-                    // the insertion fallback's own instruction, "Copied. Press and hold, then tap
-                    // Paste.", false without retracting it. The previous version knew: it carried a
-                    // comment saying exactly that, above an empty `if (copied) { }` that did nothing
-                    // about it. Not touching the clipboard means there is nothing left to retract.
-                    onClick = { exportFile.launch(VocabularyExport.FILENAME) },
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    DownloadGlyph()
-                    Spacer(Modifier.width(4.dp))
-                    Text("Export", style = MaterialTheme.typography.labelMedium)
+                    OutlinedButton(onClick = { showNewEditor = true }, contentPadding = pillPadding) {
+                        PlusGlyph()
+                        Spacer(Modifier.width(4.dp))
+                        Text("Add", style = MaterialTheme.typography.labelMedium)
+                    }
+                    OutlinedButton(onClick = { showImportPicker = true }, contentPadding = pillPadding) {
+                        UploadGlyph()
+                        Spacer(Modifier.width(4.dp))
+                        Text("Import", style = MaterialTheme.typography.labelMedium)
+                    }
+                    OutlinedButton(
+                        contentPadding = pillPadding,
+                        enabled = allTerms.isNotEmpty(),
+                        // Writes a FILE, and no longer the clipboard. A clipboard CAN be pasted into a
+                        // message and carried that way, so it was not useless; it is just not a backup.
+                        // It survives nothing, it is gone the next time anything is copied, and an hour of
+                        // word-building deserves better than that.
+                        //
+                        // It also closes a window rather than handling it. Overwriting the clipboard made
+                        // the insertion fallback's own instruction, "Copied. Press and hold, then tap
+                        // Paste.", false without retracting it. The previous version knew: it carried a
+                        // comment saying exactly that, above an empty `if (copied) { }` that did nothing
+                        // about it. Not touching the clipboard means there is nothing left to retract.
+                        onClick = { exportFile.launch(VocabularyExport.FILENAME) },
+                    ) {
+                        DownloadGlyph()
+                        Spacer(Modifier.width(4.dp))
+                        Text("Export", style = MaterialTheme.typography.labelMedium)
+                    }
                 }
                 if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) {
                     val settingsLabel = stringResource(R.string.dictionary_settings)
@@ -918,6 +949,8 @@ internal fun DictionaryScreen(
     if (showSettings && BuildConfig.DICTIONARY_LEARNING_AVAILABLE) {
         DictionarySettingsDialog(
             blocked = blocked,
+            message = message,
+            error = error,
             onAllow = onAllowLearnedAgain,
             onForgetAll = onForgetDismissed,
             onDismiss = { showSettings = false },

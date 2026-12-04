@@ -255,5 +255,13 @@ class CustomTermRepositoryTest {
         assertEquals("already allowed", false, repository.forgetLearnedDismissal(kerav.revision))
         assertNotNull("allowed again", repository.saveLearned("Kerav", "Kairav"))
         assertNull("the other block stays", repository.saveLearned("Soltan", "Zoltan"))
+
+        val odd = checkNotNull(repository.saveLearned("Ke\u001Frav", "Kai:rav")) { "user text with separator-like characters" }
+        assertEquals(1, repository.dismissLearned(listOf(odd.revision)))
+        assertEquals(
+            "SQLite's hex label round-trips any text",
+            BlockedLearnedFix(odd.revision, "Ke\u001Frav", "Kai:rav"),
+            repository.observeBlockedLearned().first().single { it.revision == odd.revision },
+        )
     }
 }

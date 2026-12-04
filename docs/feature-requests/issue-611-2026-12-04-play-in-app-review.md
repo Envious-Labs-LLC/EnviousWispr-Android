@@ -172,7 +172,8 @@ listener cancels it on the first focus loss. It is never restarted on resume or 
 5. `requestReviewFlow()` awaited with `withTimeoutOrNull(5_000)`; cancellation propagates. Failure, timeout or
    synchronous exception: row `request_failed`, nothing written. From this step on, a cancellation before the
    launch call emits `not_resumed` exactly once (in a `NonCancellable` block).
-6. Reserve the cooldown: `AppPreferences.setReviewPromptLastAskedMs(clock())`. Failure: row
+6. Recheck every step-7 condition first (Play may have taken seconds; a take started meanwhile ends the attempt
+   as `not_resumed` with NO cooldown spent; code review round 11). Then reserve the cooldown: `AppPreferences.setReviewPromptLastAskedMs(clock())`. Failure: row
    `cooldown_write_failed`, no launch.
 7. On main, recheck RESUMED, window focus, a clean run (`ReviewRunLedger`, issue #611's "no failed take in that run": a completed take counts only once
    its words LANDED, committed or pasted; any other delivery of it, any ending but a delivery, cancel, discard or
@@ -181,9 +182,10 @@ listener cancels it on the first focus loss. It is never restarted on resume or 
    clipboard user loses the ask for that run only; code review rounds 7 to 10; checked before the request too), an idle take and no insertion waiting for its editor
    (`PasteAccessibilityService.insertionPending`; a split-screen History retry keeps our app focused; code
    review round 5) and no dictionary Undo notice on screen (`PasteAccessibilityService.undoNoticeShowing`, a
-   non-focusable overlay; code review round 6) and no screen reader exploring by touch
-   (`AccessibilityManager.isTouchExplorationEnabled`: its actions reach no touch callback, so a TalkBack user is
-   never asked and keeps the Rate button; code review round 7); if any is lost (or the job was cancelled after step 6), keep the
+   non-focusable overlay; code review round 6) and no assistive service on: touch exploration
+   (`AccessibilityManager.isTouchExplorationEnabled`) or ANY enabled accessibility service but ours (Switch Access,
+   Voice Access, braille; their actions reach no touch callback, so their users are never asked and keep the Rate
+   button; fails closed on non-assistive services too; code review rounds 7 and 11); if any is lost (or the job was cancelled after step 6), keep the
    reservation and send `not_resumed`.
 8. After the final foreground check, on main and without suspending: detach the pause and focus listeners (the
    card itself takes focus), then `launchReviewFlow(activity, info)`. A synchronous exception: `launch_failed`.

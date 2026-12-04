@@ -110,6 +110,7 @@ class PlayReviewPromptTest {
         var detaches = 0
         var launches = 0
         var failReserve = false
+        var onReserve: () -> Unit = {}
         var historyFails = false
         var request: suspend () -> ReviewFlow = { flow() }
         val guard = AtomicBoolean(false)
@@ -121,7 +122,7 @@ class PlayReviewPromptTest {
             readPrefs = { prefs },
             installSource = { source },
             delivered = { historyReads++; if (historyFails) error("disk"); history },
-            reserve = { if (failReserve) error("disk full"); reserved += it },
+            reserve = { if (failReserve) error("disk full"); reserved += it; onReserve() },
             gateway = { request() },
             inForeground = { foreground },
             nothingToInterrupt = { idle },
@@ -198,17 +199,23 @@ class PlayReviewPromptTest {
     }
 
     @Test
-    fun leavingBeforeTheRequestSendsNothingAndLeavingAfterItIsNotResumedOnce() = runTest {
+    fun leavingBeforeTheRequestSendsNothingAndLeavingLaterIsNotResumedOnce() = runTest {
         val before = Rig().apply { foreground = false }
         before.attempt(StandardTestDispatcher(testScheduler)).run()
         assertTrue(before.reports.isEmpty() && before.reserved.isEmpty())
 
-        val after = Rig()
-        after.request = { after.foreground = false; after.flow() }
-        after.attempt(StandardTestDispatcher(testScheduler)).run()
-        assertEquals("the reservation is kept", listOf(now), after.reserved)
-        assertEquals(listOf(ReviewPromptResult.NOT_RESUMED), after.reports)
-        assertEquals(0, after.launches)
+        val duringRequest = Rig()
+        duringRequest.request = { duringRequest.foreground = false; duringRequest.flow() }
+        duringRequest.attempt(StandardTestDispatcher(testScheduler)).run()
+        assertTrue("left while Play prepared: no cooldown spent", duringRequest.reserved.isEmpty())
+        assertEquals(listOf(ReviewPromptResult.NOT_RESUMED), duringRequest.reports)
+
+        val afterReserve = Rig()
+        afterReserve.onReserve = { afterReserve.foreground = false }
+        afterReserve.attempt(StandardTestDispatcher(testScheduler)).run()
+        assertEquals("left during the reservation write: it is kept", listOf(now), afterReserve.reserved)
+        assertEquals(listOf(ReviewPromptResult.NOT_RESUMED), afterReserve.reports)
+        assertEquals(0, afterReserve.launches)
     }
 
     @Test
@@ -222,6 +229,7 @@ class PlayReviewPromptTest {
         during.attempt(StandardTestDispatcher(testScheduler)).run()
         assertEquals("a take started while Play prepared: no launch", listOf(ReviewPromptResult.NOT_RESUMED), during.reports)
         assertEquals(0, during.launches)
+        assertTrue("and no cooldown spent on an ask that never happened", during.reserved.isEmpty())
     }
 
     @Test

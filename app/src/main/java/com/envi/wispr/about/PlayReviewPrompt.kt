@@ -1,5 +1,6 @@
 package com.envi.wispr.about
 
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.Activity
 import android.content.Intent
 import android.view.ViewTreeObserver
@@ -136,7 +137,7 @@ internal class PlayReviewAttempt(
     /**
      * True when every take of this process run went well ([ReviewRunLedger], #611), no dictation is starting, recording or
      * processing, no insertion (a History retry included) is
-     * waiting for its editor, no dictionary Undo notice is on screen, and no screen reader is exploring the app
+     * waiting for its editor, no dictionary Undo notice is on screen, and no assistive service but ours is on
      * (its actions reach no touch callback, so its users are never asked): the card never lands on a take, a
      * delivery, another of our surfaces, or someone at work.
      */
@@ -184,6 +185,11 @@ internal class PlayReviewAttempt(
             }
             if (flow == null) {
                 send(ReviewPromptResult.REQUEST_FAILED)
+                return
+            }
+            // Play may have taken seconds: a take or a departure since then ends the attempt before any cooldown is spent.
+            if (!inForeground() || !nothingToInterrupt()) {
+                send(ReviewPromptResult.NOT_RESUMED)
                 return
             }
             try {
@@ -270,7 +276,7 @@ internal object PlayReviewPrompt {
                     inForeground = { isForeground(activity) },
                     nothingToInterrupt = {
                         runWentWell() &&
-                            accessibility?.isTouchExplorationEnabled == false &&
+                            accessibility != null && !assistiveServiceOn(accessibility, activity.packageName) &&
                             RecordingOverlayState.snapshots.value.phase == RecordingOverlayState.Phase.IDLE &&
                             !PasteAccessibilityService.insertionPending &&
                             !PasteAccessibilityService.undoNoticeShowing
@@ -282,6 +288,16 @@ internal object PlayReviewPrompt {
                 detach()
             }
         }
+
+    /**
+     * A screen reader exploring by touch, or any accessibility service but ours (Switch Access, Voice Access, a
+     * braille display...): their actions reach no touch or key callback here, so someone using one is never asked
+     * and keeps the Rate button. Fails closed on any other service, assistive or not.
+     */
+    private fun assistiveServiceOn(accessibility: AccessibilityManager, ownPackage: String): Boolean =
+        accessibility.isTouchExplorationEnabled ||
+            accessibility.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+                .any { it.resolveInfo?.serviceInfo?.packageName != ownPackage }
 
     private fun isForeground(activity: Activity): Boolean =
         !activity.isFinishing && activity.hasWindowFocus() &&

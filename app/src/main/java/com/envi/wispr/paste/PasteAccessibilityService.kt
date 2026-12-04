@@ -335,7 +335,7 @@ class PasteAccessibilityService : AccessibilityService() {
     private val dictionaryWatch = if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) {
         DictionaryEditWatch(
             mainHandler, historyScope, ::setDictionaryEvents, ::learnDictionaryEdit,
-            focusProbe = { node -> tracker.rearmFocusProbe(node) },
+            focusProbe = { node, authorized -> tracker.rearmFocusProbe(node, authorized) },
             learnableGeneration = { packageName -> editorInputSession?.learnableGeneration(packageName) },
             takeCurrent = { takeId -> takeId == dictionaryTakeId && !runner.isPending && instance === this },
         )
@@ -528,13 +528,13 @@ class PasteAccessibilityService : AccessibilityService() {
         tracker.observeRefocusWindow(event)
         val remembered = tracker.rememberEditableTarget(event)
         // #574: both are no-ops unless a watch is waiting for its field's next input session; neither makes an IPC.
-        if (isConfirmedEditorFocus(event.eventType, remembered)) dictionaryWatch?.editorRemembered(tracker::remembers)
+        if (isConfirmedEditorFocus(event.eventType, remembered)) dictionaryWatch?.editorRemembered(tracker::remembers, event.eventTime)
         if (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED &&
             event.windowChanges and AccessibilityEvent.WINDOWS_CHANGE_REMOVED != 0
         ) dictionaryWatch?.windowRemoved(event.windowId)
         // #574: the focus revision a running proof is judged against, from metadata only.
         val focusMove = focusMove(event.eventType, event.windowChanges, remembered)
-        if (focusMove != FocusMove.NONE) dictionaryWatch?.focusChanged(focusMove, event.windowId, tracker::remembers)
+        if (focusMove != FocusMove.NONE) dictionaryWatch?.focusChanged(focusMove, event.windowId, event.eventTime, tracker::remembers)
         bubble.updateBubbleFromEvent(event, remembered)
         runner.onAccessibilityEvent(event.packageName?.toString())
     }

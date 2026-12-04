@@ -316,32 +316,40 @@ internal class EditorTargetTracker(
      * (`AccessibilityInsertionRunner.commitIneligibleReason`). The saved copy is refreshed and must be visible, editable
      * and focused, in its own window and package, with that window focused; only then, and only when it is not
      * protected, is its text read ([RearmFocusRead.of]), so no other field's text is ever inspected. Null when the
-     * refresh fails or a call throws.
+     * refresh fails, a call throws, or [authorized] (consent on, the wait still current) turns false: it is checked
+     * after each blocking call and immediately before the text is touched ([authorizedRearmRead]).
      *
      * The window read is the plain [isInFocusedWindow]: the proof never toggles the shared accessibility cache, so it
      * shares nothing with the insertion path's uncached reads (#592). A window departure the cache has not caught up
-     * with is caught on main instead, by the watch's focus revision taken when this read launched.
+     * with is caught on main instead, by the watch's focus revision and settle hold ([EditWatchRearm.SETTLE_MS]).
      */
-    fun rearmFocusProbe(target: AccessibilityNodeInfo): () -> RearmFocusRead? {
+    fun rearmFocusProbe(target: AccessibilityNodeInfo, authorized: () -> Boolean): () -> RearmFocusRead? {
         val saved = AccessibilityNodeInfo.obtain(target)
         val windowId = saved.windowId
         val packageName = saved.packageName?.toString()
         return probe@{
             try {
-                if (packageName == null || !saved.refresh()) return@probe null
-                RearmFocusRead.of(
-                    expectedWindowId = windowId,
-                    expectedPackage = packageName,
-                    windowId = saved.windowId,
-                    packageName = saved.packageName?.toString(),
-                    windowFocused = isInFocusedWindow(windowId),
-                    inputFocused = saved.isFocused,
-                    visible = saved.isVisibleToUser,
-                    editable = saved.isEditable,
-                    protected = saved.isLearningProtected(),
-                    hint = { saved.isShowingHintText },
+                if (packageName == null) return@probe null
+                authorizedRearmRead(
+                    authorized = authorized,
+                    refresh = { saved.refresh() },
+                    windowFocused = { isInFocusedWindow(windowId) },
                     text = { saved.text?.toString() },
-                )
+                ) { windowFocused, text ->
+                    RearmFocusRead.of(
+                        expectedWindowId = windowId,
+                        expectedPackage = packageName,
+                        windowId = saved.windowId,
+                        packageName = saved.packageName?.toString(),
+                        windowFocused = windowFocused,
+                        inputFocused = saved.isFocused,
+                        visible = saved.isVisibleToUser,
+                        editable = saved.isEditable,
+                        protected = saved.isLearningProtected(),
+                        hint = { saved.isShowingHintText },
+                        text = text,
+                    )
+                }
             } catch (_: Exception) {
                 null
             } finally {

@@ -145,6 +145,12 @@ internal sealed interface RearmStep {
     /** Every held event was a sibling's: judge activation now with fresh owners, session and time ([EditWatchRearm.activate]). */
     data object Activate : RearmStep
 
+    /**
+     * The gate passed: hold activation for [EditWatchRearm.SETTLE_MS], then call [EditWatchRearm.settled]. The cached
+     * window list the proof read may lag a focus move; a window event arriving in this time re-proves instead.
+     */
+    data object Settle : RearmStep
+
     /** Read the focused editor off main now; the answer must carry [token]. */
     data class Prove(val generation: Long, val token: Int) : RearmStep
 
@@ -170,9 +176,19 @@ internal sealed interface RearmStep {
  * window's removal or the deadline ends it. An ended wait answers [RearmStep.Wait] to everything, so a late answer
  * changes nothing.
  *
- * Every activation passes one gate ([decide]) at the moment of the re-arm: deadline, focus revision, session and
- * owners. A window focus change elsewhere during the read or the held events' resolution cannot decide alone, so the
- * gate re-proves (at most [MAX_REPROOFS] times) and only a fresh read decides.
+ * Every activation passes one gate ([gate]) twice: when the proof (and any held events) pass, and again after a
+ * settle hold of [SETTLE_MS] ([settled]): deadline, focus revision, session and owners. A window focus change
+ * elsewhere during the read, the held events' resolution or the hold cannot decide alone, so the gate re-proves (at
+ * most [MAX_REPROOFS] times) and only a fresh read decides.
+ *
+ * Why a settle hold rather than a fresh window read: on API 33+ every public window list
+ * (`AccessibilityService.getWindows`, `getWindowsOnAllDisplays`) is served from the service's shared
+ * AccessibilityCache while it is enabled, and the only bypasses (`setCacheEnabled`, `clearCache`) change state the
+ * insertion path's own uncached reads depend on (#592). The cache is fed by the same window events this watch
+ * receives, so a focus move the cached read missed surfaces here as a window event within the hold.
+ *
+ * Focus events older than [evidenceSince] were queued before the watch began (the insertion runner's own refocus
+ * before a paste, say) and are ignored, as text events are.
  */
 internal class EditWatchRearm<E>(
     val entry: RearmEntry,
@@ -194,6 +210,8 @@ internal class EditWatchRearm<E>(
         }
         /** The proof passed; [proved] waits until every held text event's source is resolved. */
         class Resolving(val proved: RearmStep.Rearm) : Phase
+        /** The gate passed for [proved]; activation waits out the settle hold ([RearmStep.Settle]). */
+        class Settling(val proved: RearmStep.Rearm) : Phase
         data object Ended : Phase
     }
 
@@ -218,6 +236,7 @@ internal class EditWatchRearm<E>(
             Phase.AwaitingStart -> "awaiting_start"
             is Phase.Proving -> "proving"
             is Phase.Resolving -> "resolving"
+            is Phase.Settling -> "settling"
             Phase.Ended -> "ended"
         }
 
@@ -229,7 +248,7 @@ internal class EditWatchRearm<E>(
     /** An input session started on the pipe at [generation] for [packageName]; [optedOut]: the editor asks for no learning. */
     fun onStart(generation: Long, packageName: String?, optedOut: Boolean, now: Long): RearmStep = when (phase) {
         Phase.Ended -> RearmStep.Wait
-        is Phase.Proving, is Phase.Resolving -> end("second_input_session")
+        is Phase.Proving, is Phase.Resolving, is Phase.Settling -> end("second_input_session")
         Phase.AwaitingStart -> when {
             now >= deadline -> end("deadline_passed")
             generation <= sinceGeneration -> end("stale_input_generation")
@@ -246,7 +265,7 @@ internal class EditWatchRearm<E>(
     /** An input session finished on the pipe. Before the start it only clears the way; during the read it moves the session. */
     fun onFinish(): RearmStep = when (phase) {
         Phase.Ended, Phase.AwaitingStart -> RearmStep.Wait
-        is Phase.Proving, is Phase.Resolving -> end("input_finished_during_proof")
+        is Phase.Proving, is Phase.Resolving, is Phase.Settling -> end("input_finished_during_proof")
     }
 
     /**
@@ -261,7 +280,7 @@ internal class EditWatchRearm<E>(
     fun onTextEvent(event: TextEventMeta, snapshot: () -> E): RearmStep {
         if (phase == Phase.Ended) return RearmStep.Wait
         if (event.eventTime < evidenceSince || event.windowId != windowId || event.packageName != packageName) return RearmStep.Wait
-        if (phase !is Phase.Proving && phase !is Phase.Resolving) return RearmStep.CheckSource
+        if (phase == Phase.AwaitingStart) return RearmStep.CheckSource
         if (held.size + (if (resolvingHeld != null) 1 else 0) >= MAX_HELD_TEXT_EVENTS) return end("text_events_overflow_during_proof")
         held.addLast(snapshot())
         return RearmStep.Hold
@@ -294,11 +313,12 @@ internal class EditWatchRearm<E>(
     }
 
     /**
-     * A CONFIRMED focus move onto an editor ([isConfirmedEditorFocus]); [isTarget]: it is the saved target. A move to
-     * another editor ends the wait, even if the user later returns.
+     * A CONFIRMED focus move onto an editor ([isConfirmedEditorFocus]) at [eventTime]; [isTarget]: it is the saved
+     * target. A move to another editor ends the wait, even if the user later returns; one queued before the watch began
+     * ([evidenceSince]) says nothing about it.
      */
-    fun onEditorFocused(isTarget: Boolean): RearmStep = when {
-        phase == Phase.Ended || isTarget -> RearmStep.Wait
+    fun onEditorFocused(isTarget: Boolean, eventTime: Long): RearmStep = when {
+        phase == Phase.Ended || isTarget || eventTime < evidenceSince -> RearmStep.Wait
         else -> end("focus_moved_to_other_editor")
     }
 
@@ -311,10 +331,12 @@ internal class EditWatchRearm<E>(
     /**
      * A focus event during the wait, classified by [focusSignal]. A departure (another view took focus) ends a running
      * proof or a resolution; an ambiguous window change marks a launched proof, or a passed one still resolving, stale,
-     * so activation re-proves instead. Before any start, neither matters: the proof reads focus itself.
+     * so activation re-proves instead; so does either during the settle hold. Before any start, neither matters: the
+     * proof reads focus itself. An event from before [evidenceSince] predates the watch and is ignored.
      */
-    fun onFocusSignal(signal: FocusSignal): RearmStep {
-        val running = (phase as? Phase.Proving)?.launched == true || phase is Phase.Resolving
+    fun onFocusSignal(signal: FocusSignal, eventTime: Long): RearmStep {
+        if (eventTime < evidenceSince) return RearmStep.Wait
+        val running = (phase as? Phase.Proving)?.launched == true || phase is Phase.Resolving || phase is Phase.Settling
         return when (signal) {
             FocusSignal.NONE -> RearmStep.Wait
             FocusSignal.DEPARTURE -> if (running) end("focus_moved_during_proof") else RearmStep.Wait
@@ -384,8 +406,30 @@ internal class EditWatchRearm<E>(
         return decide(resolving.proved, learnableGeneration, ownersCurrent, now)
     }
 
-    /** The one activation gate: deadline, focus revision, session and owners, all re-checked at the moment of the re-arm. */
+    /** The gate passed once: hold activation for the settle period ([RearmStep.Settle]). */
     private fun decide(proved: RearmStep.Rearm, learnableGeneration: Long?, ownersCurrent: Boolean, now: Long): RearmStep {
+        gate(proved, learnableGeneration, ownersCurrent, now)?.let { return it }
+        phase = Phase.Settling(proved)
+        return RearmStep.Settle
+    }
+
+    /**
+     * On main, when the settle hold ends: text events held during it are resolved first (then the gate and the hold run
+     * again); otherwise the gate is judged once more on fresh owners, session and time, and only then the re-arm.
+     */
+    fun settled(learnableGeneration: Long?, ownersCurrent: Boolean, now: Long): RearmStep {
+        val settling = phase as? Phase.Settling ?: return RearmStep.Wait
+        if (held.isNotEmpty()) {
+            phase = Phase.Resolving(settling.proved)
+            return RearmStep.ResolveHeld
+        }
+        gate(settling.proved, learnableGeneration, ownersCurrent, now)?.let { return it }
+        phase = Phase.Ended
+        return settling.proved.copy(cutoff = now)
+    }
+
+    /** The one activation gate: deadline, focus revision, session and owners. Null when it passes. */
+    private fun gate(proved: RearmStep.Rearm, learnableGeneration: Long?, ownersCurrent: Boolean, now: Long): RearmStep? {
         val failed = when {
             now >= deadline -> "deadline_passed"
             focusStale -> return reprove(proved.generation)
@@ -394,9 +438,7 @@ internal class EditWatchRearm<E>(
             !ownersCurrent -> "owners_not_current"
             else -> null
         }
-        if (failed != null) return end(failed)
-        phase = Phase.Ended
-        return proved.copy(cutoff = now)
+        return failed?.let(::end)
     }
 
     /** Reads focus and text once more for the same start, at most [MAX_REPROOFS] times per wait. */
@@ -416,6 +458,9 @@ internal class EditWatchRearm<E>(
 
         /** Fresh proofs a wait may run after an ambiguous window focus change; one more unsettled ends it. */
         const val MAX_REPROOFS = 2
+
+        /** How long a passed gate holds activation for a late window focus event (uptime ms). */
+        const val SETTLE_MS = 150L
     }
 }
 
@@ -433,4 +478,23 @@ internal fun focusSignal(move: FocusMove, eventWindowId: Int, targetWindowId: In
     FocusMove.REMEMBERED_VIEW -> if (onTarget) FocusSignal.NONE else FocusSignal.DEPARTURE
     FocusMove.OTHER_VIEW -> FocusSignal.DEPARTURE
     FocusMove.WINDOW -> if (eventWindowId == targetWindowId) FocusSignal.NONE else FocusSignal.AMBIGUOUS
+}
+
+/**
+ * #574: the proof's off-main read, ordered so that a revoked wait reads no text. [authorized] (consent on, the wait
+ * still current) is checked before and after each blocking call ([refresh], [windowFocused]) and again immediately
+ * before [text] is touched; a revoked read returns null, or, when revoked between [build] starting and the text read,
+ * hands [build] a text that is null. Android-free so the order is driven from the JVM.
+ */
+internal fun authorizedRearmRead(
+    authorized: () -> Boolean,
+    refresh: () -> Boolean,
+    windowFocused: () -> Boolean,
+    text: () -> String?,
+    build: (windowFocused: Boolean, text: () -> String?) -> RearmFocusRead?,
+): RearmFocusRead? {
+    if (!authorized() || !refresh() || !authorized()) return null
+    val focused = windowFocused()
+    if (!authorized()) return null
+    return build(focused) { if (authorized()) text() else null }
 }

@@ -33,7 +33,7 @@ internal class DictionaryEditWatch(
     /** The finished fix, a one-time [confirm] that it still stands in the editor, and [stillWanted] checked right before the save. */
     private val onFinished: (FinishedEditCandidate, confirm: suspend () -> Boolean, stillWanted: suspend () -> Boolean) -> Job,
     /** #574, on main: copies the target and returns the blocking read of the focused editor, run off main. */
-    private val focusProbe: (AccessibilityNodeInfo) -> () -> RearmFocusRead?,
+    private val focusProbe: (AccessibilityNodeInfo, authorized: () -> Boolean) -> () -> RearmFocusRead?,
     /** #574, on main: the pipe's live, learnable session for a package ([EditorInputSession.learnableGeneration]). */
     private val learnableGeneration: (String) -> Long?,
     /** #574, on main: the take still owns learning and no newer insertion is pending. */
@@ -85,6 +85,8 @@ internal class DictionaryEditWatch(
         /** A text event's source is being resolved off main; a proof asked meanwhile waits for it ([deferredProof]). */
         var sourceCheck = false
         var deferredProof: Int? = null
+        /** The settle hold's pending end ([RearmStep.Settle]), removed when the wait ends. */
+        var settle: Runnable? = null
     }
 
     @Volatile private var watch: Observation? = null
@@ -147,6 +149,7 @@ internal class DictionaryEditWatch(
         awaiting?.let { waiting ->
             awaiting = null
             waiting.proofTimeout?.let(main::removeCallbacks)
+            waiting.settle?.let(main::removeCallbacks)
             DebugLogger.log(TAG, "Stopped awaiting input: check=$check entry=${waiting.rearm.entry}", waiting.takeId)
             main.removeCallbacks(expire)
             setListening(false)
@@ -213,21 +216,25 @@ internal class DictionaryEditWatch(
         return waiting
     }
 
-    /** #574, on main: the tracker remembered an editor; [isTarget] says whether a node is the saved target. */
-    fun editorRemembered(isTarget: (AccessibilityNodeInfo) -> Boolean) {
+    /**
+     * #574, on main: the tracker remembered an editor from a focus event at [eventTime]; [isTarget] says whether a node
+     * is the saved target.
+     */
+    fun editorRemembered(isTarget: (AccessibilityNodeInfo) -> Boolean, eventTime: Long) {
         val waiting = awaiting ?: return
-        step(waiting, waiting.rearm.onEditorFocused(runCatching { isTarget(waiting.target.node) }.getOrDefault(false)))
+        step(waiting, waiting.rearm.onEditorFocused(runCatching { isTarget(waiting.target.node) }.getOrDefault(false), eventTime))
     }
 
     /**
      * #574, on main: window focus or view focus moved, judged only while a watch waits, from the event's metadata with no
      * IPC ([focusSignal]): another view taking focus ends a running proof; a window change elsewhere makes it stale, so
-     * activation re-proves. [isTarget] says whether a remembered view focus is the saved target itself.
+     * activation re-proves. [isTarget] says whether a remembered view focus is the saved target itself; [eventTime]
+     * lets an event queued before the watch began be ignored.
      */
-    fun focusChanged(move: FocusMove, eventWindowId: Int, isTarget: (AccessibilityNodeInfo) -> Boolean) {
+    fun focusChanged(move: FocusMove, eventWindowId: Int, eventTime: Long, isTarget: (AccessibilityNodeInfo) -> Boolean) {
         val waiting = awaiting ?: return
         val onTarget = move == FocusMove.REMEMBERED_VIEW && runCatching { isTarget(waiting.target.node) }.getOrDefault(false)
-        step(waiting, waiting.rearm.onFocusSignal(focusSignal(move, eventWindowId, waiting.rearm.windowId, onTarget)))
+        step(waiting, waiting.rearm.onFocusSignal(focusSignal(move, eventWindowId, waiting.rearm.windowId, onTarget), eventTime))
     }
 
     /** #574, on main: a window was removed. */
@@ -246,6 +253,11 @@ internal class DictionaryEditWatch(
             RearmStep.Hold -> Unit
             RearmStep.ResolveHeld -> resolveNextHeld(waiting)
             RearmStep.Activate -> activate(waiting)
+            RearmStep.Settle -> {
+                val settle = Runnable { settled(waiting) }
+                waiting.settle = settle
+                main.postDelayed(settle, EditWatchRearm.SETTLE_MS)
+            }
             is RearmStep.Cancel -> cancel(next.check)
             // A re-proof keeps every unresolved held event; [EditWatchRearm.takeHeld] yields none until a proof passes.
             is RearmStep.Prove -> prove(waiting, next.token)
@@ -262,7 +274,9 @@ internal class DictionaryEditWatch(
         // A text event from before this start is still being traced to its source: prove once that answer is in.
         if (waiting.sourceCheck) { waiting.deferredProof = token; return }
         if (!sourceSlot.compareAndSet(false, true)) { cancel("source_slot_busy"); return }
-        val probe = runCatching { focusProbe(waiting.target.node) }.getOrNull()
+        // Checked by the probe after each blocking call and before any text is touched (read off main; both are volatile).
+        val authorized = { awaiting === waiting && DictionaryConsent.allowed }
+        val probe = runCatching { focusProbe(waiting.target.node, authorized) }.getOrNull()
         if (probe == null) {
             sourceSlot.set(false)
             cancel("rearm_probe_unavailable")
@@ -297,6 +311,13 @@ internal class DictionaryEditWatch(
         waiting.proofTimeout?.let(main::removeCallbacks)
         waiting.proofTimeout = null
         step(waiting, waiting.rearm.answered(token, read, learnableGeneration(waiting.rearm.packageName), ownersCurrent(waiting),
+            SystemClock.uptimeMillis()))
+    }
+
+    /** #574: the settle hold ended; the gate is judged once more on owners and session read now ([EditWatchRearm.settled]). */
+    private fun settled(waiting: Awaiting) {
+        waiting.settle = null
+        step(waiting, waiting.rearm.settled(learnableGeneration(waiting.rearm.packageName), ownersCurrent(waiting),
             SystemClock.uptimeMillis()))
     }
 

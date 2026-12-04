@@ -2883,6 +2883,7 @@ Group main:
     test_agent()
     test_issue_525_emulator_gaps()
     test_issue_440_uat_reliability()
+    test_issue_607_restore_since_keeps_caller_debts()
 
     # ---- #384: a duplicate wireless connection has a space inside its serial --------------------------
     devices_original_run = eyes._run
@@ -2908,6 +2909,37 @@ Group main:
     if FAILED:
         print("failed: " + ", ".join(FAILED))
     return 1 if FAILED else 0
+
+
+def test_issue_607_restore_since_keeps_caller_debts():
+    """#607: a helper's cleanup pays only the debts its own run made; a switch the caller set before stays."""
+    import tempfile
+    names = ("_JOURNAL", "device", "devices", "_restore_one")
+    originals = {name: getattr(eyes, name) for name in names}
+    saved_serial, saved_ids = eyes._STATE["serial"], dict(eyes._STATE["identities"])
+    paid = []
+    try:
+        eyes._JOURNAL = Path(tempfile.mkdtemp()) / "restore.json"
+        eyes._STATE["serial"] = "fixture"
+        eyes._STATE["identities"]["fixture"] = "fixture"
+        eyes.device = lambda: "fixture"
+        eyes.devices = lambda: [("fixture", "M")]
+        eyes._restore_one = lambda entry, serial=None: paid.append(tuple(entry))
+        eyes._owe(("switch", "Sounds|Vibrate|on"))
+        mark = eyes.journal_mark()
+        eyes._owe(("agent", "started"))
+        done = eyes.restore(since=mark)
+        check("restore(since=) pays the run's own debt (#607)", paid == [("agent", "started")], paid)
+        check("and keeps the caller's earlier debt owed (#607)", eyes._owed() == [("switch", "Sounds|Vibrate|on")], eyes._owed())
+        check("and says it kept it (#607)", any("owed before this run" in line for line in done), done)
+        paid.clear()
+        eyes.restore()
+        check("a plain restore() still pays everything (#607)", paid == [("switch", "Sounds|Vibrate|on")] and eyes._owed() == [], (paid, eyes._owed()))
+    finally:
+        for name, fn in originals.items():
+            setattr(eyes, name, fn)
+        eyes._STATE["serial"] = saved_serial
+        eyes._STATE["identities"] = saved_ids
 
 
 def test_issue_525_emulator_gaps():

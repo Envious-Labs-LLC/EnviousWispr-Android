@@ -77,6 +77,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import com.envi.wispr.vocabulary.BlockedLearnedFix
+import androidx.compose.ui.semantics.heading
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material3.Surface
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.unit.dp
 import com.envi.wispr.privacy.PrivacyDisclosures
 import com.envi.wispr.ui.theme.brandButtonColors
@@ -425,22 +431,90 @@ private fun DictionaryLearningControls(
 }
 
 /**
- * The self-learning section's "Learning memory" row, as on macOS: how many removed fixes are blocked from being
- * learned again, and a confirmed "Forget all" that lets them be learned again. Shown only while something is blocked.
+ * Dictionary settings, opened from the gear beside Add, Import and Export: the self-learning switch and its learning
+ * memory, kept off the word list itself. Learning memory names every blocked fix with its own Allow, so the user can
+ * see what is blocked; blocks saved before words were kept are counted, and Forget all clears everything.
  */
 @Composable
-private fun LearningMemoryRow(blockedCount: Int, onForget: () -> Unit) {
-    if (blockedCount <= 0) return
+private fun DictionarySettingsDialog(
+    blocked: List<BlockedLearnedFix>,
+    onAllow: (BlockedLearnedFix) -> Unit,
+    onForgetAll: () -> Unit,
+    onDismiss: () -> Unit,
+    learningControls: @Composable () -> Unit,
+) {
     var confirm by rememberSaveable { mutableStateOf(false) }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(stringResource(R.string.dictionary_learning_memory), style = MaterialTheme.typography.bodyLarge)
-            Text(
-                pluralStringResource(R.plurals.dictionary_learning_blocked, blockedCount, blockedCount),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(
+            shape = MaterialTheme.shapes.large,
+            tonalElevation = 3.dp,
+            modifier = Modifier.fillMaxWidth(0.94f).heightIn(max = 680.dp),
+        ) {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()).padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        stringResource(R.string.dictionary_settings),
+                        style = MaterialTheme.typography.titleLarge,
+                        modifier = Modifier.weight(1f).semantics { heading() },
+                    )
+                    TextButton(onClick = onDismiss) { Text(stringResource(R.string.dictionary_settings_close)) }
+                }
+                learningControls()
+                HorizontalDivider()
+                Text(
+                    stringResource(R.string.dictionary_learning_memory),
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.semantics { heading() },
+                )
+                Text(stringResource(R.string.dictionary_learning_memory_note), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                val named = blocked.filter { it.replacement != null }
+                val unnamed = blocked.size - named.size
+                if (blocked.isEmpty()) {
+                    Text(stringResource(R.string.dictionary_learning_memory_empty), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                named.forEach { fix ->
+                    key(fix.revision) {
+                        val word = fix.replacement.orEmpty()
+                        val allow = stringResource(R.string.dictionary_learning_allow_description, word)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(word, style = MaterialTheme.typography.bodyLarge)
+                                fix.heard?.let {
+                                    Text(
+                                        stringResource(R.string.dictionary_learning_blocked_heard, it),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            TextButton(
+                                onClick = { onAllow(fix) },
+                                modifier = Modifier.semantics { contentDescription = allow },
+                            ) { Text(stringResource(R.string.dictionary_learning_allow)) }
+                        }
+                    }
+                }
+                if (unnamed > 0) {
+                    Text(
+                        pluralStringResource(R.plurals.dictionary_learning_blocked_unnamed, unnamed, unnamed),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (blocked.isNotEmpty()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            pluralStringResource(R.plurals.dictionary_learning_blocked, blocked.size, blocked.size),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = { confirm = true }) { Text(stringResource(R.string.dictionary_learning_forget_all)) }
+                    }
+                }
+            }
         }
-        TextButton(onClick = { confirm = true }) { Text(stringResource(R.string.dictionary_learning_forget_all)) }
     }
     if (confirm) {
         AlertDialog(
@@ -451,10 +525,36 @@ private fun LearningMemoryRow(blockedCount: Int, onForget: () -> Unit) {
             confirmButton = {
                 TextButton(onClick = {
                     confirm = false
-                    onForget()
+                    onForgetAll()
                 }) { Text(stringResource(R.string.dictionary_learning_forget)) }
             },
         )
+    }
+}
+
+/** A six-toothed gear, for the Dictionary settings button. */
+@Composable
+private fun GearGlyph() {
+    val color = MaterialTheme.colorScheme.primary
+    Canvas(Modifier.size(18.dp)) {
+        val stroke = 1.8.dp.toPx()
+        val center = Offset(size.width / 2f, size.height / 2f)
+        val inner = size.minDimension * 0.30f
+        val outer = size.minDimension * 0.46f
+        drawCircle(color, size.minDimension * 0.12f, center, style = Stroke(width = stroke))
+        drawCircle(color, inner, center, style = Stroke(width = stroke))
+        repeat(6) { tooth ->
+            val angle = Math.toRadians(tooth * 60.0)
+            val dx = kotlin.math.cos(angle).toFloat()
+            val dy = kotlin.math.sin(angle).toFloat()
+            drawLine(
+                color,
+                Offset(center.x + dx * inner, center.y + dy * inner),
+                Offset(center.x + dx * outer, center.y + dy * outer),
+                stroke * 1.6f,
+                StrokeCap.Round,
+            )
+        }
     }
 }
 
@@ -470,7 +570,7 @@ internal fun DictionaryScreen(
     onEdit: (CustomTermRecord, CustomTerm) -> Unit,
     onDelete: (Set<String>) -> Unit,
     onImport: (String) -> Unit,
-    blockedCount: Int = 0,
+    blocked: List<BlockedLearnedFix> = emptyList(),
     learningState: DictionaryConsent.State = DictionaryConsent.State.OFF,
     learningUseReady: Boolean = false,
     learningAutoPasteReady: Boolean = false,
@@ -487,6 +587,7 @@ internal fun DictionaryScreen(
     onSetLearningEnabled: (Boolean) -> Unit = {},
     onEditLearned: (String, List<String>, CustomTerm) -> Unit = { _, _, _ -> },
     onForgetDismissed: () -> Unit = {},
+    onAllowLearnedAgain: (BlockedLearnedFix) -> Unit = {},
     onPreviewContacts: suspend () -> ContactsImportPlan = { ContactsImportPlan.EMPTY },
     onApplyContacts: (ContactsImportPlan) -> Unit = {},
 ) {
@@ -582,6 +683,7 @@ internal fun DictionaryScreen(
     var deleteTarget by remember { mutableStateOf<DictionaryListEntry?>(null) }
     var confirmBulkDelete by remember { mutableStateOf(false) }
     var showImport by remember { mutableStateOf(false) }
+    var showSettings by rememberSaveable { mutableStateOf(false) }
     var showImportPicker by remember { mutableStateOf(false) }
     var pendingContactsPlan by remember { mutableStateOf<ContactsImportPlan?>(null) }
     var loadingContactsPreview by remember { mutableStateOf(false) }
@@ -677,6 +779,14 @@ internal fun DictionaryScreen(
                     Spacer(Modifier.width(4.dp))
                     Text("Export", style = MaterialTheme.typography.labelMedium)
                 }
+                if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) {
+                    val settingsLabel = stringResource(R.string.dictionary_settings)
+                    OutlinedButton(
+                        onClick = { showSettings = true },
+                        contentPadding = pillPadding,
+                        modifier = Modifier.semantics { contentDescription = settingsLabel },
+                    ) { GearGlyph() }
+                }
             }
         }
         OutlinedTextField(
@@ -699,10 +809,6 @@ internal fun DictionaryScreen(
         }
         error?.let {
             Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
-        }
-        if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) {
-            DictionaryLearningControls(learningState, learningUseReady, learningAutoPasteReady, onSetLearningEnabled, onRemoveLearningFiles, learningProgress, learningMissingBase, onDownloadLearningBase, learningFilesRetained, learningRouteToConfirm, onConfirmLearningRoute, learningRemoval, onRetryLearning, onLearningRemovalSettled)
-            LearningMemoryRow(blockedCount, onForgetDismissed)
         }
         if (entries.isEmpty()) {
             Card(
@@ -808,6 +914,16 @@ internal fun DictionaryScreen(
             },
             dismissButton = { TextButton(onClick = { confirmBulkDelete = false }) { Text("Cancel") } },
         )
+    }
+    if (showSettings && BuildConfig.DICTIONARY_LEARNING_AVAILABLE) {
+        DictionarySettingsDialog(
+            blocked = blocked,
+            onAllow = onAllowLearnedAgain,
+            onForgetAll = onForgetDismissed,
+            onDismiss = { showSettings = false },
+        ) {
+            DictionaryLearningControls(learningState, learningUseReady, learningAutoPasteReady, onSetLearningEnabled, onRemoveLearningFiles, learningProgress, learningMissingBase, onDownloadLearningBase, learningFilesRetained, learningRouteToConfirm, onConfirmLearningRoute, learningRemoval, onRetryLearning, onLearningRemovalSettled)
+        }
     }
     if (showImport) {
         VocabularyImportDialog(

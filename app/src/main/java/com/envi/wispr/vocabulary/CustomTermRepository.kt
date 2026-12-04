@@ -59,7 +59,13 @@ internal class CustomTermRepository(private val database: EnviousWisprDatabase) 
         }
     }
 
-    fun observeDismissedLearnedCount(): Flow<Int> = database.learnedDictionaryPairDao().observeDismissedCount()
+    fun observeBlockedLearned(): Flow<List<BlockedLearnedFix>> =
+        database.learnedDictionaryPairDao().observeDismissed().map(::blockedLearnedFixes)
+
+    /** Unblocks one fix from the Dictionary settings page, so it may be learned again. */
+    suspend fun forgetLearnedDismissal(revision: String): Boolean = withVocabularyWrite {
+        database.learnedDictionaryPairDao().forgetDismissal(revision) == 1
+    }
 
     /** Dictation's Undo: blocks the one fix it just learned, by revision. */
     suspend fun dismissLearned(revisions: Collection<String>): Int = withVocabularyWrite {

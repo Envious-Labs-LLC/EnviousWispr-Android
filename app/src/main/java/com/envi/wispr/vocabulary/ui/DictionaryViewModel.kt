@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
 import com.envi.wispr.BuildConfig
 import com.envi.wispr.dictionary.DictionaryConsent
+import com.envi.wispr.vocabulary.BlockedLearnedFix
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -34,8 +35,8 @@ internal data class DictionaryUiState(
     val allTerms: List<CustomTermRecord> = emptyList(),
     /** The one word list, learned words folded in (dictionaryListEntries), filtered by [search]. */
     val entries: List<DictionaryListEntry> = emptyList(),
-    /** Learned fixes the user removed, which will not be learned again until forgotten. */
-    val blockedCount: Int = 0,
+    /** Learned fixes the user removed, which will not be learned again until forgotten; shown on Dictionary settings. */
+    val blocked: List<BlockedLearnedFix> = emptyList(),
     val learningState: DictionaryConsent.State = DictionaryConsent.State.OFF,
     /** Learned words can be applied to new dictation (the take route's checker verified). */
     val learningUseReady: Boolean = false,
@@ -89,9 +90,9 @@ internal class DictionaryViewModel(
     }.combine(DictionaryConsent.missingBase) { common, base ->
         common.copy(learningMissingBase = base?.let { "${it.displayName} (${com.envi.wispr.ui.formatModelBytes(it.files.sumOf { f -> f.expectedBytes })})" })
     }.combine(
-        if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) customTermRepository.observeDismissedLearnedCount() else flowOf(0),
+        if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) customTermRepository.observeBlockedLearned() else flowOf(emptyList()),
     ) { common, blocked ->
-        common.copy(blockedCount = blocked)
+        common.copy(blocked = blocked)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
@@ -160,6 +161,17 @@ internal class DictionaryViewModel(
         updateCustomTerms {
             customTermRepository.forgetLearnedDismissals()
             "Blocked words can be learned again"
+        }
+    }
+
+    /** Unblocks one fix from Dictionary settings, so it may be learned again. */
+    fun allowLearnedAgain(fix: BlockedLearnedFix) {
+        updateCustomTerms {
+            if (customTermRepository.forgetLearnedDismissal(fix.revision)) {
+                fix.replacement?.let { "$it can be learned again" } ?: "That fix can be learned again"
+            } else {
+                "That fix was already allowed"
+            }
         }
     }
 

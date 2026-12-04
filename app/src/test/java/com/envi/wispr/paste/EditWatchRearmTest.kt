@@ -240,7 +240,7 @@ class EditWatchRearmTest {
         val rearm = armed(wait, wait.answered(prove(wait).token, read(), 12L, true, 1_200L), 12L)
         assertEquals(FINAL, rearm.cutoff)
         val watch = sources.getValue("DictionaryEditWatch.kt")
-        assertTrue(watch.contains("Observation(proved.insertion, waiting.target, proved.generation, waiting.takeId, proved.cutoff, proved.deadline,\n            rearmed = true, guardFrom = proved.guardFrom, guardUntil = proved.guardUntil)"))
+        assertTrue(watch.contains("Observation(proved.insertion, waiting.target, proved.generation, waiting.takeId, proved.cutoff, proved.deadline,\n            waiting.continuity, rearmed = true)"))
         assertTrue(watch.contains("event.eventTime < current.armedAt -> \"event_before_arm\""))
     }
 
@@ -375,10 +375,10 @@ class EditWatchRearmTest {
         val watch = sources.getValue("DictionaryEditWatch.kt")
         val pristine = slice(watch, "private fun waitForInput(", "\n    }\n")
         listOf(
-            "sawFieldEdit = current.sawFieldEdit", "candidate = current.candidate != null", "sourceReadInFlight = sourceReadInFlight",
+            "sawFieldEdit = current.sawFieldEdit", "candidate = current.candidate != null", "sourceReadInFlight = current.readInFlight || current.queued.isNotEmpty()",
             "deciding = current.deciding", "textUnchanged = current.text == current.insertion.text",
             "delegated = current.target.eventHost != null", "rearmed = current.rearmed",
-            "nextGeneration = generation == current.inputGeneration + 1", "departed = current.departed",
+            "nextGeneration = generation == current.inputGeneration + 1", "departed = current.continuity.veto() != null",
         ).forEach { assertTrue("the wait is judged on $it", pristine.contains(it)) }
         // Each of those alone refuses the wait.
         val ok = isPristineForWait(false, false, false, false, true, false, false, true, false)
@@ -426,16 +426,22 @@ class EditWatchRearmTest {
         val runner = sources.getValue("AccessibilityInsertionRunner.kt")
         val verified = slice(runner, "is InsertionAttempt.Tick.Verified ->", "InsertionAttempt.Tick.Rejected ->")
         assertTrue(verified.indexOf("attempt.watchArm(tick.route, pending.commitSession)") in 0 until verified.indexOf("finish(pending, InsertionOutcomeLine.Outcome.VERIFIED)"))
-        assertTrue(verified.contains("onObservedInsertion?.invoke(owner, armed.first, armed.second, pending.writeMark)"))
+        assertTrue(verified.contains("onObservedInsertion?.invoke(owner, armed.first, armed.second, pending.continuity)"))
+        assertTrue(verified.indexOf("pending.continuityHandedOff = true") in 0 until verified.indexOf("onObservedInsertion?.invoke("))
+        // The take's continuity record is opened at the write, from the write mark and the pin.
+        assertTrue(runner.contains("pending.continuity = inputSession()?.writeMark(tracker.pinnedOptOutMark)?.let(tracker::openContinuity)"))
         val commit = slice(runner, "override fun commit(payload: String): CommitOutcome {", "\n        }\n")
-        assertTrue(commit.indexOf("pending.writeMark = inputSession()?.writeMark(tracker.pinnedOptOutMark)") in 0 until commit.indexOf("captured.connection.commitText(payload, 1, null)"))
+        assertTrue(commit.indexOf("openContinuity()") in 0 until commit.indexOf("captured.connection.commitText(payload, 1, null)"))
         val paste = slice(runner, "override fun paste(", "\n        }\n")
-        assertTrue(paste.indexOf("pending.writeMark = inputSession()?.writeMark(tracker.pinnedOptOutMark)") in 0 until paste.indexOf("node.performAction(AccessibilityNodeInfo.ACTION_PASTE)"))
+        assertTrue(paste.indexOf("openContinuity()") in 0 until paste.indexOf("node.performAction(AccessibilityNodeInfo.ACTION_PASTE)"))
+        // A take that never hands its record over closes it when it finishes.
+        assertTrue(runner.contains("if (!pending.continuityHandedOff) pending.continuity?.close()"))
         val service = sources.getValue("PasteAccessibilityService.kt")
         val arm = slice(service, "private fun armDictionaryWatch(", "\n    }\n")
-        assertTrue(arm.indexOf("tracker.pinnedObservationTarget()") in 0 until arm.indexOf("armPlan(captured?.let(session::isLive), writeMark, writeMark?.let(session::inputSince))"))
+        assertTrue(arm.indexOf("tracker.pinnedObservationTarget()") in 0 until arm.indexOf("armPlan(captured?.let(session::isLive), writeMark, writeMark.let(session::inputSince))"))
         assertTrue(arm.indexOf("if (packageName == this.packageName) return skip(\"own_app_field\")") in 0 until arm.indexOf("armPlan("))
-        assertTrue(arm.contains("dictionaryWatch?.awaitInput(evidence, target, plan.entry, plan.sinceGeneration, plan.prior, takeId, mark.atUptime)"))
+        assertTrue(arm.contains("watcher.awaitInput(evidence, target, plan.entry, plan.sinceGeneration, plan.prior, takeId, continuity)"))
+        assertTrue(arm.contains("watcher.arm(evidence, target, generation, takeId, continuity)"))
     }
 
     // ---- Codex round 2, finding 1: the opt-out at the write survives a restart -----------------------------
@@ -1125,11 +1131,11 @@ class EditWatchRearmTest {
         evidenceSince = 1_000L, deadline = 21_000L, focusSince = 900L)
 
     @Test fun e2AFocusDepartureAfterTheWriteRefusesTheWaitInEitherCallbackOrder() {
-        // Order 1, delivered before verification: the tracker's record refuses the wait.
-        assertEquals("focus_moved_before_verify", movedSinceWrite(departedAt = 950L, windowRemovedAt = Long.MIN_VALUE, writeAt = 900L))
-        assertEquals("focus_moved_before_verify", movedSinceWrite(departedAt = 900L, windowRemovedAt = Long.MIN_VALUE, writeAt = 900L))
+        // Order 1, delivered before verification: the take's record vetoes the wait.
+        assertEquals("focus_moved", record().apply { departed(950L, "focus_moved") }.veto())
+        assertEquals("focus_moved", record().apply { departed(900L, "focus_moved") }.veto())
         // A departure before the write (the runner's own refocus) says nothing.
-        assertNull(movedSinceWrite(departedAt = 899L, windowRemovedAt = Long.MIN_VALUE, writeAt = 900L))
+        assertNull(record().apply { departed(899L, "focus_moved") }.veto())
         // Order 2, the same event delivered only after the wait began: the wait ends on it, before any start.
         val late = waitingFromWrite()
         assertEquals(RearmStep.Cancel("focus_moved_before_verify"), late.onFocusSignal(FocusSignal.DEPARTURE, 950L))
@@ -1141,26 +1147,24 @@ class EditWatchRearmTest {
         assertEquals(RearmStep.Wait, quiet.onFocusSignal(FocusSignal.AMBIGUOUS, 950L))
         assertEquals(RearmStep.Wait, quiet.onEditorFocused(isTarget = false, eventTime = 899L))
         assertTrue(quiet.onStart(12L, pkg, false, 1_100L) is RearmStep.Prove)
-        // From verification on an active COMMIT watch records departures, and a departed watch never waits.
+        // A watch whose record holds a break never waits.
         assertTrue(!isPristineForWait(false, false, false, false, true, false, false, true, departed = true))
-        // Wiring: the service records every focus move against the pin before the watch hears it, the write mark carries
-        // the write's time, the Await is refused on the record, and the wait counts focus from the write.
+        // Wiring: the service records every focus move on the open records before the watch hears it, the write mark
+        // carries the write's time, every route is refused on the record, and the wait counts focus from the write.
         val service = sources.getValue("PasteAccessibilityService.kt")
-        assertTrue(service.indexOf("tracker.recordPinnedFocus(focusMove, event.eventTime)") in
+        assertTrue(service.indexOf("tracker.recordContinuityFocus(focusMove, event.eventTime)") in
             service.indexOf("val focusMove = focusMove(") until service.indexOf("if (focusMove != FocusMove.NONE) dictionaryWatch?.focusChanged("))
         val arm = slice(service, "private fun armDictionaryWatch(", "\n    }\n")
-        assertTrue(arm.indexOf("tracker.pinnedMovedSince(mark)?.let { return skip(it) }") in 0 until arm.indexOf("dictionaryWatch?.awaitInput("))
+        assertTrue(arm.indexOf("continuity.veto()?.let { return skip(it) }") in 0 until arm.indexOf("armPlan("))
         val session = sources.getValue("EditorInputSession.kt")
         assertTrue(slice(session, "fun writeMark(pin: InputOptOutMark?)", "\n    )\n").contains("atUptime = SystemClock.uptimeMillis(),"))
         val tracker = sources.getValue("EditorTargetTracker.kt")
-        assertTrue(slice(tracker, "fun recordPinnedFocus(", "\n    }\n")
-            .contains("if (focusSignal(move, onTarget) == FocusSignal.DEPARTURE) pinDepartedAt = maxOf(pinDepartedAt, eventTime)"))
-        assertTrue(tracker.contains("movedSinceWrite(pinDepartedAt, pinWindowRemovedAt, mark.atUptime)"))
+        val focus = slice(tracker, "fun recordContinuityFocus(", "\n    }\n")
+        assertTrue(focus.contains("FocusSignal.DEPARTURE -> record.departed(eventTime, \"focus_moved\")"))
+        assertTrue(focus.contains("FocusSignal.AMBIGUOUS -> record.windowChanged(eventTime)"))
         val watch = sources.getValue("DictionaryEditWatch.kt")
-        assertTrue(slice(watch, "fun awaitInput(", "\n    }\n").contains("focusSince = writeAt)"))
-        assertTrue(slice(watch, "fun focusChanged(", "\n    }\n")
-            .contains("if (eventTime >= current.armedAt && signal == FocusSignal.DEPARTURE) current.departed = true"))
-        assertTrue(watch.contains("since, current.armedAt, current.deadline, focusSince = current.armedAt)"))
+        assertTrue(slice(watch, "fun awaitInput(", "\n    }\n").contains("focusSince = continuity.writeAt)"))
+        assertTrue(watch.contains("since, current.armedAt, current.deadline, focusSince = current.continuity.writeAt)"))
     }
 
     @Test fun e3AnOptOutSessionThatEndedJustBeforeThePinStillBindsTheTake() {
@@ -1212,14 +1216,14 @@ class EditWatchRearmTest {
     }
 
     @Test fun e6TheTargetWindowIsPinnedAndItsRemovalAfterTheWriteRefusesInEitherOrder() {
-        assertEquals("target_window_removed_before_verify", movedSinceWrite(Long.MIN_VALUE, windowRemovedAt = 950L, writeAt = 900L))
-        assertNull(movedSinceWrite(Long.MIN_VALUE, windowRemovedAt = 899L, writeAt = 900L))
+        assertEquals("target_window_removed", record().apply { departed(950L, "target_window_removed") }.veto())
+        assertNull(record().apply { departed(899L, "target_window_removed") }.veto())
         assertEquals(RearmStep.Cancel("target_window_removed"), waitingFromWrite().onWindowRemoved(window))
         assertEquals(RearmStep.Wait, waitingFromWrite().onWindowRemoved(8))
         val service = sources.getValue("PasteAccessibilityService.kt")
         assertTrue(service.indexOf("tracker.recordWindowRemoved(event.windowId, event.eventTime)") in 0 until service.indexOf("dictionaryWatch?.windowRemoved(event.windowId)"))
         assertTrue(slice(sources.getValue("EditorTargetTracker.kt"), "fun recordWindowRemoved(", "\n    }\n")
-            .contains("if (pinnedTarget?.windowId == windowId) pinWindowRemovedAt = maxOf(pinWindowRemovedAt, eventTime)"))
+            .contains("if (record.windowId == windowId) record.departed(eventTime, \"target_window_removed\")"))
     }
 
     // ---- Codex round 10, finding 1: a post-activation guard on the re-armed watch --------------------------------
@@ -1236,22 +1240,24 @@ class EditWatchRearmTest {
         val rearm = armed(wait, RearmStep.Settle, 12L)
         assertEquals("the guard begins at the accepted start", 1_100L, rearm.guardFrom)
         assertEquals(FINAL + EditWatchRearm.SETTLE_MS, rearm.guardUntil)
-        // Stamped during the final read, delivered late: cancels. So does any window change or departure in the guard.
-        assertTrue(cancelsAfterRearm(FocusSignal.AMBIGUOUS, SETTLED + 10, rearm.guardFrom, rearm.guardUntil))
-        assertTrue(cancelsAfterRearm(FocusSignal.AMBIGUOUS, SETTLED, rearm.guardFrom, rearm.guardUntil))
-        assertTrue(cancelsAfterRearm(FocusSignal.DEPARTURE, FINAL + 100, rearm.guardFrom, rearm.guardUntil))
-        assertTrue(cancelsAfterRearm(FocusSignal.AMBIGUOUS, FINAL + EditWatchRearm.SETTLE_MS - 1, rearm.guardFrom, rearm.guardUntil))
-        // After the guard, before the final read, or the target's own focus: nothing (edits stay source-checked).
-        assertTrue(!cancelsAfterRearm(FocusSignal.AMBIGUOUS, FINAL + EditWatchRearm.SETTLE_MS, rearm.guardFrom, rearm.guardUntil))
-        assertTrue(!cancelsAfterRearm(FocusSignal.DEPARTURE, 1_099L, rearm.guardFrom, rearm.guardUntil))
-        assertTrue(!cancelsAfterRearm(FocusSignal.NONE, FINAL + 10, rearm.guardFrom, rearm.guardUntil))
-        // Wiring: the re-armed watch carries the guard, and a guarded signal cancels it outright before anything else.
+        // Stamped during the final read, delivered late: vetoes. So does any window change or departure in the guard.
+        fun guarded(block: ContinuityRecord.() -> Unit) = record().apply { armGuard(rearm.guardFrom, rearm.guardUntil); block() }.veto()
+        assertEquals("window_changed_in_rearm_guard", guarded { windowChanged(SETTLED + 10) })
+        assertEquals("window_changed_in_rearm_guard", guarded { windowChanged(SETTLED) })
+        assertEquals("focus_moved", guarded { confirmIfUnbroken(FINAL); departed(FINAL + 100, "focus_moved") })
+        assertEquals("window_changed_in_rearm_guard", guarded { windowChanged(FINAL + EditWatchRearm.SETTLE_MS - 1) })
+        // After the guard, or before the accepted start: an ambiguous signal says nothing (edits stay source-checked).
+        assertNull(guarded { windowChanged(FINAL + EditWatchRearm.SETTLE_MS) })
+        assertNull(guarded { windowChanged(1_099L) })
+        // Wiring: activation consults the record, then arms the guard on it, and the re-armed watch carries the record.
         val watch = sources.getValue("DictionaryEditWatch.kt")
-        assertTrue(slice(watch, "private fun rearm(", "\n    }\n").contains("rearmed = true, guardFrom = proved.guardFrom, guardUntil = proved.guardUntil)"))
+        val rearmFn = slice(watch, "private fun rearm(", "\n    }\n")
+        assertTrue(rearmFn.indexOf("waiting.continuity.veto()?.let { cancel(it); return }") in 0 until
+            rearmFn.indexOf("waiting.continuity.armGuard(proved.guardFrom, proved.guardUntil)"))
+        assertTrue(rearmFn.indexOf("waiting.continuity.armGuard(proved.guardFrom, proved.guardUntil)") in 0 until rearmFn.indexOf("watch = observation"))
+        assertTrue(rearmFn.contains("waiting.continuity, rearmed = true)"))
         val changed = slice(watch, "fun focusChanged(", "\n    }\n")
-        assertTrue(changed.indexOf("if (current.rearmed && cancelsAfterRearm(signal, eventTime, current.guardFrom, current.guardUntil)) {") in
-            0 until changed.indexOf("current.departed = true"))
-        assertTrue(changed.contains("invalidate(\"focus_moved_after_rearm\")"))
+        assertTrue(changed.contains("if (focusSignal(move, onTarget) != FocusSignal.NONE) current.continuity.veto()?.let { invalidate(it) }"))
     }
 
     // ---- Codex round 10, finding 2: a departure before any start ends the wait ----------------------------------
@@ -1293,10 +1299,10 @@ class EditWatchRearmTest {
         wait.proofLaunched(proof.token)
         // The start was judged at 1_100 (prove), the hold began at 1_200 and the final proof launched at SETTLED.
         val rearm = armed(wait, wait.answered(proof.token, read(), 12L, true, 1_200L), 12L)
-        // Stamped mid-hold, before the final proof launched, delivered only after activation: cancels.
-        assertTrue(cancelsAfterRearm(FocusSignal.AMBIGUOUS, 1_350L, rearm.guardFrom, rearm.guardUntil))
+        // Stamped mid-hold, before the final proof launched, delivered only after activation: vetoes.
+        assertEquals("window_changed_in_rearm_guard", record().apply { armGuard(rearm.guardFrom, rearm.guardUntil); windowChanged(1_350L) }.veto())
         // And during the first proof itself.
-        assertTrue(cancelsAfterRearm(FocusSignal.DEPARTURE, 1_150L, rearm.guardFrom, rearm.guardUntil))
+        assertEquals("focus_moved", record().apply { armGuard(rearm.guardFrom, rearm.guardUntil); departed(1_150L, "focus_moved") }.veto())
         // Re-proofs keep the first start's time.
         val again = waiting()
         val first = launched(again)
@@ -1307,7 +1313,7 @@ class EditWatchRearmTest {
     }
 
     @Test fun aGuardFailureWithdrawsAConfirmedFixAndAnOrdinaryEndKeepsIt() {
-        // A quick correction confirmed, then a guard-failing event invalidates the chain: nothing is saved.
+        // A quick correction confirmed, then a guard-failing event vetoes the take: nothing is saved.
         assertTrue(!keepsConfirmedFix(clearOk = true, reverted = false, invalidated = true, editorAgrees = true, sent = false))
         assertTrue(!keepsConfirmedFix(clearOk = true, reverted = false, invalidated = true, editorAgrees = false, sent = true))
         // An ordinary end (a later departure, a Send) does not invalidate: saved as today.
@@ -1317,14 +1323,16 @@ class EditWatchRearmTest {
         assertTrue(!keepsConfirmedFix(clearOk = false, reverted = false, invalidated = false, editorAgrees = true, sent = true))
         val watch = sources.getValue("DictionaryEditWatch.kt")
         val invalidate = slice(watch, "private fun invalidate(", "\n    }\n")
-        assertTrue(invalidate.indexOf("current.invalidated = true") in 0 until invalidate.indexOf("cancel(check)"))
-        assertTrue(invalidate.contains("current.job?.cancel()"))
-        // Both save checks read it; an ordinary cancel still keeps a confirmed job running.
-        assertTrue(watch.contains("if (!keepsConfirmedFix(clearOk(), current.reverted, current.invalidated, editorAgrees = true, sent = false)) return@onFinished false"))
-        assertTrue(watch.contains("keepsConfirmedFix(clearOk(), current.reverted, current.invalidated, editorAgrees, current.sent)"))
+        assertTrue(invalidate.indexOf("watch?.job?.cancel()") in 0 until invalidate.indexOf("cancel(check)"))
+        // Both save checks read the record; an ordinary cancel still keeps a confirmed job running.
+        assertTrue(watch.contains("fun vetoed() = current.continuity.veto() != null"))
+        assertTrue(watch.contains("if (!keepsConfirmedFix(clearOk(), current.reverted, vetoed(), editorAgrees = true, sent = false)) return@onFinished false"))
+        assertTrue(watch.contains("keepsConfirmedFix(clearOk(), current.reverted, vetoed(), editorAgrees, current.sent)"))
         assertTrue(slice(watch, "fun cancel(check: String)", "\n    }\n").contains("if (!current.confirmed) current.job?.cancel()"))
-        // A later departure on a valid re-armed chain only marks it departed.
-        assertTrue(!cancelsAfterRearm(FocusSignal.DEPARTURE, FINAL + EditWatchRearm.SETTLE_MS + 1, 1_100L, FINAL + EditWatchRearm.SETTLE_MS))
+        // A later departure, after confirmation and past the guard, on a valid re-armed chain vetoes nothing.
+        assertNull(record().apply {
+            armGuard(1_100L, FINAL + EditWatchRearm.SETTLE_MS); confirmIfUnbroken(FINAL + 100); departed(FINAL + EditWatchRearm.SETTLE_MS + 1, "focus_moved")
+        }.veto())
     }
 
     @Test fun aRememberedNodeWithTheSameIdButAnotherIdentityIsADeparture() {
@@ -1335,10 +1343,150 @@ class EditWatchRearmTest {
         assertEquals(FocusSignal.NONE, focusSignal(FocusMove.REMEMBERED_VIEW, pinned.admits(EditorIdentity("compose:42", "android.widget.EditText", null))))
         val tracker = sources.getValue("EditorTargetTracker.kt")
         assertTrue(tracker.contains("lastTarget?.let { it.windowId == node.windowId && it.node == node && identity.admits(it.node.editorIdentity()) } == true"))
-        assertTrue(slice(tracker, "fun recordPinnedFocus(", "\n    }\n").contains("remembersAs(pinned.node, pinned.identity)"))
+        assertTrue(slice(tracker, "fun recordContinuityFocus(", "\n    }\n").contains("remembersAs(node, record.identity)"))
         val watch = sources.getValue("DictionaryEditWatch.kt")
         assertTrue(watch.contains("isTarget(waiting.target.node, waiting.target.identity)"))
         assertTrue(watch.contains("isTarget(current.target.node, current.target.identity)"))
+    }
+
+    // ---- Codex round 12: one continuity record per take ----------------------------------------------------------
+    // Timeline: write 900, verification 1_000, accepted start (guardFrom) 1_100, final read FINAL, guard to FINAL + SETTLE_MS.
+
+    /** The take's record: written at 900 into [window], pinned to one editor. */
+    private fun record() = ContinuityRecord(InputWriteMark(generation = 11L, starts = 3L, optedOut = false, atUptime = 900L),
+        EditorIdentity("v:1", "android.widget.EditText", null), window)
+
+    /** The record after the given phases ran, with the break delivered at [deliverAt] (an index into the phase list). */
+    private fun phases(deliverAt: Int, guard: Boolean, confirmAt: Long?, close: Boolean, brk: ContinuityRecord.() -> Unit): ContinuityRecord {
+        val r = record()
+        val steps = listOfNotNull<ContinuityRecord.() -> Unit>(
+            { if (guard) armGuard(1_100L, FINAL + EditWatchRearm.SETTLE_MS) },
+            { if (confirmAt != null) confirmIfUnbroken(confirmAt) },
+            // The watch was cleared (input finished) while the save job still runs: the record is not closed.
+            { if (close) close() },
+        )
+        steps.forEachIndexed { i, step -> if (i == deliverAt) r.brk(); r.step() }
+        if (deliverAt >= steps.size) r.brk()
+        return r
+    }
+
+    @Test fun aBreakStampedAfterTheWriteAndBeforeConfirmationVetoesTheSaveWhateverPhaseItIsDeliveredIn() {
+        // Delivered before activation, after it, after confirmation, and after the watch was cleared: one answer.
+        for (guard in listOf(false, true)) for (deliverAt in 0..2) {
+            val r = phases(deliverAt, guard, confirmAt = FINAL + 300, close = false) { departed(950L, "focus_moved") }
+            assertEquals("guard=$guard deliverAt=$deliverAt", "focus_moved", r.veto())
+        }
+        // Confirmation itself refuses once the break is on the record, and the save check refuses after it.
+        val before = record().apply { departed(950L, "focus_moved") }
+        assertTrue(!before.confirmIfUnbroken(FINAL + 300))
+        val after = record().apply { assertTrue(confirmIfUnbroken(FINAL + 300)); departed(FINAL + 299, "focus_moved") }
+        assertEquals("focus_moved", after.veto())
+        // A removal of the target window is the same break.
+        assertEquals("target_window_removed", record().apply { confirmIfUnbroken(FINAL + 300); departed(1_200L, "target_window_removed") }.veto())
+    }
+
+    @Test fun aBreakStampedAfterConfirmationAndOutsideTheGuardSavesAsAnOrdinarySendOrDeparture() {
+        // Delivered after confirmation (an event stamped after it cannot arrive before it), and after the watch cleared.
+        for (guard in listOf(false, true)) for (deliverAt in 2..3) {
+            val r = phases(deliverAt, guard, confirmAt = FINAL + 300, close = false) { departed(FINAL + 400, "focus_moved") }
+            assertNull("guard=$guard deliverAt=$deliverAt", r.veto())
+        }
+        // An ambiguous window change after the guard, or with no guard at all, never vetoes.
+        assertNull(record().apply { windowChanged(950L); confirmIfUnbroken(1_200L); windowChanged(1_300L) }.veto())
+        assertNull(record().apply { armGuard(1_100L, FINAL + EditWatchRearm.SETTLE_MS); confirmIfUnbroken(FINAL + 300); windowChanged(FINAL + 400) }.veto())
+    }
+
+    @Test fun aBreakInsideTheReArmGuardVetoesEvenAfterConfirmationInEitherDeliveryOrder() {
+        val inGuard = FINAL + 50
+        // A departure stamped inside the guard, confirmed before or after its delivery, before or after the watch cleared.
+        for (deliverAt in 1..3) {
+            val r = phases(deliverAt, guard = true, confirmAt = FINAL + 20, close = false) { departed(inGuard, "focus_moved") }
+            assertEquals("deliverAt=$deliverAt", "focus_moved", r.veto())
+            val w = phases(deliverAt, guard = true, confirmAt = FINAL + 20, close = false) { windowChanged(inGuard) }
+            assertEquals("deliverAt=$deliverAt", "window_changed_in_rearm_guard", w.veto())
+        }
+        // An ambiguous change delivered before the guard was armed was judged by the wait (it re-proves); the record
+        // counts ambiguous signals only once the guard is on it.
+        assertNull(record().apply { windowChanged(inGuard) }.veto())
+        assertNull(record().apply { windowChanged(inGuard); armGuard(1_100L, FINAL + EditWatchRearm.SETTLE_MS); confirmIfUnbroken(FINAL + 100) }.veto())
+    }
+
+    @Test fun theEarliestBreakDecidesWhateverOrderTheEventsArrive() {
+        // A late departure arrives first, then the earlier one: the earlier one decides.
+        val r = record().apply { departed(FINAL + 400, "focus_moved"); confirmIfUnbroken(FINAL + 300); departed(1_200L, "target_window_removed") }
+        assertEquals("target_window_removed", r.veto())
+        val s = record().apply { departed(1_200L, "target_window_removed"); departed(FINAL + 400, "focus_moved") }
+        assertEquals("target_window_removed", s.veto())
+        // Confirmation is stamped once: a second confirm does not move it past an earlier break.
+        val t = record().apply { confirmIfUnbroken(1_300L); departed(1_250L, "focus_moved"); confirmIfUnbroken(1_400L) }
+        assertEquals("focus_moved", t.veto())
+        // Nor does a later confirm move it past a break stamped after the first one.
+        val u = record().apply { confirmIfUnbroken(1_300L); departed(1_350L, "focus_moved"); confirmIfUnbroken(1_400L) }
+        assertNull(u.veto())
+    }
+
+    @Test fun aClosedRecordStopsAppendingAndAnAbandonedOneAlwaysVetoes() {
+        // The save job ended: later events are not about this take.
+        val closed = record().apply { confirmIfUnbroken(1_200L); close(); departed(1_100L, "focus_moved") }
+        assertNull(closed.veto())
+        // Evicted or expired by the tracker: continuity can no longer be shown, so nothing saves.
+        assertEquals("continuity_untracked", record().apply { confirmIfUnbroken(1_200L); abandon() }.veto())
+        assertTrue(!record().apply { abandon() }.confirmIfUnbroken(1_200L))
+    }
+
+    @Test fun everyDecisionPointConsultsTheSameRecord() {
+        val service = sources.getValue("PasteAccessibilityService.kt")
+        val arm = slice(service, "private fun armDictionaryWatch(", "\n    }\n")
+        // WatchNow and the wait: refused on the record before the plan is chosen; no record, no watch.
+        assertTrue(arm.indexOf("if (continuity == null) return skip(\"no_write_mark\")") in 0 until arm.indexOf("armPlan("))
+        assertTrue(arm.indexOf("continuity.veto()?.let { return skip(it) }") in 0 until arm.indexOf("armPlan("))
+        val watch = sources.getValue("DictionaryEditWatch.kt")
+        // The wait: a record with a break never lets an active watch wait.
+        assertTrue(slice(watch, "private fun waitForInput(", "\n    }\n").contains("departed = current.continuity.veto() != null"))
+        // Activation and guard (rows above); confirmation: eligibility and the atomic stamp; save: both checks.
+        assertTrue(watch.contains("SystemClock.uptimeMillis() < current.deadline && current.continuity.veto() == null"))
+        assertTrue(watch.contains("!current.continuity.confirmIfUnbroken(SystemClock.uptimeMillis()) -> \"continuity_broken_at_confirm\""))
+        // The record outlives a cleared watch while its confirmed fix may still be saved, and is closed when the job ends.
+        val cancel = slice(watch, "fun cancel(check: String)", "\n    }\n")
+        assertTrue(cancel.contains("val pendingSave = current.confirmed && current.job?.isActive == true"))
+        assertTrue(cancel.contains("if (pendingSave) current.job?.invokeOnCompletion { current.continuity.close() } else current.continuity.close()"))
+        // The tracker keeps appending to every open record, bounded in count and age (no idle cost after the save).
+        val tracker = sources.getValue("EditorTargetTracker.kt")
+        assertTrue(slice(tracker, "fun openContinuity(", "\n    }\n").contains("while (continuities.size >= MAX_OPEN_CONTINUITY)"))
+        assertTrue(slice(tracker, "private fun pruneContinuities(", "\n    }\n").contains("now - record.writeAt > CONTINUITY_MAX_MS) record.abandon()"))
+        assertTrue(slice(tracker, "fun recordContinuityFocus(", "\n    }\n").contains("if (continuities.isEmpty()) return"))
+    }
+
+    // ---- Codex round 12, finding 3: no text before the source on any route ---------------------------------------
+
+    @Test fun theActiveWatchReadsNoTextBeforeItsSourceIsProvenOnEveryRoute() {
+        val watch = sources.getValue("DictionaryEditWatch.kt")
+        // On main the active path copies the event and queues it; it reads none of its text, not even for a space no-op.
+        val handler = slice(watch, "fun onTextChanged(", "\n    }\n")
+        val active = handler.substringAfter("val current = watch ?: return")
+        listOf("isFoldedNoOp", "beforeText", "event.text", "addedCount", "removedCount", "fromIndex", "getSource").forEach {
+            assertTrue("the active path reads no $it on main", !active.contains(it))
+        }
+        assertTrue(active.contains("current.queued.addLast(AccessibilityEvent(event))"))
+        // Off main, the text is read only once the source is the dictated field.
+        val resolve = slice(watch, "private fun resolveText(", "\n    }\n")
+        val textRead = resolve.indexOf("snapshot.beforeText")
+        assertTrue(textRead > resolve.indexOf("val isTarget = authorizedAtCheck && current.target.acceptsSource("))
+        assertTrue(resolve.contains("val text = if (isTarget && authorized()) {"))
+        assertEquals("one beforeText read", 1, Regex("""beforeText""").findAll(resolve).count())
+        // The space no-op is judged only on the field's own event.
+        val judge = slice(watch, "private fun judge(", "\n    }\n")
+        assertTrue(judge.indexOf("if (!resolved.isTarget) {") in 0 until judge.indexOf("isFoldedNoOp("))
+        // After the handoff a sibling's event is ignored before anything can withdraw the fix.
+        val handoff = slice(watch, "private fun judgeAfterHandoff(", "\n    }\n")
+        assertTrue(handoff.indexOf("if (resolved.sibling) {") in 0 until handoff.indexOf("withdrawConfirmed("))
+        assertTrue(slice(handoff, "if (resolved.sibling) {", "\n").contains("return }"))
+        assertTrue(!slice(handoff, "if (resolved.sibling) {", "\n").contains("withdraw"))
+        // The source slot is released before the answer is posted, so the next queued event can be traced.
+        val next = slice(watch, "private fun resolveNextText(", "\n    }\n")
+        assertTrue(next.indexOf("release()") in 0 until next.indexOf("main.post { accept(current, resolved) }"))
+        // From the handoff on the save waits for every queued event.
+        assertTrue(handler.contains("if (current.deciding && current.confirmedCheck == null) current.confirmedCheck = kotlinx.coroutines.CompletableDeferred()"))
     }
 
     private fun const(name: String) = android.view.accessibility.AccessibilityEvent::class.java.getField(name).getInt(null)

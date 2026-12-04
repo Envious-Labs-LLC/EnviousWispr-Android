@@ -46,7 +46,7 @@ internal class AccessibilityInsertionRunner(
      */
     private val outcomes: InsertionOutcomeRecorder = InsertionOutcomeRecorder.forProcess(service),
     /** The take, the observed span, the verified COMMIT session (null for a qualifying PASTE) and the write mark (#574). */
-    private val onObservedInsertion: ((String, ObservedInsertion, EditorInputSession.Captured?, InputWriteMark?) -> Unit)? = null,
+    private val onObservedInsertion: ((String, ObservedInsertion, EditorInputSession.Captured?, ContinuityRecord?) -> Unit)? = null,
 ) {
     internal companion object {
         const val TAG = "PasteService"
@@ -93,8 +93,13 @@ internal class AccessibilityInsertionRunner(
 
         /** The input session captured at the eligibility check; the commit and its judge use only this. */
         var commitSession: EditorInputSession.Captured? = null
-        /** #574: the pipe as the write found it, taken immediately before the commit or paste call. */
-        var writeMark: InputWriteMark? = null
+        /**
+         * #574: the take's continuity record ([ContinuityRecord]), opened immediately before the commit or paste call
+         * with the pipe as the write found it. Owned here until it is handed to the service at verification
+         * ([continuityHandedOff]); closed at [finish] otherwise.
+         */
+        var continuity: ContinuityRecord? = null
+        var continuityHandedOff = false
         /** The commit refusals logged for this take, each once; content-free shapes only (#606). */
         val commitRefusalsLogged = HashSet<String>()
         var previousClipboard: ClipData? = null
@@ -266,9 +271,10 @@ internal class AccessibilityInsertionRunner(
                     is WatchArm.Paste -> arm.observed to null
                     is WatchArm.Withheld -> null
                 }
-                if (armed != null && owner != null) {
-                    runCatching { onObservedInsertion?.invoke(owner, armed.first, armed.second, pending.writeMark) }
-                        .onFailure { DebugLogger.log("DictionaryEdit", "Arming threw: check=arm_threw type=${it.javaClass.simpleName}", owner) }
+                if (armed != null && owner != null && onObservedInsertion != null) {
+                    pending.continuityHandedOff = true
+                    runCatching { onObservedInsertion?.invoke(owner, armed.first, armed.second, pending.continuity) }
+                        .onFailure { pending.continuity?.close(); DebugLogger.log("DictionaryEdit", "Arming threw: check=arm_threw type=${it.javaClass.simpleName}", owner) }
                 } else if (onObservedInsertion != null && attempt.captureObservation) {
                     // Content-free: the check that withheld the watch, by the condition the code tested.
                     val missing = (arm as? WatchArm.Withheld)?.check ?: "no_take_owner"
@@ -334,6 +340,8 @@ internal class AccessibilityInsertionRunner(
     /** Ends the attempt, releases the pin, and writes the ONE content-free outcome line. */
     private fun finish(pending: PendingInsertion, outcome: InsertionOutcomeLine.Outcome) {
         pendingInsertion = null
+        // #574: a record never handed to the service has no decision left to inform.
+        if (!pending.continuityHandedOff) pending.continuity?.close()
         val target = tracker.pinnedPackage
         pending.targetPackage = target
         tracker.clearPinnedTarget()
@@ -374,6 +382,15 @@ internal class AccessibilityInsertionRunner(
      */
     private inner class ServiceEditor(private val pending: PendingInsertion) : EditorWrites {
         override val requiresVerifiedCommit = tracker.notesConnection != null
+
+        /**
+         * #574, immediately before the commit or paste call: the take's continuity record, with the pipe as the write
+         * finds it. A retried write replaces (and closes) the earlier attempt's record.
+         */
+        private fun openContinuity() {
+            pending.continuity?.close()
+            pending.continuity = inputSession()?.writeMark(tracker.pinnedOptOutMark)?.let(tracker::openContinuity)
+        }
 
         override fun locateTarget(): TargetState? =
             tracker.withPinnedNode(requireWindowFocus = true) { node ->
@@ -480,7 +497,7 @@ internal class AccessibilityInsertionRunner(
             if (if (requiresVerifiedCommit) !tracker.beginNotesCommit(captured) else !tracker.pinnedWindowFocused()) {
                 return CommitOutcome.SESSION_CHANGED
             }
-            pending.writeMark = inputSession()?.writeMark(tracker.pinnedOptOutMark)
+            openContinuity()
             captured.connection.commitText(payload, 1, null)
             return CommitOutcome.SENT
         }
@@ -561,7 +578,7 @@ internal class AccessibilityInsertionRunner(
                         !tracker.pinnedWindowFocused() -> PasteOutcome.TARGET_GONE
                         else -> {
                             asked = true
-                            pending.writeMark = inputSession()?.writeMark(tracker.pinnedOptOutMark)
+                            openContinuity()
                             if (node.performAction(AccessibilityNodeInfo.ACTION_PASTE)) {
                                 PasteOutcome.ACCEPTED
                             } else {

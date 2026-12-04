@@ -214,6 +214,15 @@ internal class EditorTargetTracker(
          * a person cannot move focus and then press the side button and have its window open within this (Codex n4).
          */
         const val PARKED_EVIDENCE_MS = 250L
+
+        /** #574: open continuity records; a fourth take in flight while three saves are pending is already unusual. */
+        const val MAX_OPEN_CONTINUITY = 3
+
+        /**
+         * #574: how long a record may stay open after its write: the 20 s watch plus the confirmed hold
+         * (`DICTIONARY_EDIT_BUDGET_MS` + 2 s) with margin, so a record a lost path never closed stops costing work.
+         */
+        const val CONTINUITY_MAX_MS = 60_000L
         const val TAG = "PasteService"
     }
 
@@ -322,27 +331,49 @@ internal class EditorTargetTracker(
     val pinnedOptOutMark: InputOptOutMark? get() = pinnedTarget?.optOutMark
 
     /**
-     * #574, on main: the latest event time of a focus departure from the pinned editor (a view focus that is not the
-     * pinned editor's own) and of its window's removal, tracked from the pin on whatever the insertion's phase, so a
-     * verified insertion can be judged on what happened after its write ([movedSinceWrite]). Event times, uptime ms.
+     * #574, on main: the open continuity records ([ContinuityRecord]), each with its own copy of the dictated editor's
+     * node, fed every focus event until closed. At most [MAX_OPEN_CONTINUITY] and each for at most
+     * [CONTINUITY_MAX_MS] after its write; past either bound a record is abandoned, so it vetoes rather than goes stale.
      */
-    private var pinDepartedAt = Long.MIN_VALUE
-    private var pinWindowRemovedAt = Long.MIN_VALUE
+    private val continuities = ArrayList<Pair<ContinuityRecord, AccessibilityNodeInfo>>()
 
-    /** #574, on main, for every focus event: records a departure from the pinned editor ([focusSignal]), no IPC. */
-    fun recordPinnedFocus(move: FocusMove, eventTime: Long) {
-        val pinned = pinnedTarget ?: return
-        val onTarget = move == FocusMove.REMEMBERED_VIEW && remembersAs(pinned.node, pinned.identity)
-        if (focusSignal(move, onTarget) == FocusSignal.DEPARTURE) pinDepartedAt = maxOf(pinDepartedAt, eventTime)
+    /** #574, on main, at the write: opens the take's continuity record for the pinned editor, or null when none is pinned. */
+    fun openContinuity(mark: InputWriteMark): ContinuityRecord? {
+        val token = pinnedTarget ?: return null
+        pruneContinuities(mark.atUptime)
+        while (continuities.size >= MAX_OPEN_CONTINUITY) continuities.removeAt(0).let { (record, node) -> record.abandon(); node.recycle() }
+        return ContinuityRecord(mark, token.identity, token.windowId).also { continuities += it to AccessibilityNodeInfo.obtain(token.node) }
     }
 
-    /** #574, on main: a window was removed; recorded when it is the pinned editor's. */
+    private fun pruneContinuities(now: Long) {
+        continuities.removeAll { (record, node) ->
+            if (!record.closed && now - record.writeAt > CONTINUITY_MAX_MS) record.abandon()
+            record.closed.also { if (it) node.recycle() }
+        }
+    }
+
+    /**
+     * #574, on main, for every focus event: appends it to every open record, no IPC. A view focus that is not the
+     * record's editor (framework-equal and carrying its pin identity, [remembersAs]) is a departure; a window change is
+     * ambiguous ([focusSignal]).
+     */
+    fun recordContinuityFocus(move: FocusMove, eventTime: Long) {
+        if (continuities.isEmpty()) return
+        pruneContinuities(eventTime)
+        for ((record, node) in continuities) {
+            val onTarget = move == FocusMove.REMEMBERED_VIEW && remembersAs(node, record.identity)
+            when (focusSignal(move, onTarget)) {
+                FocusSignal.DEPARTURE -> record.departed(eventTime, "focus_moved")
+                FocusSignal.AMBIGUOUS -> record.windowChanged(eventTime)
+                FocusSignal.NONE -> Unit
+            }
+        }
+    }
+
+    /** #574, on main: a window was removed; a break for every open record whose editor it held. */
     fun recordWindowRemoved(windowId: Int, eventTime: Long) {
-        if (pinnedTarget?.windowId == windowId) pinWindowRemovedAt = maxOf(pinWindowRemovedAt, eventTime)
+        for ((record, _) in continuities) if (record.windowId == windowId) record.departed(eventTime, "target_window_removed")
     }
-
-    /** #574, on main: why focus moved off the pinned editor at or after [mark]'s write, or null ([movedSinceWrite]). */
-    fun pinnedMovedSince(mark: InputWriteMark): String? = movedSinceWrite(pinDepartedAt, pinWindowRemovedAt, mark.atUptime)
 
     /** #574, on main: the pinned editor's node copy as last refreshed still carries its identity from the pin. No IPC. */
     fun pinnedIdentityHolds(): Boolean = pinnedTarget?.let { it.identity.admits(it.node.editorIdentity()) } == true

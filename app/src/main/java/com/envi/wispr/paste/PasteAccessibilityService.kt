@@ -473,9 +473,14 @@ class PasteAccessibilityService : AccessibilityService() {
         takeId: String,
         evidence: ObservedInsertion,
         captured: EditorInputSession.Captured?,
-        writeMark: InputWriteMark?,
+        continuity: ContinuityRecord?,
     ) {
-        fun skip(check: String) = DebugLogger.log("DictionaryEdit", "Not watching: check=$check", takeId)
+        // Every refusal closes the take's continuity record: nothing can save from it.
+        fun skip(check: String) {
+            continuity?.close()
+            DebugLogger.log("DictionaryEdit", "Not watching: check=$check", takeId)
+        }
+        if (continuity == null) return skip("no_write_mark")
         if (!DictionaryConsent.allowed) return skip("learning_not_allowed")
         if (dictionaryTakeId != takeId) return skip("take_not_registered_or_superseded")
         // #574: the pinned node as last refreshed must still be the editor pinned ([EditorIdentity], taken at the pin).
@@ -484,20 +489,19 @@ class PasteAccessibilityService : AccessibilityService() {
         val packageName = target.node.packageName?.toString() ?: return skip("no_package_name")
         if (packageName == this.packageName) return skip("own_app_field")
         val session = editorInputSession ?: return skip("no_input_method")
+        val watcher = dictionaryWatch ?: return skip("no_dictionary_watch")
+        // #574: any break of the take's continuity since the write refuses every route alike (WatchNow and the wait).
+        continuity.veto()?.let { return skip(it) }
+        val writeMark = continuity.mark
         // #574: a PASTE, or a COMMIT whose session moved between the write and verification, waits for the field's
         // next input session; a start already seen in that gap is replayed so either callback order is judged alike.
-        when (val plan = armPlan(captured?.let(session::isLive), writeMark, writeMark?.let(session::inputSince))) {
+        when (val plan = armPlan(captured?.let(session::isLive), writeMark, writeMark.let(session::inputSince))) {
             ArmPlan.WatchNow -> {
                 val generation = session.observationGeneration(packageName, checkNotNull(captured))
                     ?: return skip("no_input_generation")
-                dictionaryWatch?.arm(evidence, target, generation, takeId)
+                watcher.arm(evidence, target, generation, takeId, continuity)
             }
-            is ArmPlan.Await -> {
-                // An Await always has the write mark: focus that left the pinned editor after the write ends it here.
-                val mark = checkNotNull(writeMark)
-                tracker.pinnedMovedSince(mark)?.let { return skip(it) }
-                dictionaryWatch?.awaitInput(evidence, target, plan.entry, plan.sinceGeneration, plan.prior, takeId, mark.atUptime)
-            }
+            is ArmPlan.Await -> watcher.awaitInput(evidence, target, plan.entry, plan.sinceGeneration, plan.prior, takeId, continuity)
             is ArmPlan.Refuse -> skip(plan.check)
         }
     }
@@ -542,10 +546,10 @@ class PasteAccessibilityService : AccessibilityService() {
             tracker.recordWindowRemoved(event.windowId, event.eventTime)
             dictionaryWatch?.windowRemoved(event.windowId)
         }
-        // #574: the focus revision a running proof is judged against, from metadata only. The tracker records departures
-        // from the pinned editor from the pin on, so a verified insertion is judged on every one after its write.
+        // #574: the focus revision a running proof is judged against, from metadata only. The tracker appends every
+        // focus move to each open continuity record first ([ContinuityRecord]), whatever phase its take is in.
         val focusMove = focusMove(event.eventType, remembered, isOwnWindowState(packageName, event.packageName?.toString()))
-        tracker.recordPinnedFocus(focusMove, event.eventTime)
+        tracker.recordContinuityFocus(focusMove, event.eventTime)
         if (focusMove != FocusMove.NONE) dictionaryWatch?.focusChanged(focusMove, event.eventTime, tracker::remembersAs)
         bubble.updateBubbleFromEvent(event, remembered)
         runner.onAccessibilityEvent(event.packageName?.toString())

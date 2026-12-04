@@ -23,9 +23,9 @@ class EditWatchSpacesTest {
     @Test
     fun `every editor text the watch holds or compares is folded`() {
         assertTrue(watch.contains("ObservedInsertion(AccessibilityInsertionRules.foldSpaces(insertion.text), insertion.start, insertion.end)"))
-        assertTrue(watch.contains("val eventBefore = event.beforeText?.toString()?.let(AccessibilityInsertionRules::foldSpaces)"))
-        assertTrue(watch.contains("event.text.singleOrNull()?.toString()?.let(AccessibilityInsertionRules::foldSpaces)"))
-        assertTrue(watch.contains("else -> sourceReadTexts(before, after, snapshot.fromIndex, snapshot.addedCount, snapshot.removedCount)"))
+        assertTrue(watch.contains("val eventBefore = text?.before?.let(AccessibilityInsertionRules::foldSpaces)"))
+        assertTrue(watch.contains("TextChange.fromEvent(eventBefore, it.after?.let(AccessibilityInsertionRules::foldSpaces), it.from, it.added, it.removed)"))
+        assertTrue(watch.contains("else -> sourceReadTexts(text.before, text.after, text.from, text.added, text.removed)"))
         assertEquals("Tell Mary Jane" to "Tell Mary Jane.", sourceReadTexts("Tell Mary\u00a0Jane", "Tell Mary Jane.", 14, 1, 0))
         // A clear whose after-text is a hint equal to the old text reads as an empty field.
         assertEquals("Message" to "", sourceReadTexts("Message", "Message", 0, 0, 7))
@@ -53,12 +53,13 @@ class EditWatchSpacesTest {
     }
 
     @Test
-    fun `the no-op is dropped before the confirm guard, the busy-read cancel and the revision bump`() {
-        val handler = watch.substringAfter("fun onTextChanged(event: AccessibilityEvent) {").substringBefore("\n    }\n")
-        val noOp = handler.indexOf("if (isFoldedNoOp(event.beforeText?.toString(), event.text.singleOrNull()?.toString(), event.fromIndex, event.addedCount, event.removedCount)) {")
+    fun `the no-op is judged on the field's own event, after its source and before the text chain`() {
+        val judge = watch.substringAfter("private fun judge(").substringBefore("\n    }\n")
+        val noOp = judge.indexOf("if (text != null && isFoldedNoOp(text.before, text.after, text.from, text.added, text.removed)) {")
         assertTrue(noOp > 0)
-        assertTrue(noOp < handler.indexOf("if (current.deciding) {"))
-        assertTrue(noOp < handler.indexOf("++current.eventRevision"))
-        assertTrue(noOp < handler.indexOf("cancel(\"text_event_during_source_read\")"))
+        assertTrue(noOp > judge.indexOf("if (!resolved.isTarget) {"))
+        assertTrue(noOp < judge.indexOf("sourceReadTexts("))
+        // After the handoff the guard judges it: a swap alone keeps the fix (guardFix row above).
+        assertTrue(judge.indexOf("if (current.deciding) { judgeAfterHandoff(current, resolved); return }") in 0 until noOp)
     }
 }

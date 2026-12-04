@@ -48,18 +48,20 @@ internal class DictionaryEditWatch(
         val takeId: String,
         val armedAt: Long,
         @Volatile var deadline: Long,
+        /** #574: the take's continuity record; every decision on this chain consults it ([ContinuityRecord.veto]). */
+        val continuity: ContinuityRecord,
         /** #574: this chain began after an input restart; a further session change ends it. */
         val rearmed: Boolean = false,
-        /** #574: a re-armed chain's post-activation guard ([RearmStep.Rearm.guardFrom], [cancelsAfterRearm]). */
-        val guardFrom: Long = Long.MAX_VALUE,
-        val guardUntil: Long = Long.MIN_VALUE,
     ) {
-        var eventRevision = 0
         @Volatile var text: String = insertion.text
         /** #574: a change from the dictated field was accepted, even one later undone; such a watch never waits. */
         var sawFieldEdit = false
-        /** #574: focus departed from the dictated field while this watch ran ([focusChanged]); such a watch never waits. */
-        var departed = false
+        /**
+         * #574: text events not yet traced to their source, resolved one at a time in delivery order, off main; none is
+         * read until its source is proven the dictated field ([resolveNextText]). [readInFlight]: one is being resolved.
+         */
+        val queued = ArrayDeque<AccessibilityEvent>()
+        var readInFlight = false
         var candidate: FinishedEditCandidate? = null
         var editTime = armedAt
         var hadOverlappingComposition = false
@@ -74,10 +76,8 @@ internal class DictionaryEditWatch(
         @Volatile var reverted = false
         // A clear of the original editor seen after confirmation (a Send): final, whatever is typed next.
         @Volatile var sent = false
-        // #574: the evidence this re-armed chain stands on failed ([invalidate]); no fix from it is saved.
-        @Volatile var invalidated = false
-        // A clear whose source is being resolved: the save waits for this answer (true: the original editor).
-        @Volatile var sendCheck: kotlinx.coroutines.CompletableDeferred<Boolean>? = null
+        // Text events from the handoff on still being resolved: the save waits for this answer (false: withdrawn).
+        @Volatile var confirmedCheck: kotlinx.coroutines.CompletableDeferred<Boolean>? = null
         // The confirmed replacement's span in [text], moved as text changes before it.
         var fixStart = 0
         var fixEnd = 0
@@ -89,6 +89,7 @@ internal class DictionaryEditWatch(
         val rearm: EditWatchRearm<AccessibilityEvent>,
         val target: DictionaryEditTarget,
         val takeId: String,
+        val continuity: ContinuityRecord,
     ) {
         var proofTimeout: Runnable? = null
         /** A text event's source is being resolved off main; a proof asked meanwhile waits for it ([deferredProof]). */
@@ -101,17 +102,19 @@ internal class DictionaryEditWatch(
     @Volatile private var watch: Observation? = null
     @Volatile private var awaiting: Awaiting? = null
     private val expire = Runnable { cancel(expiryReason()) }
-    private var sourceReadInFlight = false
 
-    fun arm(insertion: ObservedInsertion, target: DictionaryEditTarget, inputGeneration: Long, takeId: String) {
+    /** The resolution of [current]'s text events may go on: it is the watch, or a confirmed fix from it is still pending. */
+    private fun resolvable(current: Observation): Boolean = watch === current || current.confirmed && current.job?.isActive == true
+
+    fun arm(insertion: ObservedInsertion, target: DictionaryEditTarget, inputGeneration: Long, takeId: String, continuity: ContinuityRecord) {
         cancel("replaced_by_new_insertion")
-        if (sourceSlot.get()) { DebugLogger.log(TAG, "Not watching: check=source_slot_busy", takeId); return }
+        if (sourceSlot.get()) { continuity.close(); DebugLogger.log(TAG, "Not watching: check=source_slot_busy", takeId); return }
         val now = SystemClock.uptimeMillis()
         // Every text the watch holds or compares is folded the same way as the insertion judge (Gmail's no-break space,
         // #589: the first edit read back U+00A0 where the observation had a space, and the watch gave up).
         val observation = Observation(
             ObservedInsertion(AccessibilityInsertionRules.foldSpaces(insertion.text), insertion.start, insertion.end),
-            target, inputGeneration, takeId, now, now + WATCH_MS,
+            target, inputGeneration, takeId, now, now + WATCH_MS, continuity,
         )
         watch = observation
         main.postAtTime(expire, now + WATCH_MS)
@@ -123,8 +126,8 @@ internal class DictionaryEditWatch(
      * #574: a verified PASTE, or a COMMIT whose session moved before verification, watches nothing yet. It waits for the
      * field's next input session after [sinceGeneration] (the pipe at the write), which must prove the same field with
      * the same text ([EditWatchRearm]). [prior] is a start the pipe already saw between the write and verification: it
-     * is judged now, exactly as if it had come after. [writeAt] is the write's uptime ([InputWriteMark.atUptime]): a
-     * focus event from then on, delivered after this call, is judged as one delivered before verification would be.
+     * is judged now, exactly as if it had come after. [continuity] is the take's record: a focus event from its write on,
+     * delivered after this call, is judged as one delivered before verification would be.
      */
     fun awaitInput(
         insertion: ObservedInsertion,
@@ -133,19 +136,19 @@ internal class DictionaryEditWatch(
         sinceGeneration: Long,
         prior: RearmStart?,
         takeId: String,
-        writeAt: Long,
+        continuity: ContinuityRecord,
     ) {
         cancel("replaced_by_new_insertion")
+        fun skip(check: String) { continuity.close(); DebugLogger.log(TAG, "Not watching: check=$check", takeId) }
         // A delegated Notes body stays tied to its original session: it is never watched across sessions (unchanged).
-        if (target.eventHost != null) { DebugLogger.log(TAG, "Not watching: check=delegated_editor_wait", takeId); return }
-        if (sourceSlot.get()) { DebugLogger.log(TAG, "Not watching: check=source_slot_busy", takeId); return }
-        val packageName = target.node.packageName?.toString()
-            ?: run { DebugLogger.log(TAG, "Not watching: check=no_package_name", takeId); return }
+        if (target.eventHost != null) return skip("delegated_editor_wait")
+        if (sourceSlot.get()) return skip("source_slot_busy")
+        val packageName = target.node.packageName?.toString() ?: return skip("no_package_name")
         val now = SystemClock.uptimeMillis()
         val folded = ObservedInsertion(AccessibilityInsertionRules.foldSpaces(insertion.text), insertion.start, insertion.end)
         val rearm = EditWatchRearm<AccessibilityEvent>(entry, folded, target.node.windowId, packageName, sinceGeneration, now, now + WATCH_MS,
-            focusSince = writeAt)
-        val waiting = Awaiting(rearm, target, takeId)
+            focusSince = continuity.writeAt)
+        val waiting = Awaiting(rearm, target, takeId, continuity)
         awaiting = waiting
         main.postAtTime(expire, now + WATCH_MS)
         setListening(true)
@@ -164,6 +167,7 @@ internal class DictionaryEditWatch(
             waiting.proofTimeout?.let(main::removeCallbacks)
             waiting.settle?.let(main::removeCallbacks)
             DebugLogger.log(TAG, "Stopped awaiting input: check=$check entry=${waiting.rearm.entry}", waiting.takeId)
+            waiting.continuity.close()
             main.removeCallbacks(expire)
             setListening(false)
             return
@@ -172,20 +176,20 @@ internal class DictionaryEditWatch(
         watch = null
         note(current, if (current.confirmed) "Stopped watching confirmed fix: check=$check" else "Stopped watching: check=$check")
         if (!current.confirmed) current.job?.cancel()
+        // The record outlives the watch while a confirmed fix may still be saved, so late events still reach the save.
+        val pendingSave = current.confirmed && current.job?.isActive == true
+        if (pendingSave) current.job?.invokeOnCompletion { current.continuity.close() } else current.continuity.close()
         main.removeCallbacks(expire)
         setListening(false)
     }
 
     /**
-     * #574, on main: ends the watch because the evidence its chain was re-armed on no longer holds. Unlike [cancel], a
-     * fix already confirmed from this chain is withdrawn too: its job is cancelled and the save check refuses it
-     * ([keepsConfirmedFix]). An ordinary end (a Send, a later departure) keeps a confirmed fix as before.
+     * #574, on main: ends the watch because the take's continuity broke ([ContinuityRecord.veto]). Unlike [cancel], a
+     * fix already confirmed from it is withdrawn too: its job is cancelled, and the save check refuses it anyway since it
+     * consults the same record ([keepsConfirmedFix]). An ordinary end (a Send, a later departure) keeps a confirmed fix.
      */
     private fun invalidate(check: String) {
-        watch?.let { current ->
-            current.invalidated = true
-            current.job?.cancel()
-        }
+        watch?.job?.cancel()
         cancel(check)
     }
 
@@ -218,10 +222,11 @@ internal class DictionaryEditWatch(
     private fun waitForInput(current: Observation, entry: RearmEntry, generation: Long): Awaiting? {
         val packageName = current.target.node.packageName?.toString()
         val pristine = isPristineForWait(
-            sawFieldEdit = current.sawFieldEdit, candidate = current.candidate != null, sourceReadInFlight = sourceReadInFlight,
+            sawFieldEdit = current.sawFieldEdit, candidate = current.candidate != null,
+            sourceReadInFlight = current.readInFlight || current.queued.isNotEmpty(),
             deciding = current.deciding, textUnchanged = current.text == current.insertion.text,
             delegated = current.target.eventHost != null, rearmed = current.rearmed,
-            nextGeneration = generation == current.inputGeneration + 1, departed = current.departed,
+            nextGeneration = generation == current.inputGeneration + 1, departed = current.continuity.veto() != null,
         )
         if (!pristine || packageName == null) {
             cancel("input_session_changed")
@@ -233,8 +238,8 @@ internal class DictionaryEditWatch(
             RearmEntry.COMMIT_FINISHED, RearmEntry.PASTE_VERIFIED, RearmEntry.COMMIT_MOVED_BEFORE_VERIFY -> generation
         }
         val rearm = EditWatchRearm<AccessibilityEvent>(entry, current.insertion, current.target.node.windowId, packageName,
-            since, current.armedAt, current.deadline, focusSince = current.armedAt)
-        val waiting = Awaiting(rearm, current.target, current.takeId)
+            since, current.armedAt, current.deadline, focusSince = current.continuity.writeAt)
+        val waiting = Awaiting(rearm, current.target, current.takeId, current.continuity)
         // The expiry stays posted and listening stays on: the wait is the same watch, under the same deadline.
         watch = null
         awaiting = waiting
@@ -263,14 +268,9 @@ internal class DictionaryEditWatch(
             // kept by the tracker until verification, then here, then by the wait).
             val current = watch ?: return
             val onTarget = move == FocusMove.REMEMBERED_VIEW && runCatching { isTarget(current.target.node, current.target.identity) }.getOrDefault(false)
-            val signal = focusSignal(move, onTarget)
-            // A re-armed chain's guard: a window change or departure stamped from the final proof's launch through the
-            // guard cancels it outright, whenever delivered; the final read's cached window list may predate it.
-            if (current.rearmed && cancelsAfterRearm(signal, eventTime, current.guardFrom, current.guardUntil)) {
-                invalidate("focus_moved_after_rearm")
-                return
-            }
-            if (eventTime >= current.armedAt && signal == FocusSignal.DEPARTURE) current.departed = true
+            // The tracker has already appended this event to the take's record: a break it makes ends the watch now
+            // (a departure before confirmation, or anything inside a re-arm's guard); the save would refuse it anyway.
+            if (focusSignal(move, onTarget) != FocusSignal.NONE) current.continuity.veto()?.let { invalidate(it) }
             return
         }
         val onTarget = move == FocusMove.REMEMBERED_VIEW && runCatching { isTarget(waiting.target.node, waiting.target.identity) }.getOrDefault(false)
@@ -375,10 +375,13 @@ internal class DictionaryEditWatch(
 
     /** #574: a fresh chain from the ORIGINAL text and span; only events from [RearmStep.Rearm.cutoff] on can correct it. */
     private fun rearm(waiting: Awaiting, proved: RearmStep.Rearm) {
+        // Activation consults the take's record, then arms its guard there, where it outlives this watch.
+        waiting.continuity.veto()?.let { cancel(it); return }
+        waiting.continuity.armGuard(proved.guardFrom, proved.guardUntil)
         awaiting = null
         // The expiry stays posted at the original deadline and listening stays on.
         val observation = Observation(proved.insertion, waiting.target, proved.generation, waiting.takeId, proved.cutoff, proved.deadline,
-            rearmed = true, guardFrom = proved.guardFrom, guardUntil = proved.guardUntil)
+            waiting.continuity, rearmed = true)
         watch = observation
         note(observation, "Watching edits after input restart entry=${waiting.rearm.entry} fieldChars=${proved.insertion.text.length}")
     }
@@ -440,111 +443,180 @@ internal class DictionaryEditWatch(
             once(current, "Ignored text event: check=$early")
             return
         }
-        // A whole-field event whose folded text did not change (Gmail swapping a space for a no-break space) changes
-        // nothing the watch holds, whichever node sent it: dropped here, before it can cancel a source read in flight
-        // or bump the revision that read must match (Codex review m2).
-        if (isFoldedNoOp(event.beforeText?.toString(), event.text.singleOrNull()?.toString(), event.fromIndex, event.addedCount, event.removedCount)) {
+        // #574, every route: no text of an event is read before its source is proven the dictated field, off main (the
+        // rule the wait follows). Events are resolved one at a time in delivery order, so a sibling's event neither has
+        // its text read nor withdraws anything, and a space-type swap (Gmail) is recognized only on the field's own event.
+        if (current.queued.size >= MAX_QUEUED_TEXT_EVENTS) {
+            if (current.confirmed) withdrawConfirmed(current, "text_events_overflow") else cancel("text_events_overflow")
+            return
+        }
+        current.queued.addLast(AccessibilityEvent(event))
+        // From the handoff on, the save waits for every queued event (one queued before confirmation is judged after it).
+        if (current.deciding && current.confirmedCheck == null) current.confirmedCheck = kotlinx.coroutines.CompletableDeferred()
+        resolveNextText(current)
+    }
+
+    /** The raw texts of an event already proven to come from the dictated field, with its change indices. */
+    private class FieldText(val before: String?, val after: String?, val from: Int, val added: Int, val removed: Int)
+
+    /** What one off-main source resolution found; text only for the dictated field's own event. */
+    private class Resolved(
+        val isTarget: Boolean,
+        /** The source was found and is another node (or the same node failing its identity or focus check). */
+        val sibling: Boolean,
+        val eventTime: Long,
+        val text: FieldText?,
+        val missing: String,
+        val ignored: String?,
+        /** Set when the source is protected or a delegated source cannot be trusted: the watch ends on it. */
+        val ends: String? = null,
+    )
+
+    /**
+     * #574: traces [current]'s next queued text event to its source off main under [sourceSlot], and reads its text only
+     * when that source is the dictated field; [accept] continues the chain on main. With nothing left queued, a
+     * confirmed fix's pending check ([Observation.confirmedCheck]) is answered.
+     */
+    private fun resolveNextText(current: Observation) {
+        if (current.readInFlight || !resolvable(current)) return
+        val snapshot = current.queued.removeFirstOrNull() ?: run {
+            current.confirmedCheck?.let { current.confirmedCheck = null; it.complete(!current.reverted) }
+            return
+        }
+        if (!sourceSlot.compareAndSet(false, true)) {
+            // Another read holds the process-wide slot: this event cannot be traced, so nothing after it can be trusted.
+            if (current.confirmed) withdrawConfirmed(current, "text_event_during_source_read") else cancel("text_event_during_source_read")
+            return
+        }
+        current.readInFlight = true
+        // Released once, before the answer is posted, so the next queued event can take the slot.
+        val held = AtomicBoolean(true)
+        fun release() { if (held.compareAndSet(true, false)) sourceSlot.set(false) }
+        sourceScope.launch {
+            val resolved = try {
+                resolveText(current, snapshot)
+            } catch (_: Exception) {
+                Resolved(isTarget = true, sibling = false, eventTime = 0, text = null, missing = "source_read_threw", ignored = null)
+            } finally {
+                release()
+            }
+            main.post { accept(current, resolved) }
+        }.invokeOnCompletion { release() }
+    }
+
+    /** Off main: the source of [snapshot] and, only for the dictated field, its texts. Same predicates and order as before. */
+    private fun resolveText(current: Observation, snapshot: AccessibilityEvent): Resolved {
+        fun authorized() = resolvable(current) && DictionaryConsent.allowed && SystemClock.uptimeMillis() < current.deadline
+        if (!authorized()) {
+            return Resolved(isTarget = false, sibling = false, eventTime = snapshot.eventTime, text = null, missing = "not_authorized",
+                ignored = "not_authorized_before_read")
+        }
+        val source = runCatching { snapshot.getSource(0) }.getOrNull()
+        // Another known field provides no edit evidence. A lost original source cannot
+        // continue a previous candidate chain in a delegated Notes editor.
+        val sameNode = source != null && (source == current.target.node || source == current.target.eventHost)
+        val eventProtected = snapshot.isPassword ||
+            (android.os.Build.VERSION.SDK_INT >= 34 && snapshot.isAccessibilityDataSensitive)
+        val protected = sameNode && (eventProtected || checkNotNull(source).isLearningProtected())
+        val authorizedAtCheck = sameNode && !protected && authorized()
+        val isTarget = authorizedAtCheck && current.target.acceptsSource(checkNotNull(source), ::authorized)
+        if (protected || current.target.eventHost != null && (source == null || sameNode && !isTarget)) {
+            val why = when {
+                protected -> "protected_field"
+                source == null -> "delegated_event_source_unavailable"
+                !authorizedAtCheck -> "not_authorized"
+                else -> "delegated_source_not_accepted"
+            }
+            return Resolved(isTarget = false, sibling = false, eventTime = snapshot.eventTime, text = null, missing = why, ignored = null, ends = why)
+        }
+        val text = if (isTarget && authorized()) {
+            FieldText(snapshot.beforeText?.toString(), snapshot.text.singleOrNull()?.toString(), snapshot.fromIndex, snapshot.addedCount, snapshot.removedCount)
+        } else null
+        val ignored = when {
+            isTarget -> null
+            source == null -> "event_source_unavailable"
+            !sameNode -> "event_from_other_node"
+            !authorizedAtCheck -> "not_authorized"
+            else -> "source_not_accepted"
+        }
+        val sibling = source != null && !isTarget && (!sameNode || authorizedAtCheck)
+        return Resolved(isTarget, sibling, snapshot.eventTime, text, "not_authorized", ignored)
+    }
+
+    /** On main: one resolved event judged, then the next queued one resolved. */
+    private fun accept(current: Observation, resolved: Resolved) {
+        current.readInFlight = false
+        try {
+            judge(current, resolved)
+        } finally {
+            resolveNextText(current)
+        }
+    }
+
+    /**
+     * #574: [current] no longer holds a confirmed fix: an event from the field undid it, or one could not be traced. The
+     * save is refused ([keepsConfirmedFix]) and its pending check answered false.
+     */
+    private fun withdrawConfirmed(current: Observation, check: String) {
+        current.reverted = true
+        current.job?.cancel()
+        current.queued.clear()
+        current.confirmedCheck?.let { current.confirmedCheck = null; it.complete(false) }
+        note(current, "Withdrew confirmed fix: check=$check")
+        if (watch === current) cancel(check)
+    }
+
+    /**
+     * #589 undo guard after the handoff, on an event whose source is already resolved: a sibling's is ignored unread; the
+     * field's own is judged by [guardFix] on the texts read after that proof; an untraceable one withdraws the fix.
+     */
+    private fun judgeAfterHandoff(current: Observation, resolved: Resolved) {
+        if (resolved.sibling) { resolved.ignored?.let { once(current, "Ignored text event: check=$it") }; return }
+        if (!current.confirmed) { if (watch === current) cancel("text_event_in_window_after_handoff"); return }
+        if (resolved.ends != null || !resolved.isTarget) { withdrawConfirmed(current, resolved.ends ?: "text_event_source_unavailable_after_confirm"); return }
+        val text = resolved.text
+        // In memory only: the field's own before and after text, read for whether the fixed span is untouched.
+        val eventBefore = text?.before?.let(AccessibilityInsertionRules::foldSpaces)
+        val change = text?.let {
+            TextChange.fromEvent(eventBefore, it.after?.let(AccessibilityInsertionRules::foldSpaces), it.from, it.added, it.removed)
+        }
+        when (val check = guardFix(current, eventBefore, change)) {
+            null -> once(current, "Kept confirmed fix: check=fix_span_untouched")
+            "field_emptied" -> {
+                // The clear's source is the original editor, proven above: a Send.
+                current.sent = true
+                note(current, "Kept confirmed fix: check=clear_from_original_editor")
+                if (watch === current) cancel("clear_from_original_editor")
+            }
+            else -> withdrawConfirmed(current, check)
+        }
+    }
+
+    private fun judge(current: Observation, resolved: Resolved) {
+        if (!resolvable(current)) return
+        if (current.deciding) { judgeAfterHandoff(current, resolved); return }
+        if (watch !== current) return
+        resolved.ends?.let { cancel(it); return }
+        if (!current.target.isCurrent()) { cancel("target_not_current"); return }
+        // A non-target event is still ignored, unread; its check is logged here, in the one completion callback, so an
+        // expiry with no candidate can be traced to it without a second post.
+        if (!resolved.isTarget) { resolved.ignored?.let { once(current, "Ignored text event: check=$it") }; return }
+        val text = resolved.text
+        val eventTime = resolved.eventTime
+        // The field's own whole-field event whose folded text did not change (Gmail swapping a space for a no-break
+        // space) changes nothing the watch holds (Codex review m2), recognized only after its source is proven.
+        if (text != null && isFoldedNoOp(text.before, text.after, text.from, text.added, text.removed)) {
             once(current, "Ignored text event: check=space_type_only")
             return
         }
-        if (current.deciding) {
-            if (!current.confirmed) { cancel("text_event_in_window_after_handoff"); return }
-            // In memory only: the event's own before and after text, read for whether the fixed span is untouched.
-            val eventBefore = event.beforeText?.toString()?.let(AccessibilityInsertionRules::foldSpaces)
-            val change = TextChange.fromEvent(eventBefore, event.text.singleOrNull()?.toString()?.let(AccessibilityInsertionRules::foldSpaces),
-                event.fromIndex, event.addedCount, event.removedCount)
-            when (val check = guardFix(current, eventBefore, change)) {
-                null -> once(current, "Kept confirmed fix: check=fix_span_untouched")
-                "field_emptied" -> {
-                    once(current, "Kept confirmed fix: check=field_emptied_source_pending")
-                    confirmSend(current, AccessibilityEvent(event))
-                }
-                else -> {
-                    current.reverted = true
-                    current.job?.cancel()
-                    cancel(check)
-                }
-            }
-            return
+        var missing = resolved.missing
+        val read = when {
+            text == null -> null
+            text.before == null -> { missing = "before_text_null"; null }
+            text.after == null -> { missing = "after_text_not_single"; null }
+            !current.target.matchesBodyText(text.after) -> { missing = "body_text_mismatch"; null }
+            else -> sourceReadTexts(text.before, text.after, text.from, text.added, text.removed)
         }
-        val revision = ++current.eventRevision
-        if (sourceReadInFlight || !sourceSlot.compareAndSet(false, true)) {
-            // A potentially relevant edit during a wait can break the before/after chain.
-            cancel("text_event_during_source_read")
-            return
-        }
-        sourceReadInFlight = true
-        val snapshot = AccessibilityEvent(event)
-        sourceScope.launch {
-            try {
-                fun authorized() = watch === current && DictionaryConsent.allowed && SystemClock.uptimeMillis() < current.deadline
-                if (!authorized()) {
-                    // Logged where observed: a post could land after expiry clears the watch and be suppressed.
-                    DebugLogger.log(TAG, "Ignored text event: check=not_authorized_before_read", current.takeId)
-                    main.post { sourceReadInFlight = false }
-                    return@launch
-                }
-                val source = runCatching { snapshot.getSource(0) }.getOrNull()
-                // Another known field provides no edit evidence. A lost original source cannot
-                // continue a previous candidate chain in a delegated Notes editor.
-                val sameNode = source != null && (source == current.target.node || source == current.target.eventHost)
-                val eventProtected = snapshot.isPassword ||
-                    (android.os.Build.VERSION.SDK_INT >= 34 && snapshot.isAccessibilityDataSensitive)
-                val protected = sameNode && (eventProtected || checkNotNull(source).isLearningProtected())
-                // Same predicates and order as before, kept apart so a rejection names the check that made it.
-                val authorizedAtCheck = sameNode && !protected && authorized()
-                val isTarget = authorizedAtCheck && current.target.acceptsSource(checkNotNull(source), ::authorized)
-                if (protected || current.target.eventHost != null && (source == null || sameNode && !isTarget)) {
-                    val why = when {
-                        protected -> "protected_field"
-                        source == null -> "delegated_event_source_unavailable"
-                        !authorizedAtCheck -> "not_authorized"
-                        else -> "delegated_source_not_accepted"
-                    }
-                    main.post { sourceReadInFlight = false; if (watch === current) cancel(why) }
-                    return@launch
-                }
-                var missing = "not_authorized"
-                val read = if (isTarget && authorized()) {
-                    val before = snapshot.beforeText?.toString()
-                    val after = snapshot.text.singleOrNull()?.toString()
-                    when {
-                        before == null -> { missing = "before_text_null"; null }
-                        after == null -> { missing = "after_text_not_single"; null }
-                        !authorized() -> null
-                        !current.target.matchesBodyText(after) -> { missing = "body_text_mismatch"; null }
-                        else -> sourceReadTexts(before, after, snapshot.fromIndex, snapshot.addedCount, snapshot.removedCount)
-                    }
-                } else null
-                val ignored = when {
-                    isTarget -> null
-                    source == null -> "event_source_unavailable"
-                    !sameNode -> "event_from_other_node"
-                    !authorizedAtCheck -> "not_authorized"
-                    else -> "source_not_accepted"
-                }
-                main.post { accept(current, revision, isTarget, snapshot.eventTime, read, missing, ignored) }
-            } catch (_: Exception) {
-                main.post { accept(current, revision, true, 0, null, missing = "source_read_threw") }
-            }
-        }.invokeOnCompletion { sourceSlot.set(false) }
-    }
-
-    private fun accept(
-        current: Observation,
-        revision: Int,
-        isTarget: Boolean,
-        eventTime: Long,
-        read: Pair<String, String>?,
-        missing: String,
-        ignored: String? = null,
-    ) {
-        sourceReadInFlight = false
-        if (watch !== current || revision != current.eventRevision) return
-        if (!current.target.isCurrent()) { cancel("target_not_current"); return }
-        // A non-target event is still ignored (behavior unchanged); its check is logged here, in the one completion
-        // callback, so an expiry with no candidate can be traced to it without a second post.
-        if (!isTarget) { ignored?.let { once(current, "Ignored text event: check=$it") }; return }
         val why = when {
             SystemClock.uptimeMillis() >= current.deadline -> expiryReason()
             read == null -> missing
@@ -581,7 +653,7 @@ internal class DictionaryEditWatch(
         }
         // Every branch below returns exactly as before; the in-flight check is logged first so an update dropped while
         // the first edit is still being read is visible too.
-        if (sourceReadInFlight && !current.deciding) { once(current, "Ignored selection: check=source_read_in_flight"); return }
+        if ((current.readInFlight || current.queued.isNotEmpty()) && !current.deciding) { once(current, "Ignored selection: check=source_read_in_flight"); return }
         val candidate = current.candidate ?: return
         if (current.deciding) return
         if (SystemClock.uptimeMillis() <= current.editTime) { once(current, "Ignored selection: check=not_after_edit_time"); return }
@@ -619,7 +691,7 @@ internal class DictionaryEditWatch(
         current.deciding = true
         current.job = onFinished(candidate, {
             fun eligible() = watch === current && DictionaryConsent.allowed &&
-                current.target.isCurrent() && SystemClock.uptimeMillis() < current.deadline
+                current.target.isCurrent() && SystemClock.uptimeMillis() < current.deadline && current.continuity.veto() == null
             val verify = current.target.verifyForSave
             // Same checks in the same order; each refusal names the one that failed.
             val refused = when {
@@ -628,6 +700,8 @@ internal class DictionaryEditWatch(
                     runCatching { verify { watch === current && DictionaryConsent.allowed && SystemClock.uptimeMillis() < current.deadline } }.getOrDefault(false)
                 } -> "editor_verification_failed"
                 !eligible() -> "watch_ineligible_after_verify"
+                // Confirmation is stamped on the take's record, atomically with its veto: breaks after it no longer veto.
+                !current.continuity.confirmIfUnbroken(SystemClock.uptimeMillis()) -> "continuity_broken_at_confirm"
                 else -> null
             }
             if (refused != null) {
@@ -651,11 +725,12 @@ internal class DictionaryEditWatch(
             // A clear seen after confirmation is decided by its source (bounded; unknown withdraws), checked again on main
             // after the editor read, since a clear can arrive during it.
             suspend fun clearOk(): Boolean =
-                current.sendCheck?.let { kotlinx.coroutines.withTimeoutOrNull(SEND_CHECK_WAIT_MS) { it.await() } ?: false } ?: true
-            if (!keepsConfirmedFix(clearOk(), current.reverted, current.invalidated, editorAgrees = true, sent = false)) return@onFinished false
+                current.confirmedCheck?.let { kotlinx.coroutines.withTimeoutOrNull(SEND_CHECK_WAIT_MS) { it.await() } ?: false } ?: true
+            fun vetoed() = current.continuity.veto() != null
+            if (!keepsConfirmedFix(clearOk(), current.reverted, vetoed(), editorAgrees = true, sent = false)) return@onFinished false
             val editorAgrees = withContext(Dispatchers.IO) { runCatching { editorStillAgrees(current) }.getOrDefault(false) }
             // A clear verified as the original editor's (a Send) outranks the snapshot, which may already show the next draft.
-            keepsConfirmedFix(clearOk(), current.reverted, current.invalidated, editorAgrees, current.sent)
+            keepsConfirmedFix(clearOk(), current.reverted, vetoed(), editorAgrees, current.sent)
         })
     }
 
@@ -664,9 +739,9 @@ internal class DictionaryEditWatch(
      * other answer withdraws it. Text that cannot be chained to the field as confirmed is unknown, so it withdraws too.
      */
     private fun guardFix(current: Observation, before: String?, change: TextChange?): String? {
-        // After a clear the fix's span is gone and the clear's source alone decides (the save waits for that answer):
-        // later text, such as the next message, is not about the fix.
-        if (current.sendCheck != null) return null
+        // After a Send (the original editor's own clear) the fix's span is gone: later text, such as the next message,
+        // is not about the fix.
+        if (current.sent) return null
         if (before != current.text) return "text_chain_broken_after_confirm"
         if (change == null) return "fix_unknown_after_confirm"
         // Texts are folded on read, so an event that only swapped a space for a no-break space (Gmail) leaves the field
@@ -680,27 +755,6 @@ internal class DictionaryEditWatch(
         }
         current.text = change.after
         return null
-    }
-
-    /**
-     * #589: a clear counts as a Send only when it came from the original editor, resolved off main like any event
-     * source. Until then the guard stays up; an event from another field, or no source, withdraws the fix.
-     */
-    private fun confirmSend(current: Observation, snapshot: AccessibilityEvent) {
-        val check = kotlinx.coroutines.CompletableDeferred<Boolean>()
-        current.sendCheck = check
-        sourceScope.launch {
-            val source = runCatching { snapshot.getSource(0) }.getOrNull()
-            val own = source != null && (source == current.target.node || source == current.target.eventHost)
-            // Answered whatever the watch does meanwhile: the save consumes it even after the editor is gone.
-            if (own) current.sent = true else current.reverted = true
-            check.complete(own)
-            main.post {
-                if (watch !== current) return@post
-                if (own) cancel("clear_from_original_editor")
-                else { current.job?.cancel(); cancel("clear_not_from_original_editor") }
-            }
-        }
     }
 
     /**
@@ -727,7 +781,7 @@ internal class DictionaryEditWatch(
             current.hadOverlappingComposition -> "candidate_not_finished overlappingComposition=true lastSelection=${current.lastSelectionCheck}"
             else -> "candidate_not_finished firstCaretOutside=${current.firstCaretOutside != null} lastSelection=${current.lastSelectionCheck}"
         }
-        return "deadline_passed state=$state readPending=$sourceReadInFlight"
+        return "deadline_passed state=$state readPending=${current.readInFlight || current.queued.isNotEmpty()}"
     }
 
     private fun note(current: Observation, message: String) = DebugLogger.log(TAG, message, current.takeId)
@@ -744,6 +798,8 @@ internal class DictionaryEditWatch(
         const val REARM_PROOF_MS = 2_000L
         // The judge's whole budget plus margin for the language check and the save.
         const val SEND_CHECK_WAIT_MS = 1_000L
+        /** #574: text events a watch may hold unresolved; one more ends it (a confirmed fix is withdrawn). */
+        const val MAX_QUEUED_TEXT_EVENTS = 8
         const val CONFIRMED_HOLD_MS = com.envi.wispr.dictionary.DICTIONARY_EDIT_BUDGET_MS + 2_000L
         val sourceSlot = AtomicBoolean(false)
     }

@@ -22,8 +22,8 @@ internal class RearmStart(val generation: Long, val packageName: String?, val op
  * The pipe as an insertion's write found it (#574): its generation, how many starts it had seen, whether any session
  * from the pin through the write asked for no personalized learning ([stickyOptOut]), and when the write was made
  * ([atUptime], uptime ms). That opt-out binds the whole take: a session the editor starts afterwards without the flag
- * cannot lift it. Focus departures and window removals from [atUptime] on are judged against the pin
- * ([movedSinceWrite]), whenever they are delivered.
+ * cannot lift it. Focus departures and window removals from [atUptime] on break the take's [ContinuityRecord],
+ * whenever they are delivered.
  */
 internal class InputWriteMark(val generation: Long, val starts: Long, val optedOut: Boolean, val atUptime: Long)
 
@@ -53,14 +53,87 @@ internal fun optedOutAtPin(
     lastEndedFlagged && !sessionLive
 
 /**
- * #574: why a verified insertion may not wait for its field's next session because focus moved after the write: the
- * latest focus departure from the pinned editor ([departedAt], a view focus elsewhere) or removal of its window
- * ([windowRemovedAt]) is at or after the write ([writeAt]). Event times, uptime ms; null when neither happened.
+ * #574: one take's continuity record, created at the write (immutable part: [mark], the pin's [identity] and
+ * [windowId]) and appended to (breaks, the guard, the confirmation) until the save decision is made. The insertion
+ * runner owns it from the write, then hands it to the service at verification, which hands it to the live watch, the
+ * wait, the re-armed watch and the save job. The tracker appends every focus event to every open record, whatever
+ * phase the take is in and whether or not a watch object still exists; [close] stops appends once nothing can save
+ * from the take (no idle cost after that).
+ *
+ * The veto ([veto]) every decision point consults: verification (WatchNow and the wait alike), the wait's activation,
+ * the active watch on each focus event (the guard), the fix's confirmation ([confirmIfUnbroken]) and the save. All
+ * times are event times (uptime ms), so delivery order never matters.
+ *
+ * | Break | Counted when stamped | Vetoes when |
+ * |---|---|---|
+ * | Departure: a view focus on any node but the dictated editor (identity-checked) | at or after the write | stamped before the confirmation (or with none yet), or inside the re-arm guard |
+ * | The dictated editor's window removed | at or after the write | as a departure |
+ * | Ambiguous window change | from the guard's start, delivered after the re-arm activated | stamped inside the re-arm guard [guardFrom, guardUntil) |
+ * | Record untracked (abandoned, see [abandon]) | always | always |
+ *
+ * Before a re-arm activates, an ambiguous window change is the wait's to judge (its proof re-reads focus), so it is
+ * not a break. A Send or a departure stamped after a valid confirmation and outside the guard does not veto: the fix
+ * stands. Only the earliest break of each kind is kept: a later one can veto only where the earliest already does,
+ * since every veto window ends after its start.
  */
-internal fun movedSinceWrite(departedAt: Long, windowRemovedAt: Long, writeAt: Long): String? = when {
-    departedAt >= writeAt -> "focus_moved_before_verify"
-    windowRemovedAt >= writeAt -> "target_window_removed_before_verify"
-    else -> null
+internal class ContinuityRecord(val mark: InputWriteMark, val identity: EditorIdentity, val windowId: Int) {
+    val writeAt: Long get() = mark.atUptime
+
+    private var breakAt = Long.MAX_VALUE
+    private var breakKind: String? = null
+    private var guardFrom = Long.MAX_VALUE
+    private var guardUntil = Long.MIN_VALUE
+    private var guardBreakAt = Long.MAX_VALUE
+    private var confirmedAt = Long.MAX_VALUE
+
+    /** No decision can still use this record; appends stop. */
+    @get:Synchronized var closed = false
+        private set
+
+    /** A departure (or the window's removal, [kind]) at [eventTime]. */
+    @Synchronized fun departed(eventTime: Long, kind: String) {
+        if (closed || eventTime < writeAt || eventTime >= breakAt) return
+        breakAt = eventTime
+        breakKind = kind
+    }
+
+    /** An ambiguous window change at [eventTime]; a break only once the re-arm guard is armed ([armGuard]). */
+    @Synchronized fun windowChanged(eventTime: Long) {
+        if (closed || guardUntil == Long.MIN_VALUE || eventTime < guardFrom) return
+        if (eventTime < guardBreakAt) guardBreakAt = eventTime
+    }
+
+    /** The re-arm activated: its guard is [from] (the accepted start) until [until] ([RearmStep.Rearm.guardUntil]). */
+    @Synchronized fun armGuard(from: Long, until: Long) {
+        guardFrom = from
+        guardUntil = until
+    }
+
+    /** Marks the fix confirmed at [at] unless a break already vetoes; false when it does. */
+    @Synchronized fun confirmIfUnbroken(at: Long): Boolean {
+        if (veto() != null) return false
+        if (confirmedAt == Long.MAX_VALUE) confirmedAt = at
+        return true
+    }
+
+    /** Why the take's continuity is broken, by the table above, or null. */
+    @Synchronized fun veto(): String? = when {
+        breakAt < confirmedAt -> breakKind
+        breakAt >= guardFrom && breakAt < guardUntil -> breakKind
+        guardBreakAt >= guardFrom && guardBreakAt < guardUntil -> "window_changed_in_rearm_guard"
+        else -> null
+    }
+
+    /** The record can no longer be tracked (too many open, or held past its bound): it vetoes from here on. */
+    @Synchronized fun abandon() {
+        breakAt = Long.MIN_VALUE
+        breakKind = "continuity_untracked"
+        closed = true
+    }
+
+    @Synchronized fun close() {
+        closed = true
+    }
 }
 
 /**
@@ -237,7 +310,7 @@ internal sealed interface RearmStep {
         /**
          * When this activation sequence began (uptime): the accepted start, so its first proof, every re-proof, the
          * settle hold and the final proof all lie after it. A window change or departure stamped from here until
-         * [guardUntil] that reaches the re-armed watch, delivered after activation, cancels it ([cancelsAfterRearm]).
+         * [guardUntil], delivered after activation, breaks the take's continuity ([ContinuityRecord.armGuard]).
          */
         val guardFrom: Long,
     ) : RearmStep {
@@ -274,7 +347,7 @@ internal sealed interface RearmStep {
  * Focus events older than [focusSince] (the write) were queued before the words went in (the insertion runner's own
  * refocus before a paste, say) and are ignored. One from the write on but delivered only now, older than
  * [evidenceSince], happened between the write and verification: a departure then ends the wait, as it would have had
- * it been delivered before verification ([movedSinceWrite]).
+ * it been delivered before verification (the take's [ContinuityRecord] holds the same rule).
  */
 internal class EditWatchRearm<E>(
     val entry: RearmEntry,
@@ -581,14 +654,6 @@ internal class EditWatchRearm<E>(
         const val SETTLE_MS = 150L
     }
 }
-
-/**
- * #574: whether a focus [signal] reaching a re-armed watch cancels it outright: any window change or departure stamped
- * within its post-activation guard ([RearmStep.Rearm.guardFrom], [RearmStep.Rearm.guardUntil]), whenever delivered. The
- * final proof's cached window read may predate it, and a late event can only cancel, never re-arm.
- */
-internal fun cancelsAfterRearm(signal: FocusSignal, eventTime: Long, guardFrom: Long, guardUntil: Long): Boolean =
-    signal != FocusSignal.NONE && eventTime >= guardFrom && eventTime < guardUntil
 
 /** #574: what a focus event means for a waiting watch ([EditWatchRearm.onFocusSignal]). */
 internal enum class FocusSignal { NONE, DEPARTURE, AMBIGUOUS }

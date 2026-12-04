@@ -38,7 +38,8 @@ internal class AudioHistoryRecovery(
     private val store = RecoveryAudioStore(application)
     private val main = Handler(Looper.getMainLooper())
     private var visible: Any? = null // Main-thread lifecycle identity; never an Activity.
-    @Volatile private var current: Pass? = null
+    private val slot = RecoveryPassSlot<Pass> { onMain(it) }
+    private val current: Pass? get() = slot.current
     private var transportDrained: CompletableDeferred<Unit>? = null
     private val cleanupRunning = AtomicBoolean()
     private val authenticated = ConcurrentHashMap<UUID, RecoveryRecordRef>()
@@ -57,7 +58,7 @@ internal class AudioHistoryRecovery(
     fun historyOpened(beforeWords: suspend () -> Boolean) { checkMain(); request(beforeWords) }
     /**
      * Whether a recovery pass or its transport is still running (#611: the rating card waits for it). Read from the
-     * pass's job, not [current]: a pass cancelled before it began never runs its `finally`, so [current] can outlive it.
+     * pass's job: [current] empties on the main thread just after the job ends, so it can trail the job briefly.
      */
     val busy: Boolean get() = current?.running == true || transportDrained?.isCompleted == false
     fun recordAdmitted() { checkMain(); current?.close() }
@@ -68,11 +69,11 @@ internal class AudioHistoryRecovery(
 
     private fun request(beforeWords: suspend () -> Boolean) {
         val lease = visible ?: return
-        // Clear current only after the actual IO/transport wrapper exits, not when its Job is canceled.
+        // The slot empties when the pass's job ends (#612): after its wrapper exits, or, if it never began, once the
+        // cancelled start is dispatched (its body and finally are skipped).
         if (current != null || transportDrained?.isCompleted == false || !gate.idle) return
         val pass = Pass(lease)
-        current = pass
-        pass.job = scope.launch(Dispatchers.IO) {
+        pass.job = slot.hold(pass) { scope.launch(Dispatchers.IO) {
             try {
                 if (com.envi.wispr.device.DeviceTier.current == com.envi.wispr.device.DeviceTier.BLOCKED) return@launch
                 if (!beforeWords()) return@launch
@@ -80,12 +81,9 @@ internal class AudioHistoryRecovery(
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { /* Optional recovery has no generic History error or vendor prose. */ }
             finally {
-                withContext(NonCancellable + Dispatchers.Main.immediate) {
-                    pass.client?.close()
-                    if (current === pass) current = null
-                }
+                withContext(NonCancellable + Dispatchers.Main.immediate) { pass.client?.close() }
             }
-        }
+        } }
     }
 
     private inner class Pass(private val visibility: Any) {

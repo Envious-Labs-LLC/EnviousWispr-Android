@@ -129,7 +129,7 @@ class SettingsActivity : ComponentActivity() {
                 launcherCategory = intent?.hasCategory(Intent.CATEGORY_LAUNCHER) == true,
                 hasData = intent?.data != null,
                 fromRecents = (intent?.flags ?: 0) and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0,
-                fromHomeApp = openedByHomeApp(this),
+                fromHomeApp = { openedByHomeApp(this) },
             )
         ) {
             reviewAttempt = PlayReviewPrompt.start(
@@ -137,7 +137,8 @@ class SettingsActivity : ComponentActivity() {
                 // The same four the screen waits on (`AppUiState.loading`): never over "Preparing EnviousWispr".
                 screenReady = combine(
                     shellViewModel.state, historyViewModel.state, dictionaryViewModel.state, readinessViewModel.state,
-                ) { shell, history, dictionary, readiness -> shell.loaded && history.loaded && dictionary.loaded && readiness.loaded },
+                    AppUiState::screenLoaded,
+                ),
                 prefs = AppPreferences(applicationContext),
                 history = TranscriptRepository(EnviousWisprDatabase.get(applicationContext).transcriptDao()),
                 // No journal means no one reported this run's endings: hold rather than guess.

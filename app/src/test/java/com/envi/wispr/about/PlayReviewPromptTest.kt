@@ -89,7 +89,7 @@ class PlayReviewPromptTest {
     fun onlyAFreshOpenFromTheLauncherIconMayAsk() {
         val main = android.content.Intent.ACTION_MAIN
         fun open(restored: Boolean = false, action: String? = main, launcher: Boolean = true, data: Boolean = false, recents: Boolean = false, home: Boolean = true) =
-            isFreshLauncherOpen(restored, action, launcher, data, recents, home)
+            isFreshLauncherOpen(restored, action, launcher, data, recents) { home }
         assertTrue(open())
         assertFalse("restored or recreated", open(restored = true))
         assertFalse("a cold return from Recents replays the launcher intent", open(recents = true))
@@ -97,6 +97,9 @@ class PlayReviewPromptTest {
         assertFalse("explicit intents: microphone redirect, polish notice, guide return", open(action = null, launcher = false))
         assertFalse("MAIN without the launcher category", open(launcher = false))
         assertFalse("an open carrying data", open(data = true))
+        var asked = false
+        isFreshLauncherOpen(false, null, false, false, false) { asked = true; true }
+        assertFalse("the sender's extras are read only for a launcher-shaped open", asked)
         assertFalse(callerNamedReferrer(hasReferrerExtra = false, hasReferrerNameExtra = false))
         assertTrue("a sender posing as the home app", callerNamedReferrer(hasReferrerExtra = true, hasReferrerNameExtra = false))
         assertTrue(callerNamedReferrer(hasReferrerExtra = false, hasReferrerNameExtra = true))

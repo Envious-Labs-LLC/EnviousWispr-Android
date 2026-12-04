@@ -117,8 +117,9 @@ internal fun isFreshLauncherOpen(
     launcherCategory: Boolean,
     hasData: Boolean,
     fromRecents: Boolean,
-    fromHomeApp: Boolean,
-): Boolean = !restored && !fromRecents && fromHomeApp && action == Intent.ACTION_MAIN && launcherCategory && !hasData
+    /** Asked last, only for an open that already looks like a launcher tap: it reads the sender's extras. */
+    fromHomeApp: () -> Boolean,
+): Boolean = !restored && !fromRecents && action == Intent.ACTION_MAIN && launcherCategory && !hasData && fromHomeApp()
 
 /** A referrer the sender supplied itself, rather than Android's record of the caller: never trusted. */
 internal fun callerNamedReferrer(hasReferrerExtra: Boolean, hasReferrerNameExtra: Boolean): Boolean =
@@ -129,7 +130,15 @@ internal fun callerNamedReferrer(hasReferrerExtra: Boolean, hasReferrerNameExtra
  * same launcher intent, so the sender decides: the activity's referrer must be the default home app. Unknown either
  * way (no referrer, no home app resolved, or a referrer the sender wrote itself) is not a launcher open.
  */
-internal fun openedByHomeApp(activity: Activity): Boolean {
+internal fun openedByHomeApp(activity: Activity): Boolean = try {
+    senderIsHomeApp(activity)
+} catch (_: Exception) {
+    // Extras that cannot be decoded (BadParcelableException) or a failed lookup: an unknown sender, so no card. The
+    // screen itself opens as always.
+    false
+}
+
+private fun senderIsHomeApp(activity: Activity): Boolean {
     // A sender may name its own referrer in these extras and pose as the home app; Android's record of the caller
     // stands only when neither is present.
     val extras = activity.intent?.extras

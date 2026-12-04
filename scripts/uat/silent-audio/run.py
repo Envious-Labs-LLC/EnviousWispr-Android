@@ -90,6 +90,7 @@ def run():
             if text in line:
                 print(line.strip(), flush=True)
                 return line.strip()
+    owed_before = eyes.journal_mark()
     helper = None
     try:
         sdk = Path(os.environ.get('ANDROID_HOME', str(Path.home()/'Android/sdk')))
@@ -153,7 +154,8 @@ def run():
         shell('rm -f ' + shlex.quote(remote))
         (args.receipt/'take.log').write_text(''.join(rows))
         (args.receipt/'routing-after.txt').write_text(shell('dumpsys media.audio_policy'))
-        print('CLEANUP helper removed; ' + str(eyes.restore()), flush=True)
+        # Only this run's own debts (#607): a switch the caller set before a batch stays as the caller left it.
+        print('CLEANUP helper removed; ' + str(eyes.restore(since=owed_before)), flush=True)
 
 if __name__ == '__main__':
     run()

@@ -62,6 +62,7 @@ internal object AccessibilityInsertionRules {
          * it, to watch an edit in a field the connection showed empty.
          */
         val placeholderText: String? = null,
+        /**
          * True only on a COMMIT at the end of a complete document-start window where smart
          * insertion appended a single trailing ASCII space (#495).
          */

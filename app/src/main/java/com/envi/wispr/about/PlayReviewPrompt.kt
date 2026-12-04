@@ -322,7 +322,7 @@ internal object PlayReviewPrompt {
                     installSource = { InstallSource.of(activity) },
                     delivered = history::deliveredCreatedAtMs,
                     reserve = prefs::setReviewPromptLastAskedMs,
-                    gateway = playReviewGateway(ReviewManagerFactory.create(activity.applicationContext), activity),
+                    gateway = playReviewGateway({ ReviewManagerFactory.create(activity.applicationContext) }, activity),
                     inForeground = { isForeground(activity) },
                     nothingToInterrupt = {
                         runWentWell() &&
@@ -357,18 +357,25 @@ internal object PlayReviewPrompt {
 }
 
 /**
- * Play's request and launch over [manager] (the real one, or Play's `FakeReviewManager` in a device test). The
+ * Play's request and launch over the manager [managerFactory] builds (the real one, or Play's `FakeReviewManager` in a device test). The
  * prepared [ReviewInfo] goes to the launch unchanged. Nothing listens for the launch's completion, so nothing
  * outlives the call.
  */
 internal fun playReviewGateway(
-    manager: ReviewManager,
+    /** Built only once every hold has passed: an ineligible visit never touches Play, and a build failure is `request_failed`. */
+    managerFactory: () -> ReviewManager,
     activity: Activity,
     outstanding: AtomicBoolean = PLAY_REQUEST_OUTSTANDING,
 ) = ReviewGateway {
     // Our timeout ends only our wait; Play's own request may still be open. One at a time per process: a Play that
     // never answers is asked nothing more until it does (fails closed).
     if (!outstanding.compareAndSet(false, true)) throw PlayRequestStillOpen()
+    val manager = try {
+        managerFactory()
+    } catch (failure: Exception) {
+        outstanding.set(false)
+        throw failure
+    }
     val info = suspendCancellableCoroutine<ReviewInfo> { continuation ->
         // Play's Task cannot drop a listener, so the listener holds only this slot, emptied on cancellation:
         // a late answer never keeps a closed screen alive.

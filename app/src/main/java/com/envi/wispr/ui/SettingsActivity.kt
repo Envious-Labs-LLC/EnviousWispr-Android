@@ -123,7 +123,8 @@ class SettingsActivity : ComponentActivity() {
         }
 
         // #611: Google Play's rating card, only on a fresh open from the launcher icon.
-        if (isFreshLauncherOpen(
+        // Never over the unsupported-phone screen (#449): that screen is the only surface on a blocked phone.
+        if (com.envi.wispr.device.DeviceTier.current != com.envi.wispr.device.DeviceTier.BLOCKED && isFreshLauncherOpen(
                 restored = savedInstanceState != null,
                 action = intent?.action,
                 launcherCategory = intent?.hasCategory(Intent.CATEGORY_LAUNCHER) == true,

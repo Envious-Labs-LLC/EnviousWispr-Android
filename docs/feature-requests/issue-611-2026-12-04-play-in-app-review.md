@@ -136,7 +136,8 @@ Order: onboarding, install source, cooldown (a `lastAskedMs` after `now` holds),
 `gate` runs before the Room read so a held user costs no query.
 
 ### 3.3 Admission (which opens may ask)
-Only a FRESH launcher open: `SettingsActivity.onCreate` with `savedInstanceState == null` AND
+Never on a blocked phone (`DeviceTier.BLOCKED`: the unsupported-phone screen is the only surface; confirming
+review). Only a FRESH launcher open: `SettingsActivity.onCreate` with `savedInstanceState == null` AND
 `intent.action == Intent.ACTION_MAIN` AND `intent.hasCategory(Intent.CATEGORY_LAUNCHER)` AND
 `intent.data == null` AND the sender is the default home app (`openedByHomeApp`: the activity's referrer
 against the resolved `CATEGORY_HOME` package, with a manifest `<queries>` entry for it; Android Settings'
@@ -173,7 +174,8 @@ listener cancels it on the first focus loss. It is never restarted on resume or 
    defaults on an I/O error).
 4. `gate`, then the DAO read (exception ends the attempt), then `decide`. A `Hold` ends silently: holds are
    the normal case on every open and send no row.
-5. At most one Play request open per process: our timeout ends only our wait, so a Play that never answers is
+5. Play's manager is built only here, after every hold passed (an ineligible visit never touches Play; a build
+   failure is `request_failed`; confirming review). At most one Play request open per process: our timeout ends only our wait, so a Play that never answers is
    asked nothing more until it does, a silent hold with no row since Play was not asked (`PlayRequestStillOpen`;
    code review rounds 13 and 14). `requestReviewFlow()` awaited with `withTimeoutOrNull(5_000)`; cancellation propagates. Failure, timeout or
    synchronous exception: row `request_failed`, nothing written. From this step on, a cancellation before the

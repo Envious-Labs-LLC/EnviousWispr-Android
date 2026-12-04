@@ -205,13 +205,14 @@ class CustomTermRepositoryTest {
     @Test fun aFormUndoneWhileEditingIsNotSavedBack() = runBlocking {
         val kerav = checkNotNull(repository.saveLearned("Kerav", "Kairav"))
         checkNotNull(repository.saveLearned("Kairo", "Kairav"))
+        checkNotNull(repository.saveLearned("Kayrav", "Kairav"))
         assertEquals(1, repository.dismissLearned(listOf(kerav.revision)))
         val saved = repository.promoteLearned(
             "learned:kairav",
             CustomTerm("Kairav", listOf("Kerav", "Kairo", "Kairaw")),
-            shownHeard = listOf("Kerav", "Kairo"),
+            shownHeard = listOf("Kerav", "Kairo", "Kayrav"),
         )
-        assertEquals("undone dropped, kept and typed saved", listOf("Kairo", "Kairaw"), saved.term.aliases)
+        assertEquals("undone and user-removed dropped, kept and typed saved", listOf("Kairo", "Kairaw"), saved.term.aliases)
     }
 
     /** A learned-only row picked before the word became one of the user's own is not deleted under its old key. */

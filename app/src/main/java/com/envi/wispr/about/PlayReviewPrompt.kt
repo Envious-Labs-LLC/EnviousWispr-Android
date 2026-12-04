@@ -9,6 +9,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.lifecycleScope
 import com.envi.wispr.history.TranscriptRepository
 import com.envi.wispr.settings.AppPreferences
+import com.envi.wispr.shortcuts.RecordingOverlayState
 import com.envi.wispr.telemetry.AnalyticsEvent
 import com.envi.wispr.telemetry.InstallSource
 import com.envi.wispr.telemetry.Telemetry
@@ -93,11 +94,12 @@ internal object ReviewPolicy {
 
 /**
  * Only a fresh open from the launcher icon may ask. Every other way into the app (the microphone redirect, the
- * polish notice, the accessibility guide's return) is an explicit intent with no action, and a restored or
- * recreated activity has saved state.
+ * polish notice, the accessibility guide's return) is an explicit intent with no action, a restored or recreated
+ * activity has saved state, and a cold return from Recents replays the launcher intent with
+ * `FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY`, which [fromRecents] carries.
  */
-internal fun isFreshLauncherOpen(restored: Boolean, action: String?, launcherCategory: Boolean, hasData: Boolean): Boolean =
-    !restored && action == Intent.ACTION_MAIN && launcherCategory && !hasData
+internal fun isFreshLauncherOpen(restored: Boolean, action: String?, launcherCategory: Boolean, hasData: Boolean, fromRecents: Boolean): Boolean =
+    !restored && !fromRecents && action == Intent.ACTION_MAIN && launcherCategory && !hasData
 
 /** Play's prepared card. [launch] must not suspend; [done] reports whether Play's own flow completed. */
 internal fun interface ReviewFlow {
@@ -120,6 +122,8 @@ internal class PlayReviewAttempt(
     private val reserve: suspend (nowMs: Long) -> Unit,
     private val gateway: ReviewGateway,
     private val inForeground: () -> Boolean,
+    /** True when no dictation is starting, recording or processing: the card never lands on a take. */
+    private val dictationIdle: () -> Boolean,
     private val detachListeners: () -> Unit,
     private val report: (ReviewPromptResult) -> Unit,
     private val clock: () -> Long = System::currentTimeMillis,
@@ -152,7 +156,7 @@ internal class PlayReviewAttempt(
                 return
             }
             if (eligibility != ReviewEligibility.Ask) return
-            if (!inForeground()) return
+            if (!inForeground() || !dictationIdle()) return
             requestStarted = true
             val flow = try {
                 withTimeoutOrNull(requestTimeoutMs) { gateway.request() }
@@ -174,7 +178,7 @@ internal class PlayReviewAttempt(
                 return
             }
             // From here to the launch call nothing suspends, so no cancellation can land between check and launch.
-            if (!inForeground()) {
+            if (!inForeground() || !dictationIdle()) {
                 send(ReviewPromptResult.NOT_RESUMED)
                 return
             }
@@ -240,6 +244,7 @@ internal object PlayReviewPrompt {
                     reserve = prefs::setReviewPromptLastAskedMs,
                     gateway = playGateway(activity),
                     inForeground = { isForeground(activity) },
+                    dictationIdle = { RecordingOverlayState.snapshots.value.phase == RecordingOverlayState.Phase.IDLE },
                     detachListeners = detach,
                     report = { Telemetry.capture(AnalyticsEvent.ReviewPromptRequested(it)) },
                 ).run()

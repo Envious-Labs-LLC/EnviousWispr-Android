@@ -138,7 +138,8 @@ Order: onboarding, install source, cooldown (a `lastAskedMs` after `now` holds),
 ### 3.3 Admission (which opens may ask)
 Only a FRESH launcher open: `SettingsActivity.onCreate` with `savedInstanceState == null` AND
 `intent.action == Intent.ACTION_MAIN` AND `intent.hasCategory(Intent.CATEGORY_LAUNCHER)` AND
-`intent.data == null`. Every other sender in the tree uses an explicit intent with no action and is excluded
+`intent.data == null` AND the intent does not carry `FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY` (a cold return from
+Recents after the process died replays the launcher intent with a null bundle; code review round 4). Every other sender in the tree uses an explicit intent with no action and is excluded
 by construction: the microphone redirect (`VoiceInputActivity`), the polish-notice notification
 (`DictationNotificationController.showPolishNotice`), the accessibility guide return
 (`AccessibilityGuideActivity`). Restoration, Recents and warm resumes never reach `onCreate` with a null
@@ -157,7 +158,9 @@ listener cancels it on the first focus loss. It is never restarted on resume or 
    the Play Task's completion. It prevents two simultaneous attempts in one process; it is never a permanent
    latch.
 2. Wait for the shell's first loaded frame (`shell.loaded`) with onboarding not showing, then `delay(1_500)`.
-   Before requesting, require the activity RESUMED with window focus.
+   Before requesting, require the activity RESUMED with window focus AND no take in progress
+   (`RecordingOverlayState.snapshots.value.phase == IDLE`, the session owner's own state, read only; a
+   bubble-started take can be recording while the app opens; code review round 4).
 3. Authoritative read: new `AppPreferences.readReviewPromptPrefs(): ReviewPromptPrefs?` reading
    `dataStore.data.first()` once; an exception returns null and ends the attempt (never `state`, which emits
    defaults on an I/O error).
@@ -168,7 +171,7 @@ listener cancels it on the first focus loss. It is never restarted on resume or 
    launch call emits `not_resumed` exactly once (in a `NonCancellable` block).
 6. Reserve the cooldown: `AppPreferences.setReviewPromptLastAskedMs(clock())`. Failure: row
    `cooldown_write_failed`, no launch.
-7. On main, recheck RESUMED and window focus; if lost (or the job was cancelled after step 6), keep the
+7. On main, recheck RESUMED, window focus and an idle take; if any is lost (or the job was cancelled after step 6), keep the
    reservation and send `not_resumed`.
 8. After the final foreground check, on main and without suspending: detach the pause and focus listeners (the
    card itself takes focus), then `launchReviewFlow(activity, info)`. A synchronous exception: `launch_failed`.

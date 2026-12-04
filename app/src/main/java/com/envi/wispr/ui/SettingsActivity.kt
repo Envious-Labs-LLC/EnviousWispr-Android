@@ -122,6 +122,7 @@ class SettingsActivity : ComponentActivity() {
                 action = intent?.action,
                 launcherCategory = intent?.hasCategory(Intent.CATEGORY_LAUNCHER) == true,
                 hasData = intent?.data != null,
+                fromRecents = (intent?.flags ?: 0) and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0,
             )
         ) {
             PlayReviewPrompt.start(

@@ -88,11 +88,12 @@ class PlayReviewPromptTest {
     @Test
     fun onlyAFreshOpenFromTheLauncherIconMayAsk() {
         val main = android.content.Intent.ACTION_MAIN
-        assertTrue(isFreshLauncherOpen(restored = false, action = main, launcherCategory = true, hasData = false))
-        assertFalse("restored or recreated", isFreshLauncherOpen(restored = true, action = main, launcherCategory = true, hasData = false))
-        assertFalse("explicit intents: microphone redirect, polish notice, guide return", isFreshLauncherOpen(false, null, false, false))
-        assertFalse("MAIN without the launcher category", isFreshLauncherOpen(false, main, false, false))
-        assertFalse("an open carrying data", isFreshLauncherOpen(false, main, true, true))
+        assertTrue(isFreshLauncherOpen(restored = false, action = main, launcherCategory = true, hasData = false, fromRecents = false))
+        assertFalse("restored or recreated", isFreshLauncherOpen(restored = true, action = main, launcherCategory = true, hasData = false, fromRecents = false))
+        assertFalse("a cold return from Recents replays the launcher intent", isFreshLauncherOpen(false, main, true, false, fromRecents = true))
+        assertFalse("explicit intents: microphone redirect, polish notice, guide return", isFreshLauncherOpen(false, null, false, false, false))
+        assertFalse("MAIN without the launcher category", isFreshLauncherOpen(false, main, false, false, false))
+        assertFalse("an open carrying data", isFreshLauncherOpen(false, main, true, true, false))
     }
 
     /** One attempt's doubles; [run] drives it under a test dispatcher. */
@@ -105,6 +106,7 @@ class PlayReviewPromptTest {
         val reserved = mutableListOf<Long>()
         var historyReads = 0
         var foreground = true
+        var idle = true
         var detaches = 0
         var launches = 0
         var failReserve = false
@@ -123,6 +125,7 @@ class PlayReviewPromptTest {
             reserve = { if (failReserve) error("disk full"); reserved += it },
             gateway = { request() },
             inForeground = { foreground },
+            dictationIdle = { idle },
             detachListeners = { detaches++; order += "detach" },
             report = { reports += it },
             clock = { now },
@@ -220,6 +223,19 @@ class PlayReviewPromptTest {
     }
 
     @Test
+    fun aDictationInProgressIsNeverInterrupted() = runTest {
+        val before = Rig().apply { idle = false }
+        before.attempt(StandardTestDispatcher(testScheduler)).run()
+        assertTrue("a take running at the start sends nothing", before.reports.isEmpty() && before.reserved.isEmpty() && before.launches == 0)
+
+        val during = Rig()
+        during.request = { during.idle = false; during.flow() }
+        during.attempt(StandardTestDispatcher(testScheduler)).run()
+        assertEquals("a take started while Play prepared: no launch", listOf(ReviewPromptResult.NOT_RESUMED), during.reports)
+        assertEquals(0, during.launches)
+    }
+
+    @Test
     fun cancellationWhileTheRequestIsPendingIsNotResumedOnceAndNeverRestarts() = runTest {
         val rig = Rig()
         val started = CompletableDeferred<Unit>()
@@ -240,7 +256,7 @@ class PlayReviewPromptTest {
         val gate = CompletableDeferred<Unit>()
         val slowPrefs = PlayReviewAttempt(
             readPrefs = { gate.await(); ready }, installSource = { InstallSource.PLAY }, delivered = { rig.history },
-            reserve = { rig.reserved += it }, gateway = { rig.flow() }, inForeground = { true }, detachListeners = {},
+            reserve = { rig.reserved += it }, gateway = { rig.flow() }, inForeground = { true }, dictationIdle = { true }, detachListeners = {},
             report = { rig.reports += it }, clock = { now }, zone = { utc }, io = StandardTestDispatcher(testScheduler), inFlight = rig.guard,
         )
         val job = launch { slowPrefs.run() }

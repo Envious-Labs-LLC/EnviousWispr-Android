@@ -201,6 +201,19 @@ class CustomTermRepositoryTest {
         assertEquals(2, repository.list().size)
     }
 
+    /** A form undone while the editor was open is not saved back as one of the user's aliases. */
+    @Test fun aFormUndoneWhileEditingIsNotSavedBack() = runBlocking {
+        val kerav = checkNotNull(repository.saveLearned("Kerav", "Kairav"))
+        checkNotNull(repository.saveLearned("Kairo", "Kairav"))
+        assertEquals(1, repository.dismissLearned(listOf(kerav.revision)))
+        val saved = repository.promoteLearned(
+            "learned:kairav",
+            CustomTerm("Kairav", listOf("Kerav", "Kairo", "Kairaw")),
+            shownHeard = listOf("Kerav", "Kairo"),
+        )
+        assertEquals("undone dropped, kept and typed saved", listOf("Kairo", "Kairaw"), saved.term.aliases)
+    }
+
     /** A learned-only row picked before the word became one of the user's own is not deleted under its old key. */
     @Test fun aRowThatChangedOwnerIsNotDeletedByItsOldKey() = runBlocking {
         val pair = checkNotNull(repository.saveLearned("Kerav", "Kairav"))

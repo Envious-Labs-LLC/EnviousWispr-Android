@@ -73,8 +73,13 @@ internal class CustomTermRepository(private val database: EnviousWisprDatabase) 
     /**
      * Edit on a learned word makes it the user's own. [key] is the row's DictionaryListEntry.key, resolved inside the
      * write; a row that is gone or now belongs to a My Words entry is refused. Every fix currently learned for it is
-     * dropped (not dismissed, so nothing is blocked) and [term] is added as a My Words entry. A form learned after the
-     * editor opened (not in [shownHeard]) is kept as an alias rather than lost. A refused add rolls everything back.
+     * dropped (not dismissed, so nothing is blocked) and [term] is added as a My Words entry. A refused add rolls
+     * everything back. The saved aliases are decided against the row as it is now, for every case of a heard form:
+     * - shown in the editor, kept by the user, still learned: saved;
+     * - shown and kept, but undone or removed since (no longer learned): dropped, so an Undo is never reversed;
+     * - shown and removed by the user: dropped;
+     * - learned after the editor opened (not in [shownHeard]): saved, so it is not lost;
+     * - typed by the user (not a shown form): saved.
      */
     suspend fun promoteLearned(
         key: String,
@@ -85,8 +90,10 @@ internal class CustomTermRepository(private val database: EnviousWisprDatabase) 
         val row = currentRows()[key]?.takeIf { it.record == null }
             ?: error("That word changed. Open it again to edit it.")
         val shown = shownHeard.mapTo(mutableSetOf(), ::normalizedLearnedForm)
+        val current = row.heardForms.mapTo(mutableSetOf(), ::normalizedLearnedForm)
+        val kept = term.aliases.filter { alias -> normalizedLearnedForm(alias).let { it !in shown || it in current } }
         val arrived = row.heardForms.filter { normalizedLearnedForm(it) !in shown }
-        val aliases = (term.aliases + arrived).distinctBy(::normalizedLearnedForm)
+        val aliases = (kept + arrived).distinctBy(::normalizedLearnedForm)
         val normalized = normalizeForStorage(term.copy(aliases = aliases))
         row.learnedRevisions.chunked(500).forEach { database.learnedDictionaryPairDao().forget(it) }
         addInside(normalized, nowMs)

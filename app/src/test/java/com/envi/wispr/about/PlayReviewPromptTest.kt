@@ -132,7 +132,7 @@ class PlayReviewPromptTest {
             readPrefs = { prefs },
             installSource = { source },
             delivered = { historyReads++; if (historyFails) error("disk"); history },
-            modelUpdatePending = { updatePending },
+            modelUpdateQuestion = { updatePending },
             reserve = { if (failReserve) error("disk full"); reserved += it; onReserve() },
             gateway = { request() },
             inForeground = { foreground },
@@ -247,7 +247,7 @@ class PlayReviewPromptTest {
     }
 
     @Test
-    fun aPendingModelUpdateLetsItsQuestionGoFirst() = runTest {
+    fun aVisitShowingTheModelUpdateQuestionNeverShowsTheCard() = runTest {
         val rig = Rig().apply { updatePending = true }
         rig.attempt(StandardTestDispatcher(testScheduler)).run()
         assertTrue(rig.reports.isEmpty() && rig.reserved.isEmpty() && rig.launches == 0)
@@ -289,7 +289,7 @@ class PlayReviewPromptTest {
         val gate = CompletableDeferred<Unit>()
         val slowPrefs = PlayReviewAttempt(
             readPrefs = { gate.await(); ready }, installSource = { InstallSource.PLAY }, delivered = { rig.history },
-            reserve = { rig.reserved += it }, gateway = { rig.flow() }, modelUpdatePending = { false }, inForeground = { true }, nothingToInterrupt = { true }, detachListeners = {},
+            reserve = { rig.reserved += it }, gateway = { rig.flow() }, modelUpdateQuestion = { false }, inForeground = { true }, nothingToInterrupt = { true }, detachListeners = {},
             report = { rig.reports += it }, clock = { now }, zone = { utc }, io = StandardTestDispatcher(testScheduler), inFlight = rig.guard,
         )
         val job = launch { slowPrefs.run() }

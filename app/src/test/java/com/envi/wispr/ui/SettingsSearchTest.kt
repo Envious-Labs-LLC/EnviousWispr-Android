@@ -47,6 +47,10 @@ class SettingsSearchTest {
             val results = index.search(query = query, developerUnlocked = false)
             assertEquals(query, "whats-new-rate-on-play", results.firstOrNull()?.entry?.id)
         }
+        assertTrue(
+            "feedback is the in-app form's word, never a public rating",
+            index.search(query = "feedback", developerUnlocked = false).none { it.entry.id == "whats-new-rate-on-play" },
+        )
     }
 
     @Test

@@ -437,7 +437,7 @@ internal object SettingsSearchCatalog {
             title = "Rate EnviousWispr on Google Play",
             description = "Open What's New and tap Rate EnviousWispr on Google Play",
             breadcrumb = "What's New",
-            keywords = listOf("rate", "rating", "review", "stars", "feedback"),
+            keywords = listOf("rate", "rating", "review", "stars"),
             synonymPhrases = listOf("leave a review", "rate the app", "write a review"),
         ),
         SettingsSearchEntry(

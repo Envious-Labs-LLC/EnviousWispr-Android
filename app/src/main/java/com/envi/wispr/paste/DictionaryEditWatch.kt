@@ -50,6 +50,9 @@ internal class DictionaryEditWatch(
         @Volatile var deadline: Long,
         /** #574: this chain began after an input restart; a further session change ends it. */
         val rearmed: Boolean = false,
+        /** #574: a re-armed chain's post-activation guard ([RearmStep.Rearm.guardFrom], [cancelsAfterRearm]). */
+        val guardFrom: Long = Long.MAX_VALUE,
+        val guardUntil: Long = Long.MIN_VALUE,
     ) {
         var eventRevision = 0
         @Volatile var text: String = insertion.text
@@ -145,7 +148,8 @@ internal class DictionaryEditWatch(
         main.postAtTime(expire, now + WATCH_MS)
         setListening(true)
         DebugLogger.log(TAG, "Awaiting input entry=$entry startSeen=${prior != null} fieldChars=${insertion.text.length} insertedChars=${insertion.end - insertion.start}", takeId)
-        if (prior != null) step(waiting, rearm.onStart(prior.generation, prior.packageName, prior.optedOut, now))
+        // Judged only while that start's session is still the live, learnable one: a finish seen since cancels unprobed.
+        if (prior != null) step(waiting, rearm.onReplayedStart(prior, learnableGeneration(packageName), now))
     }
 
     /**
@@ -244,7 +248,14 @@ internal class DictionaryEditWatch(
             // kept by the tracker until verification, then here, then by the wait).
             val current = watch ?: return
             val onTarget = move == FocusMove.REMEMBERED_VIEW && runCatching { isTarget(current.target.node) }.getOrDefault(false)
-            if (eventTime >= current.armedAt && focusSignal(move, onTarget) == FocusSignal.DEPARTURE) current.departed = true
+            val signal = focusSignal(move, onTarget)
+            // A re-armed chain's guard: a window change or departure stamped from the final proof's launch through the
+            // guard cancels it outright, whenever delivered; the final read's cached window list may predate it.
+            if (current.rearmed && cancelsAfterRearm(signal, eventTime, current.guardFrom, current.guardUntil)) {
+                cancel("focus_moved_after_rearm")
+                return
+            }
+            if (eventTime >= current.armedAt && signal == FocusSignal.DEPARTURE) current.departed = true
             return
         }
         val onTarget = move == FocusMove.REMEMBERED_VIEW && runCatching { isTarget(waiting.target.node) }.getOrDefault(false)
@@ -351,7 +362,8 @@ internal class DictionaryEditWatch(
     private fun rearm(waiting: Awaiting, proved: RearmStep.Rearm) {
         awaiting = null
         // The expiry stays posted at the original deadline and listening stays on.
-        val observation = Observation(proved.insertion, waiting.target, proved.generation, waiting.takeId, proved.cutoff, proved.deadline, rearmed = true)
+        val observation = Observation(proved.insertion, waiting.target, proved.generation, waiting.takeId, proved.cutoff, proved.deadline,
+            rearmed = true, guardFrom = proved.guardFrom, guardUntil = proved.guardUntil)
         watch = observation
         note(observation, "Watching edits after input restart entry=${waiting.rearm.entry} fieldChars=${proved.insertion.text.length}")
     }

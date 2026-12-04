@@ -229,7 +229,20 @@ internal sealed interface RearmStep {
      * Start a fresh edit chain from the ORIGINAL [insertion] at [generation]. Only events at or after [cutoff] may
      * supply a correction; [deadline] is the original watch's, never reset.
      */
-    data class Rearm(val insertion: ObservedInsertion, val generation: Long, val cutoff: Long, val deadline: Long) : RearmStep
+    data class Rearm(
+        val insertion: ObservedInsertion,
+        val generation: Long,
+        val cutoff: Long,
+        val deadline: Long,
+        /**
+         * When the final proof launched (uptime): a window change or departure stamped from here until [guardUntil] that
+         * reaches the re-armed watch, delivered before or after activation, cancels it ([cancelsAfterRearm]).
+         */
+        val guardFrom: Long,
+    ) : RearmStep {
+        /** The end of the post-activation guard: [cutoff] plus [EditWatchRearm.SETTLE_MS]. */
+        val guardUntil: Long get() = cutoff + EditWatchRearm.SETTLE_MS
+    }
 }
 
 /**
@@ -279,7 +292,7 @@ internal class EditWatchRearm<E>(
     private sealed interface Phase {
         data object AwaitingStart : Phase
         /** [final]: the proof after the settle hold; its passing answer re-arms ([settled]). */
-        class Proving(val generation: Long, val token: Int, val final: Boolean = false) : Phase {
+        class Proving(val generation: Long, val token: Int, val final: Boolean = false, val launchedFrom: Long = 0L) : Phase {
             /** Its off-main read has begun ([proofLaunched]); only from then can a focus change make it stale. */
             var launched = false
         }
@@ -335,6 +348,18 @@ internal class EditWatchRearm<E>(
                 RearmStep.Prove(generation, token)
             }
         }
+    }
+
+    /**
+     * A start the pipe already saw between the write and verification, replayed now ([InputSinceWrite.OneStart]).
+     * [liveGeneration] is the pipe's live, learnable session for the target package now
+     * ([EditorInputSession.learnableGeneration]): unless it is that start's own, the session has since finished or
+     * moved (or stopped allowing learning), so no proof is launched for it.
+     */
+    fun onReplayedStart(start: RearmStart, liveGeneration: Long?, now: Long): RearmStep = when {
+        phase != Phase.AwaitingStart -> onStart(start.generation, start.packageName, start.optedOut, now)
+        liveGeneration != start.generation -> end("replayed_start_not_live")
+        else -> onStart(start.generation, start.packageName, start.optedOut, now)
     }
 
     /** An input session finished on the pipe. Before the start it only clears the way; during the read it moves the session. */
@@ -404,11 +429,12 @@ internal class EditWatchRearm<E>(
     }
 
     /**
-     * A focus event during the wait, classified by [focusSignal]. A departure (another view took focus) ends a running
-     * proof or a resolution; an ambiguous window change marks a launched proof, or a passed one still resolving, stale,
-     * so activation re-proves instead; so does either during the settle hold. Before any start, neither matters: the
-     * proof reads focus itself. An event from before [focusSince] predates the write and is ignored; a departure from
-     * the write on that was delivered only after the wait began ([evidenceSince]) ends it, whatever the phase.
+     * A focus event during the wait, classified by [focusSignal]. A departure (another view took focus) ends the wait
+     * in every phase, before any start included: focus left the field after the write. An ambiguous window change marks a
+     * launched proof, or a passed one still resolving or settling, stale, so activation re-proves instead; before a read
+     * launches it does not matter, since the read reads focus itself. An event from before [focusSince] predates the
+     * write and is ignored; a departure from the write on that was delivered only after the wait began ([evidenceSince])
+     * ends it too.
      */
     fun onFocusSignal(signal: FocusSignal, eventTime: Long): RearmStep {
         if (phase == Phase.Ended || eventTime < focusSince) return RearmStep.Wait
@@ -416,7 +442,8 @@ internal class EditWatchRearm<E>(
         val running = (phase as? Phase.Proving)?.launched == true || phase is Phase.Resolving || phase is Phase.Settling
         return when (signal) {
             FocusSignal.NONE -> RearmStep.Wait
-            FocusSignal.DEPARTURE -> if (running) end("focus_moved_during_proof") else RearmStep.Wait
+            // Before any start or read too: focus left the field after the write, so a later start proves nothing.
+            FocusSignal.DEPARTURE -> end(if (running) "focus_moved_during_proof" else "focus_moved_while_awaiting_input")
             FocusSignal.AMBIGUOUS -> { if (running) focusStale = true; RearmStep.Wait }
         }
     }
@@ -466,7 +493,7 @@ internal class EditWatchRearm<E>(
             else -> null
         }
         if (failed != null) return end(failed)
-        val proved = RearmStep.Rearm(insertion, proving.generation, now, deadline)
+        val proved = RearmStep.Rearm(insertion, proving.generation, now, deadline, guardFrom = proving.launchedFrom)
         if (held.isNotEmpty()) {
             phase = Phase.Resolving(proved)
             return RearmStep.ResolveHeld
@@ -510,7 +537,7 @@ internal class EditWatchRearm<E>(
         }
         gate(settling.proved, learnableGeneration, ownersCurrent, now)?.let { return it }
         val token = ++tokens
-        phase = Phase.Proving(settling.proved.generation, token, final = true)
+        phase = Phase.Proving(settling.proved.generation, token, final = true, launchedFrom = now)
         return RearmStep.Prove(settling.proved.generation, token)
     }
 
@@ -549,6 +576,14 @@ internal class EditWatchRearm<E>(
         const val SETTLE_MS = 150L
     }
 }
+
+/**
+ * #574: whether a focus [signal] reaching a re-armed watch cancels it outright: any window change or departure stamped
+ * within its post-activation guard ([RearmStep.Rearm.guardFrom], [RearmStep.Rearm.guardUntil]), whenever delivered. The
+ * final proof's cached window read may predate it, and a late event can only cancel, never re-arm.
+ */
+internal fun cancelsAfterRearm(signal: FocusSignal, eventTime: Long, guardFrom: Long, guardUntil: Long): Boolean =
+    signal != FocusSignal.NONE && eventTime >= guardFrom && eventTime < guardUntil
 
 /** #574: what a focus event means for a waiting watch ([EditWatchRearm.onFocusSignal]). */
 internal enum class FocusSignal { NONE, DEPARTURE, AMBIGUOUS }

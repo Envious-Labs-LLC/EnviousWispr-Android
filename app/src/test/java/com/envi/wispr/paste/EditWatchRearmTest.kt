@@ -240,7 +240,7 @@ class EditWatchRearmTest {
         val rearm = armed(wait, wait.answered(prove(wait).token, read(), 12L, true, 1_200L), 12L)
         assertEquals(FINAL, rearm.cutoff)
         val watch = sources.getValue("DictionaryEditWatch.kt")
-        assertTrue(watch.contains("Observation(proved.insertion, waiting.target, proved.generation, waiting.takeId, proved.cutoff, proved.deadline, rearmed = true)"))
+        assertTrue(watch.contains("Observation(proved.insertion, waiting.target, proved.generation, waiting.takeId, proved.cutoff, proved.deadline,\n            rearmed = true, guardFrom = proved.guardFrom, guardUntil = proved.guardUntil)"))
         assertTrue(watch.contains("event.eventTime < current.armedAt -> \"event_before_arm\""))
     }
 
@@ -397,7 +397,7 @@ class EditWatchRearmTest {
         val await = slice(watch, "fun awaitInput(", "\n    }\n")
         assertTrue(await.contains("if (target.eventHost != null)"))
         // A start seen between the write and verification is judged at once, by the same machine.
-        assertTrue(await.contains("if (prior != null) step(waiting, rearm.onStart(prior.generation, prior.packageName, prior.optedOut, now))"))
+        assertTrue(await.contains("if (prior != null) step(waiting, rearm.onReplayedStart(prior, learnableGeneration(packageName), now))"))
     }
 
     @Test fun theProofRefreshesTheSavedNodeOffMainAndNeverSearchesForFocus() {
@@ -573,7 +573,8 @@ class EditWatchRearmTest {
     @Test fun a5AWindowChangeBeforeTheReadLaunchesOrBeforeAnyStartIsIgnored() {
         val before = waiting()
         assertEquals(RearmStep.Wait, before.onFocusSignal(FocusSignal.AMBIGUOUS, AFTER))
-        assertEquals(RearmStep.Wait, before.onFocusSignal(FocusSignal.DEPARTURE, AFTER))
+        // A departure is not: it ends the wait before any start too (Codex round 10, finding 2).
+        assertEquals(RearmStep.Cancel("focus_moved_while_awaiting_input"), before.onFocusSignal(FocusSignal.DEPARTURE, AFTER))
         // A proof deferred behind a pre-start source check has not launched its read: the change predates it.
         val deferred = waiting()
         val proof = prove(deferred)
@@ -1158,7 +1159,7 @@ class EditWatchRearmTest {
         val watch = sources.getValue("DictionaryEditWatch.kt")
         assertTrue(slice(watch, "fun awaitInput(", "\n    }\n").contains("focusSince = writeAt)"))
         assertTrue(slice(watch, "fun focusChanged(", "\n    }\n")
-            .contains("if (eventTime >= current.armedAt && focusSignal(move, onTarget) == FocusSignal.DEPARTURE) current.departed = true"))
+            .contains("if (eventTime >= current.armedAt && signal == FocusSignal.DEPARTURE) current.departed = true"))
         assertTrue(watch.contains("since, current.armedAt, current.deadline, focusSince = current.armedAt)"))
     }
 
@@ -1219,6 +1220,69 @@ class EditWatchRearmTest {
         assertTrue(service.indexOf("tracker.recordWindowRemoved(event.windowId, event.eventTime)") in 0 until service.indexOf("dictionaryWatch?.windowRemoved(event.windowId)"))
         assertTrue(slice(sources.getValue("EditorTargetTracker.kt"), "fun recordWindowRemoved(", "\n    }\n")
             .contains("if (pinnedTarget?.windowId == windowId) pinWindowRemovedAt = maxOf(pinWindowRemovedAt, eventTime)"))
+    }
+
+    // ---- Codex round 10, finding 1: a post-activation guard on the re-armed watch --------------------------------
+
+    @Test fun aWindowChangeStampedDuringTheFinalReadCancelsTheReArmedWatchWhicheverSideOfActivationItLands() {
+        // Delivered BEFORE the final answer: the read is stale, so it re-proves and never re-arms on that answer.
+        val early = passed()
+        val f = early.settled(12L, true, SETTLED) as RearmStep.Prove
+        early.proofLaunched(f.token)
+        early.onFocusSignal(FocusSignal.AMBIGUOUS, SETTLED + 10)
+        assertTrue(early.answered(f.token, read(), 12L, true, FINAL) is RearmStep.Prove)
+        // Delivered AFTER activation: the re-arm carries its guard, from the final read's launch through SETTLE_MS on.
+        val wait = passed()
+        val rearm = armed(wait, RearmStep.Settle, 12L)
+        assertEquals(SETTLED, rearm.guardFrom)
+        assertEquals(FINAL + EditWatchRearm.SETTLE_MS, rearm.guardUntil)
+        // Stamped during the final read, delivered late: cancels. So does any window change or departure in the guard.
+        assertTrue(cancelsAfterRearm(FocusSignal.AMBIGUOUS, SETTLED + 10, rearm.guardFrom, rearm.guardUntil))
+        assertTrue(cancelsAfterRearm(FocusSignal.AMBIGUOUS, SETTLED, rearm.guardFrom, rearm.guardUntil))
+        assertTrue(cancelsAfterRearm(FocusSignal.DEPARTURE, FINAL + 100, rearm.guardFrom, rearm.guardUntil))
+        assertTrue(cancelsAfterRearm(FocusSignal.AMBIGUOUS, FINAL + EditWatchRearm.SETTLE_MS - 1, rearm.guardFrom, rearm.guardUntil))
+        // After the guard, before the final read, or the target's own focus: nothing (edits stay source-checked).
+        assertTrue(!cancelsAfterRearm(FocusSignal.AMBIGUOUS, FINAL + EditWatchRearm.SETTLE_MS, rearm.guardFrom, rearm.guardUntil))
+        assertTrue(!cancelsAfterRearm(FocusSignal.DEPARTURE, SETTLED - 1, rearm.guardFrom, rearm.guardUntil))
+        assertTrue(!cancelsAfterRearm(FocusSignal.NONE, FINAL + 10, rearm.guardFrom, rearm.guardUntil))
+        // Wiring: the re-armed watch carries the guard, and a guarded signal cancels it outright before anything else.
+        val watch = sources.getValue("DictionaryEditWatch.kt")
+        assertTrue(slice(watch, "private fun rearm(", "\n    }\n").contains("rearmed = true, guardFrom = proved.guardFrom, guardUntil = proved.guardUntil)"))
+        val changed = slice(watch, "fun focusChanged(", "\n    }\n")
+        assertTrue(changed.indexOf("if (current.rearmed && cancelsAfterRearm(signal, eventTime, current.guardFrom, current.guardUntil)) {") in
+            0 until changed.indexOf("current.departed = true"))
+        assertTrue(changed.contains("cancel(\"focus_moved_after_rearm\")"))
+    }
+
+    // ---- Codex round 10, finding 2: a departure before any start ends the wait ----------------------------------
+
+    @Test fun pasteThenFocusToAButtonThenBackThenAStartNeverReArms() {
+        // A view focus on a button (not an editor the tracker remembers) is a departure.
+        assertEquals(FocusSignal.DEPARTURE, focusSignal(focusMove(const("TYPE_VIEW_FOCUSED"), remembered = false, ownWindowState = false), onTarget = false))
+        val wait = waitingFromWrite()
+        assertEquals(RearmStep.Cancel("focus_moved_while_awaiting_input"), wait.onFocusSignal(FocusSignal.DEPARTURE, 1_050L))
+        // Back to the field, then its session starts: the ended wait answers nothing.
+        assertEquals(RearmStep.Wait, wait.onFocusSignal(FocusSignal.NONE, 1_060L))
+        assertEquals(RearmStep.Wait, wait.onStart(12L, pkg, false, 1_100L))
+        // A focus move from before the write (the runner's own refocus) is still ignored.
+        val early = waitingFromWrite()
+        assertEquals(RearmStep.Wait, early.onFocusSignal(FocusSignal.DEPARTURE, 899L))
+        assertTrue(early.onStart(12L, pkg, false, 1_100L) is RearmStep.Prove)
+    }
+
+    // ---- Codex round 10, finding 3: a replayed start whose session already finished ------------------------------
+
+    @Test fun aReplayedStartIsProbedOnlyWhileItsSessionIsStillLiveInEitherCallbackOrder() {
+        val start = RearmStart(12L, pkg, optedOut = false)
+        // The finish came before verification: the live generation moved (or nothing learnable is live): no probe.
+        assertEquals(RearmStep.Cancel("replayed_start_not_live"), waitingFromWrite().onReplayedStart(start, liveGeneration = 13L, now = 1_000L))
+        assertEquals(RearmStep.Cancel("replayed_start_not_live"), waitingFromWrite().onReplayedStart(start, liveGeneration = null, now = 1_000L))
+        // Still live: probed as the start itself would be.
+        val live = waitingFromWrite()
+        val proof = live.onReplayedStart(start, liveGeneration = 12L, now = 1_000L) as RearmStep.Prove
+        assertEquals(12L, proof.generation)
+        // The finish comes after verification instead: the running proof ends on it.
+        assertEquals(RearmStep.Cancel("input_finished_during_proof"), live.onFinish())
     }
 
     private fun const(name: String) = android.view.accessibility.AccessibilityEvent::class.java.getField(name).getInt(null)

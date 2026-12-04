@@ -55,8 +55,11 @@ internal class AudioHistoryRecovery(
     }
 
     fun historyOpened(beforeWords: suspend () -> Boolean) { checkMain(); request(beforeWords) }
-    /** Whether a recovery pass or its transport is still running (#611: the rating card waits for it). */
-    val busy: Boolean get() = current != null || transportDrained?.isCompleted == false
+    /**
+     * Whether a recovery pass or its transport is still running (#611: the rating card waits for it). Read from the
+     * pass's job, not [current]: a pass cancelled before it began never runs its `finally`, so [current] can outlive it.
+     */
+    val busy: Boolean get() = current?.running == true || transportDrained?.isCompleted == false
     fun recordAdmitted() { checkMain(); current?.close() }
     fun authenticatedRefs(): Set<RecoveryRecordRef> = authenticated.values.toSet()
     fun deleted(takes: Set<UUID>) {
@@ -88,6 +91,8 @@ internal class AudioHistoryRecovery(
     private inner class Pass(private val visibility: Any) {
         val live = AtomicBoolean(true)
         lateinit var job: Job
+        /** Whether this pass's job is still running; false once it ended, ran or not. */
+        val running: Boolean get() = ::job.isInitialized && job.isActive
         var client: RecoverySpeechClient? = null // Main thread only.
         var claimed = false // Main: accepted text may save quietly after foreground/preemption ends.
         @Volatile var take: UUID? = null

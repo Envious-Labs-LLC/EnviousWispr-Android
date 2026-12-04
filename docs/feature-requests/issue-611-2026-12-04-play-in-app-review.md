@@ -174,13 +174,11 @@ listener cancels it on the first focus loss. It is never restarted on resume or 
    launch call emits `not_resumed` exactly once (in a `NonCancellable` block).
 6. Reserve the cooldown: `AppPreferences.setReviewPromptLastAskedMs(clock())`. Failure: row
    `cooldown_write_failed`, no launch.
-7. On main, recheck RESUMED, window focus, no bad ending this run (any take of THIS process run that ended
-   outside `TakeJournalWriter.FINE_ENDINGS`, completed, cancelled, discarded, no_speech, as issue #611 asks:
-   "no failed take in that run". `TakeJournalWriter.badEndingThisRun` is set the moment the owner hands over
-   the ending, before any write, so no queue lag opens a window; no journal yet also holds; code review rounds
-   7 and 8; checked before the request too), no failed delivery this run (`TakeDeliveryObserver.deliveryFailedThisRun`:
-   a take can end `completed` and its words still not land; every service fallback and a failed copy count, the
-   owner's own clipboard copy does not; code review round 9), an idle take and no insertion waiting for its editor
+7. On main, recheck RESUMED, window focus, a clean run (`ReviewRunLedger`, issue #611's "no failed take in that run": a completed take counts only once
+   its words LANDED, committed or pasted; any other delivery of it, any ending but a delivery, cancel, discard or
+   silence, or a completed take still awaiting delivery holds the card. The journal writer reports each ending and
+   `TakeDeliveryObserver` each delivery the moment they happen; no journal also holds. Fail closed, so a mixed
+   clipboard user loses the ask for that run only; code review rounds 7 to 10; checked before the request too), an idle take and no insertion waiting for its editor
    (`PasteAccessibilityService.insertionPending`; a split-screen History retry keeps our app focused; code
    review round 5) and no dictionary Undo notice on screen (`PasteAccessibilityService.undoNoticeShowing`, a
    non-focusable overlay; code review round 6) and no screen reader exploring by touch

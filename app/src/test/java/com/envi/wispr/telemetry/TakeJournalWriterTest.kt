@@ -5,7 +5,6 @@ import com.envi.wispr.ui.TriggerSource
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.TimeUnit
@@ -102,13 +101,11 @@ class TakeJournalWriterTest {
     }
 
     @Test
-    fun aBadEndingIsKnownTheMomentItIsHandedOverAndFineOnesNeverSetIt() {
-        val writer = TakeJournalWriter(FakeDao(), "run-1", {})
-        for (fine in listOf(TerminalReason.COMPLETED, TerminalReason.CANCELLED_RECORDING)) writer.terminal(terminal("t-$fine", fine))
-        assertFalse(writer.badEndingThisRun)
+    fun theRunLedgerHearsEachEndingBeforeAnyWriteIsQueued() {
+        val heard = mutableListOf<String>()
+        val writer = TakeJournalWriter(FakeDao(), "run-1", {}, onEnding = { id, result -> heard += "$id:${result.wire}" })
         writer.terminal(terminal("t-bad", TerminalReason.ASR_BIND_FAILED))
-        assertTrue("set before the queued write runs", writer.badEndingThisRun)
-        assertEquals(setOf("completed", "cancelled", "discarded", "no_speech"), TakeJournalWriter.FINE_ENDINGS.map { it.wire }.toSet())
+        assertEquals("heard synchronously, not on the queue", listOf("t-bad:failed"), heard)
     }
 
     @Test

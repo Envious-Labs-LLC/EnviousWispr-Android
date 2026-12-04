@@ -134,7 +134,7 @@ internal class PlayReviewAttempt(
     private val gateway: ReviewGateway,
     private val inForeground: () -> Boolean,
     /**
-     * True when no take of this process run has ended badly (#611), no dictation is starting, recording or
+     * True when every take of this process run went well ([ReviewRunLedger], #611), no dictation is starting, recording or
      * processing, no insertion (a History retry included) is
      * waiting for its editor, no dictionary Undo notice is on screen, and no screen reader is exploring the app
      * (its actions reach no touch callback, so its users are never asked): the card never lands on a take, a
@@ -238,7 +238,7 @@ internal object PlayReviewPrompt {
         shellLoaded: Flow<Boolean>,
         prefs: AppPreferences,
         history: TranscriptRepository,
-        badEndingThisRun: () -> Boolean,
+        runWentWell: () -> Boolean,
     ): Job =
         activity.lifecycleScope.launch {
             val accessibility = activity.getSystemService(AccessibilityManager::class.java)
@@ -269,7 +269,7 @@ internal object PlayReviewPrompt {
                     gateway = playReviewGateway(ReviewManagerFactory.create(activity.applicationContext), activity),
                     inForeground = { isForeground(activity) },
                     nothingToInterrupt = {
-                        !badEndingThisRun() &&
+                        runWentWell() &&
                             accessibility?.isTouchExplorationEnabled == false &&
                             RecordingOverlayState.snapshots.value.phase == RecordingOverlayState.Phase.IDLE &&
                             !PasteAccessibilityService.insertionPending &&

@@ -518,7 +518,7 @@ internal class EditorTargetTracker(
             late = role == "refocused",
         )
         editorProbesLogged.clear()
-        nothingFocusedSinceMs = -1L
+        focusGap.reset()
         DebugLogger.log(TAG, "Pinned $role editor package=${target.packageName} window=${target.windowId}")
         return DictationTargetPin.PINNED
     }
@@ -702,6 +702,8 @@ internal class EditorTargetTracker(
      * Never changes text and never moves focus across windows.
      */
     fun refocusPinnedNode(): RefocusResult {
+        // A check that does not see "nothing focused" again breaks the gap (Codex round 2 review).
+        focusGap.beginCheck()
         val expected = pinnedTarget ?: return RefocusResult.DECLINED
         if (expected.notes != null) return RefocusResult.DECLINED
         val pinnedNode = expected.node
@@ -745,18 +747,15 @@ internal class EditorTargetTracker(
         }
     }
 
-    /** When the pinned window was first seen with no input focus at all in this pin's refocus checks (#606). */
-    private var nothingFocusedSinceMs = -1L
+    /** The current unbroken stretch of refocus checks that each saw no input focus in the pinned window (#606). */
+    private val focusGap = FocusGap(NOTHING_FOCUSED_GRACE_MS)
 
     /**
-     * Focus that nothing holds is given back only after [NOTHING_FOCUSED_GRACE_MS]: an app that drops focus for a moment
-     * (Telegram's blink, #589) takes it back itself and keeps the commit route, which a focus action would spend.
+     * Focus that nothing holds is given back only after [NOTHING_FOCUSED_GRACE_MS] of checks that ALL saw nothing focused:
+     * an app that drops focus for a moment (Telegram's blink, #589) takes it back itself and keeps the commit route,
+     * which a focus action would spend.
      */
-    private fun nothingFocusedLongEnough(): Boolean {
-        val now = SystemClock.elapsedRealtime()
-        if (nothingFocusedSinceMs < 0) nothingFocusedSinceMs = now
-        return now - nothingFocusedSinceMs >= NOTHING_FOCUSED_GRACE_MS
-    }
+    private fun nothingFocusedLongEnough(): Boolean = focusGap.sawNothing(SystemClock.elapsedRealtime())
 
     /** The editor probes logged for the current pin, so a take's 21 retries log each distinct shape once (#602, #605). */
     private val editorProbesLogged = HashSet<String>()

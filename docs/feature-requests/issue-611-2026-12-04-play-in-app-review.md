@@ -99,9 +99,11 @@ Revised after Codex plan rounds 1 and 2 (all findings adopted).
 
 ### 3.1 Eligibility source
 Eligibility is defined over retained History. A row counts when `status = STATUS_COMPLETED` AND
-`interrupted = 0` AND `createdAtMs <= now` AND `insertionResult` is one of `committed`, `pasted` or `clipboard`
-(an allowlist, added in code review round 1: a history-only audio recovery is stored `completed` and must not
-count, and neither may a fallback copy). This excludes the stale-unrouted recovery
+`interrupted = 0` AND `createdAtMs <= now` AND `insertionResult` is `committed` or `pasted` (an allowlist, from
+code review rounds 1 and 2: a history-only audio recovery is stored `completed` and must not count; a clipboard
+copy is stored `insertion_interrupted` whether the clipboard was the designed destination or a fallback, so no
+clipboard row counts). Accepted limit: a clipboard-only user is never asked automatically and keeps the Rate
+button. Telling the two copies apart would change what the session writer records, outside this change. This excludes the stale-unrouted recovery
 (`TranscriptDao.recoverStaleUnroutedRows` writes `completed` with `interrupted = 1` and `delivery_unknown`).
 A verified manual recovery (`TranscriptRepository.markRecoveredInsertion`, `interrupted = false`) counts once
 at the take's original `createdAtMs`: the user did get those words. Onboarding practice rows are not

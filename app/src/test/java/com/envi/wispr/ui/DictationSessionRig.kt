@@ -1052,7 +1052,7 @@ internal class DictationSessionRig {
         /** Mirrors `TranscriptDao.deliveredCreatedAtMs` (#611). */
         override suspend fun deliveredCreatedAtMs(nowMs: Long): List<Long> = rows.values
             .filter { it.status == TranscriptEntity.STATUS_COMPLETED && !it.interrupted && it.createdAtMs <= nowMs }
-            .filter { it.insertionResult in setOf(com.envi.wispr.insertion.InsertionResults.COMMITTED, com.envi.wispr.insertion.InsertionResults.PASTED, com.envi.wispr.insertion.InsertionResults.CLIPBOARD) }
+            .filter { it.insertionResult in setOf(com.envi.wispr.insertion.InsertionResults.COMMITTED, com.envi.wispr.insertion.InsertionResults.PASTED) }
             .map { it.createdAtMs }
         /** When set, only the take's draft insert fails, so the publication inserts its own row (#235 row 9c). */
         @Volatile var failDraftInsert = false

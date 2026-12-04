@@ -490,6 +490,10 @@ internal class InsertionAttempt(
     }
 
     private fun nodeObservation(record: Verification, read: EditorRead): ObservedInsertion? {
+        // An address bar that dropped the trailing space is observed against the words it kept (#495).
+        AccessibilityInsertionRules.trimmedSpaceRecord(record, read)?.let { trimmed ->
+            return AccessibilityInsertionRules.observation(trimmed, read) { observationRejection = it }
+        }
         val effective = nodeRecord(record, read)
         val observed = AccessibilityInsertionRules.observation(effective, read) { observationRejection = it } ?: return null
         // The native paragraph ending belongs to Notes. Only the words are eligible for a lesson.

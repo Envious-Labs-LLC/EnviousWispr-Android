@@ -900,6 +900,7 @@ class InsertionAttemptTest {
             rawText,
             smartInsertion = true,
             deadlineMs = 2_500L,
+            captureObservation = true,
         )
         assertEquals(InsertionAttempt.Tick.Verified(InsertionRoute.COMMIT), attempt.tick())
         assertEquals(1, attempt.attempts)
@@ -907,6 +908,11 @@ class InsertionAttemptTest {
         assertEquals(0, baseEditor.stagings)
         assertEquals(InsertionAttempt.Evidence.NODE, attempt.evidence)
         assertEquals(expectedLanded, baseEditor.field)
+        // Learning observes the words the address bar kept (#574 sweep: `length_delta_mismatch` on build 349).
+        val observed = checkNotNull(attempt.observation) { "observation refused: ${attempt.observationRejection}" }
+        assertEquals(expectedLanded, observed.text)
+        assertEquals(0, observed.start)
+        assertEquals(expectedLanded.length, observed.end)
 
         // Stale-window variant: frozen surrounding read triggers node rescue, which verifies when only
         // the trailing ASCII space was stripped.
@@ -951,12 +957,14 @@ class InsertionAttemptTest {
             rawText,
             smartInsertion = true,
             deadlineMs = 2_500L,
+            captureObservation = true,
         )
         assertEquals(InsertionAttempt.Tick.Waiting, badAttempt.tick())
         assertEquals(Judgement.MISS, badAttempt.lastJudgement)
         badBase.clock = 2_500L
         assertEquals(InsertionAttempt.Tick.Expired(written = true), badAttempt.tick())
         assertEquals(1, badBase.commits)
+        assertNull(badAttempt.observation)
 
         // Bounded surrounding pipe showing only "Hello" while the node holds double insertion
         // "HelloHello": judgeWindow returns MISS and node rescue confirms "HelloHello" != "Hello",

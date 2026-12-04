@@ -361,6 +361,7 @@ class PasteAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         publishBinding(this)
         configureEventMode(includeContentChanges = false)
+        observeWebTreeApp(null)
         bubble.attach()
         DebugLogger.log(TAG, "Accessibility insertion service connected")
         bubble.discoverOnConnect()
@@ -508,15 +509,20 @@ class PasteAccessibilityService : AccessibilityService() {
         }
     }
 
-    /** Turns the scroll subscription on in a browser that needs it for its page tree, and off in any other app (#604). */
-    private fun observeWebTreeApp(event: AccessibilityEvent) {
-        if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
-        val app = event.packageName?.toString() ?: return
+    /**
+     * Turns the scroll subscription on while a browser that needs it for its page tree holds input focus, and off when
+     * another app's window does (#604). Decided from the focused window, never the event's own app: in split screen an
+     * unfocused pane emits state events too (Codex review r1). Read on connect and on every window change.
+     */
+    private fun observeWebTreeApp(event: AccessibilityEvent?) {
+        if (event != null && event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+            event.eventType != AccessibilityEvent.TYPE_WINDOWS_CHANGED
+        ) return
+        val focused = runCatching {
+            windows.firstOrNull { it.isFocused && it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION }
+        }.getOrNull() ?: return
+        val app = runCatching { focused.root?.packageName?.toString() }.getOrNull() ?: return
         if (!OwnFieldAdmission.searches(packageName, app) || app in WEB_TREE_IGNORED_PACKAGES) return
-        val applicationWindow = runCatching {
-            windows.firstOrNull { it.id == event.windowId }?.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION
-        }.getOrDefault(false)
-        if (!applicationWindow) return
         val want = app in WEB_TREE_PACKAGES
         if (want == webTreeEvents) return
         webTreeEvents = want

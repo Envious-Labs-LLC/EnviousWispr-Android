@@ -659,6 +659,8 @@ internal class EditorTargetTracker(
         val rootAskedAt = SystemClock.uptimeMillis()
         val pinnedWindowRoot = findPinnedWindowRoot(expected)
         val rootAnsweredPromptly = SystemClock.uptimeMillis() - rootAskedAt <= PROMPT_ANSWER_MS
+        // A root that timed out is an app not answering: nothing more is asked of it on main (Codex r5).
+        if (pinnedWindowRoot == null && !rootAnsweredPromptly) return null
         var reacquiredNode: AccessibilityNodeInfo? = null
         try {
             val originalRefreshed = expected.node.refresh()
@@ -670,10 +672,8 @@ internal class EditorTargetTracker(
             } else {
                 val focus = if (pinnedWindowRoot != null) {
                     pinnedWindowRoot.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-                } else if (rootAnsweredPromptly) {
-                    runCatching { service.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
                 } else {
-                    null
+                    runCatching { service.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
                 }
                 focus?.also {
                     reacquiredNode = it

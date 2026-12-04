@@ -174,7 +174,7 @@ internal sealed interface RearmStep {
  * owners. A window focus change elsewhere during the read or the held events' resolution cannot decide alone, so the
  * gate re-proves (at most [MAX_REPROOFS] times) and only a fresh read decides.
  */
-internal class EditWatchRearm(
+internal class EditWatchRearm<E>(
     val entry: RearmEntry,
     /** The original observation, its text already space-folded. */
     val insertion: ObservedInsertion,
@@ -192,16 +192,21 @@ internal class EditWatchRearm(
             /** Its off-main read has begun ([proofLaunched]); only from then can a focus change make it stale. */
             var launched = false
         }
-        /** The proof passed; [proved] waits on the sources of [remaining] held text events. */
-        class Resolving(val proved: RearmStep.Rearm, var remaining: Int) : Phase
+        /** The proof passed; [proved] waits until every held text event's source is resolved. */
+        class Resolving(val proved: RearmStep.Rearm) : Phase
         data object Ended : Phase
     }
 
     private var phase: Phase = Phase.AwaitingStart
     private var tokens = 0
 
-    /** Text events held since the proof began, bounded by [MAX_HELD_TEXT_EVENTS]. */
-    private var held = 0
+    /**
+     * The one owner of the held text events: every event held from the start on and not yet resolved, kept across
+     * re-proofs, plus the one being resolved ([resolvingHeld]). Bounded by [MAX_HELD_TEXT_EVENTS]; activation needs
+     * both empty.
+     */
+    private val held = ArrayDeque<E>()
+    private var resolvingHeld: E? = null
 
     /** An ambiguous window focus change arrived after the running proof's read began; only a fresh proof decides. */
     private var focusStale = false
@@ -249,33 +254,41 @@ internal class EditWatchRearm(
      * target's window and package, at or after [evidenceSince], can matter, and only when its source is the dictated
      * field (the exact-source rule the active watch uses): before the start its source is resolved at once
      * ([RearmStep.CheckSource], answered by [onSourceAnswered]). From the start on it is held ([RearmStep.Hold]) and
-     * resolved after the proof passes ([RearmStep.ResolveHeld]), so a sibling's edit is ignored whenever it lands; more
-     * than [MAX_HELD_TEXT_EVENTS] held ends the wait.
+     * resolved after the proof passes ([RearmStep.ResolveHeld], [takeHeld]), so a sibling's edit is ignored whenever
+     * it lands; more than [MAX_HELD_TEXT_EVENTS] unresolved ends the wait. [snapshot] makes the copy that is held; it
+     * runs only for an event that is held.
      */
-    fun onTextEvent(event: TextEventMeta): RearmStep {
+    fun onTextEvent(event: TextEventMeta, snapshot: () -> E): RearmStep {
         if (phase == Phase.Ended) return RearmStep.Wait
         if (event.eventTime < evidenceSince || event.windowId != windowId || event.packageName != packageName) return RearmStep.Wait
-        val resolving = phase as? Phase.Resolving
-        if (phase !is Phase.Proving && resolving == null) return RearmStep.CheckSource
-        if (held >= MAX_HELD_TEXT_EVENTS) return end("text_events_overflow_during_proof")
-        held += 1
-        resolving?.let { it.remaining += 1 }
+        if (phase !is Phase.Proving && phase !is Phase.Resolving) return RearmStep.CheckSource
+        if (held.size + (if (resolvingHeld != null) 1 else 0) >= MAX_HELD_TEXT_EVENTS) return end("text_events_overflow_during_proof")
+        held.addLast(snapshot())
         return RearmStep.Hold
+    }
+
+    /**
+     * The next held event to resolve, once the proof passed and none is being resolved; null otherwise. Its answer is
+     * [onSourceAnswered].
+     */
+    fun takeHeld(): E? {
+        if (phase !is Phase.Resolving || resolvingHeld != null) return null
+        return held.removeFirstOrNull()?.also { resolvingHeld = it }
     }
 
     /**
      * The source of a checked or held text event, resolved off main: true, the dictated field (its own edit ends the
      * wait); false, another node (ignored); null, unknown (missing source trust ends the wait). The last held event's
-     * sibling answer releases the passed proof's re-arm.
+     * sibling answer, with nothing else held, releases the passed proof's re-arm.
      */
     fun onSourceAnswered(isTarget: Boolean?): RearmStep {
-        val resolving = phase as? Phase.Resolving
+        val resolving = phase is Phase.Resolving
+        if (resolving) resolvingHeld = null
         return when {
             phase == Phase.Ended -> RearmStep.Wait
             isTarget == null -> end("text_event_source_unavailable")
-            isTarget -> end(if (resolving != null) "text_event_during_proof" else "text_event_while_awaiting_input")
-            resolving == null -> RearmStep.Wait
-            --resolving.remaining > 0 -> RearmStep.Wait
+            isTarget -> end(if (resolving) "text_event_during_proof" else "text_event_while_awaiting_input")
+            !resolving || held.isNotEmpty() -> RearmStep.Wait
             else -> RearmStep.Activate
         }
     }
@@ -354,8 +367,8 @@ internal class EditWatchRearm(
         }
         if (failed != null) return end(failed)
         val proved = RearmStep.Rearm(insertion, proving.generation, now, deadline)
-        if (held > 0) {
-            phase = Phase.Resolving(proved, held)
+        if (held.isNotEmpty()) {
+            phase = Phase.Resolving(proved)
             return RearmStep.ResolveHeld
         }
         return decide(proved, learnableGeneration, ownersCurrent, now)
@@ -367,7 +380,7 @@ internal class EditWatchRearm(
      */
     fun activate(learnableGeneration: Long?, ownersCurrent: Boolean, now: Long): RearmStep {
         val resolving = phase as? Phase.Resolving ?: return RearmStep.Wait
-        if (resolving.remaining > 0) return RearmStep.Wait
+        if (held.isNotEmpty() || resolvingHeld != null) return RearmStep.Wait
         return decide(resolving.proved, learnableGeneration, ownersCurrent, now)
     }
 
@@ -390,7 +403,7 @@ internal class EditWatchRearm(
     private fun reprove(generation: Long): RearmStep {
         if (reproofs >= MAX_REPROOFS) return end("focus_unsettled_after_reproofs")
         reproofs += 1
-        held = 0
+        // Every unresolved held event is kept: the fresh proof must pass and then resolve them all before activation.
         focusStale = false
         val token = ++tokens
         phase = Phase.Proving(generation, token)

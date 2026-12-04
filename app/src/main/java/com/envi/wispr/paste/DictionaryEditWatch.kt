@@ -77,7 +77,7 @@ internal class DictionaryEditWatch(
 
     /** #574: a watch waiting for its field's next input session; never set together with [watch]. */
     private class Awaiting(
-        val rearm: EditWatchRearm,
+        val rearm: EditWatchRearm<AccessibilityEvent>,
         val target: DictionaryEditTarget,
         val takeId: String,
     ) {
@@ -85,9 +85,6 @@ internal class DictionaryEditWatch(
         /** A text event's source is being resolved off main; a proof asked meanwhile waits for it ([deferredProof]). */
         var sourceCheck = false
         var deferredProof: Int? = null
-        /** Copies of the text events held during the proof ([RearmStep.Hold]), resolved one at a time after it passes. */
-        val held = ArrayDeque<AccessibilityEvent>()
-        var resolvingHeld = false
     }
 
     @Volatile private var watch: Observation? = null
@@ -133,7 +130,7 @@ internal class DictionaryEditWatch(
             ?: run { DebugLogger.log(TAG, "Not watching: check=no_package_name", takeId); return }
         val now = SystemClock.uptimeMillis()
         val folded = ObservedInsertion(AccessibilityInsertionRules.foldSpaces(insertion.text), insertion.start, insertion.end)
-        val rearm = EditWatchRearm(entry, folded, target.node.windowId, packageName, sinceGeneration, now, now + WATCH_MS)
+        val rearm = EditWatchRearm<AccessibilityEvent>(entry, folded, target.node.windowId, packageName, sinceGeneration, now, now + WATCH_MS)
         val waiting = Awaiting(rearm, target, takeId)
         awaiting = waiting
         main.postAtTime(expire, now + WATCH_MS)
@@ -206,7 +203,7 @@ internal class DictionaryEditWatch(
             RearmEntry.COMMIT_RESTARTED -> generation - 1
             RearmEntry.COMMIT_FINISHED, RearmEntry.PASTE_VERIFIED, RearmEntry.COMMIT_MOVED_BEFORE_VERIFY -> generation
         }
-        val rearm = EditWatchRearm(entry, current.insertion, current.target.node.windowId, packageName,
+        val rearm = EditWatchRearm<AccessibilityEvent>(entry, current.insertion, current.target.node.windowId, packageName,
             since, current.armedAt, current.deadline)
         val waiting = Awaiting(rearm, current.target, current.takeId)
         // The expiry stays posted and listening stays on: the wait is the same watch, under the same deadline.
@@ -247,11 +244,11 @@ internal class DictionaryEditWatch(
             RearmStep.CheckSource -> cancel("text_event_source_unavailable")
             // Likewise only [onTextChanged] holds an event; nothing else is ever held.
             RearmStep.Hold -> Unit
-            RearmStep.ResolveHeld -> { waiting.resolvingHeld = true; resolveNextHeld(waiting) }
+            RearmStep.ResolveHeld -> resolveNextHeld(waiting)
             RearmStep.Activate -> activate(waiting)
             is RearmStep.Cancel -> cancel(next.check)
-            // A re-proof holds its text events again until it passes.
-            is RearmStep.Prove -> { waiting.resolvingHeld = false; prove(waiting, next.token) }
+            // A re-proof keeps every unresolved held event; [EditWatchRearm.takeHeld] yields none until a proof passes.
+            is RearmStep.Prove -> prove(waiting, next.token)
             is RearmStep.Rearm -> rearm(waiting, next)
         }
     }
@@ -290,8 +287,8 @@ internal class DictionaryEditWatch(
 
     /** #574: the next held text event's source, off main under [sourceSlot]; [sourceChecked] continues the chain. */
     private fun resolveNextHeld(waiting: Awaiting) {
-        if (awaiting !== waiting || !waiting.resolvingHeld || waiting.sourceCheck) return
-        val next = waiting.held.removeFirstOrNull() ?: return
+        if (awaiting !== waiting || waiting.sourceCheck) return
+        val next = waiting.rearm.takeHeld() ?: return
         checkSource(waiting, next)
     }
 
@@ -359,9 +356,9 @@ internal class DictionaryEditWatch(
             // event that passes is traced to its source off main, and the dictated field's own edit ends the wait on that
             // match alone, a space-type swap included. From the proof on, a passing event is held as an unread copy and
             // resolved the same way once the proof passes.
-            val next = waiting.rearm.onTextEvent(EventMeta(event))
+            val next = waiting.rearm.onTextEvent(EventMeta(event)) { AccessibilityEvent(event) }
             if (next == RearmStep.CheckSource) checkSource(waiting, AccessibilityEvent(event))
-            else if (next == RearmStep.Hold) { waiting.held.addLast(AccessibilityEvent(event)); resolveNextHeld(waiting) }
+            else if (next == RearmStep.Hold) resolveNextHeld(waiting)
             else step(waiting, next)
             return
         }

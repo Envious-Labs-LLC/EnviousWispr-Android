@@ -14,7 +14,9 @@ internal data class DictionaryListEntry(
     val record: CustomTermRecord?,
     val learnedPairs: List<LearnedDictionaryPair>,
 ) {
-    val key: String get() = record?.let { "term:${it.id}" } ?: "learned:${normalizedLearnedForm(spelling)}"
+    /** The word's comparison form; a learned-only row is acted on by this, never by a snapshot of its fixes. */
+    val learnedForm: String get() = normalizedLearnedForm(spelling)
+    val key: String get() = record?.let { "term:${it.id}" } ?: "learned:$learnedForm"
     val isLearned: Boolean get() = learnedPairs.isNotEmpty()
     val heardForms: List<String> get() = learnedPairs.mapNotNull(LearnedDictionaryPair::heard).distinct()
     val aliasCount: Int get() = (record?.term?.aliases.orEmpty() + heardForms).distinctBy(::normalizedLearnedForm).size
@@ -50,6 +52,8 @@ internal fun dictionaryListEntries(
 private fun DictionaryListEntry.matches(needle: String): Boolean {
     fun String.hit() = contains(needle, ignoreCase = true)
     val term = record?.term
+    val needleForm = normalizedLearnedForm(needle)
     return spelling.hit() || heardForms.any { it.hit() } ||
+        learnedPairs.any { pair -> pair.replacement?.let { normalizedLearnedForm(it).contains(needleForm) } == true } ||
         term?.aliases?.any { it.hit() } == true || term?.category?.hit() == true
 }

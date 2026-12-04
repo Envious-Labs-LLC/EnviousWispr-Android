@@ -61,42 +61,57 @@ internal class CustomTermRepository(private val database: EnviousWisprDatabase) 
 
     fun observeDismissedLearnedCount(): Flow<Int> = database.learnedDictionaryPairDao().observeDismissedCount()
 
-    /** Deletes a learned word (every heard form on its row); each fix is remembered so it is not learned again. */
+    /** Dictation's Undo: blocks the one fix it just learned, by revision. */
     suspend fun dismissLearned(revisions: Collection<String>): Int = withVocabularyWrite {
-        dismissInside(revisions)
+        revisions.distinct().sumOf { database.learnedDictionaryPairDao().dismiss(it) }
     }
 
     /**
-     * Edit on a learned word makes it the user's own: in one write its learned fixes are dropped (not dismissed, so
-     * nothing is blocked) and [term] is added as a My Words entry. A refused add rolls the whole write back.
+     * Edit on a learned word makes it the user's own: in one write every fix currently learned for that word
+     * ([learnedForm], a normalizedLearnedForm) is dropped (not dismissed, so nothing is blocked) and [term] is added
+     * as a My Words entry. A refused add rolls the whole write back, fixes included.
      */
     suspend fun promoteLearned(
-        revisions: Collection<String>,
+        learnedForm: String,
         term: CustomTerm,
         nowMs: Long = System.currentTimeMillis(),
     ): CustomTermRecord {
         val normalized = normalizeForStorage(term)
         return withVocabularyWrite {
-            val dropped = revisions.distinct().chunked(500).sumOf { database.learnedDictionaryPairDao().forget(it) }
-            check(dropped > 0) { "That learned word was already removed" }
+            val revisions = learnedRevisionsFor(setOf(learnedForm))
+            check(revisions.isNotEmpty()) { "That learned word was already removed" }
+            revisions.chunked(500).forEach { database.learnedDictionaryPairDao().forget(it) }
             addInside(normalized, nowMs)
         }
     }
 
-    /** One write for a mixed selection: My Words entries are deleted and learned words dismissed. */
-    suspend fun deleteSelection(ids: Collection<Long>, learnedRevisions: Collection<String>): Int {
+    /**
+     * One write for a selection from the one list. [learnedForms] are learned words: every fix currently learned for
+     * each is blocked (read inside the write, so a form learned after the user picked the row goes too).
+     * [attachedRevisions] are fixes shown on a deleted My Words row; they leave with it and may be learned again.
+     */
+    suspend fun deleteSelection(
+        ids: Collection<Long>,
+        learnedForms: Collection<String> = emptyList(),
+        attachedRevisions: Collection<String> = emptyList(),
+    ): Int {
         val distinctIds = ids.distinct()
-        if (distinctIds.isEmpty() && learnedRevisions.isEmpty()) return 0
+        if (distinctIds.isEmpty() && learnedForms.isEmpty()) return 0
         return withVocabularyWrite {
-            // Dismissed first, inside the block, so a fix to a deleted entry is recorded as a dismissal, not forgotten.
-            dismissInside(learnedRevisions) + if (distinctIds.isEmpty()) 0 else dao.deleteByIds(distinctIds)
+            val learned = database.learnedDictionaryPairDao()
+            // Blocked first, inside the block, so the write's own cleanup can never forget them instead.
+            val words = learnedForms.toSet().count { form ->
+                learnedRevisionsFor(setOf(form)).sumOf { learned.dismiss(it) } > 0
+            }
+            attachedRevisions.distinct().chunked(500).forEach { learned.forget(it) }
+            words + if (distinctIds.isEmpty()) 0 else dao.deleteByIds(distinctIds)
         }
     }
 
-    private suspend fun dismissInside(revisions: Collection<String>): Int {
-        val learned = database.learnedDictionaryPairDao()
-        return revisions.distinct().sumOf { learned.dismiss(it) }
-    }
+    private suspend fun learnedRevisionsFor(forms: Set<String>): List<String> =
+        database.learnedDictionaryPairDao().active()
+            .filter { pair -> pair.replacement?.let { normalizedLearnedForm(it) in forms } == true }
+            .map(LearnedDictionaryPair::revision)
 
     suspend fun forgetLearnedDismissals() = withVocabularyWrite {
         database.learnedDictionaryPairDao().forgetDismissals()

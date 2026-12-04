@@ -143,17 +143,10 @@ internal class DictionaryViewModel(
         }
     }
 
-    fun deleteLearned(entry: DictionaryListEntry) {
-        updateCustomTerms {
-            check(customTermRepository.dismissLearned(entry.learnedRevisions) > 0) { "That learned word was already removed" }
-            "Deleted ${entry.spelling}"
-        }
-    }
-
     /** Edit on a learned word saves it as the user's own word (CustomTermRepository.promoteLearned). */
     fun editLearned(entry: DictionaryListEntry, term: CustomTerm) {
         updateCustomTerms {
-            customTermRepository.promoteLearned(entry.learnedRevisions, term)
+            customTermRepository.promoteLearned(entry.learnedForm, term)
             "Updated ${term.spelling.trim()}"
         }
     }
@@ -183,22 +176,20 @@ internal class DictionaryViewModel(
         }
     }
 
-    fun deleteCustomTerm(record: CustomTermRecord) {
+    /**
+     * Deletes one row or a selection from the one list, in one write: My Words entries by id (their attached learned
+     * fixes leave with them), learned-only words by their form, so each is blocked from being learned again.
+     */
+    fun deleteEntries(entries: List<DictionaryListEntry>) {
         updateCustomTerms {
-            check(customTermRepository.delete(record.id)) { "Custom term no longer exists" }
-            "Deleted ${record.term.spelling}"
-        }
-    }
-
-    /** Deletes a selection from the one list: My Words entries by id, learned words by their fixes. */
-    fun deleteSelection(entries: List<DictionaryListEntry>) {
-        updateCustomTerms {
-            val ids = entries.mapNotNull { it.record?.id }
-            val learnedOnly = entries.filter { it.record == null }
-            val deleted = customTermRepository.deleteSelection(ids, learnedOnly.flatMap(DictionaryListEntry::learnedRevisions))
-            check(deleted > 0) { "Those words were already removed" }
-            val words = entries.size
-            "Deleted $words ${if (words == 1) "word" else "words"}"
+            val (owned, learnedOnly) = entries.partition { it.record != null }
+            val deleted = customTermRepository.deleteSelection(
+                ids = owned.map { it.record!!.id },
+                learnedForms = learnedOnly.map(DictionaryListEntry::learnedForm),
+                attachedRevisions = owned.flatMap(DictionaryListEntry::learnedRevisions),
+            )
+            check(deleted > 0) { if (entries.size == 1) "That word was already removed" else "Those words were already removed" }
+            entries.singleOrNull()?.let { "Deleted ${it.spelling}" } ?: "Deleted $deleted words"
         }
     }
 

@@ -83,8 +83,8 @@ internal class DictionaryActions(
     val onSearchChange: (String) -> Unit,
     val onAdd: (CustomTerm) -> Unit,
     val onEdit: (CustomTermRecord, CustomTerm) -> Unit,
-    val onDelete: (CustomTermRecord) -> Unit,
-    val onBulkDelete: (List<DictionaryListEntry>) -> Unit,
+    /** Deletes one row or a selection from the one list (learned words included). */
+    val onDelete: (List<DictionaryListEntry>) -> Unit,
     val onImport: (String) -> Unit,
     val onSetLearningEnabled: (Boolean) -> Unit = {},
     val onRemoveLearningFiles: (() -> Unit)? = null,
@@ -93,29 +93,10 @@ internal class DictionaryActions(
     val onRetryLearning: (() -> Unit)? = null,
     val onLearningRemovalSettled: (() -> Unit)? = null,
     val onEditLearned: (DictionaryListEntry, CustomTerm) -> Unit = { _, _ -> },
-    val onDeleteLearned: (DictionaryListEntry) -> Unit = {},
     val onForgetDismissed: () -> Unit = {},
     val onPreviewContacts: suspend () -> ContactsImportPlan = { ContactsImportPlan.EMPTY },
     val onApplyContacts: (ContactsImportPlan) -> Unit = {},
-) {
-    constructor(
-        onSearchChange: (String) -> Unit,
-        onAdd: (CustomTerm) -> Unit,
-        onEdit: (CustomTermRecord, CustomTerm) -> Unit,
-        onDelete: (CustomTermRecord) -> Unit,
-        onBulkDelete: (List<DictionaryListEntry>) -> Unit,
-        onImport: (String) -> Unit,
-    ) : this(
-        onSearchChange = onSearchChange,
-        onAdd = onAdd,
-        onEdit = onEdit,
-        onDelete = onDelete,
-        onBulkDelete = onBulkDelete,
-        onImport = onImport,
-        onPreviewContacts = { ContactsImportPlan.EMPTY },
-        onApplyContacts = {},
-    )
-}
+)
 
 internal class TranscriptionActions(
     val onProcessingChanged: (ProcessingPreference) -> Unit = {},

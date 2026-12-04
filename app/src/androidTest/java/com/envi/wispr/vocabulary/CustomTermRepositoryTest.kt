@@ -186,19 +186,26 @@ class CustomTermRepositoryTest {
     /** Edit on a learned word makes it the user's own word, and drops (does not block) its learned fix. */
     @Test fun editingALearnedWordSavesItAsAMyWordsEntry() = runBlocking {
         val pair = checkNotNull(repository.saveLearned("Kerav", "Kairav"))
-        val saved = repository.promoteLearned(listOf(pair.revision), CustomTerm("Kairav", listOf("Kerav")))
-        assertEquals(listOf(saved), repository.list())
+        val other = repository.add(CustomTerm("anand"))
+        val refused = runCatching { repository.promoteLearned("kairav", CustomTerm("Anand", listOf("Kerav"))) }
+        assertTrue("saving onto an existing word is refused", refused.isFailure)
+        assertEquals("a refused save keeps the learned fix", listOf(pair), database.learnedDictionaryPairDao().active())
+
+        val saved = repository.promoteLearned("kairav", CustomTerm("Kairav", listOf("Kerav")))
+        assertEquals(listOf(other, saved), repository.list())
         assertEquals(0, database.learnedDictionaryPairDao().count())
-        val stale = runCatching { repository.promoteLearned(listOf(pair.revision), CustomTerm("Other")) }
+        val stale = runCatching { repository.promoteLearned("kairav", CustomTerm("Other")) }
         assertTrue("a learned word already gone is refused and nothing is added", stale.isFailure)
-        assertEquals(1, repository.list().size)
+        assertEquals(2, repository.list().size)
     }
 
     /** Deleting a selection removes My Words entries and blocks the learned words in one write. */
     @Test fun deletingAMixedSelectionBlocksTheLearnedWords() = runBlocking {
         val word = repository.add(CustomTerm("anand"))
-        val pair = checkNotNull(repository.saveLearned("Kerav", "Kairav"))
-        assertEquals(2, repository.deleteSelection(listOf(word.id), listOf(pair.revision)))
+        checkNotNull(repository.saveLearned("Kerav", "Kairav"))
+        checkNotNull(repository.saveLearned("Kairo", "Kairav")) { "a second form learned after the row was picked" }
+        assertEquals(2, repository.deleteSelection(listOf(word.id), learnedForms = listOf("kairav")))
+        assertNull("every form of the word is blocked", repository.saveLearned("Kairo", "Kairav"))
         assertTrue(repository.list().isEmpty())
         assertTrue(database.learnedDictionaryPairDao().active().isEmpty())
         assertNull("a deleted learned word is not learned again", repository.saveLearned("Kerav", "Kairav"))

@@ -241,7 +241,6 @@ internal fun EnviousWisprApp(
                             onAdd = actions.dictionary.onAdd,
                             onEdit = actions.dictionary.onEdit,
                             onDelete = actions.dictionary.onDelete,
-                            onBulkDelete = actions.dictionary.onBulkDelete,
                             onImport = actions.dictionary.onImport,
                             blockedCount = state.dictionary.blockedCount,
                             learningState = state.dictionary.learningState,
@@ -258,9 +257,7 @@ internal fun EnviousWisprApp(
                             onSetLearningEnabled = actions.dictionary.onSetLearningEnabled,
                             onRemoveLearningFiles = actions.dictionary.onRemoveLearningFiles,
                             onDownloadLearningBase = actions.dictionary.onDownloadLearningBase,
-                            onEditLearned = actions.dictionary.onEditLearned,
-                            onDeleteLearned = actions.dictionary.onDeleteLearned,
-                            onForgetDismissed = actions.dictionary.onForgetDismissed,
+                            onEditLearned = actions.dictionary.onEditLearned,                            onForgetDismissed = actions.dictionary.onForgetDismissed,
                             onPreviewContacts = actions.dictionary.onPreviewContacts,
                             onApplyContacts = actions.dictionary.onApplyContacts,
                         )

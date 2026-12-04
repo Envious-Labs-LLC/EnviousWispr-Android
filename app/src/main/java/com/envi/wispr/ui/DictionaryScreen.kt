@@ -58,8 +58,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -238,6 +240,17 @@ private fun ChevronGlyph() {
     }
 }
 
+/** The macOS sparkle that marks a word or form learned from the user's edits; read aloud as [label]. */
+@Composable
+private fun LearnedSparkle(label: String) {
+    Text(
+        "✦",
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.semantics { contentDescription = label },
+    )
+}
+
 /**
  * One word in the flat, divided vocabulary list: spelling, alias count, and an overflow menu. A word learned from the
  * user's edits carries a small sparkle after its spelling, as on macOS; its row is otherwise the same.
@@ -257,6 +270,8 @@ private fun DictionaryTermRow(
     onDelete: () -> Unit,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
+    // The gesture block outlives recompositions with the same key, so it reads the newest entry's callback.
+    val latestLongPress by rememberUpdatedState(onLongPress)
     // Outside selection mode a tap does nothing, so it must not claim clickable semantics: a
     // no-op click still draws a ripple and makes TalkBack announce "double tap to activate" for
     // an activation that has no result. Long-press alone, via pointerInput, carries neither.
@@ -269,7 +284,7 @@ private fun DictionaryTermRow(
         Modifier.toggleable(value = selected, role = Role.Checkbox, onValueChange = { onToggleSelected() })
     } else {
         Modifier.pointerInput(entry.key) {
-            detectTapGestures(onLongPress = { onLongPress() })
+            detectTapGestures(onLongPress = { latestLongPress() })
         }
     }
     Row(
@@ -286,15 +301,7 @@ private fun DictionaryTermRow(
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(entry.spelling, style = MaterialTheme.typography.titleMedium)
-                if (entry.isLearned) {
-                    val learnedLabel = stringResource(R.string.dictionary_learned_marker)
-                    Text(
-                        "✦",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.semantics { contentDescription = learnedLabel },
-                    )
-                }
+                if (entry.isLearned) LearnedSparkle(stringResource(R.string.dictionary_learned_marker))
             }
             val aliasCount = entry.aliasCount
             if (aliasCount > 0) {
@@ -460,8 +467,7 @@ internal fun DictionaryScreen(
     onSearchChange: (String) -> Unit,
     onAdd: (CustomTerm) -> Unit,
     onEdit: (CustomTermRecord, CustomTerm) -> Unit,
-    onDelete: (CustomTermRecord) -> Unit,
-    onBulkDelete: (List<DictionaryListEntry>) -> Unit,
+    onDelete: (List<DictionaryListEntry>) -> Unit,
     onImport: (String) -> Unit,
     blockedCount: Int = 0,
     learningState: DictionaryConsent.State = DictionaryConsent.State.OFF,
@@ -478,9 +484,7 @@ internal fun DictionaryScreen(
     onRetryLearning: (() -> Unit)? = null,
     onLearningRemovalSettled: (() -> Unit)? = null,
     onSetLearningEnabled: (Boolean) -> Unit = {},
-    onEditLearned: (DictionaryListEntry, CustomTerm) -> Unit = { _, _ -> },
-    onDeleteLearned: (DictionaryListEntry) -> Unit = {},
-    onForgetDismissed: () -> Unit = {},
+    onEditLearned: (DictionaryListEntry, CustomTerm) -> Unit = { _, _ -> },    onForgetDismissed: () -> Unit = {},
     onPreviewContacts: suspend () -> ContactsImportPlan = { ContactsImportPlan.EMPTY },
     onApplyContacts: (ContactsImportPlan) -> Unit = {},
 ) {
@@ -726,7 +730,8 @@ internal fun DictionaryScreen(
                 border = brandCardBorder(),
             ) {
                 Column {
-                    entries.forEachIndexed { index, entry ->
+                    // Keyed, so a word added above an open menu never moves the menu to another word.
+                    entries.forEachIndexed { index, entry -> key(entry.key) {
                         DictionaryTermRow(
                             entry = entry,
                             selectionMode = selectionMode,
@@ -740,7 +745,7 @@ internal fun DictionaryScreen(
                             onDelete = { deleteTarget = entry },
                         )
                         if (index < entries.lastIndex) HorizontalDivider()
-                    }
+                    } }
                 }
             }
         }
@@ -781,7 +786,7 @@ internal fun DictionaryScreen(
             confirmButton = {
                 TextButton(onClick = {
                     selected = selected - entry.key
-                    entry.record?.let(onDelete) ?: onDeleteLearned(entry)
+                    onDelete(listOf(entry))
                     deleteTarget = null
                 }) { Text("Delete") }
             },
@@ -795,7 +800,7 @@ internal fun DictionaryScreen(
             text = { Text("This permanently removes the selected words from this phone.") },
             confirmButton = {
                 TextButton(onClick = {
-                    onBulkDelete(selected.values.toList())
+                    onDelete(selected.values.toList())
                     selected = emptyMap()
                     confirmBulkDelete = false
                 }) { Text("Delete") }
@@ -858,7 +863,10 @@ private fun CustomTermEditorDialog(
     var matchStrictness by remember(stateKey) {
         mutableStateOf(MatchStrictness.from(existing?.minSimilarityOverride))
     }
-    var error by remember { mutableStateOf<String?>(null) }
+    var error by remember(stateKey) { mutableStateOf<String?>(null) }
+    val learnedLabel = stringResource(R.string.dictionary_learned_marker)
+    // Forms learned for one of the user's own words are shown, marked and read-only; only authored aliases are saved.
+    val attachedLearned = if (learned == null) learnedHeard.filter { heard -> aliases.none { it.equals(heard, ignoreCase = true) } } else emptyList()
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (existing == null) "Add custom term" else "Edit custom term") },
@@ -877,32 +885,51 @@ private fun CustomTermEditorDialog(
                     label = { Text("Preferred spelling") },
                     singleLine = true,
                 )
-                if (learnedHeard.isNotEmpty()) {
-                    Text(
-                        if (learned != null) {
-                            stringResource(R.string.dictionary_learned_edit_note)
-                        } else {
-                            stringResource(R.string.dictionary_learned_heard, learnedHeard.joinToString(", "))
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                }
                 Text("What EnviousWispr might hear", style = MaterialTheme.typography.titleSmall)
                 Text(
                     "Add each misspelling or alternate phrase that should become the preferred spelling.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                aliases.forEachIndexed { index, alias ->
+                if (learnedHeard.isNotEmpty()) {
+                    Text(
+                        stringResource(
+                            if (learned != null) R.string.dictionary_learned_edit_note else R.string.dictionary_learned_aliases_note,
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                attachedLearned.forEach { heard ->
                     Card(
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)),
+                        border = brandCardBorder(),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            LearnedSparkle(learnedLabel)
+                            Text(heard, modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+                aliases.forEachIndexed { index, alias ->
+                    val isLearned = learned != null && learnedHeard.any { it.equals(alias, ignoreCase = true) }
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (isLearned) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+                            else MaterialTheme.colorScheme.surfaceContainerLow,
+                        ),
                         border = brandCardBorder(),
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
+                            if (isLearned) LearnedSparkle(learnedLabel)
                             Text(alias, modifier = Modifier.weight(1f))
                             TextButton(onClick = { aliases = aliases.toMutableList().also { it.removeAt(index) } }) {
                                 Text("Remove")

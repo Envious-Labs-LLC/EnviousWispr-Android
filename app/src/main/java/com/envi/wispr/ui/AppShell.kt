@@ -232,7 +232,7 @@ internal fun EnviousWisprApp(
                             showTimings = developerState.unlocked,
                         )
                         AppDestination.Dictionary -> DictionaryScreen(
-                            terms = state.dictionary.terms,
+                            entries = state.dictionary.entries,
                             allTerms = state.dictionary.allTerms,
                             search = state.dictionary.search,
                             message = state.dictionary.message,
@@ -243,7 +243,7 @@ internal fun EnviousWisprApp(
                             onDelete = actions.dictionary.onDelete,
                             onBulkDelete = actions.dictionary.onBulkDelete,
                             onImport = actions.dictionary.onImport,
-                            learned = state.dictionary.learned,
+                            blockedCount = state.dictionary.blockedCount,
                             learningState = state.dictionary.learningState,
                             learningUseReady = state.dictionary.learningUseReady,
                             learningProgress = state.models.dictionaryProgress,
@@ -258,7 +258,8 @@ internal fun EnviousWisprApp(
                             onSetLearningEnabled = actions.dictionary.onSetLearningEnabled,
                             onRemoveLearningFiles = actions.dictionary.onRemoveLearningFiles,
                             onDownloadLearningBase = actions.dictionary.onDownloadLearningBase,
-                            onRemoveLearned = actions.dictionary.onRemoveLearned,
+                            onEditLearned = actions.dictionary.onEditLearned,
+                            onDeleteLearned = actions.dictionary.onDeleteLearned,
                             onForgetDismissed = actions.dictionary.onForgetDismissed,
                             onPreviewContacts = actions.dictionary.onPreviewContacts,
                             onApplyContacts = actions.dictionary.onApplyContacts,

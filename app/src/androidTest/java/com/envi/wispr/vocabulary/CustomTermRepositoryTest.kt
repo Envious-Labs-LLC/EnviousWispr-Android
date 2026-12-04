@@ -182,4 +182,27 @@ class CustomTermRepositoryTest {
         assertTrue(overflow.isFailure)
         assertEquals(2_000, repository.list().size)
     }
+
+    /** Edit on a learned word makes it the user's own word, and drops (does not block) its learned fix. */
+    @Test fun editingALearnedWordSavesItAsAMyWordsEntry() = runBlocking {
+        val pair = checkNotNull(repository.saveLearned("Kerav", "Kairav"))
+        val saved = repository.promoteLearned(listOf(pair.revision), CustomTerm("Kairav", listOf("Kerav")))
+        assertEquals(listOf(saved), repository.list())
+        assertEquals(0, database.learnedDictionaryPairDao().count())
+        val stale = runCatching { repository.promoteLearned(listOf(pair.revision), CustomTerm("Other")) }
+        assertTrue("a learned word already gone is refused and nothing is added", stale.isFailure)
+        assertEquals(1, repository.list().size)
+    }
+
+    /** Deleting a selection removes My Words entries and blocks the learned words in one write. */
+    @Test fun deletingAMixedSelectionBlocksTheLearnedWords() = runBlocking {
+        val word = repository.add(CustomTerm("anand"))
+        val pair = checkNotNull(repository.saveLearned("Kerav", "Kairav"))
+        assertEquals(2, repository.deleteSelection(listOf(word.id), listOf(pair.revision)))
+        assertTrue(repository.list().isEmpty())
+        assertTrue(database.learnedDictionaryPairDao().active().isEmpty())
+        assertNull("a deleted learned word is not learned again", repository.saveLearned("Kerav", "Kairav"))
+        repository.forgetLearnedDismissals()
+        assertNotNull("forgetting blocked words lets it be learned again", repository.saveLearned("Kerav", "Kairav"))
+    }
 }

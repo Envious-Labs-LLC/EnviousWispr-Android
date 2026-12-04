@@ -13,6 +13,7 @@ import com.envi.wispr.vocabulary.ContactsImportPlan
 import com.envi.wispr.vocabulary.CustomTerm
 import com.envi.wispr.vocabulary.CustomTermRecord
 import com.envi.wispr.vocabulary.ImportPreview
+import com.envi.wispr.vocabulary.ui.DictionaryListEntry
 
 /**
  * Everything the shell can ask the activity and the view model to do (#190): callbacks arranged in
@@ -83,7 +84,7 @@ internal class DictionaryActions(
     val onAdd: (CustomTerm) -> Unit,
     val onEdit: (CustomTermRecord, CustomTerm) -> Unit,
     val onDelete: (CustomTermRecord) -> Unit,
-    val onBulkDelete: (Set<Long>) -> Unit,
+    val onBulkDelete: (List<DictionaryListEntry>) -> Unit,
     val onImport: (String) -> Unit,
     val onSetLearningEnabled: (Boolean) -> Unit = {},
     val onRemoveLearningFiles: (() -> Unit)? = null,
@@ -91,7 +92,8 @@ internal class DictionaryActions(
     val onConfirmLearningRoute: (() -> Unit)? = null,
     val onRetryLearning: (() -> Unit)? = null,
     val onLearningRemovalSettled: (() -> Unit)? = null,
-    val onRemoveLearned: (String) -> Unit = {},
+    val onEditLearned: (DictionaryListEntry, CustomTerm) -> Unit = { _, _ -> },
+    val onDeleteLearned: (DictionaryListEntry) -> Unit = {},
     val onForgetDismissed: () -> Unit = {},
     val onPreviewContacts: suspend () -> ContactsImportPlan = { ContactsImportPlan.EMPTY },
     val onApplyContacts: (ContactsImportPlan) -> Unit = {},
@@ -101,7 +103,7 @@ internal class DictionaryActions(
         onAdd: (CustomTerm) -> Unit,
         onEdit: (CustomTermRecord, CustomTerm) -> Unit,
         onDelete: (CustomTermRecord) -> Unit,
-        onBulkDelete: (Set<Long>) -> Unit,
+        onBulkDelete: (List<DictionaryListEntry>) -> Unit,
         onImport: (String) -> Unit,
     ) : this(
         onSearchChange = onSearchChange,

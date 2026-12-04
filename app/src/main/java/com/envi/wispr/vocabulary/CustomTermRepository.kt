@@ -59,8 +59,43 @@ internal class CustomTermRepository(private val database: EnviousWisprDatabase) 
         }
     }
 
-    suspend fun dismissLearned(revision: String): Boolean = withVocabularyWrite {
-        database.learnedDictionaryPairDao().dismiss(revision) == 1
+    fun observeDismissedLearnedCount(): Flow<Int> = database.learnedDictionaryPairDao().observeDismissedCount()
+
+    /** Deletes a learned word (every heard form on its row); each fix is remembered so it is not learned again. */
+    suspend fun dismissLearned(revisions: Collection<String>): Int = withVocabularyWrite {
+        dismissInside(revisions)
+    }
+
+    /**
+     * Edit on a learned word makes it the user's own: in one write its learned fixes are dropped (not dismissed, so
+     * nothing is blocked) and [term] is added as a My Words entry. A refused add rolls the whole write back.
+     */
+    suspend fun promoteLearned(
+        revisions: Collection<String>,
+        term: CustomTerm,
+        nowMs: Long = System.currentTimeMillis(),
+    ): CustomTermRecord {
+        val normalized = normalizeForStorage(term)
+        return withVocabularyWrite {
+            val dropped = revisions.distinct().chunked(500).sumOf { database.learnedDictionaryPairDao().forget(it) }
+            check(dropped > 0) { "That learned word was already removed" }
+            addInside(normalized, nowMs)
+        }
+    }
+
+    /** One write for a mixed selection: My Words entries are deleted and learned words dismissed. */
+    suspend fun deleteSelection(ids: Collection<Long>, learnedRevisions: Collection<String>): Int {
+        val distinctIds = ids.distinct()
+        if (distinctIds.isEmpty() && learnedRevisions.isEmpty()) return 0
+        return withVocabularyWrite {
+            // Dismissed first, inside the block, so a fix to a deleted entry is recorded as a dismissal, not forgotten.
+            dismissInside(learnedRevisions) + if (distinctIds.isEmpty()) 0 else dao.deleteByIds(distinctIds)
+        }
+    }
+
+    private suspend fun dismissInside(revisions: Collection<String>): Int {
+        val learned = database.learnedDictionaryPairDao()
+        return revisions.distinct().sumOf { learned.dismiss(it) }
     }
 
     suspend fun forgetLearnedDismissals() = withVocabularyWrite {
@@ -113,13 +148,15 @@ internal class CustomTermRepository(private val database: EnviousWisprDatabase) 
 
     suspend fun add(term: CustomTerm, nowMs: Long = System.currentTimeMillis()): CustomTermRecord {
         val normalized = normalizeForStorage(term)
-        return withVocabularyWrite {
-            requireTermCapacity(1)
-            requireAliasCapacity(normalized.aliases.size)
-            ensureNoCollision(normalized)
-            val id = dao.insert(CustomTermEntity.fromCustomTerm(normalized, nowMs))
-            dao.findById(id)?.toRecord() ?: error("Inserted custom term disappeared")
-        }
+        return withVocabularyWrite { addInside(normalized, nowMs) }
+    }
+
+    private suspend fun addInside(normalized: CustomTerm, nowMs: Long): CustomTermRecord {
+        requireTermCapacity(1)
+        requireAliasCapacity(normalized.aliases.size)
+        ensureNoCollision(normalized)
+        val id = dao.insert(CustomTermEntity.fromCustomTerm(normalized, nowMs))
+        return dao.findById(id)?.toRecord() ?: error("Inserted custom term disappeared")
     }
 
     suspend fun edit(id: Long, term: CustomTerm, nowMs: Long = System.currentTimeMillis()): CustomTermRecord? {

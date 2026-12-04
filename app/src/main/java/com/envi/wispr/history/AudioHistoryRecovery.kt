@@ -55,6 +55,8 @@ internal class AudioHistoryRecovery(
     }
 
     fun historyOpened(beforeWords: suspend () -> Boolean) { checkMain(); request(beforeWords) }
+    /** Whether a recovery pass or its transport is still running (#611: the rating card waits for it). */
+    val busy: Boolean get() = current != null || transportDrained?.isCompleted == false
     fun recordAdmitted() { checkMain(); current?.close() }
     fun authenticatedRefs(): Set<RecoveryRecordRef> = authenticated.values.toSet()
     fun deleted(takes: Set<UUID>) {

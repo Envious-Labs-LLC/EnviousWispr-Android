@@ -35,7 +35,9 @@ class PlayReviewGatewayDeviceTest {
         lateinit var activity: Activity
         instrumentation.runOnMainSync { activity = Activity() }
 
-        val flow = withTimeout(10_000) { playReviewGateway(manager, activity).request() }
+        val outstanding = java.util.concurrent.atomic.AtomicBoolean(false)
+        val flow = withTimeout(10_000) { playReviewGateway(manager, activity, outstanding).request() }
+        assertTrue("Play answered, so the next visit may ask again", !outstanding.get())
         flow.launch()
 
         assertEquals(1, manager.launches.size)

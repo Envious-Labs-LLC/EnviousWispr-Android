@@ -169,7 +169,8 @@ listener cancels it on the first focus loss. It is never restarted on resume or 
    defaults on an I/O error).
 4. `gate`, then the DAO read (exception ends the attempt), then `decide`. A `Hold` ends silently: holds are
    the normal case on every open and send no row.
-5. `requestReviewFlow()` awaited with `withTimeoutOrNull(5_000)`; cancellation propagates. Failure, timeout or
+5. At most one Play request open per process: our timeout ends only our wait, so a Play that never answers is
+   asked nothing more until it does (`request_failed`; code review round 13). `requestReviewFlow()` awaited with `withTimeoutOrNull(5_000)`; cancellation propagates. Failure, timeout or
    synchronous exception: row `request_failed`, nothing written. From this step on, a cancellation before the
    launch call emits `not_resumed` exactly once (in a `NonCancellable` block).
 6. Recheck every step-7 condition first (Play may have taken seconds; a take started meanwhile ends the attempt
@@ -183,7 +184,8 @@ listener cancels it on the first focus loss. It is never restarted on resume or 
    (`PasteAccessibilityService.insertionPending`; a split-screen History retry keeps our app focused; code
    review round 5) and no dictionary Undo notice on screen (`PasteAccessibilityService.undoNoticeShowing`, a
    non-focusable overlay; code review round 6) and no assistive service on: touch exploration
-   (`AccessibilityManager.isTouchExplorationEnabled`) or ANY accessibility service but ours ENABLED in the setting, not only bound, so one reconnecting
+   (`AccessibilityManager.isTouchExplorationEnabled`) no History recovery running (`HistoryRecoveryCoordinator.busy`: an audio replay started by
+   `SettingsActivity.onStart` is cancelled if the card stops the activity; code review round 13), or ANY accessibility service but ours ENABLED in the setting, not only bound, so one reconnecting
    still counts (`AccessibilityPermission.othersEnabled`; code review round 12) (Switch Access,
    Voice Access, braille; their actions reach no touch callback, so their users are never asked and keep the Rate
    button; fails closed on non-assistive services too; code review rounds 7 and 11); if any is lost (or the job was cancelled after step 6), keep the

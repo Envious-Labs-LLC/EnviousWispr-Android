@@ -10,6 +10,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.lifecycleScope
 import com.envi.wispr.history.TranscriptRepository
+import com.envi.wispr.models.ModelBootstrapApplication
 import com.envi.wispr.paste.AccessibilityPermission
 import com.envi.wispr.paste.PasteAccessibilityService
 import com.envi.wispr.settings.AppPreferences
@@ -138,7 +139,7 @@ internal class PlayReviewAttempt(
     /**
      * True when every take of this process run went well ([ReviewRunLedger], #611), no dictation is starting, recording or
      * processing, no insertion (a History retry included) is
-     * waiting for its editor, no dictionary Undo notice is on screen, and no assistive service but ours is on
+     * waiting for its editor, no dictionary Undo notice is on screen, no earlier recording is being recovered, and no assistive service but ours is on
      * (its actions reach no touch callback, so its users are never asked): the card never lands on a take, a
      * delivery, another of our surfaces, or someone at work.
      */
@@ -282,7 +283,8 @@ internal object PlayReviewPrompt {
                             accessibility != null && !assistiveServiceOn(accessibility, activity) &&
                             RecordingOverlayState.snapshots.value.phase == RecordingOverlayState.Phase.IDLE &&
                             !PasteAccessibilityService.insertionPending &&
-                            !PasteAccessibilityService.undoNoticeShowing
+                            !PasteAccessibilityService.undoNoticeShowing &&
+                            !ModelBootstrapApplication.historyRecovery(activity.applicationContext).busy
                     },
                     detachListeners = detach,
                     report = { Telemetry.capture(AnalyticsEvent.ReviewPromptRequested(it)) },
@@ -313,13 +315,27 @@ internal object PlayReviewPrompt {
  * prepared [ReviewInfo] goes to the launch unchanged. Nothing listens for the launch's completion, so nothing
  * outlives the call.
  */
-internal fun playReviewGateway(manager: ReviewManager, activity: Activity) = ReviewGateway {
+internal fun playReviewGateway(
+    manager: ReviewManager,
+    activity: Activity,
+    outstanding: AtomicBoolean = PLAY_REQUEST_OUTSTANDING,
+) = ReviewGateway {
+    // Our timeout ends only our wait; Play's own request may still be open. One at a time per process: a Play that
+    // never answers is asked nothing more until it does (fails closed).
+    if (!outstanding.compareAndSet(false, true)) throw IllegalStateException("an earlier Play request is still open")
     val info = suspendCancellableCoroutine<ReviewInfo> { continuation ->
         // Play's Task cannot drop a listener, so the listener holds only this slot, emptied on cancellation:
         // a late answer never keeps a closed screen alive.
         val slot = AtomicReference<CancellableContinuation<ReviewInfo>?>(continuation)
         continuation.invokeOnCancellation { slot.set(null) }
-        manager.requestReviewFlow().addOnCompleteListener { task ->
+        val request = try {
+            manager.requestReviewFlow()
+        } catch (failure: Exception) {
+            outstanding.set(false)
+            throw failure
+        }
+        request.addOnCompleteListener { task ->
+            outstanding.set(false)
             val waiting = slot.getAndSet(null) ?: return@addOnCompleteListener
             if (task.isSuccessful) waiting.resume(task.result)
             else waiting.resumeWithException(task.exception ?: IllegalStateException("review request failed"))
@@ -327,3 +343,6 @@ internal fun playReviewGateway(manager: ReviewManager, activity: Activity) = Rev
     }
     ReviewFlow { manager.launchReviewFlow(activity, info) }
 }
+
+/** True while a Play review request this process made has not answered, whoever stopped waiting for it. */
+private val PLAY_REQUEST_OUTSTANDING = AtomicBoolean(false)

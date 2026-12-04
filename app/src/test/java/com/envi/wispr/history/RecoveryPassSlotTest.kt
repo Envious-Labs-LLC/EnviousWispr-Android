@@ -9,6 +9,7 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** #612: the recovery's pass slot empties whenever the pass's job ends, including a job cancelled before it began. */
@@ -62,6 +63,20 @@ class RecoveryPassSlotTest {
         assertNull(inline.current)
         inline.hold("new") { scope.launch { } }
         assertSame("new", inline.current)
+    }
+
+    @Test
+    fun aRequestBetweenTheJobEndingAndTheQueuedEmptyingIsNotLost() {
+        val old = slot.hold("old") { scope.launch { } }
+        scope.advanceUntilIdle()
+        assertTrue(old.isCompleted)
+        assertSame("the emptying is still queued for the main thread", "old", slot.current)
+
+        assertTrue(slot.vacant())
+        slot.hold("new") { scope.launch { CompletableDeferred<Unit>().await() } }
+        runPosted() // The old pass's late emptying leaves the newer pass alone.
+        assertSame("new", slot.current)
+        assertFalse(slot.vacant())
     }
 
     @Test(expected = IllegalStateException::class)

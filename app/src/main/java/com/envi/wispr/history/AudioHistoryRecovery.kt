@@ -71,7 +71,7 @@ internal class AudioHistoryRecovery(
         val lease = visible ?: return
         // The slot empties when the pass's job ends (#612): after its wrapper exits, or, if it never began, once the
         // cancelled start is dispatched (its body and finally are skipped).
-        if (current != null || transportDrained?.isCompleted == false || !gate.idle) return
+        if (!slot.vacant() || transportDrained?.isCompleted == false || !gate.idle) return
         val pass = Pass(lease)
         pass.job = slot.hold(pass) { scope.launch(Dispatchers.IO) {
             try {

@@ -10,6 +10,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.lifecycleScope
 import com.envi.wispr.history.TranscriptRepository
+import com.envi.wispr.paste.AccessibilityPermission
 import com.envi.wispr.paste.PasteAccessibilityService
 import com.envi.wispr.settings.AppPreferences
 import com.envi.wispr.shortcuts.RecordingOverlayState
@@ -235,7 +236,7 @@ internal object PlayReviewPrompt {
 
     /**
      * Starts one attempt for this open once [shellLoaded] first reports true. The first pause from the moment it
-     * starts, or the first window-focus loss once the shell has loaded, cancels it for good; returning does not
+     * starts, or the first window-focus loss from the moment it starts, cancels it for good; returning does not
      * restart it. The caller cancels the returned job on the user's first touch or key in the app: someone busy
      * (typing a History search, say) is never interrupted, and before the cooldown is reserved that costs nothing.
      */
@@ -262,10 +263,12 @@ internal object PlayReviewPrompt {
                     if (focusObserver != null && live.isAlive) live.removeOnWindowFocusChangeListener(focus)
                 }
             }
-            activity.lifecycle.addObserver(pause) // From the start: a pause while the shell loads ends this visit's attempt.
+            // Both from the start: a pause, or a focus loss (the notification shade takes focus without a pause), while
+            // the shell loads ends this visit's attempt.
+            activity.lifecycle.addObserver(pause)
+            focusObserver = activity.window.decorView.viewTreeObserver.also { it.addOnWindowFocusChangeListener(focus) }
             try {
                 shellLoaded.first { it }
-                focusObserver = activity.window.decorView.viewTreeObserver.also { it.addOnWindowFocusChangeListener(focus) }
                 delay(GRACE_MS)
                 PlayReviewAttempt(
                     readPrefs = prefs::readReviewPromptPrefs,
@@ -276,7 +279,7 @@ internal object PlayReviewPrompt {
                     inForeground = { isForeground(activity) },
                     nothingToInterrupt = {
                         runWentWell() &&
-                            accessibility != null && !assistiveServiceOn(accessibility, activity.packageName) &&
+                            accessibility != null && !assistiveServiceOn(accessibility, activity) &&
                             RecordingOverlayState.snapshots.value.phase == RecordingOverlayState.Phase.IDLE &&
                             !PasteAccessibilityService.insertionPending &&
                             !PasteAccessibilityService.undoNoticeShowing
@@ -294,10 +297,11 @@ internal object PlayReviewPrompt {
      * braille display...): their actions reach no touch or key callback here, so someone using one is never asked
      * and keeps the Rate button. Fails closed on any other service, assistive or not.
      */
-    private fun assistiveServiceOn(accessibility: AccessibilityManager, ownPackage: String): Boolean =
+    private fun assistiveServiceOn(accessibility: AccessibilityManager, activity: Activity): Boolean =
         accessibility.isTouchExplorationEnabled ||
+            AccessibilityPermission.othersEnabled(activity) ||
             accessibility.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
-                .any { it.resolveInfo?.serviceInfo?.packageName != ownPackage }
+                .any { it.resolveInfo?.serviceInfo?.packageName != activity.packageName }
 
     private fun isForeground(activity: Activity): Boolean =
         !activity.isFinishing && activity.hasWindowFocus() &&

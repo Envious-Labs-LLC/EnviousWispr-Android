@@ -183,7 +183,8 @@ listener cancels it on the first focus loss. It is never restarted on resume or 
    (`PasteAccessibilityService.insertionPending`; a split-screen History retry keeps our app focused; code
    review round 5) and no dictionary Undo notice on screen (`PasteAccessibilityService.undoNoticeShowing`, a
    non-focusable overlay; code review round 6) and no assistive service on: touch exploration
-   (`AccessibilityManager.isTouchExplorationEnabled`) or ANY enabled accessibility service but ours (Switch Access,
+   (`AccessibilityManager.isTouchExplorationEnabled`) or ANY accessibility service but ours ENABLED in the setting, not only bound, so one reconnecting
+   still counts (`AccessibilityPermission.othersEnabled`; code review round 12) (Switch Access,
    Voice Access, braille; their actions reach no touch callback, so their users are never asked and keep the Rate
    button; fails closed on non-assistive services too; code review rounds 7 and 11); if any is lost (or the job was cancelled after step 6), keep the
    reservation and send `not_resumed`.

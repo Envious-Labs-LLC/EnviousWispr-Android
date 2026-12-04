@@ -271,11 +271,14 @@ internal class EditorTargetTracker(
         /** Pinned when focus returned, not at the take's start (#589): every read of it needs its window focused. */
         val late: Boolean = false,
         /**
-         * Pinned through the late pin's discovery, in a window that gave no root (#603): every read refreshes this exact
-         * node and nothing else ([refreshDiscoveredNode]); no sibling refocus. Always [late] as well.
+         * The take-start evidence of a pin made through the late pin's discovery, in a window that gave no root (#603):
+         * every read refreshes this exact node and nothing else ([refreshDiscoveredNode]), every read before a write
+         * proves the field again against this evidence ([latePinFieldEvidence]); no sibling refocus. Always [late].
          */
-        val discovered: Boolean = false,
-    )
+        val discoveredField: LatePinEvidence? = null,
+    ) {
+        val discovered: Boolean get() = discoveredField != null
+    }
 
     /** The search for the focused editor (#603): found, or a focused window whose root Android did not give, or neither. */
     private sealed interface FocusedSearch {
@@ -290,9 +293,14 @@ internal class EditorTargetTracker(
 
     /**
      * What the take's start knew when it armed a late pin discovery (#603), read on main with no accessibility call:
-     * the focus-event revision, and the keyboard pipe's session if input was started on it.
+     * the focus-event revision, the keyboard pipe's session if input was started on it, and that session's description
+     * of its field ([FieldFingerprint]).
      */
-    private class LatePinEvidence(val focusRevision: Int, val pipe: EditorInputSession.Captured?)
+    private class LatePinEvidence(
+        val focusRevision: Int,
+        val pipe: EditorInputSession.Captured?,
+        val fingerprint: FieldFingerprint?,
+    )
 
     private data class NotesPin(
         val host: AccessibilityNodeInfo,
@@ -582,7 +590,7 @@ internal class EditorTargetTracker(
         return pinResolvedTarget(target, "recovery")
     }
 
-    private fun pinResolvedTarget(target: TargetSnapshot, role: String, discovered: Boolean = false): DictationTargetPin {
+    private fun pinResolvedTarget(target: TargetSnapshot, role: String, discovered: LatePinEvidence? = null): DictationTargetPin {
         val notes = target.notesHost?.let { host ->
             val session = service.inputMethod as? EditorInputSession ?: return DictationTargetPin.NO_TARGET
             val captured = session.capture() ?: return DictationTargetPin.NO_TARGET
@@ -604,10 +612,10 @@ internal class EditorTargetTracker(
             notes = notes,
             uniqueId = runCatching { target.node.uniqueId }.getOrNull(),
             late = role == "refocused",
-            discovered = discovered && role == "refocused",
+            discoveredField = discovered?.takeIf { role == "refocused" },
         )
         editorProbesLogged.clear()
-        DebugLogger.log(TAG, "Pinned $role editor package=${target.packageName} window=${target.windowId} discovered=$discovered")
+        DebugLogger.log(TAG, "Pinned $role editor package=${target.packageName} window=${target.windowId} discovered=${discovered != null}")
         return DictationTargetPin.PINNED
     }
 
@@ -742,8 +750,13 @@ internal class EditorTargetTracker(
         if ((requireWindowFocus || expected.late) && !isInFocusedWindow(expected.windowId)) return null
         // A pin discovered in a window that gives no root (#603) proves the exact saved node by refreshing it, before
         // any root is looked up: the root may stay null for the whole take, and no other node may stand in for it.
-        if (expected.discovered) {
-            refreshDiscoveredNode(expected.node, expected.packageName, expected.windowId, expected.className, expected.viewId)?.let {
+        // Every read that leads to a write (the ones asking for window focus) also proves the field again: the session
+        // the take started with is still live and the refreshed node still matches its description. A verification
+        // read after the write skips that proof, since writing may restart the session; it still refreshes the node.
+        expected.discoveredField?.let { field ->
+            val refusal = refreshDiscoveredNode(expected.node, expected.packageName, expected.windowId, expected.className, expected.viewId)
+                ?: if (requireWindowFocus) discoveredFieldRefusal(field, expected.node) else null
+            refusal?.let {
                 probeEditor("discovered_$it")
                 return null
             }
@@ -1187,9 +1200,34 @@ internal class EditorTargetTracker(
      * that window, with the evidence the start can read without an accessibility call. The probe itself runs off main.
      */
     private fun armLatePinDiscovery(windowId: Int) {
-        val pipe = (service.inputMethod as? EditorInputSession)?.capture()
-        DebugLogger.log(TAG, "Late pin discovery armed: window=$windowId pipe=${pipe != null}")
-        latePinDiscovery.arm(windowId, LatePinEvidence(focusRevision, pipe))
+        val session = service.inputMethod as? EditorInputSession
+        val pipe = session?.capture()
+        val fingerprint = pipe?.let { session.currentInputEditorInfo }?.let { info ->
+            info.packageName?.let { app ->
+                FieldFingerprint(app, info.inputType, info.hintText?.toString().orEmpty(), info.imeOptions, info.fieldId)
+            }
+        }
+        DebugLogger.log(TAG, "Late pin discovery armed: window=$windowId pipe=${pipe != null} " +
+            "fingerprint=${fingerprint?.discriminating?.let { if (it) "discriminating" else "weak" } ?: "none"}")
+        latePinDiscovery.arm(windowId, LatePinEvidence(focusRevision, pipe, fingerprint))
+    }
+
+    /**
+     * Whether the take-start [field] evidence still proves [node] is the late pin's field (#603), or why not: the session
+     * captured then is still the live one and the node describes itself as that session described its field. Reads the
+     * session's local state and the node's already-refreshed properties only; no accessibility call.
+     */
+    private fun discoveredFieldRefusal(field: LatePinEvidence, node: AccessibilityNodeInfo): String? {
+        val pipe = field.pipe
+        return latePinFieldEvidence(
+            fingerprint = field.fingerprint,
+            sessionPackage = pipe?.packageName,
+            sessionLive = pipe != null && (service.inputMethod as? EditorInputSession)?.isLive(pipe) == true,
+            nodePackage = node.packageName?.toString(),
+            nodeInputType = node.inputType,
+            nodeHint = node.hintText?.toString(),
+            nodeMultiLine = node.isMultiLine,
+        )
     }
 
     /**
@@ -1211,15 +1249,20 @@ internal class EditorTargetTracker(
             focused = refreshed && node.isFocused,
             visible = refreshed && node.isVisibleToUser,
             windowFocused = refreshed && isInFocusedWindow(windowId),
+            inputType = if (refreshed) node.inputType else 0,
+            hint = if (refreshed) node.hintText?.toString() else null,
+            multiLine = refreshed && node.isMultiLine,
         )
     }
 
     /**
      * On main, with a probe answer that arrived in time for the armed wait (#603). Judged by [latePinAdoption] from the
      * probe's read and what main knows: admission read now, no pin since, no focus event since the pin, and pin-time
-     * evidence that the node is the take's field. The evidence is the keyboard pipe's session, started for the node's
-     * app at the pin and still the same session now (a field switch restarts it), or the last focus event before the
-     * pin naming this very node. Makes no accessibility call. Owns [sample]'s node.
+     * evidence that the node is the take's exact field ([latePinFieldEvidence]): the keyboard session started for the
+     * node's app at the pin is still the same session now (a field switch restarts it), and the node's input type, hint
+     * and line mode match that session's description of its field, which must itself be discriminating. A matching app
+     * and session alone are not enough: a move from the body to the Subject line before the probe's sample, with the
+     * restart not yet delivered, would pass them. Makes no accessibility call. Owns [sample]'s node.
      */
     private fun adoptDiscovered(wait: LatePinDiscovery.Wait<LatePinEvidence>, sample: LatePinSample<AccessibilityNodeInfo>) {
         val evidence = wait.context
@@ -1227,15 +1270,22 @@ internal class EditorTargetTracker(
         val admitted = OwnFieldAdmission.searches(service.packageName, appPackage) &&
             OwnFieldAdmission.accepts(service.packageName, appPackage, sample.viewId)
         val pipe = evidence.pipe
-        val pipeHeld = pipe != null && appPackage != null && pipe.packageName == appPackage &&
-            (service.inputMethod as? EditorInputSession)?.isLive(pipe) == true
+        val fieldEvidence = latePinFieldEvidence(
+            fingerprint = evidence.fingerprint,
+            sessionPackage = pipe?.packageName,
+            sessionLive = pipe != null && (service.inputMethod as? EditorInputSession)?.isLive(pipe) == true,
+            nodePackage = appPackage,
+            nodeInputType = sample.inputType,
+            nodeHint = sample.hint,
+            nodeMultiLine = sample.multiLine,
+        )
         val outcome = latePinAdoption(
             alreadyPinned = pinnedTarget != null,
             sameWindow = sample.windowId == wait.windowId,
             windowFocused = sample.windowFocused,
             rejection = if (!sample.refreshed) "refresh_failed" else EditorRule.rejection(sample.editable, sample.focused, sample.visible, admitted),
             focusMoved = focusRevision != evidence.focusRevision,
-            corroborated = pipeHeld || lastFocusNode?.let { it == sample.node } == true,
+            fieldEvidence = fieldEvidence,
         )
         DebugLogger.log(TAG, "Late pin discovery ended: check=$outcome")
         try {
@@ -1248,7 +1298,7 @@ internal class EditorTargetTracker(
                 viewId = sample.viewId,
                 capturedAtMs = SystemClock.elapsedRealtime(),
             )
-            if (pinResolvedTarget(snapshot, "refocused", discovered = true) == DictationTargetPin.PINNED) onLatePin(LatePin(sample.viewId))
+            if (pinResolvedTarget(snapshot, "refocused", discovered = evidence) == DictationTargetPin.PINNED) onLatePin(LatePin(sample.viewId))
         } finally {
             sample.node.recycle()
         }

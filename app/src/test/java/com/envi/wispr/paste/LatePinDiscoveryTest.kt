@@ -1,5 +1,6 @@
 package com.envi.wispr.paste
 
+import android.text.InputType
 import android.view.accessibility.AccessibilityNodeInfo
 import com.envi.wispr.paste.AccessibilityInsertionRules.EditorRead
 import com.envi.wispr.paste.AccessibilityInsertionRules.EditorSelection
@@ -24,7 +25,57 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 class LatePinDiscoveryTest {
 
+    private companion object {
+        const val BODY_TYPE = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+        const val BODY_HINT = "Compose email"
+        const val SUBJECT_TYPE = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+        const val SUBJECT_HINT = "Subject"
+
+        /** What the keyboard session said about Gmail's body when the take started. */
+        val BODY = FieldFingerprint("com.google.android.gm", BODY_TYPE, BODY_HINT, imeOptions = 0, fieldId = 41)
+    }
+
     private val gmail = "com.google.android.gm"
+
+    /** The field evidence for a node describing itself as ([type], [hint]), the session still live unless said. */
+    private fun evidence(
+        type: Int, hint: String?, fingerprint: FieldFingerprint? = BODY, sessionLive: Boolean = true,
+        sessionPackage: String? = gmail, nodePackage: String? = gmail,
+    ) = latePinFieldEvidence(fingerprint, sessionPackage, sessionLive, nodePackage, type, hint, type and InputType.TYPE_TEXT_FLAG_MULTI_LINE != 0)
+
+    @Test
+    fun theSameFieldIsProvedAndTheSubjectLineIsNot() {
+        assertNull(evidence(BODY_TYPE, BODY_HINT))
+        // Codex 603 r1 P1: the user moved from the body to the Subject line before the probe's sample; the session the
+        // take started with still looks live (its restart and the focus event are not delivered yet). The node is refused.
+        assertEquals("field_type", evidence(SUBJECT_TYPE, SUBJECT_HINT))
+        assertEquals("field_hint", evidence(BODY_TYPE, SUBJECT_HINT))
+        assertEquals("field_hint", evidence(BODY_TYPE, null))
+        assertEquals("field_lines", latePinFieldEvidence(BODY, gmail, true, gmail, BODY_TYPE, BODY_HINT, nodeMultiLine = false))
+        // And it never reaches a pin.
+        assertEquals("field_type", latePinAdoption(false, true, true, null, false, evidence(SUBJECT_TYPE, SUBJECT_HINT)))
+        assertEquals("ok", latePinAdoption(false, true, true, null, false, evidence(BODY_TYPE, BODY_HINT)))
+    }
+
+    @Test
+    fun aMissingStaleOrWeakSessionLeavesTheClipboard() {
+        assertEquals("no_session", evidence(BODY_TYPE, BODY_HINT, fingerprint = null))
+        assertEquals("no_session", evidence(BODY_TYPE, BODY_HINT, sessionPackage = null))
+        assertEquals("session_changed", evidence(BODY_TYPE, BODY_HINT, sessionLive = false))
+        assertEquals("field_package", evidence(BODY_TYPE, BODY_HINT, nodePackage = "com.whatsapp"))
+        assertEquals("field_package", evidence(BODY_TYPE, BODY_HINT, nodePackage = null))
+        // A blank hint over plain single-line text is what a Subject line and a search box share: too weak to pin on,
+        // even when the node matches it exactly.
+        val plain = FieldFingerprint(gmail, InputType.TYPE_CLASS_TEXT, "", 0, 7)
+        assertFalse(plain.discriminating)
+        assertEquals("weak_fingerprint", evidence(InputType.TYPE_CLASS_TEXT, null, fingerprint = plain))
+        assertFalse(FieldFingerprint(gmail, InputType.TYPE_NULL, " ", 0, 7).discriminating)
+        assertFalse(FieldFingerprint(gmail, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES, "", 0, 7).discriminating)
+        // A hint, a multi-line body or a non-plain variation each discriminate.
+        assertTrue(FieldFingerprint(gmail, InputType.TYPE_CLASS_TEXT, "Subject", 0, 7).discriminating)
+        assertTrue(FieldFingerprint(gmail, BODY_TYPE, "", 0, 7).discriminating)
+        assertTrue(FieldFingerprint(gmail, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS, "", 0, 7).discriminating)
+    }
     private val window = 9900
 
     private fun sample(
@@ -67,8 +118,8 @@ class LatePinDiscoveryTest {
     fun theAnswerIsAdoptedOnlyWhenEveryCheckPasses() {
         fun outcome(
             alreadyPinned: Boolean = false, sameWindow: Boolean = true, windowFocused: Boolean = true,
-            rejection: String? = null, focusMoved: Boolean = false, corroborated: Boolean = true,
-        ) = latePinAdoption(alreadyPinned, sameWindow, windowFocused, rejection, focusMoved, corroborated)
+            rejection: String? = null, focusMoved: Boolean = false, fieldEvidence: String? = null,
+        ) = latePinAdoption(alreadyPinned, sameWindow, windowFocused, rejection, focusMoved, fieldEvidence)
         assertEquals("ok", outcome())
         // Another pin won while the probe ran (the #589 refocus, a recovery pin).
         assertEquals("already_pinned", outcome(alreadyPinned = true))
@@ -82,9 +133,10 @@ class LatePinDiscoveryTest {
         // A focus event after the pin: the user may have moved to the Subject line before the probe's sample.
         assertEquals("focus_moved", outcome(focusMoved = true))
         // No pin-time evidence that the answered node is the field the take started in: the clipboard stands.
-        assertEquals("uncorroborated", outcome(corroborated = false))
+        assertEquals("field_hint", outcome(fieldEvidence = "field_hint"))
+        assertEquals("weak_fingerprint", outcome(fieldEvidence = "weak_fingerprint"))
         // Order: an earlier refusal names itself whatever follows.
-        assertEquals("already_pinned", outcome(alreadyPinned = true, sameWindow = false, corroborated = false))
+        assertEquals("already_pinned", outcome(alreadyPinned = true, sameWindow = false, fieldEvidence = "no_session"))
         assertEquals("other_window", outcome(sameWindow = false, rejection = "not_editable", focusMoved = true))
     }
 
@@ -223,6 +275,28 @@ class LatePinDiscoveryTest {
         assertTrue(h.adopted.isEmpty())
     }
 
+    @Test
+    fun aQueuedTakeWhoseBudgetRanOutWhileTheSlotWasHeldNeverProbes() {
+        val h = Harness()
+        h.discovery.arm(window, "take-1")
+        h.clock = 100L
+        h.discovery.arm(window, "take-2")
+        // take-1's probe stays blocked past take-2's whole budget.
+        h.clock = 1_700L
+        h.runBackground()
+        h.runMain()
+        assertEquals("take-2 never probes", 1, h.probes.size)
+        assertTrue(h.background.isEmpty())
+        assertNull(h.discovery.armedWindowId)
+        assertTrue(h.adopted.isEmpty())
+        // A third take, armed in time, probes and is adopted.
+        h.discovery.arm(window, "take-3")
+        h.runBackground()
+        h.runMain()
+        assertEquals(2, h.probes.size)
+        assertEquals(listOf("take-3"), h.adopted.map { it.first.context })
+    }
+
     /** Real threads: a worker blocked in `findFocus` across many arms keeps exactly one call in flight. */
     @Test
     fun aBlockedWorkerAcrossManyStartsKeepsOneCallInFlightOnRealThreads() {
@@ -232,6 +306,7 @@ class LatePinDiscoveryTest {
         val maxInFlight = AtomicInteger()
         val calls = AtomicInteger()
         val unblock = CountDownLatch(1)
+        val firstStarted = CountDownLatch(1)
         val adoptedOnMain = CountDownLatch(1)
         val adopted = mutableListOf<String>()
         try {
@@ -244,6 +319,7 @@ class LatePinDiscoveryTest {
                     val now = inFlight.incrementAndGet()
                     maxInFlight.accumulateAndGet(now) { a, b -> maxOf(a, b) }
                     calls.incrementAndGet()
+                    firstStarted.countDown()
                     unblock.await(5, TimeUnit.SECONDS)
                     inFlight.decrementAndGet()
                     sample()
@@ -251,8 +327,10 @@ class LatePinDiscoveryTest {
                 adopt = { wait, _ -> adopted += wait.context; adoptedOnMain.countDown() },
                 release = {},
             )
-            for (take in 1..5) mainThread.submit { discovery.arm(window, "take-$take") }.get(5, TimeUnit.SECONDS)
-            Thread.sleep(50)
+            mainThread.submit { discovery.arm(window, "take-1") }.get(5, TimeUnit.SECONDS)
+            // The first probe is inside the blocking call before any later take arms; the timeout is a failure bound.
+            assertTrue(firstStarted.await(5, TimeUnit.SECONDS))
+            for (take in 2..5) mainThread.submit { discovery.arm(window, "take-$take") }.get(5, TimeUnit.SECONDS)
             assertEquals("one call while blocked", 1, calls.get())
             unblock.countDown()
             assertTrue(adoptedOnMain.await(5, TimeUnit.SECONDS))
@@ -288,6 +366,11 @@ class LatePinDiscoveryTest {
         override fun isShowingHintText() = false
         override fun getTextSelectionStart() = content.length
         override fun getTextSelectionEnd() = content.length
+        var inputTypeNow = BODY_TYPE
+        var hintNow: String? = BODY_HINT
+        override fun getInputType() = inputTypeNow
+        override fun getHintText(): CharSequence? = hintNow
+        override fun isMultiLine() = inputTypeNow and InputType.TYPE_TEXT_FLAG_MULTI_LINE != 0
     }
 
     /**
@@ -295,15 +378,25 @@ class LatePinDiscoveryTest {
      * the write prove window focus and then [refreshDiscoveredNode] on the exact node; nothing reads a root. PASTE route.
      */
     private class DiscoveredEditor(val node: GmailBody) : EditorWrites {
+        /** The keyboard session the take started with is still the live one; false once its generation advanced. */
+        var sessionLive = true
+        /** The session advances after the attempt located the field, right before the write's own proof. */
+        var sessionAdvancesBeforeWrite = false
         var windowFocused = true
         var loseWindowBeforeDispatch = false
         var clock = 0L
         var pastes = 0
         var staged: String? = null
 
-        private fun <T> pinned(block: (GmailBody) -> T): T? {
+        /** As `withPinnedNode`: [beforeWrite] is its `requireWindowFocus`, the reads that lead to a write. */
+        private fun <T> pinned(beforeWrite: Boolean = true, block: (GmailBody) -> T): T? {
             if (!windowFocused) return null
             if (refreshDiscoveredNode(node, "com.google.android.gm", 9900, "android.widget.EditText", "com.google.android.gm:id/body") != null) return null
+            if (beforeWrite && latePinFieldEvidence(
+                    BODY, "com.google.android.gm", sessionLive,
+                    node.packageName.toString(), node.inputType, node.hintText?.toString(), node.isMultiLine,
+                ) != null
+            ) return null
             return block(node)
         }
 
@@ -318,7 +411,12 @@ class LatePinDiscoveryTest {
         override fun targetWindowFocused() = windowFocused
         override fun stageClipboard(payload: String): Boolean = true.also { staged = payload }
 
-        override fun paste(expectedBaseline: String?, expectedSelection: EditorSelection?): PasteOutcome = pinned { n ->
+        override fun paste(expectedBaseline: String?, expectedSelection: EditorSelection?): PasteOutcome {
+            if (sessionAdvancesBeforeWrite) sessionLive = false
+            return pasteNow(expectedBaseline, expectedSelection)
+        }
+
+        private fun pasteNow(expectedBaseline: String?, expectedSelection: EditorSelection?): PasteOutcome = pinned { n ->
             val now = snapshot()
             when {
                 now.baseline != expectedBaseline || now.selection != expectedSelection -> PasteOutcome.CONTEXT_CHANGED
@@ -336,7 +434,7 @@ class LatePinDiscoveryTest {
         } ?: PasteOutcome.TARGET_GONE
 
         override fun commit(payload: String): CommitOutcome = error("the paste route only")
-        override fun readTarget(): EditorRead? = pinned { EditorRead(it.text?.toString(), it.isShowingHintText) }
+        override fun readTarget(): EditorRead? = pinned(beforeWrite = false) { EditorRead(it.text?.toString(), it.isShowingHintText) }
         override fun commitSessionLive() = false
         override fun refocusOriginal() = RefocusResult.DECLINED
         override fun now() = clock
@@ -359,6 +457,24 @@ class LatePinDiscoveryTest {
         assertEquals(1, editor.pastes)
         assertTrue(node.content.startsWith("Hello,") && node.content.endsWith("see you Friday"))
         assertTrue("every read refreshed the exact node", node.refreshCalls >= 3)
+    }
+
+    @Test
+    fun aSessionThatAdvancedBeforeTheWriteIsNeverWritten() {
+        // Located with the take's session live; the session restarted (a field switch) before the write's own proof.
+        val node = GmailBody()
+        val editor = DiscoveredEditor(node).apply { sessionAdvancesBeforeWrite = true }
+        assertEquals(InsertionAttempt.Tick.Expired(false), runToEnd(editor))
+        assertEquals(0, editor.pastes)
+        assertEquals("Hello,", node.content)
+    }
+
+    @Test
+    fun aNodeThatNoLongerMatchesTheSessionsFieldIsNeverWritten() {
+        val node = GmailBody().apply { hintNow = SUBJECT_HINT; inputTypeNow = SUBJECT_TYPE }
+        val editor = DiscoveredEditor(node)
+        assertEquals(InsertionAttempt.Tick.Expired(false), runToEnd(editor))
+        assertEquals(0, editor.pastes)
     }
 
     @Test
@@ -419,7 +535,9 @@ class LatePinDiscoveryTest {
         assertTrue(search.contains("return latePinWindow(focusedWindows, rootlessWindowId)?.let { FocusedSearch.MissingRoot(it) } ?: FocusedSearch.None"))
         // The start reads only local state for its evidence: no root, no focus search, no refresh.
         val armBody = PasteSources.slice(tracker, "private fun armLatePinDiscovery(", "\n    }\n")
-        assertTrue(armBody.contains("LatePinEvidence(focusRevision, pipe)"))
+        assertTrue(armBody.contains("LatePinEvidence(focusRevision, pipe, fingerprint)"))
+        assertTrue(armBody.contains("session.currentInputEditorInfo"))
+        assertTrue(armBody.contains("FieldFingerprint(app, info.inputType, info.hintText?.toString().orEmpty(), info.imeOptions, info.fieldId)"))
         listOf("findFocus(", ".refresh()", ".root", "rootInActiveWindow", "service.windows").forEach { assertFalse(it, armBody.contains(it)) }
         assertTrue(tracker.contains("budgetMs = REFOCUS_WAIT_MS,"))
         assertTrue(tracker.contains("ThreadPoolExecutor(0, 1, 5L, TimeUnit.SECONDS, LinkedBlockingQueue())"))
@@ -453,8 +571,13 @@ class LatePinDiscoveryTest {
         assertTrue(adopt.contains("sameWindow = sample.windowId == wait.windowId,"))
         assertTrue(adopt.contains("EditorRule.rejection(sample.editable, sample.focused, sample.visible, admitted)"))
         assertTrue(adopt.contains("focusMoved = focusRevision != evidence.focusRevision,"))
-        assertTrue(adopt.contains("(service.inputMethod as? EditorInputSession)?.isLive(pipe) == true"))
-        assertTrue(adopt.indexOf("if (outcome != PIN_OK || appPackage == null) return") < adopt.indexOf("pinResolvedTarget(snapshot, \"refocused\", discovered = true)"))
+        assertTrue(adopt.contains("sessionLive = pipe != null && (service.inputMethod as? EditorInputSession)?.isLive(pipe) == true,"))
+        assertTrue(adopt.contains("fingerprint = evidence.fingerprint,"))
+        assertTrue(adopt.contains("nodeInputType = sample.inputType,") && adopt.contains("nodeHint = sample.hint,") && adopt.contains("nodeMultiLine = sample.multiLine,"))
+        assertTrue(adopt.contains("fieldEvidence = fieldEvidence,"))
+        // App and session alone never adopt (Codex 603 r1 P1): no other corroboration path.
+        assertFalse(adopt.contains("lastFocusNode"))
+        assertTrue(adopt.indexOf("if (outcome != PIN_OK || appPackage == null) return") < adopt.indexOf("pinResolvedTarget(snapshot, \"refocused\", discovered = evidence)"))
         assertTrue(adopt.contains("== DictationTargetPin.PINNED) onLatePin(LatePin(sample.viewId))"))
         // Every focus event of a searched app counts, before its source is read (a rootless window gives none).
         val remember = PasteSources.slice(PasteSources.tracker, "fun rememberEditableTarget(event: AccessibilityEvent): Boolean {", "\n    }\n")
@@ -467,7 +590,7 @@ class LatePinDiscoveryTest {
         val tracker = PasteSources.tracker
         val read = PasteSources.slice(tracker, "fun <T> withPinnedNode(", "\n    }\n")
         val gate = read.indexOf("if ((requireWindowFocus || expected.late) && !isInFocusedWindow(expected.windowId)) return null")
-        val branch = read.indexOf("if (expected.discovered) {")
+        val branch = read.indexOf("expected.discoveredField?.let { field ->")
         assertTrue(gate in 0 until branch)
         assertTrue(branch < read.indexOf("findPinnedWindowRoot(expected)"))
         assertTrue(read.contains("refreshDiscoveredNode(expected.node, expected.packageName, expected.windowId, expected.className, expected.viewId)"))
@@ -477,7 +600,14 @@ class LatePinDiscoveryTest {
         // A discovered pin is a late pin: every read asks for window focus, the commit proves the node again.
         val resolve = PasteSources.slice(tracker, "private fun pinResolvedTarget(", "\n    }\n")
         assertTrue(resolve.contains("late = role == \"refocused\","))
-        assertTrue(resolve.contains("discovered = discovered && role == \"refocused\","))
+        assertTrue(resolve.contains("discoveredField = discovered?.takeIf { role == \"refocused\" },"))
+        // Every read before a write proves the field again; the verification read after it does not.
+        assertTrue(read.contains("?: if (requireWindowFocus) discoveredFieldRefusal(field, expected.node) else null"))
+        val refusal = PasteSources.slice(tracker, "private fun discoveredFieldRefusal(", "\n    }\n")
+        assertTrue(refusal.contains("sessionLive = pipe != null && (service.inputMethod as? EditorInputSession)?.isLive(pipe) == true,"))
+        assertTrue(refusal.contains("nodeInputType = node.inputType,") && refusal.contains("nodeHint = node.hintText?.toString(),") && refusal.contains("nodeMultiLine = node.isMultiLine,"))
+        val probe = PasteSources.slice(tracker, "private fun probeFocusedEditor(", "\n    }\n")
+        assertTrue(probe.contains("inputType = if (refreshed) node.inputType else 0,"))
     }
 
     @Test

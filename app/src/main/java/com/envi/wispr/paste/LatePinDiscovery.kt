@@ -17,15 +17,77 @@ internal class LatePinSample<N : Any>(
     val focused: Boolean,
     val visible: Boolean,
     val windowFocused: Boolean,
+    /** The node's own field description, read after its refresh (zero, null and false when it did not refresh). */
+    val inputType: Int = 0,
+    val hint: String? = null,
+    val multiLine: Boolean = false,
 )
+
+/**
+ * The field the keyboard session described when the take started (#603), read on main from the session's
+ * `EditorInfo` with no accessibility call. It is the only pin-time evidence of WHICH field the take started in, since
+ * the window gave no root: a late pin is adopted, and later written, only into a node whose own description matches
+ * it ([latePinFieldEvidence]). [imeOptions] and [fieldId] describe the session only; the node exposes neither.
+ *
+ * Residual, accepted: two editors in one window with the same input type and the same hint are indistinguishable here.
+ * A field switch between such twins before the probe's sample, with its focus event and its session restart both
+ * still undelivered when the answer is judged, could pin the twin.
+ */
+internal class FieldFingerprint(
+    val packageName: String,
+    val inputType: Int,
+    val hint: String,
+    val imeOptions: Int,
+    val fieldId: Int,
+) {
+    /**
+     * Whether the description can tell this field from a neighbour at all. A blank hint over plain single-line text
+     * (or no input type) is what a Subject line and a search box share, so it identifies nothing.
+     */
+    val discriminating: Boolean
+        get() {
+            if (hint.isNotBlank()) return true
+            if (inputType == android.text.InputType.TYPE_NULL) return false
+            val core = inputType and (android.text.InputType.TYPE_MASK_CLASS or android.text.InputType.TYPE_MASK_VARIATION or
+                android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE)
+            return core != (android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_NORMAL)
+        }
+}
+
+/**
+ * Whether the keyboard session and a node still prove the late pin's field (#603): null when they do, else a
+ * content-free code. Pure, so it costs no accessibility call wherever it runs. Checked in order: a session existed at
+ * the take's start with a discriminating [fingerprint]; that session is still the live one ([sessionLive], same
+ * generation: a field switch restarts it); and the node is in the session's app and describes itself exactly as the
+ * session described its field (input type, hint, and a line mode consistent with the type).
+ */
+internal fun latePinFieldEvidence(
+    fingerprint: FieldFingerprint?,
+    sessionPackage: String?,
+    sessionLive: Boolean,
+    nodePackage: String?,
+    nodeInputType: Int,
+    nodeHint: String?,
+    nodeMultiLine: Boolean,
+): String? = when {
+    fingerprint == null || sessionPackage == null -> "no_session"
+    !fingerprint.discriminating -> "weak_fingerprint"
+    !sessionLive -> "session_changed"
+    nodePackage == null || nodePackage != sessionPackage || nodePackage != fingerprint.packageName -> "field_package"
+    nodeInputType != fingerprint.inputType -> "field_type"
+    nodeHint.orEmpty() != fingerprint.hint -> "field_hint"
+    fingerprint.inputType and android.text.InputType.TYPE_MASK_CLASS == android.text.InputType.TYPE_CLASS_TEXT &&
+        nodeMultiLine != (fingerprint.inputType and android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE != 0) -> "field_lines"
+    else -> null
+}
 
 /**
  * The main-thread decision on a late pin probe's answer (#603), `"ok"` or a content-free code for why not, checked in
  * this order. [alreadyPinned]: another pin won meanwhile. [sameWindow]: Android's focus search covers every window,
  * so an answer outside the window captured at the take's start is never this take's editor. [rejection]: the full
  * [EditorRule] on the probe's refreshed read, admission read on main. [focusMoved]: a focus event arrived after the
- * pin, so a field switch in the same window could precede the probe's sample. [corroborated]: pin-time evidence that
- * the answered node is the field the take started in.
+ * pin, so a field switch in the same window could precede the probe's sample. [fieldEvidence]: why the answered node
+ * is not proved to be the field the take started in ([latePinFieldEvidence]), or null when it is.
  */
 internal fun latePinAdoption(
     alreadyPinned: Boolean,
@@ -33,14 +95,14 @@ internal fun latePinAdoption(
     windowFocused: Boolean,
     rejection: String?,
     focusMoved: Boolean,
-    corroborated: Boolean,
+    fieldEvidence: String?,
 ): String = when {
     alreadyPinned -> "already_pinned"
     !sameWindow -> "other_window"
     !windowFocused -> "window_unfocused"
     rejection != null -> rejection
     focusMoved -> "focus_moved"
-    !corroborated -> "uncorroborated"
+    fieldEvidence != null -> fieldEvidence
     else -> "ok"
 }
 
@@ -146,6 +208,13 @@ internal class LatePinDiscovery<N : Any, C>(
         if (closed) return
         val next = queued ?: return
         queued = null
-        if (next === wait) start(next)
+        if (next !== wait) return
+        // A take whose budget ran out while an earlier probe held the slot could never adopt an answer: it never probes.
+        if (now() - next.armedAtMs > budgetMs) {
+            wait = null
+            log("Late pin discovery ended: check=late_before_probe")
+            return
+        }
+        start(next)
     }
 }

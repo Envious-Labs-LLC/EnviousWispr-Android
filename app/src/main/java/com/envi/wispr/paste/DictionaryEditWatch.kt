@@ -80,6 +80,9 @@ internal class DictionaryEditWatch(
         val takeId: String,
     ) {
         var proofTimeout: Runnable? = null
+        /** A text event's source is being resolved off main; a proof asked meanwhile waits for it ([deferredProof]). */
+        var sourceCheck = false
+        var deferredProof: Int? = null
     }
 
     @Volatile private var watch: Observation? = null
@@ -104,23 +107,34 @@ internal class DictionaryEditWatch(
     }
 
     /**
-     * #574: a verified PASTE watches nothing yet. It waits for the field's next input session, which must prove the same
-     * field with the same text ([EditWatchRearm]); [sinceGeneration] is the pipe's generation at verification.
+     * #574: a verified PASTE, or a COMMIT whose session moved before verification, watches nothing yet. It waits for the
+     * field's next input session after [sinceGeneration] (the pipe at the write), which must prove the same field with
+     * the same text ([EditWatchRearm]). [prior] is a start the pipe already saw between the write and verification: it
+     * is judged now, exactly as if it had come after.
      */
-    fun awaitInput(insertion: ObservedInsertion, target: DictionaryEditTarget, sinceGeneration: Long, takeId: String) {
+    fun awaitInput(
+        insertion: ObservedInsertion,
+        target: DictionaryEditTarget,
+        entry: RearmEntry,
+        sinceGeneration: Long,
+        prior: RearmStart?,
+        takeId: String,
+    ) {
         cancel("replaced_by_new_insertion")
-        // A delegated Notes body stays tied to its original session: a paste into it is not watched (unchanged).
-        if (target.eventHost != null) { DebugLogger.log(TAG, "Not watching: check=delegated_editor_paste", takeId); return }
+        // A delegated Notes body stays tied to its original session: it is never watched across sessions (unchanged).
+        if (target.eventHost != null) { DebugLogger.log(TAG, "Not watching: check=delegated_editor_wait", takeId); return }
         if (sourceSlot.get()) { DebugLogger.log(TAG, "Not watching: check=source_slot_busy", takeId); return }
         val packageName = target.node.packageName?.toString()
             ?: run { DebugLogger.log(TAG, "Not watching: check=no_package_name", takeId); return }
         val now = SystemClock.uptimeMillis()
         val folded = ObservedInsertion(AccessibilityInsertionRules.foldSpaces(insertion.text), insertion.start, insertion.end)
-        val rearm = EditWatchRearm(RearmEntry.PASTE_VERIFIED, folded, target.node.windowId, packageName, sinceGeneration, now, now + WATCH_MS)
-        awaiting = Awaiting(rearm, target, takeId)
+        val rearm = EditWatchRearm(entry, folded, target.node.windowId, packageName, sinceGeneration, now, now + WATCH_MS)
+        val waiting = Awaiting(rearm, target, takeId)
+        awaiting = waiting
         main.postAtTime(expire, now + WATCH_MS)
         setListening(true)
-        DebugLogger.log(TAG, "Awaiting input entry=${rearm.entry} fieldChars=${insertion.text.length} insertedChars=${insertion.end - insertion.start}", takeId)
+        DebugLogger.log(TAG, "Awaiting input entry=$entry startSeen=${prior != null} fieldChars=${insertion.text.length} insertedChars=${insertion.end - insertion.start}", takeId)
+        if (prior != null) step(waiting, rearm.onStart(prior.generation, prior.packageName, prior.optedOut, now))
     }
 
     /**
@@ -182,7 +196,7 @@ internal class DictionaryEditWatch(
         // A restart's own start is the one the wait judges, so the wait begins just before it.
         val since = when (entry) {
             RearmEntry.COMMIT_RESTARTED -> generation - 1
-            RearmEntry.COMMIT_FINISHED, RearmEntry.PASTE_VERIFIED -> generation
+            RearmEntry.COMMIT_FINISHED, RearmEntry.PASTE_VERIFIED, RearmEntry.COMMIT_MOVED_BEFORE_VERIFY -> generation
         }
         val rearm = EditWatchRearm(entry, current.insertion, current.target.node.windowId, packageName,
             since, current.armedAt, current.deadline)
@@ -210,6 +224,8 @@ internal class DictionaryEditWatch(
         if (awaiting !== waiting) return
         when (next) {
             RearmStep.Wait -> Unit
+            // Only [onTextChanged] holds an event to resolve; any other path asking for a source has none to trust.
+            RearmStep.CheckSource -> cancel("text_event_source_unavailable")
             is RearmStep.Cancel -> cancel(next.check)
             is RearmStep.Prove -> prove(waiting, next.token)
             is RearmStep.Rearm -> rearm(waiting, next)
@@ -222,6 +238,8 @@ internal class DictionaryEditWatch(
      * wait, and its answer, if it ever comes, is discarded.
      */
     private fun prove(waiting: Awaiting, token: Int) {
+        // A text event from before this start is still being traced to its source: prove once that answer is in.
+        if (waiting.sourceCheck) { waiting.deferredProof = token; return }
         if (!sourceSlot.compareAndSet(false, true)) { cancel("source_slot_busy"); return }
         val probe = runCatching { focusProbe(waiting.target.node) }.getOrNull()
         if (probe == null) {
@@ -256,11 +274,42 @@ internal class DictionaryEditWatch(
         note(observation, "Watching edits after input restart entry=${waiting.rearm.entry} fieldChars=${proved.insertion.text.length}")
     }
 
+    /**
+     * #574: resolves a waiting watch's text event to its source off main under [sourceSlot], as the active watch does
+     * (the exact-source rule): only the dictated field's own edit ends the wait. The slot is released before the answer
+     * is posted, so a proof deferred behind this check can take it. A second event while one is resolved ends the wait.
+     */
+    private fun checkSource(waiting: Awaiting, snapshot: AccessibilityEvent) {
+        if (waiting.sourceCheck || !sourceSlot.compareAndSet(false, true)) { cancel("text_event_during_source_read"); return }
+        waiting.sourceCheck = true
+        // Released once: after the call returns, or at completion when the job never ran its body.
+        val held = AtomicBoolean(true)
+        fun release() { if (held.compareAndSet(true, false)) sourceSlot.set(false) }
+        sourceScope.launch {
+            val isTarget = try {
+                if (awaiting === waiting) runCatching { snapshot.getSource(0)?.let { it == waiting.target.node } }.getOrNull() else null
+            } finally {
+                release()
+            }
+            main.post { sourceChecked(waiting, isTarget) }
+        }.invokeOnCompletion { release() }
+    }
+
+    private fun sourceChecked(waiting: Awaiting, isTarget: Boolean?) {
+        if (awaiting !== waiting) return
+        waiting.sourceCheck = false
+        step(waiting, waiting.rearm.onSourceAnswered(isTarget))
+        val deferred = waiting.deferredProof ?: return
+        waiting.deferredProof = null
+        if (awaiting === waiting) prove(waiting, deferred)
+    }
+
     fun onTextChanged(event: AccessibilityEvent) {
         awaiting?.let { waiting ->
             // A space-type swap changes nothing the proof compares; any other edit from the field ends the wait.
             if (isFoldedNoOp(event.beforeText?.toString(), event.text.singleOrNull()?.toString(), event.fromIndex, event.addedCount, event.removedCount)) return
-            step(waiting, waiting.rearm.onTextEvent(event.eventTime, event.windowId, event.packageName?.toString()))
+            val next = waiting.rearm.onTextEvent(event.eventTime, event.windowId, event.packageName?.toString())
+            if (next == RearmStep.CheckSource) checkSource(waiting, AccessibilityEvent(event)) else step(waiting, next)
             return
         }
         val current = watch ?: return
@@ -583,6 +632,14 @@ internal class DictionaryEditWatch(
     }
 }
 
+
+/**
+ * #574: whether an event the tracker remembered an editor from is a CONFIRMED focus move onto it. Only a focus event
+ * is: a click can name an editable that never takes input focus, so it says nothing about where input went. A start
+ * for another field is caught by the proof itself.
+ */
+internal fun isConfirmedEditorFocus(eventType: Int, remembered: Boolean): Boolean =
+    remembered && eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED
 
 internal fun AccessibilityNodeInfo.isLearningProtected(): Boolean =
     PasswordFieldRule.isPasswordField(this) || (android.os.Build.VERSION.SDK_INT >= 34 && isAccessibilityDataSensitive)

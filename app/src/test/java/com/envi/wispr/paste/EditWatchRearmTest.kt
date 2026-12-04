@@ -29,17 +29,21 @@ class EditWatchRearmTest {
         since: Long = 11L,
     ) = EditWatchRearm(entry, insertion, window, pkg, sinceGeneration = since, evidenceSince = 1_000L, deadline = 21_000L)
 
+    /** How many times a read asked the node for its text: the dictated field's only. */
+    private var textReads = 0
+
     private fun read(
-        sameNode: Boolean = true,
         windowId: Int = window,
         packageName: String? = pkg,
         windowFocused: Boolean = true,
         inputFocused: Boolean = true,
+        visible: Boolean = true,
         editable: Boolean = true,
         protected: Boolean = false,
         showingHint: Boolean = false,
         text: String? = "I met Colton today. ",
-    ) = RearmFocusRead(sameNode, windowId, packageName, windowFocused, inputFocused, editable, protected, showingHint, text)
+    ) = RearmFocusRead.of(window, pkg, windowId, packageName, windowFocused, inputFocused, visible, editable, protected,
+        hint = { showingHint }, text = { textReads++; text })
 
     private fun prove(wait: EditWatchRearm, generation: Long = 12L): RearmStep.Prove =
         wait.onStart(generation, pkg, optedOut = false, now = 1_100L) as RearmStep.Prove
@@ -114,16 +118,28 @@ class EditWatchRearmTest {
 
     // ---- zero lessons -------------------------------------------------------------------------------------
 
-    @Test fun identicalTextInASiblingFieldIsNeverTheDictatedField() {
-        assertEquals("focus_on_other_field", refusal(read(sameNode = false)))
+    /**
+     * Codex round 1, finding 2: the proof refreshes the SAVED node, never a focus search, so a sibling holding focus
+     * with identical text leaves the dictated node unfocused; and no field's text is read until the saved node passes.
+     */
+    @Test fun identicalTextInASiblingFieldIsNeverTheDictatedFieldAndIsNeverRead() {
+        textReads = 0
+        val sibling = read(inputFocused = false)
+        assertNull("no text is read from a node that is not proved", sibling.text)
+        assertEquals(0, textReads)
+        assertEquals("field_not_input_focused", refusal(sibling))
+        read()
+        assertEquals("the dictated field, proved, is read once", 1, textReads)
     }
 
     @Test fun theSamePackageInAnotherWindowIsNeverTheDictatedField() {
+        textReads = 0
+        assertEquals("window_not_focused", refusal(read(windowFocused = false)))
         assertEquals("focus_in_other_window", refusal(read(windowId = 8)))
         assertEquals("focus_in_other_package", refusal(read(packageName = "com.other.app")))
-        assertEquals("window_not_focused", refusal(read(windowFocused = false)))
-        assertEquals("field_not_input_focused", refusal(read(inputFocused = false)))
+        assertEquals("field_not_visible", refusal(read(visible = false)))
         assertEquals("field_not_editable", refusal(read(editable = false)))
+        assertEquals("no unproved node's text is read", 0, textReads)
     }
 
     @Test fun changedOrUnreadableTextEndsTheWait() {
@@ -135,7 +151,9 @@ class EditWatchRearmTest {
     }
 
     @Test fun aProtectedOrOptedOutFieldIsNeverLearnedFrom() {
+        textReads = 0
         assertEquals("protected_field", refusal(read(protected = true)))
+        assertEquals("a protected field's text is never read", 0, textReads)
         assertEquals(RearmStep.Cancel("input_opted_out_of_learning"), waiting().onStart(12L, pkg, optedOut = true, now = 1_100L))
         assertEquals("input_not_learnable", refusal(learnable = null))
     }
@@ -173,11 +191,14 @@ class EditWatchRearmTest {
     }
 
     @Test fun anEditBeforeTheReArmCannotSupplyTheCorrection() {
-        // During the wait, an edit from the field (timed after the watch began) breaks the proof.
-        assertEquals(RearmStep.Cancel("text_event_while_awaiting_input"), waiting().onTextEvent(1_050L, window, pkg))
+        // During the wait, an edit from the field itself (timed after the watch began) breaks the proof.
+        val edited = waiting()
+        assertEquals(RearmStep.CheckSource, edited.onTextEvent(1_050L, window, pkg))
+        assertEquals(RearmStep.Cancel("text_event_while_awaiting_input"), edited.onSourceAnswered(isTarget = true))
+        // During the proof's read the source cannot be resolved beside it, so any such event ends the wait.
         val proving = waiting()
         prove(proving)
-        assertEquals(RearmStep.Cancel("text_event_while_awaiting_input"), proving.onTextEvent(1_150L, window, pkg))
+        assertEquals(RearmStep.Cancel("text_event_during_proof"), proving.onTextEvent(1_150L, window, pkg))
         // Another field's or app's text event says nothing about this one.
         assertEquals(RearmStep.Wait, waiting().onTextEvent(1_050L, 8, pkg))
         assertEquals(RearmStep.Wait, waiting().onTextEvent(1_050L, window, "com.other.app"))
@@ -210,6 +231,89 @@ class EditWatchRearmTest {
         assertEquals(RearmStep.Cancel("target_window_removed"), removed.onWindowRemoved(window))
     }
 
+    // ---- Codex round 1, finding 3: the exact-source rule while waiting ------------------------------------
+
+    @Test fun aSiblingsTextChangeInTheSameWindowDoesNotEndTheWaitAndTheFieldsOwnDoes() {
+        val wait = waiting(RearmEntry.PASTE_VERIFIED, since = 4L)
+        assertEquals(RearmStep.CheckSource, wait.onTextEvent(1_050L, window, pkg))
+        assertEquals("a sibling's edit is ignored", RearmStep.Wait, wait.onSourceAnswered(isTarget = false))
+        // The wait goes on and still learns once from the dictated field.
+        val proof = wait.onStart(5L, pkg, optedOut = false, now = 1_100L) as RearmStep.Prove
+        val rearm = wait.answered(proof.token, read(), 5L, true, 1_200L) as RearmStep.Rearm
+        assertEquals("Colton" to "Koltyn", lesson(rearm, "I met Koltyn today. "))
+        // The field's own edit, or one whose source cannot be resolved, ends it.
+        val own = waiting()
+        assertEquals(RearmStep.CheckSource, own.onTextEvent(1_050L, window, pkg))
+        assertEquals(RearmStep.Cancel("text_event_while_awaiting_input"), own.onSourceAnswered(isTarget = true))
+        val unknown = waiting()
+        assertEquals(RearmStep.CheckSource, unknown.onTextEvent(1_050L, window, pkg))
+        assertEquals(RearmStep.Cancel("text_event_source_unavailable"), unknown.onSourceAnswered(isTarget = null))
+        // A source answer that lands after the start (the proof waits for it) is still applied.
+        val late = waiting()
+        assertEquals(RearmStep.CheckSource, late.onTextEvent(1_050L, window, pkg))
+        prove(late)
+        assertEquals(RearmStep.Cancel("text_event_while_awaiting_input"), late.onSourceAnswered(isTarget = true))
+    }
+
+    // ---- Codex round 1, finding 4: only a confirmed focus move ends the wait ------------------------------
+
+    @Test fun aClickOnASiblingWithoutFocusDoesNotEndTheWaitAndAConfirmedMoveDoes() {
+        assertEquals(false, isConfirmedEditorFocus(android.view.accessibility.AccessibilityEvent.TYPE_VIEW_CLICKED, remembered = true))
+        assertEquals(false, isConfirmedEditorFocus(android.view.accessibility.AccessibilityEvent.TYPE_VIEW_FOCUSED, remembered = false))
+        assertEquals(true, isConfirmedEditorFocus(android.view.accessibility.AccessibilityEvent.TYPE_VIEW_FOCUSED, remembered = true))
+        val service = sources.getValue("PasteAccessibilityService.kt")
+        assertTrue(service.contains("if (isConfirmedEditorFocus(event.eventType, remembered)) dictionaryWatch?.editorRemembered(tracker::remembers)"))
+        val moved = waiting()
+        assertEquals(RearmStep.Cancel("focus_moved_to_other_editor"), moved.onEditorFocused(isTarget = false))
+    }
+
+    // ---- Codex round 1, finding 1: a start between the write and verification ----------------------------
+
+    private fun lessonFrom(wait: EditWatchRearm, prove: RearmStep.Prove): Pair<String, String>? {
+        val rearm = wait.answered(prove.token, read(), prove.generation, true, 1_200L) as RearmStep.Rearm
+        return lesson(rearm, "I met Koltyn today. ")
+    }
+
+    @Test fun aStartBeforeVerificationIsJudgedLikeAStartAfterItInBothOrders() {
+        val mark = InputWriteMark(generation = 11L, starts = 3L)
+        // Order A: verified first, the field's start after. Nothing was seen since the write.
+        val after = armPlan(commitSessionLive = null, mark = mark, since = inputSinceWrite(mark, 3L, null)) as ArmPlan.Await
+        assertEquals(RearmEntry.PASTE_VERIFIED, after.entry)
+        assertEquals(11L, after.sinceGeneration)
+        assertNull(after.prior)
+        val waitA = EditWatchRearm(after.entry, dictated, window, pkg, after.sinceGeneration, 1_000L, 21_000L)
+        val proveA = waitA.onStart(13L, pkg, optedOut = false, now = 1_100L) as RearmStep.Prove
+        // Order B: the field finished and started again (generations 12, 13) before the verifying read.
+        val start = RearmStart(13L, pkg, optedOut = false)
+        val before = armPlan(commitSessionLive = null, mark = mark, since = inputSinceWrite(mark, 4L, start)) as ArmPlan.Await
+        assertEquals(13L, checkNotNull(before.prior).generation)
+        val waitB = EditWatchRearm(before.entry, dictated, window, pkg, before.sinceGeneration, 1_000L, 21_000L)
+        val proveB = waitB.onStart(before.prior!!.generation, before.prior!!.packageName, before.prior!!.optedOut, 1_100L) as RearmStep.Prove
+        assertEquals(proveA.generation, proveB.generation)
+        assertEquals("Colton" to "Koltyn", lessonFrom(waitA, proveA))
+        assertEquals("Colton" to "Koltyn", lessonFrom(waitB, proveB))
+    }
+
+    @Test fun aCommitWhoseSessionMovedBeforeVerificationWaitsAndALiveOneWatchesNow() {
+        val mark = InputWriteMark(generation = 11L, starts = 3L)
+        assertEquals(ArmPlan.WatchNow, armPlan(commitSessionLive = true, mark = mark, since = InputSinceWrite.NoStart))
+        val moved = armPlan(commitSessionLive = false, mark = mark, since = inputSinceWrite(mark, 4L, RearmStart(13L, pkg, false))) as ArmPlan.Await
+        assertEquals(RearmEntry.COMMIT_MOVED_BEFORE_VERIFY, moved.entry)
+        assertEquals(13L, checkNotNull(moved.prior).generation)
+        // Only a finish since the write: wait for the start.
+        val finished = armPlan(commitSessionLive = false, mark = mark, since = inputSinceWrite(mark, 3L, RearmStart(9L, pkg, false))) as ArmPlan.Await
+        assertNull(finished.prior)
+    }
+
+    @Test fun twoStartsBetweenTheWriteAndVerificationLearnNothing() {
+        val mark = InputWriteMark(generation = 11L, starts = 3L)
+        val plan = armPlan(commitSessionLive = null, mark = mark, since = inputSinceWrite(mark, 5L, RearmStart(15L, pkg, false)))
+        assertEquals("second_input_session_before_verify", (plan as ArmPlan.Refuse).check)
+        assertEquals("no_write_mark", (armPlan(commitSessionLive = null, mark = null, since = null) as ArmPlan.Refuse).check)
+        // A start older than the write is never taken for the post-write one.
+        assertEquals(InputSinceWrite.SeveralStarts, inputSinceWrite(mark, 4L, RearmStart(10L, pkg, false)))
+    }
+
     // ---- drift guard: the Android half --------------------------------------------------------------------
 
     private val sources =
@@ -224,10 +328,12 @@ class EditWatchRearmTest {
         return text.substring(from, to)
     }
 
-    @Test fun thePipeTellsTheWatchAfterItsGenerationMoves() {
+    @Test fun thePipeTellsTheWatchAfterItsGenerationMovesAndKeepsItsStarts() {
         val session = sources.getValue("EditorInputSession.kt")
         val start = slice(session, "override fun onStartInput(", "\n    }\n")
-        assertTrue(start.indexOf("generation += 1") in 0 until start.indexOf("dictionaryWatch?.inputStarted(generation, attribute.packageName,"))
+        assertTrue(start.indexOf("generation += 1") in 0 until start.indexOf("dictionaryWatch?.inputStarted(start.generation, start.packageName, start.optedOut)"))
+        assertTrue(start.indexOf("starts += 1") in 0 until start.indexOf("dictionaryWatch?.inputStarted("))
+        assertTrue(start.indexOf("lastStart = start") in 0 until start.indexOf("dictionaryWatch?.inputStarted("))
         val finish = slice(session, "override fun onFinishInput()", "\n    }\n")
         assertTrue(finish.indexOf("generation += 1") in 0 until finish.indexOf("dictionaryWatch?.inputFinished(generation)"))
     }
@@ -242,29 +348,47 @@ class EditWatchRearmTest {
         assertTrue(pristine.contains("cancel(\"input_session_changed\")"))
         // A restart without a finish is judged by its own start, so its wait begins one generation before it.
         assertTrue(pristine.contains("RearmEntry.COMMIT_RESTARTED -> generation - 1"))
-        assertTrue(slice(watch, "fun awaitInput(", "\n    }\n").contains("if (target.eventHost != null)"))
+        val await = slice(watch, "fun awaitInput(", "\n    }\n")
+        assertTrue(await.contains("if (target.eventHost != null)"))
+        // A start seen between the write and verification is judged at once, by the same machine.
+        assertTrue(await.contains("if (prior != null) step(waiting, rearm.onStart(prior.generation, prior.packageName, prior.optedOut, now))"))
     }
 
-    @Test fun theProofReadsOffMainAndOnlyTheTrackerSearchesForFocus() {
+    @Test fun theProofRefreshesTheSavedNodeOffMainAndNeverSearchesForFocus() {
         val watch = sources.getValue("DictionaryEditWatch.kt")
         val prove = slice(watch, "private fun prove(", "\n    }\n")
+        assertTrue(prove.indexOf("if (waiting.sourceCheck) { waiting.deferredProof = token; return }") in 0 until prove.indexOf("sourceSlot.compareAndSet(false, true)"))
         assertTrue(prove.indexOf("sourceScope.launch {") in 0 until prove.indexOf("runCatching(probe)"))
         assertTrue(prove.contains("main.post { proofAnswered(waiting, token, read) }"))
         assertTrue(prove.contains("main.postDelayed(timeout, REARM_PROOF_MS)"))
         assertTrue(slice(watch, "private fun proofAnswered(", "\n    }\n").contains("if (awaiting !== waiting) return"))
         assertEquals(0, Regex("""\bfindFocus\(""").findAll(watch).count())
+        // The text event's source is resolved off main, the slot released before the answer is posted.
+        val check = slice(watch, "private fun checkSource(", "\n    }\n")
+        assertTrue(check.indexOf("sourceScope.launch {") in 0 until check.indexOf("snapshot.getSource(0)"))
+        assertTrue(check.indexOf("release()\n") in 0 until check.indexOf("main.post { sourceChecked(waiting, isTarget) }"))
         val probe = slice(sources.getValue("EditorTargetTracker.kt"), "fun rearmFocusProbe(", "\n    }\n")
-        assertTrue(probe.indexOf("return probe@{") in 0 until probe.indexOf("root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)"))
+        assertEquals("the probe searches for no focus", 0, Regex("""\bfindFocus\(""").findAll(probe).count())
+        assertTrue(probe.indexOf("return probe@{") in 0 until probe.indexOf("!saved.refresh()"))
+        assertTrue(probe.indexOf("!saved.refresh()") in 0 until probe.indexOf("RearmFocusRead.of("))
+        assertTrue("text is read only through the proved factory", probe.contains("text = { saved.text?.toString() }"))
+        assertEquals("one text read in the probe", 1, Regex("""saved\.text\b""").findAll(probe).count())
         listOf("lastTarget", "pinnedTarget", "targetEpoch").forEach { assertTrue("the probe touches no $it", !probe.contains(it)) }
     }
 
-    @Test fun theRunnerDecidesTheWatchBeforeTheInsertionClearsThePin() {
+    @Test fun theRunnerMarksThePipeAtTheWriteAndDecidesTheWatchBeforeThePinClears() {
         val runner = sources.getValue("AccessibilityInsertionRunner.kt")
         val verified = slice(runner, "is InsertionAttempt.Tick.Verified ->", "InsertionAttempt.Tick.Rejected ->")
         assertTrue(verified.indexOf("attempt.watchArm(tick.route, pending.commitSession)") in 0 until verified.indexOf("finish(pending, InsertionOutcomeLine.Outcome.VERIFIED)"))
+        assertTrue(verified.contains("onObservedInsertion?.invoke(owner, armed.first, armed.second, pending.writeMark)"))
+        val commit = slice(runner, "override fun commit(payload: String): CommitOutcome {", "\n        }\n")
+        assertTrue(commit.indexOf("pending.writeMark = inputSession()?.writeMark()") in 0 until commit.indexOf("captured.connection.commitText(payload, 1, null)"))
+        val paste = slice(runner, "override fun paste(", "\n        }\n")
+        assertTrue(paste.indexOf("pending.writeMark = inputSession()?.writeMark()") in 0 until paste.indexOf("node.performAction(AccessibilityNodeInfo.ACTION_PASTE)"))
         val service = sources.getValue("PasteAccessibilityService.kt")
         val arm = slice(service, "private fun armDictionaryWatch(", "\n    }\n")
-        assertTrue(arm.indexOf("tracker.pinnedObservationTarget()") in 0 until arm.indexOf("dictionaryWatch?.awaitInput(evidence, target, session.generation, takeId)"))
-        assertTrue(arm.indexOf("if (packageName == this.packageName) return skip(\"own_app_field\")") in 0 until arm.indexOf("dictionaryWatch?.awaitInput("))
+        assertTrue(arm.indexOf("tracker.pinnedObservationTarget()") in 0 until arm.indexOf("armPlan(captured?.let(session::isLive), writeMark, writeMark?.let(session::inputSince))"))
+        assertTrue(arm.indexOf("if (packageName == this.packageName) return skip(\"own_app_field\")") in 0 until arm.indexOf("armPlan("))
+        assertTrue(arm.contains("dictionaryWatch?.awaitInput(evidence, target, plan.entry, plan.sinceGeneration, plan.prior, takeId)"))
     }
 }

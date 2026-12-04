@@ -45,8 +45,8 @@ internal class AccessibilityInsertionRunner(
      * Android attaches the context, and the recorder reads it only when an ending is recorded (review round 1).
      */
     private val outcomes: InsertionOutcomeRecorder = InsertionOutcomeRecorder.forProcess(service),
-    /** The take, the observed span, and the verified COMMIT session; null for a qualifying PASTE (#574). */
-    private val onObservedInsertion: ((String, ObservedInsertion, EditorInputSession.Captured?) -> Unit)? = null,
+    /** The take, the observed span, the verified COMMIT session (null for a qualifying PASTE) and the write mark (#574). */
+    private val onObservedInsertion: ((String, ObservedInsertion, EditorInputSession.Captured?, InputWriteMark?) -> Unit)? = null,
 ) {
     internal companion object {
         const val TAG = "PasteService"
@@ -93,6 +93,8 @@ internal class AccessibilityInsertionRunner(
 
         /** The input session captured at the eligibility check; the commit and its judge use only this. */
         var commitSession: EditorInputSession.Captured? = null
+        /** #574: the pipe as the write found it, taken immediately before the commit or paste call. */
+        var writeMark: InputWriteMark? = null
         /** The commit refusals logged for this take, each once; content-free shapes only (#606). */
         val commitRefusalsLogged = HashSet<String>()
         var previousClipboard: ClipData? = null
@@ -265,7 +267,7 @@ internal class AccessibilityInsertionRunner(
                     is WatchArm.Withheld -> null
                 }
                 if (armed != null && owner != null) {
-                    runCatching { onObservedInsertion?.invoke(owner, armed.first, armed.second) }
+                    runCatching { onObservedInsertion?.invoke(owner, armed.first, armed.second, pending.writeMark) }
                         .onFailure { DebugLogger.log("DictionaryEdit", "Arming threw: check=arm_threw type=${it.javaClass.simpleName}", owner) }
                 } else if (onObservedInsertion != null && attempt.captureObservation) {
                     // Content-free: the check that withheld the watch, by the condition the code tested.
@@ -478,6 +480,7 @@ internal class AccessibilityInsertionRunner(
             if (if (requiresVerifiedCommit) !tracker.beginNotesCommit(captured) else !tracker.pinnedWindowFocused()) {
                 return CommitOutcome.SESSION_CHANGED
             }
+            pending.writeMark = inputSession()?.writeMark()
             captured.connection.commitText(payload, 1, null)
             return CommitOutcome.SENT
         }
@@ -558,6 +561,7 @@ internal class AccessibilityInsertionRunner(
                         !tracker.pinnedWindowFocused() -> PasteOutcome.TARGET_GONE
                         else -> {
                             asked = true
+                            pending.writeMark = inputSession()?.writeMark()
                             if (node.performAction(AccessibilityNodeInfo.ACTION_PASTE)) {
                                 PasteOutcome.ACCEPTED
                             } else {

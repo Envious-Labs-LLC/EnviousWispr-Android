@@ -473,6 +473,7 @@ class PasteAccessibilityService : AccessibilityService() {
         takeId: String,
         evidence: ObservedInsertion,
         captured: EditorInputSession.Captured?,
+        writeMark: InputWriteMark?,
     ) {
         fun skip(check: String) = DebugLogger.log("DictionaryEdit", "Not watching: check=$check", takeId)
         if (!DictionaryConsent.allowed) return skip("learning_not_allowed")
@@ -480,15 +481,18 @@ class PasteAccessibilityService : AccessibilityService() {
         val target = tracker.pinnedObservationTarget() ?: return skip("no_observation_target")
         val packageName = target.node.packageName?.toString() ?: return skip("no_package_name")
         if (packageName == this.packageName) return skip("own_app_field")
-        if (captured == null) {
-            // #574: a verified PASTE waits for the field's next input session, judged from the pipe's generation now.
-            val session = editorInputSession ?: return skip("no_input_method")
-            dictionaryWatch?.awaitInput(evidence, target, session.generation, takeId)
-            return
+        val session = editorInputSession ?: return skip("no_input_method")
+        // #574: a PASTE, or a COMMIT whose session moved between the write and verification, waits for the field's
+        // next input session; a start already seen in that gap is replayed so either callback order is judged alike.
+        when (val plan = armPlan(captured?.let(session::isLive), writeMark, writeMark?.let(session::inputSince))) {
+            ArmPlan.WatchNow -> {
+                val generation = session.observationGeneration(packageName, checkNotNull(captured))
+                    ?: return skip("no_input_generation")
+                dictionaryWatch?.arm(evidence, target, generation, takeId)
+            }
+            is ArmPlan.Await -> dictionaryWatch?.awaitInput(evidence, target, plan.entry, plan.sinceGeneration, plan.prior, takeId)
+            is ArmPlan.Refuse -> skip(plan.check)
         }
-        val generation = editorInputSession?.observationGeneration(packageName, captured)
-            ?: return skip("no_input_generation")
-        dictionaryWatch?.arm(evidence, target, generation, takeId)
     }
 
     private fun configureEventMode(includeContentChanges: Boolean) {
@@ -524,7 +528,7 @@ class PasteAccessibilityService : AccessibilityService() {
         tracker.observeRefocusWindow(event)
         val remembered = tracker.rememberEditableTarget(event)
         // #574: both are no-ops unless a watch is waiting for its field's next input session; neither makes an IPC.
-        if (remembered) dictionaryWatch?.editorRemembered(tracker::remembers)
+        if (isConfirmedEditorFocus(event.eventType, remembered)) dictionaryWatch?.editorRemembered(tracker::remembers)
         if (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED &&
             event.windowChanges and AccessibilityEvent.WINDOWS_CHANGE_REMOVED != 0
         ) dictionaryWatch?.windowRemoved(event.windowId)

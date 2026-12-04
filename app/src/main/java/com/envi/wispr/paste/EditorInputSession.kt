@@ -68,6 +68,16 @@ internal class EditorInputSession(service: AccessibilityService) : InputMethod(s
     /** #574: the live session's generation when it is [packageName]'s and allows learning ([observationGeneration]), else null. */
     fun learnableGeneration(packageName: String): Long? = capture()?.let { observationGeneration(packageName, it) }
 
+    /** #574: every start counted, and the latest one kept, so a start between an insertion's write and its verification is not lost. */
+    private var starts = 0L
+    private var lastStart: RearmStart? = null
+
+    /** #574, on main: the pipe as a write finds it, taken immediately before the write. */
+    fun writeMark(): InputWriteMark = InputWriteMark(generation, starts)
+
+    /** #574, on main: what the pipe did since [mark] ([inputSinceWrite]). */
+    fun inputSince(mark: InputWriteMark): InputSinceWrite = inputSinceWrite(mark, starts, lastStart)
+
     override fun onUpdateSelection(
         oldSelStart: Int, oldSelEnd: Int, newSelStart: Int, newSelEnd: Int, candidatesStart: Int, candidatesEnd: Int,
     ) {
@@ -81,9 +91,12 @@ internal class EditorInputSession(service: AccessibilityService) : InputMethod(s
         endLive()
         livePackage = attribute.packageName
         generation += 1
-        // #574: told after the generation moved, so a waiting watch judges this start by its own generation.
-        dictionaryWatch?.inputStarted(generation, attribute.packageName,
+        val start = RearmStart(generation, attribute.packageName,
             attribute.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING != 0)
+        starts += 1
+        lastStart = start
+        // #574: told after the generation moved, so a waiting watch judges this start by its own generation.
+        dictionaryWatch?.inputStarted(start.generation, start.packageName, start.optedOut)
         DebugLogger.debug(TAG, "Input started on the pipe: package=${attribute.packageName} restarting=$restarting generation=$generation")
     }
 

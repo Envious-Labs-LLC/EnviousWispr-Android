@@ -10,32 +10,118 @@ import com.envi.wispr.dictionary.ObservedInsertion
  * - [COMMIT_RESTARTED]: the same, with a start and no finish between.
  * - [PASTE_VERIFIED]: words verified by PASTE on the node; the pipe's generation at verification proves nothing about
  *   the field, so the next session start must prove it (DuckDuckGo's web boxes).
+ * - [COMMIT_MOVED_BEFORE_VERIFY]: words verified by COMMIT whose session finished or restarted after the write and
+ *   before the verifying read, so no watch could arm on it.
  */
-internal enum class RearmEntry { COMMIT_FINISHED, COMMIT_RESTARTED, PASTE_VERIFIED }
+internal enum class RearmEntry { COMMIT_FINISHED, COMMIT_RESTARTED, PASTE_VERIFIED, COMMIT_MOVED_BEFORE_VERIFY }
+
+/** One input start on the pipe, tagged with the generation it began (#574). */
+internal class RearmStart(val generation: Long, val packageName: String?, val optedOut: Boolean)
+
+/** The pipe as an insertion's write found it: its generation and how many starts it had seen (#574). */
+internal class InputWriteMark(val generation: Long, val starts: Long)
+
+/** What the pipe did between an insertion's write and its verification (#574). */
+internal sealed interface InputSinceWrite {
+    /** No start since the write: the wait judges the next one. */
+    data object NoStart : InputSinceWrite
+
+    /** Exactly one start since the write, retained so the wait judges it as if it came after verification. */
+    class OneStart(val start: RearmStart) : InputSinceWrite
+
+    /** More than one start: a further session already began, so nothing can be tied to the field. */
+    data object SeveralStarts : InputSinceWrite
+}
 
 /**
- * One read of the editor holding input focus in the saved target's window, made off main for a waiting watch
- * ([EditorTargetTracker.rearmFocusProbe]). Plain values only: nothing here reaches back into the framework.
+ * #574: the starts the pipe saw after [mark]. [starts] is the pipe's start count now and [last] its latest start; with
+ * exactly one start since the write, [last] is that first post-write start.
  */
-internal class RearmFocusRead(
-    /** The focused node is framework-equal (`AccessibilityNodeInfo.equals`) to the saved target. */
-    val sameNode: Boolean,
+internal fun inputSinceWrite(mark: InputWriteMark, starts: Long, last: RearmStart?): InputSinceWrite = when {
+    starts == mark.starts -> InputSinceWrite.NoStart
+    starts == mark.starts + 1 && last != null && last.generation > mark.generation -> InputSinceWrite.OneStart(last)
+    else -> InputSinceWrite.SeveralStarts
+}
+
+/** How a verified insertion's edit watch begins (#574). */
+internal sealed interface ArmPlan {
+    /** A COMMIT whose verified session is still the pipe's live one: watch now, as before #574. */
+    data object WatchNow : ArmPlan
+
+    /** Wait for the field's next input session from [sinceGeneration]; [prior] is a start already seen since the write. */
+    class Await(val entry: RearmEntry, val sinceGeneration: Long, val prior: RearmStart?) : ArmPlan
+
+    class Refuse(val check: String) : ArmPlan
+}
+
+/**
+ * #574: the plan for a verified insertion. [commitSessionLive]: a COMMIT's verified session is still live (null for a
+ * PASTE). [mark] is the pipe at the write and [since] what it did from then to verification, so a session the editor
+ * restarted in that gap is judged exactly as one restarted after verification, whichever order the callbacks came in.
+ */
+internal fun armPlan(commitSessionLive: Boolean?, mark: InputWriteMark?, since: InputSinceWrite?): ArmPlan {
+    if (commitSessionLive == true) return ArmPlan.WatchNow
+    if (mark == null || since == null) return ArmPlan.Refuse("no_write_mark")
+    val entry = if (commitSessionLive == null) RearmEntry.PASTE_VERIFIED else RearmEntry.COMMIT_MOVED_BEFORE_VERIFY
+    return when (since) {
+        InputSinceWrite.NoStart -> ArmPlan.Await(entry, mark.generation, null)
+        is InputSinceWrite.OneStart -> ArmPlan.Await(entry, mark.generation, since.start)
+        InputSinceWrite.SeveralStarts -> ArmPlan.Refuse("second_input_session_before_verify")
+    }
+}
+
+/**
+ * One off-main read of the SAVED target node for a waiting watch ([EditorTargetTracker.rearmFocusProbe]): the node
+ * copy refreshed, never a focus search. Plain values only. Build it with [of], which reads the node's text only once
+ * the node is proved to be the dictated field.
+ */
+internal class RearmFocusRead private constructor(
     val windowId: Int,
     val packageName: String?,
-    /** The window the read searched holds window focus. */
+    /** The saved node's window holds window focus. */
     val windowFocused: Boolean,
-    /** The node itself reports input focus. */
+    /** The saved node itself reports input focus. */
     val inputFocused: Boolean,
+    val visible: Boolean,
     val editable: Boolean,
     val protected: Boolean,
     val showingHint: Boolean,
+    /** Null unless the node was proved to be the dictated field and unprotected. */
     val text: String?,
-)
+) {
+    companion object {
+        /**
+         * The read, with [hint] and [text] asked ONLY when the node is in [expectedWindowId] and [expectedPackage], in a
+         * focused window, focused, visible, editable and not protected: text is read from the dictated field alone.
+         */
+        fun of(
+            expectedWindowId: Int,
+            expectedPackage: String,
+            windowId: Int,
+            packageName: String?,
+            windowFocused: Boolean,
+            inputFocused: Boolean,
+            visible: Boolean,
+            editable: Boolean,
+            protected: Boolean,
+            hint: () -> Boolean,
+            text: () -> String?,
+        ): RearmFocusRead {
+            val proved = windowId == expectedWindowId && packageName == expectedPackage && windowFocused &&
+                inputFocused && visible && editable && !protected
+            return RearmFocusRead(windowId, packageName, windowFocused, inputFocused, visible, editable, protected,
+                showingHint = proved && hint(), text = if (proved) text() else null)
+        }
+    }
+}
 
 /** What one input event, read, timeout or answer does to a waiting watch. */
 internal sealed interface RearmStep {
     /** Nothing to do; keep waiting. */
     data object Wait : RearmStep
+
+    /** Resolve the text event's source off main; only the dictated field's own edit ends the wait. */
+    data object CheckSource : RearmStep
 
     /** Read the focused editor off main now; the answer must carry [token]. */
     data class Prove(val generation: Long, val token: Int) : RearmStep
@@ -55,7 +141,7 @@ internal sealed interface RearmStep {
  * driven from the JVM; [DictionaryEditWatch] owns the threads, the framework reads and the logging.
  *
  * Exactly ONE input start is accepted after the wait begins. That start must be the target's package and allow
- * learning; then an off-main read must show the saved node itself holding input focus in its focused window, with
+ * learning; then an off-main refresh of the saved node must show it holding input focus in its focused window, with
  * full non-hint text equal to the original observation (space-folded). Back on main, the session started by that
  * start must still be live and learnable, and the take, consent and focus owners still current. Any further start,
  * a finish during the read, a text event from the field during the wait, another editor taking focus, the target
@@ -120,16 +206,34 @@ internal class EditWatchRearm(
     }
 
     /**
-     * A text-changed event that is not a space-type no-op ([isFoldedNoOp] is the caller's filter). From the target's
-     * window and package, at or after [evidenceSince], it is an edit the proof cannot account for.
+     * A text-changed event that is not a space-type no-op ([isFoldedNoOp] is the caller's filter). Only one from the
+     * target's window and package, at or after [evidenceSince], can matter, and only when its source is the dictated
+     * field (the exact-source rule the active watch uses): before the start its source is resolved
+     * ([RearmStep.CheckSource], answered by [onSourceAnswered]); during the proof's read it cannot be resolved beside
+     * the read, so it ends the wait.
      */
     fun onTextEvent(eventTime: Long, windowId: Int, packageName: String?): RearmStep = when {
         phase == Phase.Ended -> RearmStep.Wait
         eventTime < evidenceSince || windowId != this.windowId || packageName != this.packageName -> RearmStep.Wait
-        else -> end("text_event_while_awaiting_input")
+        phase is Phase.Proving -> end("text_event_during_proof")
+        else -> RearmStep.CheckSource
     }
 
-    /** The tracker remembered an editor; [isTarget]: it is the saved target. A move to another editor ends the wait. */
+    /**
+     * The source of a [RearmStep.CheckSource] event, resolved off main: true, the dictated field (its own edit ends the
+     * wait); false, another node (ignored); null, unknown (missing source trust ends the wait).
+     */
+    fun onSourceAnswered(isTarget: Boolean?): RearmStep = when {
+        phase == Phase.Ended -> RearmStep.Wait
+        isTarget == null -> end("text_event_source_unavailable")
+        isTarget -> end("text_event_while_awaiting_input")
+        else -> RearmStep.Wait
+    }
+
+    /**
+     * A CONFIRMED focus move onto an editor ([isConfirmedEditorFocus]); [isTarget]: it is the saved target. A move to
+     * another editor ends the wait, even if the user later returns.
+     */
     fun onEditorFocused(isTarget: Boolean): RearmStep = when {
         phase == Phase.Ended || isTarget -> RearmStep.Wait
         else -> end("focus_moved_to_other_editor")
@@ -161,8 +265,8 @@ internal class EditWatchRearm(
             !read.windowFocused -> "window_not_focused"
             read.windowId != windowId -> "focus_in_other_window"
             read.packageName != packageName -> "focus_in_other_package"
-            !read.sameNode -> "focus_on_other_field"
             !read.inputFocused -> "field_not_input_focused"
+            !read.visible -> "field_not_visible"
             !read.editable -> "field_not_editable"
             read.protected -> "protected_field"
             read.showingHint || read.text == null -> "text_unreadable"

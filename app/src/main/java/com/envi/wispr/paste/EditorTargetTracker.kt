@@ -309,37 +309,38 @@ internal class EditorTargetTracker(
 
     /**
      * #574: the read a watch waiting for its field's next input session makes OFF MAIN. This half runs on main and only
-     * copies [target]; the returned half makes every blocking call (the window list, the root, `findFocus`, the node's
-     * own text) and reads or writes nothing of this tracker. It answers what holds input focus in [target]'s window
-     * now, or null when the window, its root or a focused node is missing or a call throws.
+     * copies [target]; the returned half makes every blocking call and reads or writes nothing of this tracker.
+     *
+     * It is the insertion path's own pinned-node proof ([withPinnedNode]), never a focus search: Chrome's `findFocus`
+     * answers a different node than the pinned editor while that editor still reports focus
+     * (`AccessibilityInsertionRunner.commitIneligibleReason`). The saved copy is refreshed and must be visible, editable
+     * and focused, in its own window and package, with that window focused; only then, and only when it is not
+     * protected, is its text read ([RearmFocusRead.of]), so no other field's text is ever inspected. Null when the
+     * refresh fails or a call throws.
      */
     fun rearmFocusProbe(target: AccessibilityNodeInfo): () -> RearmFocusRead? {
         val saved = AccessibilityNodeInfo.obtain(target)
         val windowId = saved.windowId
+        val packageName = saved.packageName?.toString()
         return probe@{
-            var root: AccessibilityNodeInfo? = null
-            var focused: AccessibilityNodeInfo? = null
             try {
-                val window = service.windows.firstOrNull { it.id == windowId } ?: return@probe null
-                root = window.root ?: return@probe null
-                val found = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return@probe null
-                focused = found
-                RearmFocusRead(
-                    sameNode = found == saved,
-                    windowId = found.windowId,
-                    packageName = found.packageName?.toString(),
-                    windowFocused = window.isFocused,
-                    inputFocused = found.isFocused,
-                    editable = found.isEditable,
-                    protected = found.isLearningProtected(),
-                    showingHint = found.isShowingHintText,
-                    text = found.text?.toString(),
+                if (packageName == null || !saved.refresh()) return@probe null
+                RearmFocusRead.of(
+                    expectedWindowId = windowId,
+                    expectedPackage = packageName,
+                    windowId = saved.windowId,
+                    packageName = saved.packageName?.toString(),
+                    windowFocused = isInFocusedWindow(windowId),
+                    inputFocused = saved.isFocused,
+                    visible = saved.isVisibleToUser,
+                    editable = saved.isEditable,
+                    protected = saved.isLearningProtected(),
+                    hint = { saved.isShowingHintText },
+                    text = { saved.text?.toString() },
                 )
             } catch (_: Exception) {
                 null
             } finally {
-                focused?.recycle()
-                root?.recycle()
                 saved.recycle()
             }
         }

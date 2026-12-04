@@ -25,6 +25,7 @@ import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -71,7 +72,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun WhatsNewPage(onSeen: () -> Unit = {}) {
+internal fun WhatsNewPage(onSeen: () -> Unit = {}, onRatedOnPlay: (opened: Boolean) -> Unit = {}) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val installNote = androidx.compose.runtime.remember { PlayStoreLink.installNote(InstallSource.of(context)) }
     var playUnavailable by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
@@ -85,6 +86,17 @@ internal fun WhatsNewPage(onSeen: () -> Unit = {}) {
         // #38: Play's own listing shows Update when a newer version exists; the app reads no update state itself.
         FilledTonalButton(onClick = { playUnavailable = !PlayStoreLink.open(context) }, modifier = Modifier.fillMaxWidth()) {
             Text("Check for updates on Google Play")
+        }
+        // #611: the listing, never the review API, which Google reserves for app-initiated moments.
+        OutlinedButton(
+            onClick = {
+                val opened = PlayStoreLink.open(context)
+                playUnavailable = !opened
+                onRatedOnPlay(opened)
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("Rate EnviousWispr on Google Play")
         }
         listOfNotNull(installNote, if (playUnavailable) "Google Play could not be opened on this phone." else null).forEach { line ->
             Text(line, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

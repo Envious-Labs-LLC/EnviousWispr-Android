@@ -188,6 +188,7 @@ ALIASES = {
 URL_ONLY = {
     "Android Software Development Kit License",
     "ML Kit Terms of Service",
+    "Play Core Software Development Kit Terms of Service",
     "Qualcomm Terms of Use",
 }
 

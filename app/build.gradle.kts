@@ -232,6 +232,8 @@ dependencies {
     implementation("com.posthog:posthog-android:3.67.0")
     // Google Play campaign attribution, read once per installation (including one-time backfill).
     implementation("com.android.installreferrer:installreferrer:2.2")
+    // Google Play's in-app rating card for established users (#611, `about/PlayReviewPrompt`).
+    implementation("com.google.android.play:review:2.0.2")
     ksp("androidx.room:room-compiler:2.8.4")
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")

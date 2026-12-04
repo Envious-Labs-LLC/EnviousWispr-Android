@@ -1,0 +1,256 @@
+package com.envi.wispr.about
+
+import android.app.Activity
+import android.content.Intent
+import android.view.ViewTreeObserver
+import androidx.activity.ComponentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.lifecycleScope
+import com.envi.wispr.history.TranscriptRepository
+import com.envi.wispr.settings.AppPreferences
+import com.envi.wispr.telemetry.AnalyticsEvent
+import com.envi.wispr.telemetry.InstallSource
+import com.envi.wispr.telemetry.Telemetry
+import com.google.android.play.core.review.ReviewManagerFactory
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.time.Instant
+import java.time.ZoneId
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+/*
+ * Google Play's rating card for established users (#611; plan docs/feature-requests/issue-611-2026-12-04-play-in-app-review.md).
+ * The card needs one of our activities in front, and a dictation ends while another app is, so it is asked for only
+ * when the user opens EnviousWispr from its launcher icon. Nothing of ours appears around Google's card.
+ */
+
+/** The stored inputs, read once per attempt by `AppPreferences.readReviewPromptPrefs`. */
+internal data class ReviewPromptPrefs(val onboardingComplete: Boolean, val lastAskedMs: Long?)
+
+/** Why an open does not ask. Holds are the normal case and send nothing. */
+internal enum class ReviewHold { ONBOARDING, NOT_PLAY, ASKED_RECENTLY, TOO_FEW_DICTATIONS, TOO_FEW_DAYS }
+
+internal sealed interface ReviewEligibility {
+    data object Ask : ReviewEligibility
+    data class Hold(val reason: ReviewHold) : ReviewEligibility
+}
+
+/** How far an attempt that reached Play got (`review_prompt.requested` `result`). None claims the card appeared. */
+internal enum class ReviewPromptResult(val wire: String) {
+    LAUNCH_CALLED("launch_called"),
+    REQUEST_FAILED("request_failed"),
+    COOLDOWN_WRITE_FAILED("cooldown_write_failed"),
+    NOT_RESUMED("not_resumed"),
+    LAUNCH_FAILED("launch_failed"),
+}
+
+internal object ReviewPolicy {
+    const val MIN_COMPLETED = 10
+    const val MIN_DAYS = 3
+    val COOLDOWN_MS: Long = TimeUnit.DAYS.toMillis(90)
+
+    /** The checks that need no History read. A [ReviewPromptPrefs.lastAskedMs] later than now holds (clock moved back). */
+    fun gate(prefs: ReviewPromptPrefs, source: InstallSource, nowMs: Long): ReviewHold? {
+        val lastAsked = prefs.lastAskedMs
+        return when {
+            !prefs.onboardingComplete -> ReviewHold.ONBOARDING
+            source != InstallSource.PLAY -> ReviewHold.NOT_PLAY
+            lastAsked != null && (lastAsked > nowMs || nowMs - lastAsked < COOLDOWN_MS) -> ReviewHold.ASKED_RECENTLY
+            else -> null
+        }
+    }
+
+    /**
+     * [completedAtMs] is when each delivered dictation was made. Rows dated after [nowMs] are ignored; days are
+     * local dates in [zone].
+     */
+    fun decide(prefs: ReviewPromptPrefs, source: InstallSource, completedAtMs: List<Long>, nowMs: Long, zone: ZoneId): ReviewEligibility {
+        gate(prefs, source, nowMs)?.let { return ReviewEligibility.Hold(it) }
+        val delivered = completedAtMs.filter { it <= nowMs }
+        if (delivered.size < MIN_COMPLETED) return ReviewEligibility.Hold(ReviewHold.TOO_FEW_DICTATIONS)
+        val days = delivered.mapTo(HashSet()) { Instant.ofEpochMilli(it).atZone(zone).toLocalDate() }.size
+        return if (days < MIN_DAYS) ReviewEligibility.Hold(ReviewHold.TOO_FEW_DAYS) else ReviewEligibility.Ask
+    }
+}
+
+/**
+ * Only a fresh open from the launcher icon may ask. Every other way into the app (the microphone redirect, the
+ * polish notice, the accessibility guide's return) is an explicit intent with no action, and a restored or
+ * recreated activity has saved state.
+ */
+internal fun isFreshLauncherOpen(restored: Boolean, action: String?, launcherCategory: Boolean, hasData: Boolean): Boolean =
+    !restored && action == Intent.ACTION_MAIN && launcherCategory && !hasData
+
+/** Play's prepared card. [launch] must not suspend; [done] reports whether Play's own flow completed. */
+internal fun interface ReviewFlow {
+    fun launch(done: (Boolean) -> Unit)
+}
+
+/** Play's request, behind a seam so the attempt is tested without Play. Throws when Play cannot prepare a card. */
+internal fun interface ReviewGateway {
+    suspend fun request(): ReviewFlow
+}
+
+/**
+ * One attempt, from the stored inputs to Play's card. Runs on the main thread; reads hop to [io]. A cancellation
+ * after the request started reports `not_resumed` once. The guard is released exactly once, here, never by Play.
+ */
+internal class PlayReviewAttempt(
+    private val readPrefs: suspend () -> ReviewPromptPrefs?,
+    private val installSource: () -> InstallSource,
+    private val delivered: suspend (nowMs: Long) -> List<Long>,
+    private val reserve: suspend (nowMs: Long) -> Unit,
+    private val gateway: ReviewGateway,
+    private val inForeground: () -> Boolean,
+    private val detachListeners: () -> Unit,
+    private val report: (ReviewPromptResult) -> Unit,
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val zone: () -> ZoneId = ZoneId::systemDefault,
+    private val io: CoroutineDispatcher = Dispatchers.IO,
+    private val inFlight: AtomicBoolean = IN_FLIGHT,
+    private val requestTimeoutMs: Long = REQUEST_TIMEOUT_MS,
+) {
+    suspend fun run() {
+        if (!inFlight.compareAndSet(false, true)) return
+        var reported = false
+        var requestStarted = false
+        fun send(result: ReviewPromptResult) {
+            if (reported) return
+            reported = true
+            report(result)
+        }
+        try {
+            val nowMs = clock()
+            val zoneId = zone()
+            val prefs = readPrefs() ?: return
+            val source = installSource()
+            if (ReviewPolicy.gate(prefs, source, nowMs) != null) return
+            val rows = try {
+                withContext(io) { delivered(nowMs) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                return
+            }
+            if (ReviewPolicy.decide(prefs, source, rows, nowMs, zoneId) != ReviewEligibility.Ask) return
+            if (!inForeground()) return
+            requestStarted = true
+            val flow = try {
+                withTimeoutOrNull(requestTimeoutMs) { gateway.request() }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+            if (flow == null) {
+                send(ReviewPromptResult.REQUEST_FAILED)
+                return
+            }
+            try {
+                reserve(clock())
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                send(ReviewPromptResult.COOLDOWN_WRITE_FAILED)
+                return
+            }
+            // From here to the launch call nothing suspends, so no cancellation can land between check and launch.
+            if (!inForeground()) {
+                send(ReviewPromptResult.NOT_RESUMED)
+                return
+            }
+            detachListeners() // Play's card takes focus; it must not cancel its own attempt.
+            reported = true
+            try {
+                flow.launch { completed -> report(if (completed) ReviewPromptResult.LAUNCH_CALLED else ReviewPromptResult.LAUNCH_FAILED) }
+            } catch (_: Exception) {
+                report(ReviewPromptResult.LAUNCH_FAILED)
+            }
+        } catch (cancelled: CancellationException) {
+            if (requestStarted) send(ReviewPromptResult.NOT_RESUMED)
+            throw cancelled
+        } finally {
+            detachListeners()
+            inFlight.set(false)
+        }
+    }
+
+    companion object {
+        /** One attempt at a time per process; never a permanent latch. */
+        private val IN_FLIGHT = AtomicBoolean(false)
+        const val REQUEST_TIMEOUT_MS = 5_000L
+    }
+}
+
+/** The Android side: when an attempt starts, what cancels it, and Play itself. Holds no state between opens. */
+internal object PlayReviewPrompt {
+    private const val GRACE_MS = 1_500L
+
+    /**
+     * Starts one attempt for this open once [shellLoaded] first reports true. The first pause or window-focus loss
+     * after that cancels it for good; returning does not restart it.
+     */
+    fun start(activity: ComponentActivity, shellLoaded: Flow<Boolean>, prefs: AppPreferences, history: TranscriptRepository) {
+        activity.lifecycleScope.launch {
+            shellLoaded.first { it }
+            val job = coroutineContext[kotlinx.coroutines.Job] ?: return@launch
+            val decor = activity.window.decorView
+            val observer = decor.viewTreeObserver
+            val focus = ViewTreeObserver.OnWindowFocusChangeListener { focused -> if (!focused) job.cancel() }
+            val pause = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_PAUSE) job.cancel() }
+            var attached = true
+            val detach = {
+                if (attached) {
+                    attached = false
+                    activity.lifecycle.removeObserver(pause)
+                    if (observer.isAlive) observer.removeOnWindowFocusChangeListener(focus)
+                }
+            }
+            activity.lifecycle.addObserver(pause)
+            observer.addOnWindowFocusChangeListener(focus)
+            try {
+                delay(GRACE_MS)
+                PlayReviewAttempt(
+                    readPrefs = prefs::readReviewPromptPrefs,
+                    installSource = { InstallSource.of(activity) },
+                    delivered = history::deliveredCreatedAtMs,
+                    reserve = prefs::setReviewPromptLastAskedMs,
+                    gateway = playGateway(activity),
+                    inForeground = { isForeground(activity) },
+                    detachListeners = detach,
+                    report = { Telemetry.capture(AnalyticsEvent.ReviewPromptRequested(it)) },
+                ).run()
+            } finally {
+                detach()
+            }
+        }
+    }
+
+    private fun isForeground(activity: Activity): Boolean =
+        !activity.isFinishing && activity.hasWindowFocus() &&
+            (activity as? ComponentActivity)?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.RESUMED) == true
+
+    /** Play's manager. The launch listener captures only `done`, never the activity. */
+    private fun playGateway(activity: Activity) = ReviewGateway {
+        val manager = ReviewManagerFactory.create(activity.applicationContext)
+        val info = suspendCancellableCoroutine { continuation ->
+            manager.requestReviewFlow().addOnCompleteListener { task ->
+                if (task.isSuccessful) continuation.resume(task.result)
+                else continuation.resumeWithException(task.exception ?: IllegalStateException("review request failed"))
+            }
+        }
+        ReviewFlow { done -> manager.launchReviewFlow(activity, info).addOnCompleteListener { done(it.isSuccessful) } }
+    }
+}

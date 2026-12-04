@@ -41,6 +41,17 @@ internal interface TranscriptDao {
     @Query("SELECT EXISTS(SELECT 1 FROM deleted_takes WHERE takeId = :takeId)")
     suspend fun isTakeDeleted(takeId: String): Boolean
 
+    /**
+     * When each delivered dictation was made (#611): completed and not interrupted, dated no later than [nowMs].
+     * Excludes the stale-unrouted recovery, which marks a row completed with `interrupted = 1`. No limit, so an
+     * older day is never hidden behind recent rows.
+     */
+    @Query(
+        "SELECT createdAtMs FROM transcripts WHERE status = '${TranscriptEntity.STATUS_COMPLETED}' " +
+            "AND interrupted = 0 AND createdAtMs <= :nowMs",
+    )
+    suspend fun deliveredCreatedAtMs(nowMs: Long): List<Long>
+
     @Query("SELECT takeId FROM transcripts WHERE takeId IS NOT NULL")
     suspend fun rowTakeIds(): List<String>
 

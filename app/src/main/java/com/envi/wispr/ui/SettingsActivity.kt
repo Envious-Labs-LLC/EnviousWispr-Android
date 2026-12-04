@@ -17,7 +17,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import com.envi.wispr.about.PlayReviewPrompt
+import com.envi.wispr.about.isFreshLauncherOpen
 import com.envi.wispr.settings.AppPreferences
+import com.envi.wispr.telemetry.AnalyticsEvent
+import com.envi.wispr.telemetry.Telemetry
 import com.envi.wispr.history.EnviousWisprDatabase
 import com.envi.wispr.history.TranscriptRepository
 import com.envi.wispr.history.ui.HistoryViewModel
@@ -112,6 +116,22 @@ class SettingsActivity : ComponentActivity() {
             }
         }
 
+        // #611: Google Play's rating card, only on a fresh open from the launcher icon.
+        if (isFreshLauncherOpen(
+                restored = savedInstanceState != null,
+                action = intent?.action,
+                launcherCategory = intent?.hasCategory(Intent.CATEGORY_LAUNCHER) == true,
+                hasData = intent?.data != null,
+            )
+        ) {
+            PlayReviewPrompt.start(
+                activity = this,
+                shellLoaded = shellViewModel.state.map { it.loaded },
+                prefs = AppPreferences(applicationContext),
+                history = TranscriptRepository(EnviousWisprDatabase.get(applicationContext).transcriptDao()),
+            )
+        }
+
         setContent {
             val shell by shellViewModel.state.collectAsStateWithLifecycle()
             val processingWrite by shellViewModel.processingWrite.collectAsStateWithLifecycle()
@@ -142,6 +162,7 @@ class SettingsActivity : ComponentActivity() {
                             onRefreshReadiness = ::refreshReadiness,
                             onShowModels = modelWorkViewModel::show,
                             onMarkWhatsNewSeen = shellViewModel::markWhatsNewSeen,
+                            onRatedOnPlay = { opened -> Telemetry.capture(AnalyticsEvent.ReviewLinkOpened(opened)) },
                         ),
                         permissions = PermissionActions(
                             onRequestMicrophone = {

@@ -520,26 +520,18 @@ class PasteAccessibilityService : AccessibilityService() {
     ) { runnable -> Thread(runnable, "WebTreeCheck").apply { isDaemon = true } }
     private var webTreeCheckRunning = false
     private var webTreeCheckAgain = false
-    /** The app the last check decided on; an event from it asks nothing again. */
-    private var webTreeApp: String? = null
     private var webTreeUnreadRetries = 0
 
     /**
      * Turns the scroll subscription on while a browser that needs it for its page tree holds input focus, and off when
-     * another app's window does (#604). Decided from the focused window, never the event's own app: in split screen an
-     * unfocused pane emits state events too (Codex review r1). Asked on connect, on a focus change, and when an event
-     * names an app other than the one last decided, so an idle phone and keyboard changes ask nothing.
+     * another app's window does (#604). Asked only on connect and when input focus moves to another window, and decided
+     * from the focused window itself, never an event's app: an unfocused split-screen pane asks nothing (Codex r1, r3).
      */
     private fun observeWebTreeApp(event: AccessibilityEvent?) {
-        if (event != null) {
-            val focusChange = event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED &&
-                event.windowChanges and AccessibilityEvent.WINDOWS_CHANGE_FOCUSED != 0
-            val app = event.packageName?.toString()
-            val otherApp = app != null && app != webTreeApp && OwnFieldAdmission.searches(packageName, app) &&
-                app !in WEB_TREE_IGNORED_PACKAGES
-            if (!focusChange && !otherApp) return
-            webTreeUnreadRetries = 0
-        }
+        if (event != null && (event.eventType != AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
+                event.windowChanges and AccessibilityEvent.WINDOWS_CHANGE_FOCUSED == 0)
+        ) return
+        webTreeUnreadRetries = 0
         requestWebTreeCheck()
     }
 
@@ -560,25 +552,26 @@ class PasteAccessibilityService : AccessibilityService() {
         }.onFailure { webTreeCheckRunning = false }
     }
 
-    /** Main thread: apply one check's answer. An unread root is asked again a few times (Codex review r2). */
+    /**
+     * Main thread: apply one check's answer. An unread root is asked again a few times, then counts as leaving the
+     * browser, so the subscription is never held on a guess (Codex r2, r3). Our own window (the take's start window)
+     * and the keyboard keep the current mode: the browser is still the app being dictated into.
+     */
     private fun finishWebTreeCheck(app: String?) {
         webTreeCheckRunning = false
-        when {
+        val want: Boolean? = when {
             app == null -> if (webTreeUnreadRetries < WEB_TREE_UNREAD_RETRIES) {
                 webTreeUnreadRetries++
                 mainHandler.postDelayed({ requestWebTreeCheck() }, WEB_TREE_UNREAD_RETRY_MS)
-            }
-            !OwnFieldAdmission.searches(packageName, app) || app in WEB_TREE_IGNORED_PACKAGES -> webTreeUnreadRetries = 0
-            else -> {
-                webTreeUnreadRetries = 0
-                webTreeApp = app
-                val want = app in WEB_TREE_PACKAGES
-                if (want != webTreeEvents) {
-                    webTreeEvents = want
-                    DebugLogger.log(TAG, "Web tree events ${if (want) "on" else "off"}")
-                    configureEventMode(insertionContentEvents)
-                }
-            }
+                null
+            } else false
+            !OwnFieldAdmission.searches(packageName, app) || app in WEB_TREE_IGNORED_PACKAGES -> null
+            else -> app in WEB_TREE_PACKAGES
+        }
+        if (want != null && want != webTreeEvents) {
+            webTreeEvents = want
+            DebugLogger.log(TAG, "Web tree events ${if (want) "on" else "off"}")
+            configureEventMode(insertionContentEvents)
         }
         if (webTreeCheckAgain) {
             webTreeCheckAgain = false

@@ -14,6 +14,7 @@ class EditWatchKeepsWatchingTest {
     private val watch = File("src/main/java/com/envi/wispr/paste/DictionaryEditWatch.kt").readText()
     private val session = File("src/main/java/com/envi/wispr/paste/EditorInputSession.kt").readText()
     private val tracker = File("src/main/java/com/envi/wispr/paste/EditorTargetTracker.kt").readText()
+    private val service = File("src/main/java/com/envi/wispr/paste/PasteAccessibilityService.kt").readText()
 
     private fun body(source: String, start: String) = source.substringAfter(start).substringBefore("\n    }\n")
 
@@ -36,8 +37,8 @@ class EditWatchKeepsWatchingTest {
         // The answer applies on main only while it is still the latest start for this watch; main makes no blocking read.
         val onMain = background.substringAfter("main.post {")
         assertTrue(onMain.contains("if (watch !== current || current.pendingGeneration != generation) return@post"))
-        assertTrue(onMain.contains("if (!onField) { cancel(\"input_session_changed\"); return@post }"))
-        assertTrue(onMain.indexOf("cancel(\"input_session_changed\")") in 0 until onMain.indexOf("current.inputGeneration = generation"))
+        assertTrue(onMain.contains("if (!onField) { cancel(\"input_session_changed detail=focus_not_on_field\"); return@post }"))
+        assertTrue(onMain.indexOf("cancel(\"input_session_changed") in 0 until onMain.indexOf("current.inputGeneration = generation"))
         assertFalse(onMain.contains("focusIsOn("))
         // Until then selection updates wait.
         assertTrue(started.indexOf("current.inputGeneration = NO_INPUT") in 0 until started.indexOf("sourceScope.launch {"))
@@ -241,9 +242,39 @@ class EditWatchKeepsWatchingTest {
     }
 
     @Test
-    fun `a before-text the watch never saw still ends it`() {
+    fun `a missed step still ends the watch, and events during a read wait in order instead`() {
         val accept = body(watch, "private fun accept(")
+        // r2 #1, r15, r16: a before-text the watch never saw is unknown, wherever the watch is.
         assertTrue(accept.contains("read.first != current.text -> \"before_text_mismatch beforeChars="))
+        assertFalse(watch.contains("Rebased on the field"))
         assertFalse(watch.contains("bridgesMissedKeystrokes"))
+        // S26 build 358 (Gboard suggestion in WhatsApp): the second quick event waits for the first, bounded, in order.
+        val text = body(watch, "fun onTextChanged(")
+        val queued = text.indexOf("current.queuedEvents.addLast(revision to snapshot)")
+        assertTrue(queued in text.indexOf("if (sourceReadInFlight) {") until text.indexOf("readSource(current, revision, snapshot)"))
+        assertTrue(text.indexOf("if (current.queuedEvents.size >= MAX_QUEUED_EVENTS) { cancel(\"text_events_overflow\"); return }") in 0 until queued)
+        val next = body(watch, "private fun readNext(")
+        assertTrue(next.contains("if (watch !== current || current.deciding) { current.queuedEvents.clear(); return }"))
+        assertTrue(next.contains("current.queuedEvents.removeFirstOrNull()"))
+        // r17 #1: one answer per read; on main the slot and the in-flight flag are released together, once, before the
+        // answer applies and the next read starts. A read that ends without an answer releases through the same door.
+        val read = body(watch, "private fun readSource(")
+        assertTrue(read.contains("if (!answered.compareAndSet(false, true)) return"))
+        assertTrue(read.contains("main.post { sourceSlot.set(false); sourceReadInFlight = false; block(); readNext(current) }"))
+        assertTrue(read.contains("}.invokeOnCompletion { deliver {} }"))
+        assertFalse(read.contains("invokeOnCompletion { sourceSlot.set(false) }"))
+        assertFalse(read.contains("main.post { accept("))
+        assertFalse(body(watch, "private fun accept(").contains("sourceReadInFlight = false"))
+        // A new watch cannot arm while a read's answer is still on its way.
+        assertTrue(body(watch, "fun arm(").contains("if (sourceSlot.get()) {"))
+        // r17-r19: a selection update during a read cannot be tied to the text it was made on, so it is dropped, and
+        // every applied answer resets the completion evidence.
+        assertTrue(body(watch, "fun onSelection(").contains("if (sourceReadInFlight && !current.deciding) { once(current, \"Ignored selection: check=source_read_in_flight\"); return }"))
+        assertFalse(watch.contains("heldSelections"))
+        val accepted = body(watch, "private fun accept(").substringAfter("current.text = read.second")
+        assertTrue(accepted.contains("current.firstCaretOutside = null"))
+        assertTrue(accepted.contains("current.hadOverlappingComposition = false"))
+        // No notification timeout while a dictionary watch listens, so Android does not replace a pending text event.
+        assertTrue(service.contains("notificationTimeout = if (dictionaryEditEvents) 0 else 50"))
     }
 }

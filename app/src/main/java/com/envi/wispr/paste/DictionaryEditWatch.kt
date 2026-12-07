@@ -87,6 +87,8 @@ internal class DictionaryEditWatch(
         // The field was emptied in the original keyboard session (main only): a clear-and-retype is tracked as on main,
         // but the watch can no longer survive a reconnect (r12 #1).
         var clearedInSession = false
+        // Text events that arrived while an earlier one's source was being read (main only), handled in arrival order.
+        val queuedEvents = ArrayDeque<Pair<Int, AccessibilityEvent>>()
     }
 
     @Volatile private var watch: Observation? = null
@@ -186,7 +188,13 @@ internal class DictionaryEditWatch(
         if (holdSessionChange(current)) return
         val samePackage = packageName != null && packageName == current.target.node.packageName?.toString()
         if (!samePackage || current.clearedInSession || !keepsWatchOnInputChange(current.deciding, current.target.eventHost != null)) {
-            cancel("input_session_changed")
+            val detail = when {
+                !samePackage -> "other_app"
+                current.clearedInSession -> "cleared_in_session"
+                current.deciding -> "handed_off"
+                else -> "delegated_editor"
+            }
+            cancel("input_session_changed detail=$detail")
             return
         }
         // The new session is tied to the watched field by what it edits (r4 #1): the text the app hands the keyboard at
@@ -195,7 +203,8 @@ internal class DictionaryEditWatch(
         // Read only now, for a live watch in the same app on a field that allows learning (r5 #2).
         val (fieldOffset, fieldText) = runCatching(readField).getOrDefault(-1 to null)
         if (!reconnectTiesToField(current.text, fieldOffset, fieldText)) {
-            cancel("input_session_changed")
+            // Lengths only: which part of the tie failed on a real phone, never the text itself.
+            cancel("input_session_changed detail=not_tied offset=$fieldOffset fieldChars=${fieldText?.length ?: -1} knownChars=${current.text.length}")
             return
         }
         current.inputGeneration = NO_INPUT
@@ -206,7 +215,7 @@ internal class DictionaryEditWatch(
             main.post {
                 if (watch !== current || current.pendingGeneration != generation) return@post
                 current.pendingGeneration = null
-                if (!onField) { cancel("input_session_changed"); return@post }
+                if (!onField) { cancel("input_session_changed detail=focus_not_on_field"); return@post }
                 current.inputGeneration = generation
                 current.reconnected = true
                 note(current, "Kept watching: check=input_restarted_on_same_field")
@@ -263,20 +272,38 @@ internal class DictionaryEditWatch(
             return
         }
         val revision = ++current.eventRevision
-        if (sourceReadInFlight || !sourceSlot.compareAndSet(false, true)) {
-            // A potentially relevant edit during a wait can break the before/after chain.
+        val snapshot = AccessibilityEvent(event)
+        if (sourceReadInFlight) {
+            // A keyboard suggestion replaces a word in two quick events: the second waits for the first, in order, instead
+            // of ending the watch (S26 build 358: Gboard in WhatsApp). A runaway burst is still unknown.
+            if (current.queuedEvents.size >= MAX_QUEUED_EVENTS) { cancel("text_events_overflow"); return }
+            current.queuedEvents.addLast(revision to snapshot)
+            return
+        }
+        if (!sourceSlot.compareAndSet(false, true)) {
             cancel("text_event_during_source_read")
             return
         }
+        readSource(current, revision, snapshot)
+    }
+
+    /** Main only, holding [sourceSlot]: resolves one text event's source off main, then hands the answer back to main. */
+    private fun readSource(current: Observation, revision: Int, snapshot: AccessibilityEvent) {
         sourceReadInFlight = true
-        val snapshot = AccessibilityEvent(event)
+        // One answer per read (r17 #1): on main, the slot and the in-flight flag are released together and once, then the
+        // answer applies and the next queued event of this watch is read. A new watch cannot arm before that callback.
+        val answered = AtomicBoolean(false)
+        fun deliver(block: () -> Unit) {
+            if (!answered.compareAndSet(false, true)) return
+            main.post { sourceSlot.set(false); sourceReadInFlight = false; block(); readNext(current) }
+        }
         sourceScope.launch {
             try {
                 fun authorized() = watch === current && DictionaryConsent.allowed && SystemClock.uptimeMillis() < current.deadline
                 if (!authorized()) {
                     // Logged where observed: a post could land after expiry clears the watch and be suppressed.
                     DebugLogger.log(TAG, "Ignored text event: check=not_authorized_before_read", current.takeId)
-                    main.post { sourceReadInFlight = false }
+                    deliver {}
                     return@launch
                 }
                 val source = runCatching { snapshot.getSource(0) }.getOrNull()
@@ -296,7 +323,7 @@ internal class DictionaryEditWatch(
                         !authorizedAtCheck -> "not_authorized"
                         else -> "delegated_source_not_accepted"
                     }
-                    main.post { sourceReadInFlight = false; if (watch === current) cancel(why) }
+                    deliver { if (watch === current) cancel(why) }
                     return@launch
                 }
                 var missing = "not_authorized"
@@ -318,11 +345,20 @@ internal class DictionaryEditWatch(
                     !authorizedAtCheck -> "not_authorized"
                     else -> "source_not_accepted"
                 }
-                main.post { accept(current, revision, isTarget, snapshot.eventTime, read, missing, ignored) }
+                deliver { accept(current, revision, isTarget, snapshot.eventTime, read, missing, ignored) }
             } catch (_: Exception) {
-                main.post { accept(current, revision, true, 0, null, missing = "source_read_threw") }
+                deliver { accept(current, revision, true, 0, null, missing = "source_read_threw") }
             }
-        }.invokeOnCompletion { sourceSlot.set(false) }
+        }.invokeOnCompletion { deliver {} } // A read that ended without an answer still releases, once, on main.
+    }
+
+    /** Main only: after one read's answer, the next queued event of the same watch is read; anything else drops them. */
+    private fun readNext(current: Observation) {
+        if (sourceReadInFlight) return
+        if (watch !== current || current.deciding) { current.queuedEvents.clear(); return }
+        val (revision, snapshot) = current.queuedEvents.removeFirstOrNull() ?: return
+        if (!sourceSlot.compareAndSet(false, true)) { cancel("text_event_during_source_read"); return }
+        readSource(current, revision, snapshot)
     }
 
     private fun accept(
@@ -334,15 +370,15 @@ internal class DictionaryEditWatch(
         missing: String,
         ignored: String? = null,
     ) {
-        sourceReadInFlight = false
-        if (watch !== current || revision != current.eventRevision) return
+        // Answers arrive one at a time in arrival order (queued events wait), so each one applies in turn.
+        if (watch !== current) return
         if (!current.target.isCurrent()) { cancel("target_not_current"); return }
         // A non-target event is still ignored (behavior unchanged); its check is logged here, in the one completion
         // callback, so an expiry with no candidate can be traced to it without a second post.
         if (!isTarget) { ignored?.let { once(current, "Ignored text event: check=$it") }; return }
-        // A before-text the watch never saw ends it: Android can drop all but the last text event of a burst inside the
-        // 50 ms notification timeout, and no text comparison tells a corrected word from a replaced draft (r2 #1). Known
-        // limit: a keyboard burst inside the fix (S26 build 356, WhatsApp) still ends the watch.
+        // A before-text the watch never saw ends it: no text comparison tells a corrected word from a replaced draft (r2 #1,
+        // r15, r16). While a watch runs the service asks for every event at once (no notification timeout), and events
+        // that arrive during a source read wait in order, so a keyboard suggestion's two quick steps both reach here.
         val why = when {
             SystemClock.uptimeMillis() >= current.deadline -> expiryReason()
             read == null -> missing
@@ -388,8 +424,9 @@ internal class DictionaryEditWatch(
             cancel(why)
             return
         }
-        // Every branch below returns exactly as before; the in-flight check is logged first so an update dropped while
-        // the first edit is still being read is visible too.
+        // An update during a source read is dropped (r17 #2, r18, r19): the keyboard reports carets apart from the text
+        // events and with no text, so it cannot be tied to the text it was made on. Each answer resets the evidence, so
+        // a drop can only delay a fix until the next caret moves after the read.
         if (sourceReadInFlight && !current.deciding) { once(current, "Ignored selection: check=source_read_in_flight"); return }
         val candidate = current.candidate ?: return
         if (current.deciding) return
@@ -606,6 +643,8 @@ internal class DictionaryEditWatch(
         const val WATCH_MS = 20_000L
         // The judge's whole budget plus margin for the language check and the save.
         const val SEND_CHECK_WAIT_MS = 1_000L
+        // Text events that may wait for an earlier source read; more is a burst the watch cannot follow.
+        const val MAX_QUEUED_EVENTS = 16
         // How long a save waits for the clear event of an editor already read empty: well past the 50 ms timeout.
         const val CLEAR_ARRIVAL_WAIT_MS = 500L
         const val CONFIRMED_HOLD_MS = com.envi.wispr.dictionary.DICTIONARY_EDIT_BUDGET_MS + 2_000L

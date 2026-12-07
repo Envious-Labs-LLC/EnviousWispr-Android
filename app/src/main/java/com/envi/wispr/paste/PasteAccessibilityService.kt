@@ -523,7 +523,9 @@ class PasteAccessibilityService : AccessibilityService() {
                 AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
                 AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or
                 AccessibilityServiceInfo.FLAG_INPUT_METHOD_EDITOR
-            notificationTimeout = 50
+            // While a dictionary watch listens, every event is delivered at once: with a timeout Android replaces a pending
+            // event of the same type, which dropped the first step of a keyboard suggestion (#574, S26 build 358).
+            notificationTimeout = if (dictionaryEditEvents) 0 else 50
         }
     }
 

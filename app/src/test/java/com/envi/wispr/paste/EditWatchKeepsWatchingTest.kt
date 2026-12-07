@@ -14,6 +14,7 @@ class EditWatchKeepsWatchingTest {
     private val watch = File("src/main/java/com/envi/wispr/paste/DictionaryEditWatch.kt").readText()
     private val session = File("src/main/java/com/envi/wispr/paste/EditorInputSession.kt").readText()
     private val tracker = File("src/main/java/com/envi/wispr/paste/EditorTargetTracker.kt").readText()
+    private val service = File("src/main/java/com/envi/wispr/paste/PasteAccessibilityService.kt").readText()
 
     private fun body(source: String, start: String) = source.substringAfter(start).substringBefore("\n    }\n")
 
@@ -241,36 +242,25 @@ class EditWatchKeepsWatchingTest {
     }
 
     @Test
-    fun `a missed step in a proven session rebases on the field's own text, and outside one it still ends the watch`() {
+    fun `a missed step still ends the watch, and events during a read wait in order instead`() {
         val accept = body(watch, "private fun accept(")
-        // Outside a proven keyboard session (no input, or a restart being proved): unknown, as before.
-        assertTrue(accept.contains("read.first != current.text && (current.reconnected || current.inputGeneration == NO_INPUT || current.pendingGeneration != null) ->"))
-        // In one, the pinned field's whole after-text becomes the field; the candidate is recomputed from the dictation,
-        // and the watch can no longer be carried over a reconnect.
-        val rebase = accept.indexOf("if (read.first != current.text) {")
-        assertTrue(rebase in accept.indexOf("if (read.second.isEmpty()) {") until accept.indexOf("current.text = read.second"))
-        assertTrue(accept.substring(rebase).substringBefore("current.text = read.second").contains("current.clearedInSession = true"))
-        assertTrue(accept.indexOf("FinishedEditCandidate.from(current.insertion, current.text)") > rebase)
-        // r15 #1: only a change inside the range the user's keyboard selected or composed is resynced.
-        val gate = accept.substring(rebase)
-        assertTrue(gate.indexOf("if (!missedStepInKeyboardSpan(current.text, read.second, current.keyboardSpan)) {") in 0 until gate.indexOf("Rebased on the field"))
-        assertTrue(accept.contains("current.keyboardSpan = null"))
-        val selection = body(watch, "fun onSelection(")
-        assertTrue(selection.indexOf("start in 0 until end -> current.keyboardSpan = start to end") in 0 until selection.indexOf("Ignored selection: check=source_read_in_flight"))
-        // Gboard: the user selects "EnvioSper" (6..15) and picks "EnviousWispr"; Android delivers only the last step.
-        val known = "I use EnvioSper every day "
-        assertTrue(missedStepInKeyboardSpan(known, "I use EnviousWispr every day ", 6 to 15))
-        // A composing range over the word counts the same way.
-        assertTrue(missedStepInKeyboardSpan(known, "I use EnviousWispr every day ", 6 to 15))
-        // The app restores a draft that changes the word with no keyboard range: no resync.
-        assertFalse(missedStepInKeyboardSpan(known, "I use EnviousWispr every day!", null))
-        // A keyboard range elsewhere ("every"), or a change reaching past the range, is not evidence for the word.
-        assertFalse(missedStepInKeyboardSpan(known, "I use EnviousWispr every day ", 16 to 21))
-        assertFalse(missedStepInKeyboardSpan(known, "I use EnviousWispr every day!", 6 to 15))
-        // Empty or out-of-bounds ranges, and no change at all, are no evidence.
-        assertFalse(missedStepInKeyboardSpan(known, "I use EnviousWispr every day ", 9 to 9))
-        assertFalse(missedStepInKeyboardSpan(known, "I use EnviousWispr every day ", 6 to 99))
-        assertFalse(missedStepInKeyboardSpan(known, known, 6 to 15))
+        // r2 #1, r15, r16: a before-text the watch never saw is unknown, wherever the watch is.
+        assertTrue(accept.contains("read.first != current.text -> \"before_text_mismatch beforeChars="))
+        assertFalse(watch.contains("Rebased on the field"))
         assertFalse(watch.contains("bridgesMissedKeystrokes"))
+        // S26 build 358 (Gboard suggestion in WhatsApp): the second quick event waits for the first, bounded, in order.
+        val text = body(watch, "fun onTextChanged(")
+        val queued = text.indexOf("current.queuedEvents.addLast(revision to snapshot)")
+        assertTrue(queued in text.indexOf("if (sourceReadInFlight) {") until text.indexOf("readSource(current, revision, snapshot)"))
+        assertTrue(text.indexOf("if (current.queuedEvents.size >= MAX_QUEUED_EVENTS) { cancel(\"text_events_overflow\"); return }") in 0 until queued)
+        val next = body(watch, "private fun readNext(")
+        assertTrue(next.contains("if (watch !== current || current.deciding) { current.queuedEvents.clear(); return }"))
+        assertTrue(next.contains("current.queuedEvents.removeFirstOrNull()"))
+        // The slot is released before the answer posts, and the next read starts only after that answer applied on main.
+        val read = body(watch, "private fun readSource(")
+        assertTrue(read.contains("fun deliver(block: () -> Unit) { sourceSlot.set(false); main.post { block(); readNext(current) } }"))
+        assertFalse(read.contains("main.post { accept("))
+        // No notification timeout while a dictionary watch listens, so Android does not replace a pending text event.
+        assertTrue(service.contains("notificationTimeout = if (dictionaryEditEvents) 0 else 50"))
     }
 }

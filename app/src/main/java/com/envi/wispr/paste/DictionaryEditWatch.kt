@@ -66,6 +66,8 @@ internal class DictionaryEditWatch(
         @Volatile var sent = false
         // A clear whose source is being resolved: the save waits for this answer (true: the original editor).
         @Volatile var sendCheck: kotlinx.coroutines.CompletableDeferred<Boolean>? = null
+        // Completed when a clear of the field is seen after confirmation, before its source is resolved (r9 #1).
+        val clearSeen = kotlinx.coroutines.CompletableDeferred<Unit>()
         // The confirmed replacement's span in [text], moved as text changes before it.
         var fixStart = 0
         var fixEnd = 0
@@ -479,6 +481,14 @@ internal class DictionaryEditWatch(
                 current.sendCheck?.let { kotlinx.coroutines.withTimeoutOrNull(SEND_CHECK_WAIT_MS) { it.await() } ?: false } ?: true
             if (!clearOk() || current.reverted) return@onFinished false
             val editorAgrees = withContext(Dispatchers.IO) { runCatching { editorStillAgrees(current) }.getOrDefault(false) }
+            // After a reconnect an empty editor is no evidence by itself, but its clear event can still be on its way
+            // (Android delivers it up to the notification timeout late): wait a bounded time for it, then for its source
+            // check through clearOk() below. A timeout, a cancellation or an unverified clear abstains (r9 #1).
+            if (!editorAgrees && current.reconnected && current.sendCheck == null &&
+                withContext(Dispatchers.IO) { runCatching { pinnedEditorLooksCleared(current.target.node) }.getOrDefault(false) }
+            ) {
+                kotlinx.coroutines.withTimeoutOrNull(CLEAR_ARRIVAL_WAIT_MS) { current.clearSeen.await() }
+            }
             // A clear verified as the original editor's (a Send) outranks the snapshot, which may already show the next draft.
             clearOk() && !current.reverted && (editorAgrees || current.sent)
         })
@@ -514,6 +524,7 @@ internal class DictionaryEditWatch(
     private fun confirmSend(current: Observation, snapshot: AccessibilityEvent) {
         val check = kotlinx.coroutines.CompletableDeferred<Boolean>()
         current.sendCheck = check
+        current.clearSeen.complete(Unit)
         sourceScope.launch {
             val source = runCatching { snapshot.getSource(0) }.getOrNull()
             // A protected clear is no Send evidence: the fix is withdrawn (r7 #2). The event's own flags count, and the
@@ -579,6 +590,8 @@ internal class DictionaryEditWatch(
         const val WATCH_MS = 20_000L
         // The judge's whole budget plus margin for the language check and the save.
         const val SEND_CHECK_WAIT_MS = 1_000L
+        // How long a save waits for the clear event of an editor already read empty: well past the 50 ms timeout.
+        const val CLEAR_ARRIVAL_WAIT_MS = 500L
         const val CONFIRMED_HOLD_MS = com.envi.wispr.dictionary.DICTIONARY_EDIT_BUDGET_MS + 2_000L
         val sourceSlot = AtomicBoolean(false)
     }
@@ -614,6 +627,17 @@ internal fun pinnedEditorShowsFinish(node: AccessibilityNodeInfo, known: String,
         copy.refresh() && !copy.isLearningProtected() && finishShownOnField(
             copy.isFocused, copy.textSelectionStart, copy.textSelectionEnd, copy.text?.toString(), known, caret,
         )
+    } finally {
+        copy.recycle()
+    }
+}
+
+/** Off main: the pinned editor, refreshed through a private copy, is unprotected and empty or showing its hint. */
+internal fun pinnedEditorLooksCleared(node: AccessibilityNodeInfo): Boolean {
+    val copy = AccessibilityNodeInfo.obtain(node)
+    return try {
+        copy.refresh() && !copy.isLearningProtected() &&
+            (copy.isShowingHintText || AccessibilityInsertionRules.foldSpaces(copy.text?.toString().orEmpty()).isEmpty())
     } finally {
         copy.recycle()
     }

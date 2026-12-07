@@ -174,6 +174,22 @@ class EditWatchKeepsWatchingTest {
     }
 
     @Test
+    fun `a save that reads an empty editor after a reconnect waits a bounded time for its clear event`() {
+        // r9 #1: the judge and the editor read can finish before Android delivers the Send's clear.
+        val claim = body(watch, "fun onSelection(").substringAfter("current.job = onFinished(")
+        val save = claim.substringAfter("val editorAgrees =")
+        val wait = save.indexOf("kotlinx.coroutines.withTimeoutOrNull(CLEAR_ARRIVAL_WAIT_MS) { current.clearSeen.await() }")
+        assertTrue(save.indexOf("if (!editorAgrees && current.reconnected && current.sendCheck == null &&") in 0 until wait)
+        assertTrue(save.contains("pinnedEditorLooksCleared(current.target.node)"))
+        // The source check of that clear still decides, through clearOk() after the wait.
+        assertTrue(save.indexOf("clearOk() && !current.reverted && (editorAgrees || current.sent)") > wait)
+        val send = body(watch, "private fun confirmSend(")
+        assertTrue(send.indexOf("current.clearSeen.complete(Unit)") > send.indexOf("current.sendCheck = check"))
+        val cleared = body(watch, "internal fun pinnedEditorLooksCleared(")
+        assertTrue(cleared.contains("copy.refresh() && !copy.isLearningProtected() &&"))
+    }
+
+    @Test
     fun `a field cleared before a fix is confirmed ends the watch`() {
         val accept = body(watch, "private fun accept(")
         assertTrue(accept.indexOf("if (read.second.isEmpty()) {") in 0 until accept.indexOf("current.text = read.second"))

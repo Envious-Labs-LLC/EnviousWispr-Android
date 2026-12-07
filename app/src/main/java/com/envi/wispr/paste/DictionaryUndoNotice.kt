@@ -21,7 +21,18 @@ internal class DictionaryUndoNotice(private val service: AccessibilityService, p
     /** Read on main, like every other call here. */
     val isShowing: Boolean get() = current != null
 
-    fun show(word: String, undo: () -> Unit) {
+    /** Whether the notice on screen is a Developer page preview rather than a real learn. Read on main. */
+    var isPreview: Boolean = false
+        private set
+
+    /**
+     * The same notice for the Developer page's preview: its Undo only closes it and never touches the
+     * dictionary. Returns whether it is on screen.
+     */
+    fun showPreview(word: String): Boolean = show(word) {}.also { isPreview = it }
+
+    /** Returns whether the notice is on screen. */
+    fun show(word: String, undo: () -> Unit): Boolean {
         close()
         val density = service.resources.displayMetrics.density
         fun dp(value: Int) = (value * density + 0.5f).toInt()
@@ -60,16 +71,18 @@ internal class DictionaryUndoNotice(private val service: AccessibilityService, p
             y = dp(64)
             setTitle("Dictionary Undo")
         }
-        if (runCatching { service.getSystemService(WindowManager::class.java).addView(row, params) }.isFailure) return
+        if (runCatching { service.getSystemService(WindowManager::class.java).addView(row, params) }.isFailure) return false
         current = row
         val timeout = service.getSystemService(AccessibilityManager::class.java).getRecommendedTimeoutMillis(
             12_000, AccessibilityManager.FLAG_CONTENT_TEXT or AccessibilityManager.FLAG_CONTENT_CONTROLS,
         )
         main.postDelayed(expire, timeout.toLong())
+        return true
     }
 
     fun close() {
         main.removeCallbacks(expire)
+        isPreview = false
         val view = current ?: return
         current = null
         runCatching { service.getSystemService(WindowManager::class.java).removeViewImmediate(view) }

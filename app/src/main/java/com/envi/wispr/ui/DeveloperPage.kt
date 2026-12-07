@@ -122,7 +122,11 @@ internal fun DeveloperPage() {
 
 /** Shows the real "Added to Dictionary" notice on demand; the paste service draws it, so only it can show it. */
 @Composable
-private fun NoticePreviewGroup() {
+internal fun NoticePreviewGroup(
+    // The page renders what the preview answers; the service call is only the default, so a screen test can
+    // supply its own answer without a bound service (Codex round 12).
+    preview: () -> com.envi.wispr.paste.NoticePreview = PasteAccessibilityService::previewDictionaryNotice,
+) {
     var result by remember { mutableStateOf<String?>(null) }
     SettingsGroup("Preview notices") {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -131,7 +135,7 @@ private fun NoticePreviewGroup() {
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            FilledTonalButton(onClick = { result = PasteAccessibilityService.previewDictionaryNotice().message }) {
+            FilledTonalButton(onClick = { result = preview().message }) {
                 Text("Added to Dictionary")
             }
             result?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }

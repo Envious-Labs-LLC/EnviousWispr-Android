@@ -68,4 +68,37 @@ internal object BrandPalette {
     const val METER_RESTING = 0xFF3A3547.toInt()
 
     /** The bubble's and the pills' grounds per look: `BubbleLook.surfaceFill`. */
+
+    // The "Added to dictionary" pill, dark values of the Mac's pill tokens (EnviousWispr
+    // `DesignTokens.generated.swift`, "Overlay pills", and `PillPalette.dark`), measured 2026-12-07.
+
+    /** `pillAccent` dark (#c4a8ff): the icon and the Undo word. */
+    const val LEARNED_ACCENT = 0xFFC4A8FF.toInt()
+
+    /** `pillAccentWash` dark (rgb 139 92 237 at 30%): behind the icon disc and the Undo button. */
+    const val LEARNED_ACCENT_WASH = 0x4D8B5CED
+
+    /** `pillSecondaryText` dark (white at 62%): the small line under the word and the ×. */
+    const val LEARNED_SECONDARY_TEXT = 0x9EFFFFFF.toInt()
+
+    /** `PillPalette.dark.rim` (white at 14%): the card's 1-point edge. */
+    const val LEARNED_RIM = 0x24FFFFFF
+
+    /** `Couldn't undo`, drawn in the error colour. */
+    const val LEARNED_ERROR = 0xFFFF6B6B.toInt()
+
+    /** `PillSpectrum.dark`: the countdown line, white head first, as the Mac draws it on a dark pill. */
+    val LEARNED_SPECTRUM = intArrayOf(
+        0xFFFFFFFF.toInt(),
+        0xFFFFD700.toInt(),
+        0xFFFF8C00.toInt(),
+        0xFFFF2A40.toInt(),
+        0xFFE91EB4.toInt(),
+        0xFF8A2BE2.toInt(),
+        0xFF4169E1.toInt(),
+        0xFF1E90FF.toInt(),
+        0xFF00C7D9.toInt(),
+        0xFF00B873.toInt(),
+        0xFF6BBF1F.toInt(),
+    )
 }

@@ -480,11 +480,11 @@ class PasteAccessibilityService : AccessibilityService() {
             if (!DictionaryConsent.allowed || owner == null || owner != dictionaryTakeId ||
                 instance !== this@PasteAccessibilityService
             ) return@launch
-            dictionaryNotice?.show(candidate.replacement) {
+            dictionaryNotice?.show(candidate.replacement) { report ->
                 historyScope.launch {
-                    if (runCatching { repository.dismissLearned(listOf(learned.revision)) == 1 }.getOrDefault(false)) {
-                        DebugLogger.log("DictionaryEdit", "Undid one pair")
-                    }
+                    val removed = runCatching { repository.dismissLearned(listOf(learned.revision)) == 1 }.getOrDefault(false)
+                    report(removed)
+                    if (removed) DebugLogger.log("DictionaryEdit", "Undid one pair")
                 }
             }
         }

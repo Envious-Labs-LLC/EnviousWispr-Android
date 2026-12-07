@@ -59,3 +59,11 @@ internal object LearnedPillTiming {
         return share.coerceIn(MINIMUM_SPARK, 1f)
     }
 }
+
+internal object LearnedPillLayout {
+    /** The least gap kept between the pill and each side of the screen. */
+    const val SCREEN_MARGIN_DP = 16f
+
+    /** The width a text line may take: what is [available], at most [cap], never under [floor]. */
+    fun room(available: Int, cap: Int, floor: Int): Int = available.coerceAtMost(cap).coerceAtLeast(floor)
+}

@@ -50,6 +50,12 @@ class LearnedPillTest {
         assertEquals(3_000L, LearnedPillTiming.COULD_NOT_UNDO_MS)
     }
 
+    @Test fun `the word gets what the controls leave, within its cap and floor`() {
+        assertEquals(200, LearnedPillLayout.room(available = 500, cap = 200, floor = 48))
+        assertEquals(120, LearnedPillLayout.room(available = 120, cap = 200, floor = 48))
+        assertEquals(48, LearnedPillLayout.room(available = -10, cap = 200, floor = 48))
+    }
+
     /** Source, not behaviour. REVERT: report before the write, or drop the report, in the learn path. */
     @Test fun `the real Undo reports the write's own answer`() {
         val service = codeOnly(listOf(File("src/main/java/com/envi/wispr/paste/PasteAccessibilityService.kt"))).values.single()

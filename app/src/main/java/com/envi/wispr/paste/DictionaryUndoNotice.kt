@@ -136,6 +136,19 @@ internal class DictionaryUndoNotice(private val service: AccessibilityService, p
             addView(undoButton)
             addView(closeButton, LinearLayout.LayoutParams(dp(40f), dp(40f)).apply { marginStart = dp(2f) })
         }
+        // Undo and × get their room first; the word takes what is left, so a long word on a narrow screen
+        // is shortened rather than pushing Undo off the card (Codex round 7).
+        controls.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
+        val screen = service.resources.displayMetrics.widthPixels - 2 * dp(LearnedPillLayout.SCREEN_MARGIN_DP)
+        val wordRoom = LearnedPillLayout.room(
+            available = screen - dp(12f + 6f + 36f + 12f + 16f) - controls.measuredWidth,
+            cap = dp(200f),
+            floor = dp(48f),
+        )
+        title.maxWidth = wordRoom
+        subtitle.maxWidth = wordRoom
+        val resultRoom = LearnedPillLayout.room(available = screen - dp(12f + 36f + 12f + 20f), cap = dp(240f), floor = dp(48f))
+        result.maxWidth = resultRoom
         val row = LinearLayout(service).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -148,7 +161,8 @@ internal class DictionaryUndoNotice(private val service: AccessibilityService, p
                 marginStart = dp(16f)
             })
         }
-        val timeout = service.getSystemService(AccessibilityManager::class.java).getRecommendedTimeoutMillis(
+        val accessibility = service.getSystemService(AccessibilityManager::class.java)
+        val timeout = accessibility.getRecommendedTimeoutMillis(
             LearnedPillTiming.OFFER_MS, AccessibilityManager.FLAG_CONTENT_TEXT or AccessibilityManager.FLAG_CONTENT_CONTROLS,
         )
         val rail = CountdownRail(service, SystemClock.uptimeMillis(), timeout.toLong(), dp(3f).toFloat(), dp(1.5f).toFloat())
@@ -176,7 +190,10 @@ internal class DictionaryUndoNotice(private val service: AccessibilityService, p
             rail.visibility = if (next.showsCountdown) View.VISIBLE else View.GONE
             when (next) {
                 LearnedPillPhase.REMOVED -> {
-                    result.text = service.getString(R.string.dictionary_removed, word)
+                    // Shorten the word alone, so "removed" always shows (Codex round 7).
+                    val frame = result.paint.measureText(service.getString(R.string.dictionary_removed, ""))
+                    val fitted = TextUtils.ellipsize(word, result.paint, (resultRoom - frame).coerceAtLeast(0f), TextUtils.TruncateAt.END)
+                    result.text = service.getString(R.string.dictionary_removed, fitted)
                     result.setTextColor(BrandPalette.TEXT)
                 }
                 LearnedPillPhase.COULD_NOT_UNDO -> {
@@ -202,13 +219,12 @@ internal class DictionaryUndoNotice(private val service: AccessibilityService, p
                 main.post {
                     // A later pill, a close or a second answer must not be overwritten by this one.
                     if (current !== card || phase != LearnedPillPhase.PENDING) return@post
-                    val result = LearnedPillPhase.afterUndo(removed)
-                    render(result)
+                    val outcome = LearnedPillPhase.afterUndo(removed)
+                    render(outcome)
                     main.removeCallbacks(expire)
-                    main.postDelayed(
-                        expire,
-                        if (result == LearnedPillPhase.REMOVED) LearnedPillTiming.REMOVED_MS else LearnedPillTiming.COULD_NOT_UNDO_MS,
-                    )
+                    val dwell = if (outcome == LearnedPillPhase.REMOVED) LearnedPillTiming.REMOVED_MS else LearnedPillTiming.COULD_NOT_UNDO_MS
+                    // "Time to take action" lengthens the result too, not just the offer (Codex round 7).
+                    main.postDelayed(expire, accessibility.getRecommendedTimeoutMillis(dwell.toInt(), AccessibilityManager.FLAG_CONTENT_TEXT).toLong())
                 }
             }
         }

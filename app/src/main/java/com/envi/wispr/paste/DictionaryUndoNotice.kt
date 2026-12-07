@@ -240,7 +240,7 @@ internal class DictionaryUndoNotice(private val service: AccessibilityService, p
             )
             return metrics.bounds.width() - insets.left - insets.right
         }
-        row = FittingRow(service) { fitTo(usableWidth()) }.apply {
+        row = FittingRow(service, roomWanted = { usableWidth() - 2 * dp(LearnedPillLayout.SCREEN_MARGIN_DP) }) { fitTo(usableWidth()) }.apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(12f), dp(4f), dp(4f), dp(4f))
@@ -381,10 +381,22 @@ internal class DictionaryUndoNotice(private val service: AccessibilityService, p
  * a WRAP_CONTENT window at a narrower trial width, and fitting to that left the word cut short in a card
  * that then grew to full width (emulator 2026-12-07).
  */
-private class FittingRow(context: Context, private val fit: () -> Unit) : LinearLayout(context) {
+private class FittingRow(
+    context: Context,
+    private val roomWanted: () -> Int,
+    private val fit: () -> Unit,
+) : LinearLayout(context) {
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         fit()
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        // Offered less than the room [fit] planned for (Android's narrower trial width for a WRAP_CONTENT
+        // window), say so: the window then measures again at full width instead of keeping a size at which
+        // the learned phrase was cut short (Codex round 17).
+        if (MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.UNSPECIFIED &&
+            MeasureSpec.getSize(widthMeasureSpec) < roomWanted()
+        ) {
+            setMeasuredDimension(measuredWidthAndState or MEASURED_STATE_TOO_SMALL, measuredHeightAndState)
+        }
     }
 }
 

@@ -80,6 +80,8 @@ internal class DictionaryEditWatch(
         // confirmed-fix guard once the finish is verified (a quick Send keeps the fix), or end the watch if it is not.
         var pinnedCheckPending = false
         val heldEvents = ArrayList<AccessibilityEvent>()
+        // A keyboard session change seen during the pinned read: applied after the held events (r7 #1).
+        var heldSessionChange = false
     }
 
     @Volatile private var watch: Observation? = null
@@ -118,11 +120,23 @@ internal class DictionaryEditWatch(
     /** The keyboard connection ended. Text events still need the original, focused field; the next start decides. */
     fun inputFinished() {
         val current = watch ?: return
+        if (holdSessionChange(current)) return
         if (!keepsWatchOnInputChange(current.deciding, current.target.eventHost != null)) { cancel("input_session_changed"); return }
         current.inputGeneration = NO_INPUT
         current.pendingGeneration = null
         forgetCompletionEvidence(current)
         once(current, "Kept watching: check=input_finished_awaiting_restart")
+    }
+
+    /**
+     * During the pinned read a handed-off watch is not yet confirmed: a session change (a Send can end input) waits until
+     * the read answers, after any held text events, instead of cancelling the claim before a Send could reach its guard.
+     */
+    private fun holdSessionChange(current: Observation): Boolean {
+        if (!current.pinnedCheckPending) return false
+        current.heldSessionChange = true
+        once(current, "Held session change: check=pinned_check_pending")
+        return true
     }
 
     /**
@@ -144,6 +158,7 @@ internal class DictionaryEditWatch(
         val current = watch ?: return
         // A field that asks keyboards not to learn from it is never learned from, whenever it says so (Codex review r1 #2).
         if (optsOutOfLearning) { cancel("input_opts_out_of_learning"); return }
+        if (holdSessionChange(current)) return
         val samePackage = packageName != null && packageName == current.target.node.packageName?.toString()
         if (!samePackage || !keepsWatchOnInputChange(current.deciding, current.target.eventHost != null)) {
             cancel("input_session_changed")
@@ -415,9 +430,11 @@ internal class DictionaryEditWatch(
             if (refused != null) {
                 note(current, "Claim refused: check=$refused")
                 // A text event held during the pinned read is unverified: it ends the watch, as one during a handoff does.
-                if (current.heldEvents.isNotEmpty()) {
+                if (current.heldEvents.isNotEmpty() || current.heldSessionChange) {
+                    val why = if (current.heldEvents.isNotEmpty()) "text_event_in_window_after_handoff" else "input_session_changed"
                     current.heldEvents.clear()
-                    if (watch === current) cancel("text_event_in_window_after_handoff")
+                    current.heldSessionChange = false
+                    if (watch === current) cancel(why)
                 }
                 false
             } else {
@@ -436,6 +453,11 @@ internal class DictionaryEditWatch(
                 val held = current.heldEvents.toList()
                 current.heldEvents.clear()
                 held.forEach { if (watch === current) onTextChanged(it) }
+                // A confirmed watch ends on a session change without withdrawing the fix (Send ends input).
+                if (current.heldSessionChange) {
+                    current.heldSessionChange = false
+                    if (watch === current) cancel("input_session_changed")
+                }
                 true
             }
         }, {
@@ -482,7 +504,9 @@ internal class DictionaryEditWatch(
         current.sendCheck = check
         sourceScope.launch {
             val source = runCatching { snapshot.getSource(0) }.getOrNull()
-            val own = source != null && (source == current.target.node || source == current.target.eventHost)
+            // A protected source is no Send evidence: the fix is withdrawn (r7 #2).
+            val own = source != null && (source == current.target.node || source == current.target.eventHost) &&
+                !source.isLearningProtected()
             // Answered whatever the watch does meanwhile: the save consumes it even after the editor is gone.
             if (own) current.sent = true else current.reverted = true
             check.complete(own)
@@ -500,10 +524,15 @@ internal class DictionaryEditWatch(
      * Any other text means an edit the delayed events have not delivered yet, so the fix is withdrawn.
      */
     private fun editorStillAgrees(current: Observation): Boolean {
-        if (current.sent || !current.target.isCurrent()) return true
+        if (current.sent) return true
+        // After a reconnect only a verified Send or the editor itself showing the text as held is evidence (r7 #3).
+        if (!current.target.isCurrent()) return !current.reconnected
         val node = current.target.node
-        if (!node.refresh()) return true
+        if (!node.refresh()) return !current.reconnected
+        // A field that became protected after the reconnect or the confirm is never learned from (r7 #2).
+        if (node.isLearningProtected()) return false
         val text = AccessibilityInsertionRules.foldSpaces(node.text?.toString().orEmpty())
+        if (current.reconnected) return text == current.text
         return text == current.text || text.isEmpty() || node.isShowingHintText
     }
 
@@ -566,7 +595,7 @@ internal const val RECONNECT_TIE_MAX_CHARS = 1_024
 internal fun pinnedEditorShowsFinish(node: AccessibilityNodeInfo, known: String, caret: Int): Boolean {
     val copy = AccessibilityNodeInfo.obtain(node)
     return try {
-        copy.refresh() && finishShownOnField(
+        copy.refresh() && !copy.isLearningProtected() && finishShownOnField(
             copy.isFocused, copy.textSelectionStart, copy.textSelectionEnd, copy.text?.toString(), known, caret,
         )
     } finally {

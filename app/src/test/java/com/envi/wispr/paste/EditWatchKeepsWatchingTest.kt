@@ -107,7 +107,7 @@ class EditWatchKeepsWatchingTest {
         assertTrue(claim.contains("current.pinnedCheckPending = true"))
         assertTrue(claim.contains("} finally {\n                    current.pinnedCheckPending = false"))
         val refusedAt = claim.indexOf("note(current, \"Claim refused: check=\$refused\")")
-        assertTrue(claim.indexOf("if (current.heldEvents.isNotEmpty()) {") > refusedAt)
+        assertTrue(claim.indexOf("if (current.heldEvents.isNotEmpty() || current.heldSessionChange) {") > refusedAt)
         val confirmedAt = claim.indexOf("current.confirmed = true")
         val replay = claim.indexOf("held.forEach { if (watch === current) onTextChanged(it) }")
         assertTrue(replay > confirmedAt && confirmedAt > refusedAt)
@@ -124,6 +124,37 @@ class EditWatchKeepsWatchingTest {
         // r2 #2, r4 #2: no cache-off read here, so insertion never waits on the watch.
         assertFalse(proof.contains("Uncached"))
         assertFalse(tracker.contains("uncachedReadLock"))
+    }
+
+    @Test
+    fun `a session change during the pinned read waits for it, and a confirmed fix survives it`() {
+        // r7 #1: Send can end input while the pinned read runs; the change is held, not applied to an unconfirmed claim.
+        assertTrue(body(watch, "fun inputFinished(").contains("if (holdSessionChange(current)) return"))
+        val started = body(watch, "fun inputStarted(")
+        // The opt-out still ends the watch at once, before any hold.
+        assertTrue(started.indexOf("if (optsOutOfLearning) { cancel(\"input_opts_out_of_learning\"); return }") in 0 until started.indexOf("if (holdSessionChange(current)) return"))
+        val hold = body(watch, "private fun holdSessionChange(")
+        assertTrue(hold.contains("if (!current.pinnedCheckPending) return false"))
+        assertTrue(hold.contains("current.heldSessionChange = true"))
+        val claim = body(watch, "fun onSelection(").substringAfter("current.job = onFinished(")
+        val replay = claim.indexOf("held.forEach { if (watch === current) onTextChanged(it) }")
+        val after = claim.substring(replay)
+        assertTrue(after.indexOf("if (current.heldSessionChange) {") in 0 until after.indexOf("true\n"))
+        assertTrue(claim.contains("if (current.heldEvents.isNotEmpty() || current.heldSessionChange) {"))
+    }
+
+    @Test
+    fun `protected fields and missing editor evidence never reach a save after a reconnect`() {
+        // r7 #2: protection is read on the refreshed node at the finish, before the save and on the Send source.
+        assertTrue(body(watch, "internal fun pinnedEditorShowsFinish(").contains("copy.refresh() && !copy.isLearningProtected() && finishShownOnField("))
+        val agrees = body(watch, "private fun editorStillAgrees(")
+        assertTrue(agrees.indexOf("if (node.isLearningProtected()) return false") in 0 until agrees.indexOf("val text ="))
+        assertTrue(body(watch, "private fun confirmSend(").contains("!source.isLearningProtected()"))
+        // r7 #3: after a reconnect, no refresh, no current target, an empty field or a hint is not evidence; only the
+        // text as held or a verified Send.
+        assertTrue(agrees.contains("if (!current.target.isCurrent()) return !current.reconnected"))
+        assertTrue(agrees.contains("if (!node.refresh()) return !current.reconnected"))
+        assertTrue(agrees.indexOf("if (current.reconnected) return text == current.text") in 0 until agrees.indexOf("text.isEmpty() || node.isShowingHintText"))
     }
 
     @Test

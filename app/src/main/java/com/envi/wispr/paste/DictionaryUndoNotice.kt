@@ -16,11 +16,13 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
 import android.os.Handler
 import android.os.SystemClock
+import android.text.StaticLayout
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
@@ -41,6 +43,11 @@ import com.envi.wispr.R
  * [LearnedPillPhase] and [LearnedPillTiming].
  */
 internal class DictionaryUndoNotice(private val service: AccessibilityService, private val main: Handler) {
+    private companion object {
+        const val TITLE_LINES = 2
+        const val SUBTITLE_LINES = 3
+    }
+
     private var current: View? = null
     private var phase = LearnedPillPhase.OFFER
     private val expire = Runnable { close() }
@@ -88,7 +95,7 @@ internal class DictionaryUndoNotice(private val service: AccessibilityService, p
             typeface = semibold
             // Two lines, so a learned phrase like "New York Presbyterian" stays readable on a narrow phone
             // before the user chooses Undo (Codex round 14).
-            maxLines = 2
+            maxLines = TITLE_LINES
             ellipsize = TextUtils.TruncateAt.END
             maxWidth = dp(200f)
         }
@@ -98,7 +105,7 @@ internal class DictionaryUndoNotice(private val service: AccessibilityService, p
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             // Up to three lines with hyphens, so the largest font size on a 320dp phone still shows the whole
             // label: there "dictionary" alone is wider than its room (Codex rounds 10 and 11).
-            maxLines = 3
+            maxLines = SUBTITLE_LINES
             hyphenationFrequency = android.text.Layout.HYPHENATION_FREQUENCY_FULL
             ellipsize = TextUtils.TruncateAt.END
         }
@@ -187,9 +194,23 @@ internal class DictionaryUndoNotice(private val service: AccessibilityService, p
             controls.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
             val usable = windowWidth - 2 * dp(LearnedPillLayout.SCREEN_MARGIN_DP)
             val beside = usable - dp(12f + 4f + 36f + 12f + 16f) - controls.measuredWidth
-            fun widest(view: TextView) = view.text.split(' ').maxOf { view.paint.measureText(it) }.toInt()
-            val widestWord = maxOf(widest(title), widest(subtitle))
-            val stacked = LearnedPillLayout.stacks(beside = beside, widestWord = widestWord)
+            // Lay the text out the way its TextView will, and stack only when it would not fit beside the
+            // controls in its allowed lines: word widths alone missed a phrase whose words fit one by one but
+            // not in two lines (Codex round 15).
+            fun fits(view: TextView, width: Int, lines: Int): Boolean {
+                if (width <= 0) return false
+                val text = view.text
+                val layout = StaticLayout.Builder.obtain(text, 0, text.length, view.paint, width)
+                    .setBreakStrategy(view.breakStrategy)
+                    .setHyphenationFrequency(view.hyphenationFrequency)
+                    .build()
+                return layout.lineCount <= lines && (0 until layout.lineCount).all { layout.getLineWidth(it) <= width }
+            }
+            val besideRoom = beside.coerceAtMost(dp(200f))
+            val stacked = !(fits(title, besideRoom, TITLE_LINES) && fits(subtitle, besideRoom, SUBTITLE_LINES))
+            // Stacked, the words reach the card's right side, so they keep the result state's end gap.
+            val topEnd = if (stacked) dp(16f) else 0
+            if (top.paddingEnd != topEnd) top.setPaddingRelative(0, 0, topEnd, 0)
             row.orientation = if (stacked) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
             row.gravity = if (stacked) Gravity.START else Gravity.CENTER_VERTICAL
             controlsParams.gravity = if (stacked) Gravity.END else Gravity.CENTER_VERTICAL
@@ -200,7 +221,7 @@ internal class DictionaryUndoNotice(private val service: AccessibilityService, p
             if (shape.cornerRadius != corner) shape.cornerRadius = corner
             rail.capRadius = corner
             val wordRoom = LearnedPillLayout.room(
-                available = if (stacked) usable - dp(12f + 4f + 36f + 12f) else beside,
+                available = if (stacked) usable - dp(12f + 4f + 36f + 12f + 16f) else beside,
                 cap = dp(200f),
                 floor = dp(48f),
             )
@@ -209,7 +230,16 @@ internal class DictionaryUndoNotice(private val service: AccessibilityService, p
             val resultRoom = LearnedPillLayout.room(available = usable - dp(12f + 36f + 12f + 20f), cap = dp(240f), floor = dp(48f))
             if (result.maxWidth != resultRoom) result.maxWidth = resultRoom
         }
-        row = FittingRow(service) { fitTo(service.getSystemService(WindowManager::class.java).currentWindowMetrics.bounds.width()) }.apply {
+        // The width the overlay really gets: the screen less side navigation bars and cutouts, as the recorder
+        // measures it (Codex round 15).
+        fun usableWidth(): Int {
+            val metrics = service.getSystemService(WindowManager::class.java).currentWindowMetrics
+            val insets = metrics.windowInsets.getInsetsIgnoringVisibility(
+                WindowInsets.Type.navigationBars() or WindowInsets.Type.displayCutout(),
+            )
+            return metrics.bounds.width() - insets.left - insets.right
+        }
+        row = FittingRow(service) { fitTo(usableWidth()) }.apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(12f), dp(4f), dp(4f), dp(4f))

@@ -66,7 +66,4 @@ internal object LearnedPillLayout {
 
     /** The width a text line may take: what is [available], at most [cap], never under [floor]. */
     fun room(available: Int, cap: Int, floor: Int): Int = available.coerceAtMost(cap).coerceAtLeast(floor)
-
-    /** Undo and × go under the words when the room [beside] them is narrower than the [widestWord] of the label. */
-    fun stacks(beside: Int, widestWord: Int): Boolean = beside < widestWord
 }

@@ -76,6 +76,10 @@ internal class DictionaryEditWatch(
         @Volatile var reconnected = false
         // Where the keyboard's last corroborated caret move left the caret, outside the fix.
         @Volatile var finishCaret = -1
+        // While the pinned editor's finish is being read (main only): text events wait here, in order, and reach the
+        // confirmed-fix guard once the finish is verified (a quick Send keeps the fix), or end the watch if it is not.
+        var pinnedCheckPending = false
+        val heldEvents = ArrayList<AccessibilityEvent>()
     }
 
     @Volatile private var watch: Observation? = null
@@ -191,7 +195,15 @@ internal class DictionaryEditWatch(
             return
         }
         if (current.deciding) {
-            if (!current.confirmed) { cancel("text_event_in_window_after_handoff"); return }
+            if (!current.confirmed) {
+                if (current.pinnedCheckPending) {
+                    current.heldEvents.add(AccessibilityEvent(event))
+                    once(current, "Held text event: check=pinned_check_pending")
+                    return
+                }
+                cancel("text_event_in_window_after_handoff")
+                return
+            }
             // In memory only: the event's own before and after text, read for whether the fixed span is untouched.
             val eventBefore = event.beforeText?.toString()?.let(AccessibilityInsertionRules::foldSpaces)
             val change = TextChange.fromEvent(eventBefore, event.text.singleOrNull()?.toString()?.let(AccessibilityInsertionRules::foldSpaces),
@@ -377,6 +389,16 @@ internal class DictionaryEditWatch(
                 current.target.isCurrent() && SystemClock.uptimeMillis() < current.deadline &&
                 current.inputGeneration != NO_INPUT && current.pendingGeneration == null
             val verify = current.target.verifyForSave
+            suspend fun pinnedFinishShown(): Boolean {
+                current.pinnedCheckPending = true
+                try {
+                    return withContext(Dispatchers.IO) {
+                        runCatching { pinnedEditorShowsFinish(current.target.node, current.text, current.finishCaret) }.getOrDefault(false)
+                    }
+                } finally {
+                    current.pinnedCheckPending = false
+                }
+            }
             // Same checks in the same order; each refusal names the one that failed.
             val refused = when {
                 !eligible() -> "watch_ineligible_before_verify"
@@ -386,14 +408,17 @@ internal class DictionaryEditWatch(
                 !eligible() -> "watch_ineligible_after_verify"
                 // After a reconnect the keyboard's caret moves may come from another field with the same text (r5 #1):
                 // the pinned editor itself must show the field as held, with its own caret where the moves ended.
-                current.reconnected && !withContext(Dispatchers.IO) {
-                    runCatching { pinnedEditorShowsFinish(current.target.node, current.text, current.finishCaret) }.getOrDefault(false)
-                } -> "pinned_editor_not_finished_after_restart"
+                current.reconnected && !pinnedFinishShown() -> "pinned_editor_not_finished_after_restart"
                 !eligible() -> "watch_ineligible_after_pinned_check"
                 else -> null
             }
             if (refused != null) {
                 note(current, "Claim refused: check=$refused")
+                // A text event held during the pinned read is unverified: it ends the watch, as one during a handoff does.
+                if (current.heldEvents.isNotEmpty()) {
+                    current.heldEvents.clear()
+                    if (watch === current) cancel("text_event_in_window_after_handoff")
+                }
                 false
             } else {
                 current.confirmed = true
@@ -407,6 +432,10 @@ internal class DictionaryEditWatch(
                     main.removeCallbacks(expire)
                     main.postAtTime(expire, hold)
                 }
+                // Held events replay now, on main and in order, through the confirmed-fix guard (r6 #2).
+                val held = current.heldEvents.toList()
+                current.heldEvents.clear()
+                held.forEach { if (watch === current) onTextChanged(it) }
                 true
             }
         }, {

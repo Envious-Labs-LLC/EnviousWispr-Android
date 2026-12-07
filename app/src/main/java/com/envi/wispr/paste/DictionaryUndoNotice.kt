@@ -86,7 +86,9 @@ internal class DictionaryUndoNotice(private val service: AccessibilityService, p
             setTextColor(BrandPalette.TEXT)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
             typeface = semibold
-            isSingleLine = true
+            // Two lines, so a learned phrase like "New York Presbyterian" stays readable on a narrow phone
+            // before the user chooses Undo (Codex round 14).
+            maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
             maxWidth = dp(200f)
         }
@@ -178,14 +180,15 @@ internal class DictionaryUndoNotice(private val service: AccessibilityService, p
         lateinit var rail: CountdownRail
         // Undo and × get their room first and the words take what is left, at every layout, from the width
         // the window actually has, so a long word on a narrow or just-rotated screen is shortened rather than
-        // pushing Undo off the card (Codex rounds 7 and 8). When even a single word of "Added to dictionary"
-        // has no room beside them (the largest font on a narrow phone), Undo and × move to a second line under
+        // pushing Undo off the card (Codex rounds 7 and 8). When even a single word of the learned phrase or of
+        // "Added to dictionary" has no room beside them (the largest font on a narrow phone), Undo and × move to a second line under
         // the words, full size, and the capsule becomes a rounded card (Codex round 13).
         fun fitTo(windowWidth: Int) {
             controls.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
             val usable = windowWidth - 2 * dp(LearnedPillLayout.SCREEN_MARGIN_DP)
             val beside = usable - dp(12f + 4f + 36f + 12f + 16f) - controls.measuredWidth
-            val widestWord = subtitle.text.split(' ').maxOf { subtitle.paint.measureText(it) }.toInt()
+            fun widest(view: TextView) = view.text.split(' ').maxOf { view.paint.measureText(it) }.toInt()
+            val widestWord = maxOf(widest(title), widest(subtitle))
             val stacked = LearnedPillLayout.stacks(beside = beside, widestWord = widestWord)
             row.orientation = if (stacked) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
             row.gravity = if (stacked) Gravity.START else Gravity.CENTER_VERTICAL

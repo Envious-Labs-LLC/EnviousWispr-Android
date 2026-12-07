@@ -71,7 +71,9 @@ internal class DictionaryEditWatch(
         var fixEnd = 0
         var job: Job? = null
         // A keyboard connection that started on the watched app and is waiting for the focus check (main only).
-        var pendingGeneration: Long? = null
+        @Volatile var pendingGeneration: Long? = null
+        // The watch carried on across a keyboard reconnect: confirming a fix needs a fresh proof that the field has focus.
+        @Volatile var restarted = false
     }
 
     @Volatile private var watch: Observation? = null
@@ -113,7 +115,18 @@ internal class DictionaryEditWatch(
         if (!keepsWatchOnInputChange(current.deciding, current.target.eventHost != null)) { cancel("input_session_changed"); return }
         current.inputGeneration = NO_INPUT
         current.pendingGeneration = null
+        forgetCompletionEvidence(current)
         once(current, "Kept watching: check=input_finished_awaiting_restart")
+    }
+
+    /**
+     * Completion evidence belongs to the keyboard session that produced it (Codex review r1 #4): after a reconnect the
+     * candidate stays, but finishing it needs fresh caret evidence from the new session.
+     */
+    private fun forgetCompletionEvidence(current: Observation) {
+        current.hadOverlappingComposition = false
+        current.firstCaretOutside = null
+        current.lastSelectionCheck = "none"
     }
 
     /**
@@ -121,8 +134,10 @@ internal class DictionaryEditWatch(
      * while input focus is checked off main; on the original field the watch carries on under the new [generation],
      * anywhere else it ends. A later start or finish makes this answer stale, and the later one decides.
      */
-    fun inputStarted(packageName: String?, generation: Long) {
+    fun inputStarted(packageName: String?, generation: Long, optsOutOfLearning: Boolean) {
         val current = watch ?: return
+        // A field that asks keyboards not to learn from it is never learned from, whenever it says so (Codex review r1 #2).
+        if (optsOutOfLearning) { cancel("input_opts_out_of_learning"); return }
         val samePackage = packageName != null && packageName == current.target.node.packageName?.toString()
         if (!samePackage || !keepsWatchOnInputChange(current.deciding, current.target.eventHost != null)) {
             cancel("input_session_changed")
@@ -130,6 +145,7 @@ internal class DictionaryEditWatch(
         }
         current.inputGeneration = NO_INPUT
         current.pendingGeneration = generation
+        forgetCompletionEvidence(current)
         sourceScope.launch {
             val onField = runCatching { focusIsOn(current.target) }.getOrDefault(false)
             main.post {
@@ -137,6 +153,7 @@ internal class DictionaryEditWatch(
                 current.pendingGeneration = null
                 if (!onField) { cancel("input_session_changed"); return@post }
                 current.inputGeneration = generation
+                current.restarted = true
                 note(current, "Kept watching: check=input_restarted_on_same_field")
             }
         }
@@ -238,7 +255,7 @@ internal class DictionaryEditWatch(
                     !authorizedAtCheck -> "not_authorized"
                     else -> "source_not_accepted"
                 }
-                main.post { accept(current, revision, isTarget, snapshot.eventTime, read, missing, ignored) }
+                main.post { accept(current, revision, isTarget, snapshot.eventTime, read, missing, ignored, snapshot.fromIndex, snapshot.removedCount) }
             } catch (_: Exception) {
                 main.post { accept(current, revision, true, 0, null, missing = "source_read_threw") }
             }
@@ -253,6 +270,8 @@ internal class DictionaryEditWatch(
         read: Pair<String, String>?,
         missing: String,
         ignored: String? = null,
+        eventFrom: Int = -1,
+        eventRemoved: Int = -1,
     ) {
         sourceReadInFlight = false
         if (watch !== current || revision != current.eventRevision) return
@@ -274,8 +293,14 @@ internal class DictionaryEditWatch(
         // that deletes and retypes a word at once (S26 build 356, WhatsApp) leaves a before-text the watch never saw. The
         // candidate is the insertion against the field as it now reads, and the save checks the live editor against that
         // same text (editorStillAgrees), so the watch re-reads the field instead of giving up.
+        // Only a gap of a few keystrokes inside the word being edited is bridged; a cleared or replaced draft is not
+        // (Codex review r1 #3), and ends the watch as before.
         if (read.first != current.text) {
-            once(current, "Resynced text: check=missed_text_event beforeChars=${read.first.length} knownChars=${current.text.length}")
+            if (!bridgesMissedKeystrokes(current.text, read.first, eventFrom, eventRemoved)) {
+                cancel("before_text_mismatch beforeChars=${read.first.length} knownChars=${current.text.length}")
+                return
+            }
+            once(current, "Resynced text: check=missed_keystrokes_in_word beforeChars=${read.first.length} knownChars=${current.text.length}")
         }
         current.text = read.second
         var rejected = "unknown"
@@ -340,7 +365,8 @@ internal class DictionaryEditWatch(
         current.deciding = true
         current.job = onFinished(candidate, {
             fun eligible() = watch === current && DictionaryConsent.allowed &&
-                current.target.isCurrent() && SystemClock.uptimeMillis() < current.deadline
+                current.target.isCurrent() && SystemClock.uptimeMillis() < current.deadline &&
+                current.inputGeneration != NO_INPUT && current.pendingGeneration == null
             val verify = current.target.verifyForSave
             // Same checks in the same order; each refusal names the one that failed.
             val refused = when {
@@ -348,6 +374,10 @@ internal class DictionaryEditWatch(
                 verify != null && !withContext(Dispatchers.IO) {
                     runCatching { verify { watch === current && DictionaryConsent.allowed && SystemClock.uptimeMillis() < current.deadline } }.getOrDefault(false)
                 } -> "editor_verification_failed"
+                // After a reconnect the session alone does not prove the field: it is refreshed again here (r1 #1).
+                current.restarted && !withContext(Dispatchers.IO) {
+                    runCatching { focusIsOn(current.target) }.getOrDefault(false)
+                } -> "focus_not_proven_after_restart"
                 !eligible() -> "watch_ineligible_after_verify"
                 else -> null
             }
@@ -469,6 +499,34 @@ internal class DictionaryEditWatch(
     }
 }
 
+
+/**
+ * Whether an event whose before-text the watch never saw ([before] where it holds [known]) may be bridged: Android delivers
+ * only the last text event of a burst inside the notification timeout, so a keyboard that deletes and retypes inside a word
+ * leaves such a gap. Bridged only when the lost change is word characters alone, short, and in the same word the event
+ * itself edits ([from], [removed] in [before]); a cleared or replaced draft, or an edit elsewhere, is never bridged.
+ */
+internal fun bridgesMissedKeystrokes(known: String, before: String, from: Int, removed: Int): Boolean {
+    if (known == before) return true
+    if (from < 0 || removed < 0 || from + removed > before.length) return false
+    val shorter = minOf(known.length, before.length)
+    var prefix = 0
+    while (prefix < shorter && known[prefix] == before[prefix]) prefix++
+    var suffix = 0
+    while (suffix < shorter - prefix && known[known.length - 1 - suffix] == before[before.length - 1 - suffix]) suffix++
+    val lost = known.substring(prefix, known.length - suffix)
+    val gained = before.substring(prefix, before.length - suffix)
+    if (lost.length + gained.length > MAX_BRIDGED_CHARS) return false
+    if ((lost + gained).any { !FinishedEditCandidate.wordPart(it) }) return false
+    var wordStart = prefix
+    while (wordStart > 0 && FinishedEditCandidate.wordPart(before[wordStart - 1])) wordStart--
+    var wordEnd = before.length - suffix
+    while (wordEnd < before.length && FinishedEditCandidate.wordPart(before[wordEnd])) wordEnd++
+    return from <= wordEnd && from + removed >= wordStart
+}
+
+/** Longest lost-plus-gained change a missed event may hide: one long word replaced while it is being typed. */
+internal const val MAX_BRIDGED_CHARS = 40
 
 /**
  * Whether a keyboard reconnect may leave the watch running: never once a fix is handed to the judge (that path keeps its

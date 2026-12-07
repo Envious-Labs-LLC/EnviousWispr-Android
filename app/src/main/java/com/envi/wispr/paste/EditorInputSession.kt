@@ -60,7 +60,7 @@ internal class EditorInputSession(service: AccessibilityService) : InputMethod(s
     fun observationGeneration(packageName: String, captured: Captured): Long? {
         val info = currentInputEditorInfo ?: return null
         if (!isLive(captured) || captured.packageName != packageName || info.packageName != packageName ||
-            info.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING != 0
+            optsOutOfLearning(info)
         ) return null
         return captured.generation
     }
@@ -78,7 +78,7 @@ internal class EditorInputSession(service: AccessibilityService) : InputMethod(s
         endLive()
         livePackage = attribute.packageName
         generation += 1
-        dictionaryWatch?.inputStarted(attribute.packageName, generation)
+        dictionaryWatch?.inputStarted(attribute.packageName, generation, optsOutOfLearning(attribute))
         DebugLogger.debug(TAG, "Input started on the pipe: package=${attribute.packageName} restarting=$restarting generation=$generation")
     }
 
@@ -89,6 +89,9 @@ internal class EditorInputSession(service: AccessibilityService) : InputMethod(s
         dictionaryWatch?.inputFinished()
         DebugLogger.debug(TAG, "Input finished on the pipe: generation=$generation")
     }
+
+    /** A field that asks keyboards not to learn from it: never watched, at arming or at any later start. */
+    private fun optsOutOfLearning(info: EditorInfo): Boolean = info.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING != 0
 
     /** The current session, or null when no editor has input started on this pipe right now. */
     fun capture(): Captured? {

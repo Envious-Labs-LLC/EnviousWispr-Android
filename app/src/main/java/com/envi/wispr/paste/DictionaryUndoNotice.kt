@@ -222,7 +222,8 @@ internal class DictionaryUndoNotice(private val service: AccessibilityService, p
             rail.capRadius = corner
             val wordRoom = LearnedPillLayout.room(
                 available = if (stacked) usable - dp(12f + 4f + 36f + 12f + 16f) else beside,
-                cap = dp(200f),
+                // Stacked, the words take the room the controls gave up, not the side-by-side cap (Codex round 16).
+                cap = if (stacked) Int.MAX_VALUE else dp(200f),
                 floor = dp(48f),
             )
             if (title.maxWidth != wordRoom) title.maxWidth = wordRoom

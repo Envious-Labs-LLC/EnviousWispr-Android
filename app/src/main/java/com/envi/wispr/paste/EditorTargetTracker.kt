@@ -305,21 +305,23 @@ internal class EditorTargetTracker(
     val pinnedViewId: String? get() = pinnedTarget?.viewId
 
     /**
-     * Whether [node] holds input focus right now, editable and not protected, in the focused window. A private copy is
-     * refreshed from the app and the window focus is read uncached, since a cached `findFocus` can still name the field
-     * focus just left (Codex review r1 #1); the search must agree too. Blocking accessibility calls: never on main (#561).
-     * Reads nothing of this tracker, so the edit watch may ask from any thread.
+     * Whether [node] holds input focus right now, editable and not protected. A private copy is refreshed from the app,
+     * since a cached `findFocus` can still name the field focus just left (Codex review r1 #1); the search must agree too.
+     * Blocking accessibility calls: never on main (#561). Reads nothing of this tracker, so it may run on any thread. The
+     * window half is [windowFocusedUncached], on main.
      */
     fun inputFocusIsOn(node: AccessibilityNodeInfo): Boolean {
         val copy = AccessibilityNodeInfo.obtain(node)
         return try {
             copy.refresh() && copy.isFocused && copy.isEditable && !copy.isLearningProtected() &&
-                isInFocusedWindowUncached(copy.windowId) &&
                 service.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) == node
         } finally {
             copy.recycle()
         }
     }
+
+    /** Whether window [windowId] has window focus, read with the cache off. On main only, like insertion's own read. */
+    fun windowFocusedUncached(windowId: Int): Boolean = isInFocusedWindowUncached(windowId)
 
     /** Copy only the already pinned identity. The edit observer must not refresh the node here. */
     fun pinnedObservationTarget(): DictionaryEditTarget? {

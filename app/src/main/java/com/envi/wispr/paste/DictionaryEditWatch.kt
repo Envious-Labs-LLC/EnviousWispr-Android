@@ -133,10 +133,22 @@ internal class DictionaryEditWatch(
      * the read answers, after any held text events, instead of cancelling the claim before a Send could reach its guard.
      */
     private fun holdSessionChange(current: Observation): Boolean {
+        if (current.confirmed && current.reconnected) { keepConfirmedForSend(current); return true }
         if (!current.pinnedCheckPending) return false
         current.heldSessionChange = true
         once(current, "Held session change: check=pinned_check_pending")
         return true
+    }
+
+    /**
+     * A fix confirmed after a reconnect outlives a keyboard session change until its deadline (r8 #1): Send can end input
+     * before its clear event arrives, and only that clear, verified from the pinned editor, or the editor still showing
+     * the text lets it save. Selection updates no longer count; text events still go through the confirmed-fix guard.
+     */
+    private fun keepConfirmedForSend(current: Observation) {
+        current.inputGeneration = NO_INPUT
+        current.pendingGeneration = null
+        once(current, "Kept confirmed fix: check=input_session_changed_awaiting_send")
     }
 
     /**
@@ -456,7 +468,7 @@ internal class DictionaryEditWatch(
                 // A confirmed watch ends on a session change without withdrawing the fix (Send ends input).
                 if (current.heldSessionChange) {
                     current.heldSessionChange = false
-                    if (watch === current) cancel("input_session_changed")
+                    if (watch === current) keepConfirmedForSend(current)
                 }
                 true
             }
@@ -504,9 +516,12 @@ internal class DictionaryEditWatch(
         current.sendCheck = check
         sourceScope.launch {
             val source = runCatching { snapshot.getSource(0) }.getOrNull()
-            // A protected source is no Send evidence: the fix is withdrawn (r7 #2).
+            // A protected clear is no Send evidence: the fix is withdrawn (r7 #2). The event's own flags count, and the
+            // source must refresh and still be unprotected (r8 #2).
+            val eventProtected = snapshot.isPassword ||
+                (android.os.Build.VERSION.SDK_INT >= 34 && snapshot.isAccessibilityDataSensitive)
             val own = source != null && (source == current.target.node || source == current.target.eventHost) &&
-                !source.isLearningProtected()
+                !eventProtected && runCatching { source.refresh() && !source.isLearningProtected() }.getOrDefault(false)
             // Answered whatever the watch does meanwhile: the save consumes it even after the editor is gone.
             if (own) current.sent = true else current.reverted = true
             check.complete(own)
@@ -532,7 +547,8 @@ internal class DictionaryEditWatch(
         // A field that became protected after the reconnect or the confirm is never learned from (r7 #2).
         if (node.isLearningProtected()) return false
         val text = AccessibilityInsertionRules.foldSpaces(node.text?.toString().orEmpty())
-        if (current.reconnected) return text == current.text
+        // Android can report the hint as the text of an empty field (r8 #3): neither counts after a reconnect.
+        if (current.reconnected) return !node.isShowingHintText && text.isNotEmpty() && text == current.text
         return text == current.text || text.isEmpty() || node.isShowingHintText
     }
 

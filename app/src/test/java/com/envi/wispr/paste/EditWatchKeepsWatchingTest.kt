@@ -154,7 +154,23 @@ class EditWatchKeepsWatchingTest {
         // text as held or a verified Send.
         assertTrue(agrees.contains("if (!current.target.isCurrent()) return !current.reconnected"))
         assertTrue(agrees.contains("if (!node.refresh()) return !current.reconnected"))
-        assertTrue(agrees.indexOf("if (current.reconnected) return text == current.text") in 0 until agrees.indexOf("text.isEmpty() || node.isShowingHintText"))
+        assertTrue(agrees.indexOf("if (current.reconnected) return !node.isShowingHintText") in 0 until agrees.indexOf("text.isEmpty() || node.isShowingHintText"))
+    }
+
+    @Test
+    fun `a fix confirmed after a reconnect waits for a late Send clear, and only an unprotected verified clear counts`() {
+        // r8 #1: a session change no longer ends a confirmed reconnected watch; it stops counting selections and waits.
+        val hold = body(watch, "private fun holdSessionChange(")
+        assertTrue(hold.indexOf("if (current.confirmed && current.reconnected) { keepConfirmedForSend(current); return true }") in 0 until hold.indexOf("if (!current.pinnedCheckPending) return false"))
+        assertTrue(body(watch, "private fun keepConfirmedForSend(").contains("current.inputGeneration = NO_INPUT"))
+        val claim = body(watch, "fun onSelection(").substringAfter("current.job = onFinished(")
+        assertTrue(claim.contains("if (watch === current) keepConfirmedForSend(current)"))
+        // r8 #2: the clear's own protection flags count, and its source must refresh unprotected.
+        val send = body(watch, "private fun confirmSend(")
+        assertTrue(send.contains("val eventProtected = snapshot.isPassword ||"))
+        assertTrue(send.contains("!eventProtected && runCatching { source.refresh() && !source.isLearningProtected() }.getOrDefault(false)"))
+        // r8 #3: a hint or an empty field is never the text as held after a reconnect.
+        assertTrue(body(watch, "private fun editorStillAgrees(").contains("if (current.reconnected) return !node.isShowingHintText && text.isNotEmpty() && text == current.text"))
     }
 
     @Test

@@ -33,13 +33,12 @@ class EditWatchKeepsWatchingTest {
         val background = started.substringAfter("sourceScope.launch {")
         val offMain = background.substringBefore("main.post {")
         assertTrue(offMain.contains("runCatching { focusIsOn(current.target) }.getOrDefault(false)"))
-        // The answer applies on main only while it is still the latest start for this watch; the uncached window read,
-        // which toggles the service's shared cache, runs there, where insertion's own toggle runs (r2 #2).
+        // The answer applies on main only while it is still the latest start for this watch; main makes no blocking read.
         val onMain = background.substringAfter("main.post {")
         assertTrue(onMain.contains("if (watch !== current || current.pendingGeneration != generation) return@post"))
-        assertTrue(onMain.contains("if (!onField || !runCatching { windowFocused(current.target) }.getOrDefault(false)) {"))
+        assertTrue(onMain.contains("if (!onField) { cancel(\"input_session_changed\"); return@post }"))
         assertTrue(onMain.indexOf("cancel(\"input_session_changed\")") in 0 until onMain.indexOf("current.inputGeneration = generation"))
-        assertFalse(offMain.contains("windowFocused("))
+        assertFalse(onMain.contains("focusIsOn("))
         // Until then selection updates wait.
         assertTrue(started.indexOf("current.inputGeneration = NO_INPUT") in 0 until started.indexOf("sourceScope.launch {"))
         // The pipe hands the new generation over; nothing else ends the watch on a session change.
@@ -49,12 +48,24 @@ class EditWatchKeepsWatchingTest {
     }
 
     @Test
-    fun `the field proof refreshes a private copy, and the cache toggle stays off the background read`() {
+    fun `the field proof refreshes a private copy, refuses web content, and serializes the cache-off window read`() {
         val proof = body(tracker, "fun inputFocusIsOn(")
         assertTrue(proof.contains("copy.refresh() && copy.isFocused && copy.isEditable && !copy.isLearningProtected()"))
+        // r3 #2: one browser view hosts every field on a page, so a reconnect there ends the watch as before.
+        assertTrue(proof.contains("!isWebContent(copy) && isInFocusedWindowUncached(copy.windowId)"))
         assertTrue(proof.contains("service.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) == node"))
-        assertFalse(proof.contains("Uncached"))
-        assertTrue(tracker.contains("fun windowFocusedUncached(windowId: Int): Boolean = isInFocusedWindowUncached(windowId)"))
+        assertTrue(tracker.contains("const val WEB_VIEW_CLASS = \"android.webkit.WebView\""))
+        // r3 #3: every cache-off read, insertion's and this one, holds one lock, so toggles never interleave.
+        val uncached = tracker.substringAfter("private fun isInFocusedWindowUncached(").substringBefore("\n    }\n")
+        assertTrue(uncached.contains("synchronized(uncachedReadLock) {"))
+        assertTrue(uncached.indexOf("synchronized(uncachedReadLock)") < uncached.indexOf("uncachedWindowFocused("))
+    }
+
+    @Test
+    fun `a field cleared before a fix is confirmed ends the watch`() {
+        val accept = body(watch, "private fun accept(")
+        assertTrue(accept.indexOf("if (read.second.isEmpty()) {") in 0 until accept.indexOf("current.text = read.second"))
+        assertTrue(accept.contains("cancel(\"field_cleared_before_fix\")"))
     }
 
     @Test

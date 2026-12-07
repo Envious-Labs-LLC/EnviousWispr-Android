@@ -345,7 +345,6 @@ class PasteAccessibilityService : AccessibilityService() {
         DictionaryEditWatch(
             mainHandler, historyScope, ::setDictionaryEvents, ::learnDictionaryEdit,
             focusIsOn = { target -> tracker.inputFocusIsOn(target.node) },
-            windowFocused = { target -> tracker.windowFocusedUncached(target.node.windowId) },
         )
     } else null
     private val dictionaryNotice = if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) DictionaryUndoNotice(this, mainHandler) else null

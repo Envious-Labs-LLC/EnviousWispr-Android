@@ -181,7 +181,9 @@ class UncachedWindowFocusTest {
         assertFalse(pinnedFocused.contains("isInFocusedWindow("))
 
         // 2. isInFocusedWindowUncached routes through uncachedWindowFocused with service::setCacheEnabled.
-        val uncachedHelper = PasteSources.slice(tracker, "private fun isInFocusedWindowUncached(windowId: Int): Boolean =", "\n    )")
+        // One cache-off read at a time across threads: the edit watch's off-main field proof shares it (#574).
+        val uncachedHelper = PasteSources.slice(tracker, "private fun isInFocusedWindowUncached(windowId: Int): Boolean =", "\n    }\n")
+        assertTrue(uncachedHelper.contains("synchronized(uncachedReadLock) {"))
         assertTrue(uncachedHelper.contains("isCacheEnabled = { service.isCacheEnabled }"))
         assertTrue(uncachedHelper.contains("setCacheEnabled = service::setCacheEnabled"))
         assertTrue(uncachedHelper.contains("focusedWhileUncached = { service.windows.any { it.id == windowId && it.isFocused } }"))

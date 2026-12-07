@@ -196,6 +196,9 @@ internal class EditorTargetTracker(
 
     private companion object {
         const val PIN_OK = "ok"
+        const val WEB_VIEW_CLASS = "android.webkit.WebView"
+        // A field nested deeper than this is treated as not web content; real pages nest far less.
+        const val MAX_ANCESTORS = 40
         /**
          * How long the editor has to take focus back after the launch blink (#589). Telegram returns it in about 70 ms
          * on some takes and about 650 ms on others, with its window focused again at once (S26 builds 344 and 345).
@@ -305,23 +308,36 @@ internal class EditorTargetTracker(
     val pinnedViewId: String? get() = pinnedTarget?.viewId
 
     /**
-     * Whether [node] holds input focus right now, editable and not protected. A private copy is refreshed from the app,
-     * since a cached `findFocus` can still name the field focus just left (Codex review r1 #1); the search must agree too.
-     * Blocking accessibility calls: never on main (#561). Reads nothing of this tracker, so it may run on any thread. The
-     * window half is [windowFocusedUncached], on main.
+     * Whether [node] holds input focus right now: editable, not protected, not web content, in the focused window. A
+     * private copy is refreshed from the app, since a cached `findFocus` can still name the field focus just left (Codex
+     * review r1 #1), and the search must agree. A field inside a web page is refused: one browser view hosts every field
+     * on the page and its accessibility tree can lag a move between them (r3 #2), so no read here can tell them apart.
+     * Blocking accessibility calls: never on main (#561). Reads nothing of this tracker, so it may run on any thread; its
+     * uncached window read shares insertion's lock (r3 #3).
      */
     fun inputFocusIsOn(node: AccessibilityNodeInfo): Boolean {
         val copy = AccessibilityNodeInfo.obtain(node)
         return try {
             copy.refresh() && copy.isFocused && copy.isEditable && !copy.isLearningProtected() &&
+                !isWebContent(copy) && isInFocusedWindowUncached(copy.windowId) &&
                 service.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) == node
         } finally {
             copy.recycle()
         }
     }
 
-    /** Whether window [windowId] has window focus, read with the cache off. On main only, like insertion's own read. */
-    fun windowFocusedUncached(windowId: Int): Boolean = isInFocusedWindowUncached(windowId)
+    /** True when [node] or an ancestor is a web view (Chrome and WebView report their page root as one). */
+    private fun isWebContent(node: AccessibilityNodeInfo): Boolean {
+        if (node.className?.toString() == WEB_VIEW_CLASS) return true
+        var parent = node.parent
+        var depth = 0
+        while (parent != null && depth < MAX_ANCESTORS) {
+            if (parent.className?.toString() == WEB_VIEW_CLASS) return true
+            parent = parent.parent
+            depth++
+        }
+        return false
+    }
 
     /** Copy only the already pinned identity. The edit observer must not refresh the node here. */
     fun pinnedObservationTarget(): DictionaryEditTarget? {
@@ -1109,11 +1125,17 @@ internal class EditorTargetTracker(
         service.windows.any { it.id == windowId && it.isFocused }
     }.getOrDefault(false)
 
-    private fun isInFocusedWindowUncached(windowId: Int): Boolean = uncachedWindowFocused(
-        isCacheEnabled = { service.isCacheEnabled },
-        setCacheEnabled = service::setCacheEnabled,
-        focusedWhileUncached = { service.windows.any { it.id == windowId && it.isFocused } },
-    )
+    // One cache-off read at a time, whichever thread asks (r3 #3): a second read's disable and restore would otherwise
+    // interleave with the first and could leave the shared cache off.
+    private fun isInFocusedWindowUncached(windowId: Int): Boolean = synchronized(uncachedReadLock) {
+        uncachedWindowFocused(
+            isCacheEnabled = { service.isCacheEnabled },
+            setCacheEnabled = service::setCacheEnabled,
+            focusedWhileUncached = { service.windows.any { it.id == windowId && it.isFocused } },
+        )
+    }
+
+    private val uncachedReadLock = Any()
 
     /**
      * The editor's identity for hide-until-the-next-field: window id plus the node's own hash, which

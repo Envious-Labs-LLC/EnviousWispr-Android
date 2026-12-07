@@ -39,11 +39,6 @@ internal class DictionaryEditWatch(
      * there before any edit).
      */
     private val focusIsOn: (DictionaryEditTarget) -> Boolean = { false },
-    /**
-     * Whether the target's window has window focus, read uncached. On main only: the read briefly turns off the service's
-     * shared cache, which only main toggles (insertion does the same read there), so two toggles never overlap (r2 #2).
-     */
-    private val windowFocused: (DictionaryEditTarget) -> Boolean = { false },
 ) {
     private class Observation(
         val insertion: ObservedInsertion,
@@ -154,10 +149,7 @@ internal class DictionaryEditWatch(
             main.post {
                 if (watch !== current || current.pendingGeneration != generation) return@post
                 current.pendingGeneration = null
-                if (!onField || !runCatching { windowFocused(current.target) }.getOrDefault(false)) {
-                    cancel("input_session_changed")
-                    return@post
-                }
+                if (!onField) { cancel("input_session_changed"); return@post }
                 current.inputGeneration = generation
                 note(current, "Kept watching: check=input_restarted_on_same_field")
             }
@@ -294,6 +286,12 @@ internal class DictionaryEditWatch(
         }
         if (why != null || read == null) {
             cancel(why ?: missing)
+            return
+        }
+        // A field cleared before any fix was confirmed is a new draft, not a correction of the dictation (r3 #1): what is
+        // typed next must never be compared with the words that were cleared. After confirmation the Send guard decides.
+        if (read.second.isEmpty()) {
+            cancel("field_cleared_before_fix")
             return
         }
         current.text = read.second

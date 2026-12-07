@@ -360,7 +360,10 @@ class PasteAccessibilityService : AccessibilityService() {
     private var insertionContentEvents = false
     private var dictionaryEditEvents = false
     private val dictionaryWatch = if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) {
-        DictionaryEditWatch(mainHandler, historyScope, ::setDictionaryEvents, ::learnDictionaryEdit)
+        DictionaryEditWatch(
+            mainHandler, historyScope, ::setDictionaryEvents, ::learnDictionaryEdit,
+            focusIsOn = { target -> tracker.inputFocusIsOn(target.node) },
+        )
     } else null
     private val dictionaryNotice = if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) DictionaryUndoNotice(this, mainHandler) else null
 

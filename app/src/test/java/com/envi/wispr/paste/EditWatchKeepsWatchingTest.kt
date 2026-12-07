@@ -200,10 +200,16 @@ class EditWatchKeepsWatchingTest {
     }
 
     @Test
-    fun `a field cleared before a fix is confirmed ends the watch`() {
+    fun `a clear ends the watch only around a reconnect, and a clear in the session rules out a later reconnect`() {
         val accept = body(watch, "private fun accept(")
         assertTrue(accept.indexOf("if (read.second.isEmpty()) {") in 0 until accept.indexOf("current.text = read.second"))
-        assertTrue(accept.contains("cancel(\"field_cleared_before_fix\")"))
+        val clear = accept.substringAfter("if (read.second.isEmpty()) {").substringBefore("current.text = read.second")
+        // r3 #1 still holds once a reconnect is pending or adopted.
+        assertTrue(clear.indexOf("if (current.reconnected || current.inputGeneration == NO_INPUT || current.pendingGeneration != null) {") in 0 until clear.indexOf("cancel(\"field_cleared_before_fix\")"))
+        // r12 #1: in the original session a delete-and-retype is tracked as on main, and marks the watch.
+        assertTrue(clear.contains("current.clearedInSession = true"))
+        assertTrue(body(watch, "fun inputFinished(").contains("if (current.clearedInSession || !keepsWatchOnInputChange("))
+        assertTrue(body(watch, "fun inputStarted(").contains("if (!samePackage || current.clearedInSession || !keepsWatchOnInputChange("))
     }
 
     @Test

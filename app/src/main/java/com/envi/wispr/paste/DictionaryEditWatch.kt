@@ -84,6 +84,9 @@ internal class DictionaryEditWatch(
         val heldEvents = ArrayList<AccessibilityEvent>()
         // A keyboard session change seen during the pinned read: applied after the held events (r7 #1).
         var heldSessionChange = false
+        // The field was emptied in the original keyboard session (main only): a clear-and-retype is tracked as on main,
+        // but the watch can no longer survive a reconnect (r12 #1).
+        var clearedInSession = false
     }
 
     @Volatile private var watch: Observation? = null
@@ -123,7 +126,7 @@ internal class DictionaryEditWatch(
     fun inputFinished() {
         val current = watch ?: return
         if (holdSessionChange(current)) return
-        if (!keepsWatchOnInputChange(current.deciding, current.target.eventHost != null)) { cancel("input_session_changed"); return }
+        if (current.clearedInSession || !keepsWatchOnInputChange(current.deciding, current.target.eventHost != null)) { cancel("input_session_changed"); return }
         current.inputGeneration = NO_INPUT
         current.pendingGeneration = null
         forgetCompletionEvidence(current)
@@ -182,7 +185,7 @@ internal class DictionaryEditWatch(
         }
         if (holdSessionChange(current)) return
         val samePackage = packageName != null && packageName == current.target.node.packageName?.toString()
-        if (!samePackage || !keepsWatchOnInputChange(current.deciding, current.target.eventHost != null)) {
+        if (!samePackage || current.clearedInSession || !keepsWatchOnInputChange(current.deciding, current.target.eventHost != null)) {
             cancel("input_session_changed")
             return
         }
@@ -353,9 +356,14 @@ internal class DictionaryEditWatch(
         }
         // A field cleared before any fix was confirmed is a new draft, not a correction of the dictation (r3 #1): what is
         // typed next must never be compared with the words that were cleared. After confirmation the Send guard decides.
+        // In the original keyboard session a clear is tracked as on main (a delete-and-retype can still be a fix), and the
+        // watch then ends at any reconnect (r12 #1). Once a reconnect is pending or has been adopted, a clear ends it.
         if (read.second.isEmpty()) {
-            cancel("field_cleared_before_fix")
-            return
+            if (current.reconnected || current.inputGeneration == NO_INPUT || current.pendingGeneration != null) {
+                cancel("field_cleared_before_fix")
+                return
+            }
+            current.clearedInSession = true
         }
         current.text = read.second
         var rejected = "unknown"

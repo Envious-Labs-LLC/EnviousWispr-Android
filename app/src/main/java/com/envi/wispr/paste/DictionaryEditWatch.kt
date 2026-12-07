@@ -76,10 +76,6 @@ internal class DictionaryEditWatch(
         @Volatile var pendingGeneration: Long? = null
         // The watch carried over a keyboard reconnect: finishing the fix then needs the pinned editor itself to show it.
         @Volatile var reconnected = false
-        // The completion evidence includes a selection update held during a source read: the keyboard reports carets
-        // apart from the text events, so a held update may predate the text it is replayed on (r18 #1). Finishing the
-        // fix then needs the pinned editor itself to show this text with its caret where the moves ended.
-        @Volatile var heldEvidence = false
         // Where the keyboard's last corroborated caret move left the caret, outside the fix.
         @Volatile var finishCaret = -1
         // While the pinned editor's finish is being read (main only): text events wait here, in order, and reach the
@@ -93,17 +89,7 @@ internal class DictionaryEditWatch(
         var clearedInSession = false
         // Text events that arrived while an earlier one's source was being read (main only), handled in arrival order.
         val queuedEvents = ArrayDeque<Pair<Int, AccessibilityEvent>>()
-        // Selection updates that arrived while a source was being read (main only), replayed once the reads are done.
-        val heldSelections = ArrayDeque<HeldSelection>()
-        // The last text event whose answer was applied to [text] (main only).
-        var acceptedRevision = 0
     }
-
-    /** One selection update held during a source read, with the session and the last text event it came after. */
-    private class HeldSelection(
-        val generation: Long, val revision: Int, val at: Long,
-        val oldStart: Int, val oldEnd: Int, val start: Int, val end: Int, val composingStart: Int, val composingEnd: Int,
-    )
 
     @Volatile private var watch: Observation? = null
     private val expire = Runnable { cancel(expiryReason()) }
@@ -177,7 +163,6 @@ internal class DictionaryEditWatch(
      * candidate stays, but finishing it needs fresh caret evidence from the new session.
      */
     private fun forgetCompletionEvidence(current: Observation) {
-        current.heldEvidence = false
         current.hadOverlappingComposition = false
         current.firstCaretOutside = null
         current.lastSelectionCheck = "none"
@@ -370,36 +355,10 @@ internal class DictionaryEditWatch(
     /** Main only: after one read's answer, the next queued event of the same watch is read; anything else drops them. */
     private fun readNext(current: Observation) {
         if (sourceReadInFlight) return
-        if (watch !== current || current.deciding) { current.queuedEvents.clear(); current.heldSelections.clear(); return }
-        val next = current.queuedEvents.removeFirstOrNull()
-        if (next == null) { replaySelections(current); return }
+        if (watch !== current || current.deciding) { current.queuedEvents.clear(); return }
+        val (revision, snapshot) = current.queuedEvents.removeFirstOrNull() ?: return
         if (!sourceSlot.compareAndSet(false, true)) { cancel("text_event_during_source_read"); return }
-        readSource(current, next.first, next.second)
-    }
-
-    /**
-     * Main only, after the last queued read (r17 #2): selection updates held during the reads apply in order, but only
-     * those made after the last text event, in the same keyboard session, when that event's answer was applied, so their
-     * positions describe the text the watch holds. Any other is dropped, which can only delay or miss a fix.
-     */
-    private fun replaySelections(current: Observation) {
-        if (current.heldSelections.isEmpty()) return
-        val held = current.heldSelections.toList()
-        current.heldSelections.clear()
-        for (h in held) {
-            if (watch !== current || current.deciding || sourceReadInFlight) return
-            val tied = h.generation == current.inputGeneration && current.pendingGeneration == null &&
-                h.revision == current.eventRevision && h.revision == current.acceptedRevision
-            if (!tied) { once(current, "Ignored selection: check=held_selection_not_tied"); continue }
-            val why = when {
-                !current.target.isCurrent() -> "target_not_current"
-                SystemClock.uptimeMillis() >= current.deadline -> expiryReason()
-                else -> null
-            }
-            if (why != null) { cancel(why); return }
-            current.heldEvidence = true
-            applySelection(current, h.at, h.oldStart, h.oldEnd, h.start, h.end, h.composingStart, h.composingEnd)
-        }
+        readSource(current, revision, snapshot)
     }
 
     private fun accept(
@@ -443,12 +402,10 @@ internal class DictionaryEditWatch(
             current.clearedInSession = true
         }
         current.text = read.second
-        current.acceptedRevision = revision
         var rejected = "unknown"
         current.candidate = FinishedEditCandidate.from(current.insertion, current.text) { rejected = it }
         current.candidate.let { note(current, if (it == null) "Edit seen: candidate=none check=$rejected" else "Edit seen: candidate originalChars=${it.original.length} replacementChars=${it.replacement.length}") }
         current.editTime = eventTime
-        current.heldEvidence = false
         current.hadOverlappingComposition = false
         current.firstCaretOutside = null
         current.lastSelectionCheck = "none"
@@ -467,22 +424,13 @@ internal class DictionaryEditWatch(
             cancel(why)
             return
         }
-        if (sourceReadInFlight && !current.deciding) {
-            // Held, not dropped (r17 #2): the update may be the caret leaving a keyboard suggestion's word.
-            if (current.heldSelections.size >= MAX_QUEUED_EVENTS) { cancel("selection_updates_overflow"); return }
-            current.heldSelections.addLast(HeldSelection(generation, current.eventRevision, SystemClock.uptimeMillis(),
-                oldStart, oldEnd, start, end, composingStart, composingEnd))
-            once(current, "Held selection: check=source_read_in_flight")
-            return
-        }
-        applySelection(current, SystemClock.uptimeMillis(), oldStart, oldEnd, start, end, composingStart, composingEnd)
-    }
-
-    /** Main only: one selection update of the watch's own keyboard session, made at [at] (uptime). */
-    private fun applySelection(current: Observation, at: Long, oldStart: Int, oldEnd: Int, start: Int, end: Int, composingStart: Int, composingEnd: Int) {
+        // An update during a source read is dropped (r17 #2, r18, r19): the keyboard reports carets apart from the text
+        // events and with no text, so it cannot be tied to the text it was made on. Each answer resets the evidence, so
+        // a drop can only delay a fix until the next caret moves after the read.
+        if (sourceReadInFlight && !current.deciding) { once(current, "Ignored selection: check=source_read_in_flight"); return }
         val candidate = current.candidate ?: return
         if (current.deciding) return
-        if (at <= current.editTime) { once(current, "Ignored selection: check=not_after_edit_time"); return }
+        if (SystemClock.uptimeMillis() <= current.editTime) { once(current, "Ignored selection: check=not_after_edit_time"); return }
         if (candidate.overlaps(composingStart, composingEnd)) {
             current.hadOverlappingComposition = true
             current.firstCaretOutside = null
@@ -543,8 +491,6 @@ internal class DictionaryEditWatch(
                 // After a reconnect the keyboard's caret moves may come from another field with the same text (r5 #1):
                 // the pinned editor itself must show the field as held, with its own caret where the moves ended.
                 current.reconnected && !pinnedFinishShown() -> "pinned_editor_not_finished_after_restart"
-                // A held update may predate the text it was replayed on (r18 #1): the editor's own text and caret decide.
-                current.heldEvidence && !current.reconnected && !pinnedFinishShown() -> "pinned_editor_not_finished_after_held_selection"
                 !eligible() -> "watch_ineligible_after_pinned_check"
                 else -> null
             }

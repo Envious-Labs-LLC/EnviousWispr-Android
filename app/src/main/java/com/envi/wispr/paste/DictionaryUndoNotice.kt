@@ -1,6 +1,7 @@
 package com.envi.wispr.paste
 
 import android.accessibilityservice.AccessibilityService
+import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.LinearGradient
@@ -159,14 +160,44 @@ internal class DictionaryUndoNotice(private val service: AccessibilityService, p
             addView(undoButton)
             addView(closeButton, LinearLayout.LayoutParams(dp(48f), dp(48f)))
         }
-        // Undo and × get their room first and the word takes what is left, at every layout, from the width
-        // the window actually has: a long word on a narrow or just-rotated screen is shortened rather than
-        // pushing Undo off the card (Codex rounds 7 and 8).
+        val shape = GradientDrawable().apply {
+            setColor(BrandPalette.PILL_BACKGROUND)
+            cornerRadius = 10_000f
+            setStroke(dp(1f).coerceAtLeast(1), BrandPalette.LEARNED_RIM)
+        }
+        val top = LinearLayout(service).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(icon, LinearLayout.LayoutParams(dp(36f), dp(36f)))
+            addView(words, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                marginStart = dp(12f)
+            })
+        }
+        val controlsParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        lateinit var row: LinearLayout
+        lateinit var rail: CountdownRail
+        // Undo and × get their room first and the words take what is left, at every layout, from the width
+        // the window actually has, so a long word on a narrow or just-rotated screen is shortened rather than
+        // pushing Undo off the card (Codex rounds 7 and 8). When even a single word of "Added to dictionary"
+        // has no room beside them (the largest font on a narrow phone), Undo and × move to a second line under
+        // the words, full size, and the capsule becomes a rounded card (Codex round 13).
         fun fitTo(windowWidth: Int) {
             controls.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
             val usable = windowWidth - 2 * dp(LearnedPillLayout.SCREEN_MARGIN_DP)
+            val beside = usable - dp(12f + 4f + 36f + 12f + 16f) - controls.measuredWidth
+            val widestWord = subtitle.text.split(' ').maxOf { subtitle.paint.measureText(it) }.toInt()
+            val stacked = LearnedPillLayout.stacks(beside = beside, widestWord = widestWord)
+            row.orientation = if (stacked) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+            row.gravity = if (stacked) Gravity.START else Gravity.CENTER_VERTICAL
+            controlsParams.gravity = if (stacked) Gravity.END else Gravity.CENTER_VERTICAL
+            controlsParams.marginStart = if (stacked) 0 else dp(16f)
+            // A start margin reaches measuring only once resolved into a left or right margin.
+            controlsParams.resolveLayoutDirection(row.layoutDirection)
+            val corner = if (stacked) dp(28f).toFloat() else 10_000f
+            if (shape.cornerRadius != corner) shape.cornerRadius = corner
+            rail.capRadius = corner
             val wordRoom = LearnedPillLayout.room(
-                available = usable - dp(12f + 4f + 36f + 12f + 16f) - controls.measuredWidth,
+                available = if (stacked) usable - dp(12f + 4f + 36f + 12f) else beside,
                 cap = dp(200f),
                 floor = dp(48f),
             )
@@ -175,29 +206,20 @@ internal class DictionaryUndoNotice(private val service: AccessibilityService, p
             val resultRoom = LearnedPillLayout.room(available = usable - dp(12f + 36f + 12f + 20f), cap = dp(240f), floor = dp(48f))
             if (result.maxWidth != resultRoom) result.maxWidth = resultRoom
         }
-        val row = FittingRow(service) { fitTo(service.getSystemService(WindowManager::class.java).currentWindowMetrics.bounds.width()) }.apply {
+        row = FittingRow(service) { fitTo(service.getSystemService(WindowManager::class.java).currentWindowMetrics.bounds.width()) }.apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(12f), dp(4f), dp(4f), dp(4f))
-            addView(icon, LinearLayout.LayoutParams(dp(36f), dp(36f)))
-            addView(words, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                marginStart = dp(12f)
-            })
-            addView(controls, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                marginStart = dp(16f)
-            })
+            addView(top)
+            addView(controls, controlsParams)
         }
         val accessibility = service.getSystemService(AccessibilityManager::class.java)
         val timeout = accessibility.getRecommendedTimeoutMillis(
             LearnedPillTiming.OFFER_MS, AccessibilityManager.FLAG_CONTENT_TEXT or AccessibilityManager.FLAG_CONTENT_CONTROLS,
         )
-        val rail = CountdownRail(service, SystemClock.uptimeMillis(), timeout.toLong(), dp(3f).toFloat(), dp(1.5f).toFloat())
+        rail = CountdownRail(service, SystemClock.uptimeMillis(), timeout.toLong(), dp(3f).toFloat(), dp(1.5f).toFloat())
         val card = FrameLayout(service).apply {
-            background = GradientDrawable().apply {
-                setColor(BrandPalette.PILL_BACKGROUND)
-                cornerRadius = 10_000f
-                setStroke(dp(1f).coerceAtLeast(1), BrandPalette.LEARNED_RIM)
-            }
+            background = shape
             addView(row)
             addView(rail, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
@@ -351,6 +373,9 @@ private class CountdownRail(
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
+    /** The card's corner radius: the line climbs its end caps along this curve. */
+    var capRadius = Float.MAX_VALUE
+
     private val full = Path()
     private val drawn = Path()
     private val measure = PathMeasure()
@@ -370,7 +395,7 @@ private class CountdownRail(
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         val box = RectF(inset, inset, w - inset, h - inset)
-        val radius = box.height() / 2f
+        val radius = minOf(box.height() / 2f, capRadius - inset)
         val climb = 28f
         full.reset()
         // Android angles run clockwise from +x, so the bottom of each cap is 90 degrees.
@@ -382,10 +407,16 @@ private class CountdownRail(
     }
 
     override fun onDraw(canvas: Canvas) {
-        val fraction = LearnedPillTiming.railFraction(SystemClock.uptimeMillis() - startedAt, totalMs)
+        // With "Remove animations" on, the line steps once a second instead of moving every frame, and still
+        // says how much of the Undo window is gone (Codex round 13).
+        val animating = ValueAnimator.areAnimatorsEnabled()
+        val elapsed = SystemClock.uptimeMillis() - startedAt
+        val fraction = LearnedPillTiming.railFraction(if (animating) elapsed else elapsed / 1_000 * 1_000, totalMs)
         drawn.reset()
         measure.getSegment(0f, measure.length * fraction, drawn, true)
         canvas.drawPath(drawn, paint)
-        if (fraction < 1f && isShown) postInvalidateOnAnimation()
+        if (fraction < 1f && isShown) {
+            if (animating) postInvalidateOnAnimation() else postInvalidateDelayed(1_000 - elapsed % 1_000)
+        }
     }
 }

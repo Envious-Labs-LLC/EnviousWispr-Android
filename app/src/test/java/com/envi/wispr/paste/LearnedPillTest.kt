@@ -56,6 +56,11 @@ class LearnedPillTest {
         assertEquals(48, LearnedPillLayout.room(available = -10, cap = 200, floor = 48))
     }
 
+    @Test fun `the controls go under the words only when a word of the label has no room beside them`() {
+        assertFalse(LearnedPillLayout.stacks(beside = 120, widestWord = 105))
+        assertTrue(LearnedPillLayout.stacks(beside = 54, widestWord = 105))
+    }
+
     /** Source, not behaviour. REVERT: report before the write, or drop the report, in the learn path. */
     @Test fun `the real Undo reports the write's own answer`() {
         val service = codeOnly(listOf(File("src/main/java/com/envi/wispr/paste/PasteAccessibilityService.kt"))).values.single()

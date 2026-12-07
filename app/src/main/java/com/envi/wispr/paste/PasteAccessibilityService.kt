@@ -269,6 +269,24 @@ class PasteAccessibilityService : AccessibilityService() {
             service.dictionaryNotice?.close()
         }
 
+        /**
+         * Shows the real self-learning notice with [PREVIEW_SAMPLE_WORD] for the Developer page, in the same
+         * view, place and timeout as a real learn. Its Undo only closes it. Called from the UI on main.
+         */
+        internal fun previewDictionaryNotice(): NoticePreview {
+            if (!BuildConfig.DICTIONARY_LEARNING_AVAILABLE) return NoticePreview.NOT_SHOWN
+            val service = instance ?: return NoticePreview.NO_SERVICE
+            return service.callOnMain(NoticePreview.NOT_SHOWN) {
+                val notice = service.dictionaryNotice
+                NoticePreview.decide(
+                    bound = instance === service,
+                    hasNotice = notice != null,
+                    recorderShowing = com.envi.wispr.shortcuts.RecordingOverlayState.snapshots.value.phase != com.envi.wispr.shortcuts.RecordingOverlayState.Phase.IDLE,
+                    realNoticeShowing = notice?.isShowing == true && !notice.isPreview,
+                ) { notice?.showPreview(PREVIEW_SAMPLE_WORD) == true }
+            }
+        }
+
         /** This take's late pin (#589), one read of one value, for onboarding settlement before delivery resets it. */
         internal fun latePin(): LatePin? = latePin
 
@@ -459,11 +477,11 @@ class PasteAccessibilityService : AccessibilityService() {
             if (!DictionaryConsent.allowed || owner == null || owner != dictionaryTakeId ||
                 instance !== this@PasteAccessibilityService
             ) return@launch
-            dictionaryNotice?.show(candidate.replacement) {
+            dictionaryNotice?.show(candidate.replacement) { report ->
                 historyScope.launch {
-                    if (runCatching { repository.dismissLearned(learned.revision) }.getOrDefault(false)) {
-                        DebugLogger.log("DictionaryEdit", "Undid one pair")
-                    }
+                    val removed = runCatching { repository.dismissLearned(learned.revision) }.getOrDefault(false)
+                    report(removed)
+                    if (removed) DebugLogger.log("DictionaryEdit", "Undid one pair")
                 }
             }
         }

@@ -145,6 +145,12 @@ class SettingsSearchTest {
 
     @Test
     fun developerAndOnboardingEntriesFollowUnlockAndSetupState() {
+        // The notice preview is searchable only once unlocked, and only in builds that have the section.
+        fun findsPreview(unlocked: Boolean) =
+            index.search("preview notices", developerUnlocked = unlocked).any { it.entry.id == "developer-preview-notices" }
+        assertFalse(findsPreview(false))
+        assertEquals(com.envi.wispr.BuildConfig.DICTIONARY_LEARNING_AVAILABLE, findsPreview(true))
+
         val lockedResults = index.search(query = "detailed log", developerUnlocked = false)
         assertFalse(
             "Locked developer settings must never leak when developerUnlocked is false",

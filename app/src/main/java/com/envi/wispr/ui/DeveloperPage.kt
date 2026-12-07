@@ -20,16 +20,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import com.envi.wispr.BuildConfig
 import com.envi.wispr.debug.DeveloperLogs
 import com.envi.wispr.debug.DeveloperSwitches
+import com.envi.wispr.paste.PasteAccessibilityService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
  * The hidden Developer page (#378 D1, D5, D6): the Detailed log and Keep recordings switches, Share log and
- * Delete shared log ZIPs. English only (catalog decision 2026-09-25: developer screens are never
- * translated). The founder never needs it: Claude drives the same switches and pulls the same ZIP through
+ * Delete shared log ZIPs, and, in builds with dictionary learning, a preview of the self-learning notice.
+ * English only (catalog decision 2026-09-25: developer screens are never translated). The founder never needs it: Claude drives the same switches and pulls the same ZIP through
  * the adb door; this page is the backup path.
  *
  * A switch shows On or Off only when `DeveloperSwitches` settled it; while a request runs it says so, and a
@@ -113,6 +115,30 @@ internal fun DeveloperPage() {
                 )
                 message?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
             }
+        }
+        if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) NoticePreviewGroup()
+    }
+}
+
+/** Shows the real "Added to Dictionary" notice on demand; the paste service draws it, so only it can show it. */
+@Composable
+internal fun NoticePreviewGroup(
+    // The page renders what the preview answers; the service call is only the default, so a screen test can
+    // supply its own answer without a bound service (Codex round 12).
+    preview: () -> com.envi.wispr.paste.NoticePreview = PasteAccessibilityService::previewDictionaryNotice,
+) {
+    var result by remember { mutableStateOf<String?>(null) }
+    SettingsGroup("Preview notices") {
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(
+                "Shows a notice the app normally shows only when it happens for real. Nothing is saved or changed.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            FilledTonalButton(onClick = { result = preview().message }) {
+                Text("Added to Dictionary")
+            }
+            result?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
         }
     }
 }

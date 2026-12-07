@@ -21,6 +21,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -90,8 +91,10 @@ internal class DictionaryUndoNotice(private val service: AccessibilityService, p
             text = service.getString(R.string.dictionary_added)
             setTextColor(BrandPalette.LEARNED_SECONDARY_TEXT)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            // Two lines, so the largest font size on a narrow phone still says what Undo would undo (Codex round 10).
-            maxLines = 2
+            // Up to three lines with hyphens, so the largest font size on a 320dp phone still shows the whole
+            // label: there "dictionary" alone is wider than its room (Codex rounds 10 and 11).
+            maxLines = 3
+            hyphenationFrequency = android.text.Layout.HYPHENATION_FREQUENCY_FULL
             ellipsize = TextUtils.TruncateAt.END
         }
         // A result is its own line rather than new text in [title]: a single-line ellipsized TextView whose
@@ -220,11 +223,13 @@ internal class DictionaryUndoNotice(private val service: AccessibilityService, p
                     result.text = service.getString(R.string.dictionary_undone)
                     result.setTextColor(BrandPalette.TEXT)
                     words.contentDescription = service.getString(R.string.dictionary_undone_announcement, word)
+                    announce(words.contentDescription)
                 }
                 LearnedPillPhase.COULD_NOT_UNDO -> {
                     result.text = service.getString(R.string.dictionary_could_not_undo)
                     result.setTextColor(BrandPalette.LEARNED_ERROR)
                     words.contentDescription = service.getString(R.string.dictionary_could_not_undo_announcement, word)
+                    announce(words.contentDescription)
                 }
                 // TalkBack must not keep saying "Undo available" once Undo is pressed (Codex round 9).
                 LearnedPillPhase.PENDING -> words.contentDescription = service.getString(R.string.dictionary_undo_pending_announcement, word)
@@ -274,6 +279,23 @@ internal class DictionaryUndoNotice(private val service: AccessibilityService, p
         current = card
         main.postDelayed(expire, timeout.toLong())
         return true
+    }
+
+    /**
+     * Speaks a result through TalkBack directly. After Undo the pill stops taking touches, and Android leaves a
+     * non-touchable, non-focusable window out of what TalkBack reads, so its live region alone could stay
+     * silent (Codex round 11).
+     */
+    private fun announce(text: CharSequence) {
+        val manager = service.getSystemService(AccessibilityManager::class.java)
+        if (!manager.isEnabled) return
+        @Suppress("DEPRECATION")
+        val event = AccessibilityEvent.obtain(AccessibilityEvent.TYPE_ANNOUNCEMENT).apply {
+            packageName = service.packageName
+            className = DictionaryUndoNotice::class.java.name
+            this.text.add(text)
+        }
+        runCatching { manager.sendAccessibilityEvent(event) }
     }
 
     fun close() {

@@ -251,6 +251,26 @@ class EditWatchKeepsWatchingTest {
         assertTrue(rebase in accept.indexOf("if (read.second.isEmpty()) {") until accept.indexOf("current.text = read.second"))
         assertTrue(accept.substring(rebase).substringBefore("current.text = read.second").contains("current.clearedInSession = true"))
         assertTrue(accept.indexOf("FinishedEditCandidate.from(current.insertion, current.text)") > rebase)
+        // r15 #1: only a change inside the range the user's keyboard selected or composed is resynced.
+        val gate = accept.substring(rebase)
+        assertTrue(gate.indexOf("if (!missedStepInKeyboardSpan(current.text, read.second, current.keyboardSpan)) {") in 0 until gate.indexOf("Rebased on the field"))
+        assertTrue(accept.contains("current.keyboardSpan = null"))
+        val selection = body(watch, "fun onSelection(")
+        assertTrue(selection.indexOf("start in 0 until end -> current.keyboardSpan = start to end") in 0 until selection.indexOf("Ignored selection: check=source_read_in_flight"))
+        // Gboard: the user selects "EnvioSper" (6..15) and picks "EnviousWispr"; Android delivers only the last step.
+        val known = "I use EnvioSper every day "
+        assertTrue(missedStepInKeyboardSpan(known, "I use EnviousWispr every day ", 6 to 15))
+        // A composing range over the word counts the same way.
+        assertTrue(missedStepInKeyboardSpan(known, "I use EnviousWispr every day ", 6 to 15))
+        // The app restores a draft that changes the word with no keyboard range: no resync.
+        assertFalse(missedStepInKeyboardSpan(known, "I use EnviousWispr every day!", null))
+        // A keyboard range elsewhere ("every"), or a change reaching past the range, is not evidence for the word.
+        assertFalse(missedStepInKeyboardSpan(known, "I use EnviousWispr every day ", 16 to 21))
+        assertFalse(missedStepInKeyboardSpan(known, "I use EnviousWispr every day!", 6 to 15))
+        // Empty or out-of-bounds ranges, and no change at all, are no evidence.
+        assertFalse(missedStepInKeyboardSpan(known, "I use EnviousWispr every day ", 9 to 9))
+        assertFalse(missedStepInKeyboardSpan(known, "I use EnviousWispr every day ", 6 to 99))
+        assertFalse(missedStepInKeyboardSpan(known, known, 6 to 15))
         assertFalse(watch.contains("bridgesMissedKeystrokes"))
     }
 }

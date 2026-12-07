@@ -87,6 +87,9 @@ internal class DictionaryEditWatch(
         // The field was emptied in the original keyboard session (main only): a clear-and-retype is tracked as on main,
         // but the watch can no longer survive a reconnect (r12 #1).
         var clearedInSession = false
+        // The range the user's own keyboard session last selected or was composing, since the last text the watch took
+        // (main only). A missed text step is resynced only when the whole change lies inside it (r15 #1).
+        var keyboardSpan: Pair<Int, Int>? = null
     }
 
     @Volatile private var watch: Observation? = null
@@ -380,9 +383,16 @@ internal class DictionaryEditWatch(
         // dictation: a learnable fix still has to be the dictated text with one word changed. Completion evidence is
         // reset below, and a missed step may have hidden a clear, so the watch can no longer survive a reconnect.
         if (read.first != current.text) {
-            note(current, "Rebased on the field: check=missed_text_event beforeChars=${read.first.length} knownChars=${current.text.length}")
+            // Only a change wholly inside the range the user's own keyboard selected or composed: an app that rewrites the
+            // field itself (a restored draft) gives no such range, and the watch ends as before (r15 #1).
+            if (!missedStepInKeyboardSpan(current.text, read.second, current.keyboardSpan)) {
+                cancel("before_text_mismatch beforeChars=${read.first.length} knownChars=${current.text.length} keyboardSpan=${current.keyboardSpan != null}")
+                return
+            }
+            note(current, "Rebased on the field: check=missed_text_event_in_keyboard_span beforeChars=${read.first.length} knownChars=${current.text.length}")
             current.clearedInSession = true
         }
+        current.keyboardSpan = null
         current.text = read.second
         var rejected = "unknown"
         current.candidate = FinishedEditCandidate.from(current.insertion, current.text) { rejected = it }
@@ -405,6 +415,12 @@ internal class DictionaryEditWatch(
         if (why != null) {
             cancel(why)
             return
+        }
+        // Recorded before any early return: a suggestion pick selects or composes the word, then replaces it in two text
+        // events of which Android may deliver only the last.
+        when {
+            start in 0 until end -> current.keyboardSpan = start to end
+            composingStart in 0 until composingEnd -> current.keyboardSpan = composingStart to composingEnd
         }
         // Every branch below returns exactly as before; the in-flight check is logged first so an update dropped while
         // the first edit is still being read is visible too.
@@ -675,6 +691,24 @@ internal fun pinnedEditorLooksCleared(node: AccessibilityNodeInfo): Boolean {
     } finally {
         copy.recycle()
     }
+}
+
+/**
+ * Whether the change from [known] to [after] (common prefix and suffix removed) lies wholly inside [span], a range of
+ * [known] the user's keyboard selected or composed. No span, or one out of bounds, is no evidence.
+ */
+internal fun missedStepInKeyboardSpan(known: String, after: String, span: Pair<Int, Int>?): Boolean {
+    val (spanStart, spanEnd) = span ?: return false
+    if (spanStart < 0 || spanEnd > known.length || spanStart >= spanEnd) return false
+    var prefix = 0
+    while (prefix < known.length && prefix < after.length && known[prefix] == after[prefix]) prefix++
+    var suffix = 0
+    while (suffix < known.length - prefix && suffix < after.length - prefix &&
+        known[known.length - 1 - suffix] == after[after.length - 1 - suffix]
+    ) suffix++
+    val changedEnd = known.length - suffix
+    if (prefix == changedEnd && known.length == after.length) return false
+    return spanStart <= prefix && changedEnd <= spanEnd
 }
 
 internal fun finishShownOnField(focused: Boolean, selStart: Int, selEnd: Int, fieldText: String?, known: String, caret: Int): Boolean =

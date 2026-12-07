@@ -132,7 +132,7 @@ class EditWatchKeepsWatchingTest {
         assertTrue(body(watch, "fun inputFinished(").contains("if (holdSessionChange(current)) return"))
         val started = body(watch, "fun inputStarted(")
         // The opt-out still ends the watch at once, before any hold.
-        assertTrue(started.indexOf("if (optsOutOfLearning) { cancel(\"input_opts_out_of_learning\"); return }") in 0 until started.indexOf("if (holdSessionChange(current)) return"))
+        assertTrue(started.indexOf("cancel(\"input_opts_out_of_learning\")") in 0 until started.indexOf("if (holdSessionChange(current)) return"))
         val hold = body(watch, "private fun holdSessionChange(")
         assertTrue(hold.contains("if (!current.pinnedCheckPending) return false"))
         assertTrue(hold.contains("current.heldSessionChange = true"))
@@ -190,6 +190,16 @@ class EditWatchKeepsWatchingTest {
     }
 
     @Test
+    fun `an opt-out start in the watched app withdraws a fix already handed to the judge`() {
+        // r10 #1: cancel() keeps a confirmed job running, so the opt-out marks it reverted and cancels it first.
+        val started = body(watch, "fun inputStarted(")
+        val optOut = started.substringAfter("if (optsOutOfLearning) {").substringBefore("if (holdSessionChange(current)) return")
+        assertTrue(optOut.contains("if (current.confirmed && packageName != null && packageName == current.target.node.packageName?.toString()) {"))
+        assertTrue(optOut.indexOf("current.reverted = true") in 0 until optOut.indexOf("current.job?.cancel()"))
+        assertTrue(optOut.indexOf("current.job?.cancel()") in 0 until optOut.indexOf("cancel(\"input_opts_out_of_learning\")"))
+    }
+
+    @Test
     fun `a field cleared before a fix is confirmed ends the watch`() {
         val accept = body(watch, "private fun accept(")
         assertTrue(accept.indexOf("if (read.second.isEmpty()) {") in 0 until accept.indexOf("current.text = read.second"))
@@ -206,7 +216,7 @@ class EditWatchKeepsWatchingTest {
     @Test
     fun `a field that opts out of learning ends the watch at any start, before any focus read`() {
         val started = body(watch, "fun inputStarted(")
-        assertTrue(started.indexOf("if (optsOutOfLearning) { cancel(\"input_opts_out_of_learning\"); return }") in 0 until started.indexOf("sourceScope.launch {"))
+        assertTrue(started.indexOf("cancel(\"input_opts_out_of_learning\")") in 0 until started.indexOf("sourceScope.launch {"))
         // Arming and every later start share one check.
         assertTrue(session.contains("optsOutOfLearning(info)"))
         assertTrue(session.contains("info.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING != 0"))

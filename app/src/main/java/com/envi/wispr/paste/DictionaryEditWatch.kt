@@ -171,7 +171,15 @@ internal class DictionaryEditWatch(
     fun inputStarted(packageName: String?, generation: Long, optsOutOfLearning: Boolean, readField: () -> Pair<Int, String?>) {
         val current = watch ?: return
         // A field that asks keyboards not to learn from it is never learned from, whenever it says so (Codex review r1 #2).
-        if (optsOutOfLearning) { cancel("input_opts_out_of_learning"); return }
+        if (optsOutOfLearning) {
+            // In the watched app the opt-out also withdraws a fix already handed to the judge, which cancel() keeps (r10 #1).
+            if (current.confirmed && packageName != null && packageName == current.target.node.packageName?.toString()) {
+                current.reverted = true
+                current.job?.cancel()
+            }
+            cancel("input_opts_out_of_learning")
+            return
+        }
         if (holdSessionChange(current)) return
         val samePackage = packageName != null && packageName == current.target.node.packageName?.toString()
         if (!samePackage || !keepsWatchOnInputChange(current.deciding, current.target.eventHost != null)) {

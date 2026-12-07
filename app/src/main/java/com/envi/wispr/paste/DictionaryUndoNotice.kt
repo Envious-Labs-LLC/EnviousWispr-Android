@@ -12,6 +12,7 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
 import android.os.Handler
 import android.os.SystemClock
 import android.text.TextUtils
@@ -117,16 +118,23 @@ internal class DictionaryUndoNotice(private val service: AccessibilityService, p
             typeface = semibold
             isSingleLine = true
             gravity = Gravity.CENTER
-            setPadding(dp(14f), dp(8f), dp(14f), dp(8f))
-            background = GradientDrawable().apply {
-                setColor(BrandPalette.LEARNED_ACCENT_WASH)
-                cornerRadius = dp(12f).toFloat()
-            }
+            // A 48dp-tall tap target around a 36dp tinted chip: the inset keeps the Mac's compact look while
+            // the whole 48dp responds (Android's minimum touch target, Codex round 9).
+            minHeight = dp(48f)
+            minWidth = dp(48f)
+            setPadding(dp(14f), 0, dp(14f), 0)
+            background = InsetDrawable(
+                GradientDrawable().apply {
+                    setColor(BrandPalette.LEARNED_ACCENT_WASH)
+                    cornerRadius = dp(12f).toFloat()
+                },
+                0, dp(6f), 0, dp(6f),
+            )
         }
         val closeButton = ImageView(service).apply {
             setImageResource(R.drawable.ic_pill_close)
             setColorFilter(BrandPalette.LEARNED_SECONDARY_TEXT)
-            val inset = dp(12f)
+            val inset = dp(16f)
             setPadding(inset, inset, inset, inset)
             contentDescription = service.getString(R.string.dictionary_close_keep, word)
         }
@@ -134,7 +142,7 @@ internal class DictionaryUndoNotice(private val service: AccessibilityService, p
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             addView(undoButton)
-            addView(closeButton, LinearLayout.LayoutParams(dp(40f), dp(40f)).apply { marginStart = dp(2f) })
+            addView(closeButton, LinearLayout.LayoutParams(dp(48f), dp(48f)))
         }
         // Undo and × get their room first and the word takes what is left, at every layout, from the width
         // the window actually has: a long word on a narrow or just-rotated screen is shortened rather than
@@ -152,7 +160,7 @@ internal class DictionaryUndoNotice(private val service: AccessibilityService, p
             controls.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
             val usable = windowWidth - 2 * dp(LearnedPillLayout.SCREEN_MARGIN_DP)
             val wordRoom = LearnedPillLayout.room(
-                available = usable - dp(12f + 6f + 36f + 12f + 16f) - controls.measuredWidth,
+                available = usable - dp(12f + 4f + 36f + 12f + 16f) - controls.measuredWidth,
                 cap = dp(200f),
                 floor = dp(48f),
             )
@@ -165,7 +173,7 @@ internal class DictionaryUndoNotice(private val service: AccessibilityService, p
         val row = FittingRow(service) { fitTo(service.getSystemService(WindowManager::class.java).currentWindowMetrics.bounds.width()) }.apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12f), dp(10f), dp(6f), dp(10f))
+            setPadding(dp(12f), dp(4f), dp(4f), dp(4f))
             addView(icon, LinearLayout.LayoutParams(dp(36f), dp(36f)))
             addView(words, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 marginStart = dp(12f)
@@ -223,14 +231,19 @@ internal class DictionaryUndoNotice(private val service: AccessibilityService, p
                     result.text = service.getString(R.string.dictionary_could_not_undo)
                     result.setTextColor(BrandPalette.LEARNED_ERROR)
                 }
-                LearnedPillPhase.OFFER, LearnedPillPhase.PENDING -> Unit
+                // TalkBack must not keep saying "Undo available" once Undo is pressed (Codex round 9).
+                LearnedPillPhase.PENDING -> words.contentDescription = service.getString(R.string.dictionary_undo_pending_announcement, word)
+                LearnedPillPhase.OFFER -> Unit
             }
             val isResult = next == LearnedPillPhase.REMOVED || next == LearnedPillPhase.COULD_NOT_UNDO
             title.visibility = if (isResult) View.GONE else View.VISIBLE
             result.visibility = if (isResult) View.VISIBLE else View.GONE
             if (isResult) words.contentDescription = result.text
             // With no controls on the right, the text needs the card's own end padding, not the controls' 6dp.
-            row.setPaddingRelative(dp(12f), dp(10f), if (isResult) dp(20f) else dp(6f), dp(10f))
+            // The 48dp controls set the height while they hold their room; without them the 36dp icon does. The
+            // vertical padding evens the two out so the card keeps one height through every phase.
+            val vertical = if (isResult) dp(10f) else dp(4f)
+            row.setPaddingRelative(dp(12f), vertical, if (isResult) dp(20f) else dp(4f), vertical)
             // Once Undo is pressed there is nothing left to tap, so taps fall through to the app beneath
             // for the rest of the pill's life (Codex round 8).
             val touchFlags = if (next.controlsLive) baseFlags else baseFlags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE

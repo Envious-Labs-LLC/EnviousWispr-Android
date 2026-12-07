@@ -37,7 +37,7 @@ class NoticePreviewTest {
         assertEquals(NoticePreview.REAL_NOTICE_SHOWING to 0, decide(real = true))
     }
 
-    @Test fun `the recorder wins, so a preview never covers its controls`() {
+    @Test fun `an active dictation blocks a new preview, so it never covers the recorder`() {
         assertEquals(NoticePreview.RECORDER_SHOWING to 0, decide(recorder = true))
     }
 

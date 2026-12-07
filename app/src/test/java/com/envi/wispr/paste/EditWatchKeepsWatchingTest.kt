@@ -42,7 +42,7 @@ class EditWatchKeepsWatchingTest {
         // Until then selection updates wait.
         assertTrue(started.indexOf("current.inputGeneration = NO_INPUT") in 0 until started.indexOf("sourceScope.launch {"))
         // The pipe hands the new generation over; nothing else ends the watch on a session change.
-        assertTrue(session.contains("attribute.packageName, generation, optsOutOfLearning(attribute),"))
+        assertTrue(session.contains("dictionaryWatch?.inputStarted(attribute.packageName, generation, optsOutOfLearning(attribute)) {"))
         assertTrue(session.contains("dictionaryWatch?.inputFinished()"))
         assertFalse(watch.contains("fun inputSessionChanged"))
     }
@@ -60,13 +60,48 @@ class EditWatchKeepsWatchingTest {
         assertFalse(reconnectTiesToField(field, -1, null))
         assertFalse(reconnectTiesToField(field, 0, null))
         assertFalse(reconnectTiesToField("", 0, ""))
-        // A field too long for the start's text to cover it whole is no tie.
-        val long = "a".repeat(RECONNECT_TEXT_CHARS)
+        // A field longer than the tie's limit is no tie, so a text Android trimmed (r5 #1) can never match.
+        val atLimit = "a".repeat(RECONNECT_TIE_MAX_CHARS)
+        assertTrue(reconnectTiesToField(atLimit, 0, atLimit))
+        val long = "a".repeat(RECONNECT_TIE_MAX_CHARS + 1)
         assertFalse(reconnectTiesToField(long, 0, long))
+        assertTrue(RECONNECT_TIE_MAX_CHARS * 2 <= RECONNECT_TEXT_CHARS)
         // The tie is checked on main before any background read, and the pipe hands over the field's own text.
         val started = body(watch, "fun inputStarted(")
         assertTrue(started.indexOf("if (!reconnectTiesToField(current.text, fieldOffset, fieldText)) {") in 0 until started.indexOf("sourceScope.launch {"))
         assertTrue(session.contains("attribute.getInitialSurroundingText(RECONNECT_TEXT_CHARS, RECONNECT_TEXT_CHARS, 0)"))
+        // r5 #2: the text is read lazily, only after the opt-out, package and keepable checks pass.
+        val read = started.indexOf("runCatching(readField)")
+        assertTrue(read > started.indexOf("if (optsOutOfLearning) {"))
+        assertTrue(read > started.indexOf("if (!samePackage || !keepsWatchOnInputChange("))
+        assertTrue(read < started.indexOf("if (!reconnectTiesToField("))
+        assertFalse(session.contains("val initial = dictionaryWatch?.let"))
+    }
+
+    @Test
+    fun `after a reconnect a finish counts only when the pinned editor itself shows it`() {
+        val field = "Ask for Maren tomorrow "
+        assertTrue(finishShownOnField(true, 3, 3, field, field, 3))
+        assertTrue(finishShownOnField(true, 3, 3, field.trimEnd() + "\u00a0", field, 3))
+        // r5 #1: another field with the same text finished the moves; the pinned editor's own caret is elsewhere.
+        assertFalse(finishShownOnField(true, 13, 13, field, field, 3))
+        assertFalse(finishShownOnField(true, 2, 5, field, field, 3))
+        assertFalse(finishShownOnField(false, 3, 3, field, field, 3))
+        assertFalse(finishShownOnField(true, 3, 3, "Ask for Marin tomorrow ", field, 3))
+        assertFalse(finishShownOnField(true, -1, -1, field, field, -1))
+        assertFalse(finishShownOnField(true, 3, 3, null, field, 3))
+        // Checked off main in the claim, only for a watch that carried over a reconnect, after the editor verification.
+        val selection = body(watch, "fun onSelection(")
+        assertTrue(selection.indexOf("current.finishCaret = start") in 0 until selection.indexOf("current.job = onFinished("))
+        val claim = selection.substringAfter("current.job = onFinished(")
+        val check = claim.indexOf("current.reconnected && !withContext(Dispatchers.IO) {")
+        assertTrue(check > claim.indexOf("\"watch_ineligible_after_verify\""))
+        assertTrue(claim.contains("pinnedEditorShowsFinish(current.target.node, current.text, current.finishCaret)"))
+        assertTrue(claim.indexOf("\"pinned_editor_not_finished_after_restart\"") in check until claim.indexOf("\"watch_ineligible_after_pinned_check\""))
+        assertTrue(body(watch, "fun inputStarted(").contains("current.reconnected = true"))
+        val shows = body(watch, "internal fun pinnedEditorShowsFinish(")
+        assertTrue(shows.contains("val copy = AccessibilityNodeInfo.obtain(node)"))
+        assertTrue(shows.contains("copy.recycle()"))
     }
 
     @Test

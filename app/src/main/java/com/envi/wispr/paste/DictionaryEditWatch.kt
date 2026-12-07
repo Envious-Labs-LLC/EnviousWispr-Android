@@ -72,6 +72,10 @@ internal class DictionaryEditWatch(
         var job: Job? = null
         // A keyboard connection that started on the watched app and is waiting for the focus check (main only).
         @Volatile var pendingGeneration: Long? = null
+        // The watch carried over a keyboard reconnect: finishing the fix then needs the pinned editor itself to show it.
+        @Volatile var reconnected = false
+        // Where the keyboard's last corroborated caret move left the caret, outside the fix.
+        @Volatile var finishCaret = -1
     }
 
     @Volatile private var watch: Observation? = null
@@ -132,7 +136,7 @@ internal class DictionaryEditWatch(
      * while input focus is checked off main; on the original field the watch carries on under the new [generation],
      * anywhere else it ends. A later start or finish makes this answer stale, and the later one decides.
      */
-    fun inputStarted(packageName: String?, generation: Long, optsOutOfLearning: Boolean, fieldOffset: Int, fieldText: String?) {
+    fun inputStarted(packageName: String?, generation: Long, optsOutOfLearning: Boolean, readField: () -> Pair<Int, String?>) {
         val current = watch ?: return
         // A field that asks keyboards not to learn from it is never learned from, whenever it says so (Codex review r1 #2).
         if (optsOutOfLearning) { cancel("input_opts_out_of_learning"); return }
@@ -144,6 +148,8 @@ internal class DictionaryEditWatch(
         // The new session is tied to the watched field by what it edits (r4 #1): the text the app hands the keyboard at
         // the start must be the whole field exactly as the watch holds it. A browser or Compose view hosting several
         // fields gives another field's text, and an app that gives none is not tied: both end the watch, as before.
+        // Read only now, for a live watch in the same app on a field that allows learning (r5 #2).
+        val (fieldOffset, fieldText) = runCatching(readField).getOrDefault(-1 to null)
         if (!reconnectTiesToField(current.text, fieldOffset, fieldText)) {
             cancel("input_session_changed")
             return
@@ -158,6 +164,7 @@ internal class DictionaryEditWatch(
                 current.pendingGeneration = null
                 if (!onField) { cancel("input_session_changed"); return@post }
                 current.inputGeneration = generation
+                current.reconnected = true
                 note(current, "Kept watching: check=input_restarted_on_same_field")
             }
         }
@@ -362,6 +369,7 @@ internal class DictionaryEditWatch(
             return
         }
         current.deciding = true
+        current.finishCaret = start
         current.job = onFinished(candidate, {
             // Every keyboard reconnect is proved at its start, and selection updates count only from the proved session,
             // so a confirm needs no second focus read (r2 #3: one would let a quick Send cancel a good fix).
@@ -376,6 +384,12 @@ internal class DictionaryEditWatch(
                     runCatching { verify { watch === current && DictionaryConsent.allowed && SystemClock.uptimeMillis() < current.deadline } }.getOrDefault(false)
                 } -> "editor_verification_failed"
                 !eligible() -> "watch_ineligible_after_verify"
+                // After a reconnect the keyboard's caret moves may come from another field with the same text (r5 #1):
+                // the pinned editor itself must show the field as held, with its own caret where the moves ended.
+                current.reconnected && !withContext(Dispatchers.IO) {
+                    runCatching { pinnedEditorShowsFinish(current.target.node, current.text, current.finishCaret) }.getOrDefault(false)
+                } -> "pinned_editor_not_finished_after_restart"
+                !eligible() -> "watch_ineligible_after_pinned_check"
                 else -> null
             }
             if (refused != null) {
@@ -503,11 +517,37 @@ internal class DictionaryEditWatch(
  * folded as everywhere else in the watch. A missing, partial or different text is no tie.
  */
 internal fun reconnectTiesToField(known: String, fieldOffset: Int, fieldText: String?): Boolean =
-    fieldText != null && fieldOffset == 0 && known.isNotEmpty() && known.length < RECONNECT_TEXT_CHARS &&
+    fieldText != null && fieldOffset == 0 && known.isNotEmpty() && known.length <= RECONNECT_TIE_MAX_CHARS &&
         AccessibilityInsertionRules.foldSpaces(fieldText) == known
 
-/** How much of the field's text a keyboard start is asked for, before and after the cursor; a longer field is no tie. */
+/** How much of the field's text a keyboard start is asked for, before and after the cursor. */
 internal const val RECONNECT_TEXT_CHARS = 2_048
+
+/**
+ * The longest field a reconnect can tie to: Android trims only a text past [RECONNECT_TEXT_CHARS], and a trimmed one
+ * (r5 #1: a 2,047-character prefix when a cut would split an emoji) is far longer than this, so it never matches.
+ */
+internal const val RECONNECT_TIE_MAX_CHARS = 1_024
+
+/**
+ * Off main: the pinned editor, read fresh through a private copy, shows exactly [known] with a collapsed caret at
+ * [caret]. Ties a finish seen by the keyboard after a reconnect to the watched field itself, not to whichever field the
+ * new keyboard session edits.
+ */
+internal fun pinnedEditorShowsFinish(node: AccessibilityNodeInfo, known: String, caret: Int): Boolean {
+    val copy = AccessibilityNodeInfo.obtain(node)
+    return try {
+        copy.refresh() && finishShownOnField(
+            copy.isFocused, copy.textSelectionStart, copy.textSelectionEnd, copy.text?.toString(), known, caret,
+        )
+    } finally {
+        copy.recycle()
+    }
+}
+
+internal fun finishShownOnField(focused: Boolean, selStart: Int, selEnd: Int, fieldText: String?, known: String, caret: Int): Boolean =
+    focused && caret >= 0 && selStart == caret && selEnd == caret && fieldText != null &&
+        AccessibilityInsertionRules.foldSpaces(fieldText) == known
 
 /**
  * Whether a keyboard reconnect may leave the watch running: never once a fix is handed to the judge (that path keeps its

@@ -132,12 +132,19 @@ internal class DictionaryEditWatch(
      * while input focus is checked off main; on the original field the watch carries on under the new [generation],
      * anywhere else it ends. A later start or finish makes this answer stale, and the later one decides.
      */
-    fun inputStarted(packageName: String?, generation: Long, optsOutOfLearning: Boolean) {
+    fun inputStarted(packageName: String?, generation: Long, optsOutOfLearning: Boolean, fieldOffset: Int, fieldText: String?) {
         val current = watch ?: return
         // A field that asks keyboards not to learn from it is never learned from, whenever it says so (Codex review r1 #2).
         if (optsOutOfLearning) { cancel("input_opts_out_of_learning"); return }
         val samePackage = packageName != null && packageName == current.target.node.packageName?.toString()
         if (!samePackage || !keepsWatchOnInputChange(current.deciding, current.target.eventHost != null)) {
+            cancel("input_session_changed")
+            return
+        }
+        // The new session is tied to the watched field by what it edits (r4 #1): the text the app hands the keyboard at
+        // the start must be the whole field exactly as the watch holds it. A browser or Compose view hosting several
+        // fields gives another field's text, and an app that gives none is not tied: both end the watch, as before.
+        if (!reconnectTiesToField(current.text, fieldOffset, fieldText)) {
             cancel("input_session_changed")
             return
         }
@@ -489,6 +496,18 @@ internal class DictionaryEditWatch(
     }
 }
 
+
+/**
+ * Whether a keyboard session that started in the watched app edits the watched field: the start's initial text
+ * ([fieldText] from [fieldOffset]) is the whole field and equals [known], the field as the watch holds it. Spaces are
+ * folded as everywhere else in the watch. A missing, partial or different text is no tie.
+ */
+internal fun reconnectTiesToField(known: String, fieldOffset: Int, fieldText: String?): Boolean =
+    fieldText != null && fieldOffset == 0 && known.isNotEmpty() && known.length < RECONNECT_TEXT_CHARS &&
+        AccessibilityInsertionRules.foldSpaces(fieldText) == known
+
+/** How much of the field's text a keyboard start is asked for, before and after the cursor; a longer field is no tie. */
+internal const val RECONNECT_TEXT_CHARS = 2_048
 
 /**
  * Whether a keyboard reconnect may leave the watch running: never once a fix is handed to the judge (that path keeps its

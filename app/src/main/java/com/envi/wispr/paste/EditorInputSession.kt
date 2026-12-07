@@ -78,7 +78,12 @@ internal class EditorInputSession(service: AccessibilityService) : InputMethod(s
         endLive()
         livePackage = attribute.packageName
         generation += 1
-        dictionaryWatch?.inputStarted(attribute.packageName, generation, optsOutOfLearning(attribute))
+        // The field's own text as the app hands it to the keyboard: how the watch ties a reconnect to its field (#574).
+        val initial = dictionaryWatch?.let { attribute.getInitialSurroundingText(RECONNECT_TEXT_CHARS, RECONNECT_TEXT_CHARS, 0) }
+        dictionaryWatch?.inputStarted(
+            attribute.packageName, generation, optsOutOfLearning(attribute),
+            initial?.offset ?: -1, initial?.text?.toString(),
+        )
         DebugLogger.debug(TAG, "Input started on the pipe: package=${attribute.packageName} restarting=$restarting generation=$generation")
     }
 

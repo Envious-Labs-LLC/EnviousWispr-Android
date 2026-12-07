@@ -42,23 +42,41 @@ class EditWatchKeepsWatchingTest {
         // Until then selection updates wait.
         assertTrue(started.indexOf("current.inputGeneration = NO_INPUT") in 0 until started.indexOf("sourceScope.launch {"))
         // The pipe hands the new generation over; nothing else ends the watch on a session change.
-        assertTrue(session.contains("dictionaryWatch?.inputStarted(attribute.packageName, generation, optsOutOfLearning(attribute))"))
+        assertTrue(session.contains("attribute.packageName, generation, optsOutOfLearning(attribute),"))
         assertTrue(session.contains("dictionaryWatch?.inputFinished()"))
         assertFalse(watch.contains("fun inputSessionChanged"))
     }
 
     @Test
-    fun `the field proof refreshes a private copy, refuses web content, and serializes the cache-off window read`() {
+    fun `a reconnect is tied to the field only by the whole field text the app hands the keyboard`() {
+        val field = "I use EnvioSper to build EnviousStaging with my company Envious Labs. "
+        assertTrue(reconnectTiesToField(field, 0, field))
+        // Gmail stores the trailing space as a no-break space; the watch folds it everywhere.
+        assertTrue(reconnectTiesToField(field, 0, field.trimEnd() + "\u00a0"))
+        // Another field on the same page or screen (r3 #2, r4 #1), part of the field, or no text at all: no tie.
+        assertFalse(reconnectTiesToField(field, 0, "Search"))
+        assertFalse(reconnectTiesToField(field, 0, field.dropLast(5)))
+        assertFalse(reconnectTiesToField(field, 5, field.drop(5)))
+        assertFalse(reconnectTiesToField(field, -1, null))
+        assertFalse(reconnectTiesToField(field, 0, null))
+        assertFalse(reconnectTiesToField("", 0, ""))
+        // A field too long for the start's text to cover it whole is no tie.
+        val long = "a".repeat(RECONNECT_TEXT_CHARS)
+        assertFalse(reconnectTiesToField(long, 0, long))
+        // The tie is checked on main before any background read, and the pipe hands over the field's own text.
+        val started = body(watch, "fun inputStarted(")
+        assertTrue(started.indexOf("if (!reconnectTiesToField(current.text, fieldOffset, fieldText)) {") in 0 until started.indexOf("sourceScope.launch {"))
+        assertTrue(session.contains("attribute.getInitialSurroundingText(RECONNECT_TEXT_CHARS, RECONNECT_TEXT_CHARS, 0)"))
+    }
+
+    @Test
+    fun `the field proof refreshes a private copy and toggles no shared cache`() {
         val proof = body(tracker, "fun inputFocusIsOn(")
         assertTrue(proof.contains("copy.refresh() && copy.isFocused && copy.isEditable && !copy.isLearningProtected()"))
-        // r3 #2: one browser view hosts every field on a page, so a reconnect there ends the watch as before.
-        assertTrue(proof.contains("!isWebContent(copy) && isInFocusedWindowUncached(copy.windowId)"))
         assertTrue(proof.contains("service.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) == node"))
-        assertTrue(tracker.contains("const val WEB_VIEW_CLASS = \"android.webkit.WebView\""))
-        // r3 #3: every cache-off read, insertion's and this one, holds one lock, so toggles never interleave.
-        val uncached = tracker.substringAfter("private fun isInFocusedWindowUncached(").substringBefore("\n    }\n")
-        assertTrue(uncached.contains("synchronized(uncachedReadLock) {"))
-        assertTrue(uncached.indexOf("synchronized(uncachedReadLock)") < uncached.indexOf("uncachedWindowFocused("))
+        // r2 #2, r4 #2: no cache-off read here, so insertion never waits on the watch.
+        assertFalse(proof.contains("Uncached"))
+        assertFalse(tracker.contains("uncachedReadLock"))
     }
 
     @Test

@@ -26,13 +26,13 @@ class LearnedPillTest {
     }
 
     @Test fun `a result has no controls and no subtitle`() {
-        listOf(LearnedPillPhase.REMOVED, LearnedPillPhase.COULD_NOT_UNDO).forEach {
+        listOf(LearnedPillPhase.UNDONE, LearnedPillPhase.COULD_NOT_UNDO).forEach {
             assertFalse(it.name, it.controlsLive || it.controlsReserved || it.showsSubtitle)
         }
     }
 
     @Test fun `the result follows the write`() {
-        assertEquals(LearnedPillPhase.REMOVED, LearnedPillPhase.afterUndo(removed = true))
+        assertEquals(LearnedPillPhase.UNDONE, LearnedPillPhase.afterUndo(removed = true))
         assertEquals(LearnedPillPhase.COULD_NOT_UNDO, LearnedPillPhase.afterUndo(removed = false))
     }
 
@@ -46,7 +46,7 @@ class LearnedPillTest {
 
     @Test fun `timings match the Mac`() {
         assertEquals(12_000, LearnedPillTiming.OFFER_MS)
-        assertEquals(1_500L, LearnedPillTiming.REMOVED_MS)
+        assertEquals(1_500L, LearnedPillTiming.UNDONE_MS)
         assertEquals(3_000L, LearnedPillTiming.COULD_NOT_UNDO_MS)
     }
 

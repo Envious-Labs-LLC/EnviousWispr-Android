@@ -22,8 +22,8 @@ internal enum class LearnedPillPhase(
     /** Undo pressed, the write not finished: the same card with its controls out of play. */
     PENDING(controlsLive = false, controlsReserved = true, showsSubtitle = true, showsCountdown = false),
 
-    /** The write removed the word: `"<word>" removed`, no controls. */
-    REMOVED(controlsLive = false, controlsReserved = false, showsSubtitle = false, showsCountdown = false),
+    /** The write removed the learned correction: `Undone`, no controls. */
+    UNDONE(controlsLive = false, controlsReserved = false, showsSubtitle = false, showsCountdown = false),
 
     /** The write failed: `Couldn't undo` in the error colour, no controls. */
     COULD_NOT_UNDO(controlsLive = false, controlsReserved = false, showsSubtitle = false, showsCountdown = false),
@@ -31,7 +31,7 @@ internal enum class LearnedPillPhase(
 
     companion object {
         /** The phase a finished Undo write leads to. */
-        fun afterUndo(removed: Boolean): LearnedPillPhase = if (removed) REMOVED else COULD_NOT_UNDO
+        fun afterUndo(removed: Boolean): LearnedPillPhase = if (removed) UNDONE else COULD_NOT_UNDO
     }
 }
 
@@ -39,8 +39,8 @@ internal object LearnedPillTiming {
     /** The Undo window before Android's accessibility adjustment (the Mac's `learnedDwellSeconds`). */
     const val OFFER_MS = 12_000
 
-    /** `"<word>" removed` shows this long (the Mac's `undoneDwellSeconds`). */
-    const val REMOVED_MS = 1_500L
+    /** `Undone` shows this long (the Mac's `undoneDwellSeconds`). */
+    const val UNDONE_MS = 1_500L
 
     /** `Couldn't undo` shows this long (the Mac's `errorDwellSeconds`). */
     const val COULD_NOT_UNDO_MS = 3_000L

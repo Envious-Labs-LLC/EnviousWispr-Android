@@ -33,7 +33,7 @@ import com.envi.wispr.R
  * Mac's learned-word pill (`CorrectionLearnedPillView`, founder 2026-12-07): a book icon in a tinted disc,
  * the word large over a small "Added to dictionary", a tinted Undo and a quiet ×, and a countdown line
  * along the bottom edge while Undo can still be pressed. Undo hides the controls until the write answers,
- * then shows `"<word>" removed` or `Couldn't undo`; × closes it and keeps the word. Phases and timings:
+ * then shows `Undone` or `Couldn't undo`; × closes it and keeps the word. Phases and timings:
  * [LearnedPillPhase] and [LearnedPillTiming].
  */
 internal class DictionaryUndoNotice(private val service: AccessibilityService, private val main: Handler) {
@@ -50,7 +50,7 @@ internal class DictionaryUndoNotice(private val service: AccessibilityService, p
 
     /**
      * The same notice for the Developer page's preview. Its Undo never touches the dictionary: it reports
-     * success at once, so the preview walks through the same `"<word>" removed` result. Returns whether it
+     * success at once, so the preview walks through the same `Undone` result. Returns whether it
      * is on screen.
      */
     fun showPreview(word: String): Boolean = show(word) { report -> report(true) }.also { isPreview = it }
@@ -90,11 +90,12 @@ internal class DictionaryUndoNotice(private val service: AccessibilityService, p
             text = service.getString(R.string.dictionary_added)
             setTextColor(BrandPalette.LEARNED_SECONDARY_TEXT)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            isSingleLine = true
+            // Two lines, so the largest font size on a narrow phone still says what Undo would undo (Codex round 10).
+            maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
         }
         // A result is its own line rather than new text in [title]: a single-line ellipsized TextView whose
-        // text grows keeps its old width in this window and cut "Kairav" removed to "Kai…" (emulator 2026-12-07).
+        // text grows keeps its old width in this window and cut a longer result short (emulator 2026-12-07).
         val result = TextView(service).apply {
             setTextColor(BrandPalette.TEXT)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
@@ -146,16 +147,7 @@ internal class DictionaryUndoNotice(private val service: AccessibilityService, p
         }
         // Undo and × get their room first and the word takes what is left, at every layout, from the width
         // the window actually has: a long word on a narrow or just-rotated screen is shortened rather than
-        // pushing Undo off the card (Codex rounds 7 and 8). The result shortens only the word, so
-        // "removed" always shows.
-        var resultRoom = 0
-        fun fitResult() {
-            if (phase != LearnedPillPhase.REMOVED) return
-            val frame = result.paint.measureText(service.getString(R.string.dictionary_removed, ""))
-            val fitted = TextUtils.ellipsize(word, result.paint, (resultRoom - frame).coerceAtLeast(0f), TextUtils.TruncateAt.END)
-            val text = service.getString(R.string.dictionary_removed, fitted)
-            if (result.text?.toString() != text) result.text = text
-        }
+        // pushing Undo off the card (Codex rounds 7 and 8).
         fun fitTo(windowWidth: Int) {
             controls.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
             val usable = windowWidth - 2 * dp(LearnedPillLayout.SCREEN_MARGIN_DP)
@@ -166,9 +158,8 @@ internal class DictionaryUndoNotice(private val service: AccessibilityService, p
             )
             if (title.maxWidth != wordRoom) title.maxWidth = wordRoom
             if (subtitle.maxWidth != wordRoom) subtitle.maxWidth = wordRoom
-            resultRoom = LearnedPillLayout.room(available = usable - dp(12f + 36f + 12f + 20f), cap = dp(240f), floor = dp(48f))
+            val resultRoom = LearnedPillLayout.room(available = usable - dp(12f + 36f + 12f + 20f), cap = dp(240f), floor = dp(48f))
             if (result.maxWidth != resultRoom) result.maxWidth = resultRoom
-            fitResult()
         }
         val row = FittingRow(service) { fitTo(service.getSystemService(WindowManager::class.java).currentWindowMetrics.bounds.width()) }.apply {
             orientation = LinearLayout.HORIZONTAL
@@ -223,22 +214,25 @@ internal class DictionaryUndoNotice(private val service: AccessibilityService, p
             closeButton.isEnabled = next.controlsLive
             rail.visibility = if (next.showsCountdown) View.VISIBLE else View.GONE
             when (next) {
-                LearnedPillPhase.REMOVED -> {
-                    fitResult()
+                // "Undone", not "<word> removed": the learned correction is what goes, and the word itself stays
+                // when it is also in My Words (the Mac says "removed" only for a word the learn added; Codex round 10).
+                LearnedPillPhase.UNDONE -> {
+                    result.text = service.getString(R.string.dictionary_undone)
                     result.setTextColor(BrandPalette.TEXT)
+                    words.contentDescription = service.getString(R.string.dictionary_undone_announcement, word)
                 }
                 LearnedPillPhase.COULD_NOT_UNDO -> {
                     result.text = service.getString(R.string.dictionary_could_not_undo)
                     result.setTextColor(BrandPalette.LEARNED_ERROR)
+                    words.contentDescription = service.getString(R.string.dictionary_could_not_undo_announcement, word)
                 }
                 // TalkBack must not keep saying "Undo available" once Undo is pressed (Codex round 9).
                 LearnedPillPhase.PENDING -> words.contentDescription = service.getString(R.string.dictionary_undo_pending_announcement, word)
                 LearnedPillPhase.OFFER -> Unit
             }
-            val isResult = next == LearnedPillPhase.REMOVED || next == LearnedPillPhase.COULD_NOT_UNDO
+            val isResult = next == LearnedPillPhase.UNDONE || next == LearnedPillPhase.COULD_NOT_UNDO
             title.visibility = if (isResult) View.GONE else View.VISIBLE
             result.visibility = if (isResult) View.VISIBLE else View.GONE
-            if (isResult) words.contentDescription = result.text
             // With no controls on the right, the text needs the card's own end padding, not the controls' 6dp.
             // The 48dp controls set the height while they hold their room; without them the 36dp icon does. The
             // vertical padding evens the two out so the card keeps one height through every phase.
@@ -265,7 +259,7 @@ internal class DictionaryUndoNotice(private val service: AccessibilityService, p
                     val outcome = LearnedPillPhase.afterUndo(removed)
                     render(outcome)
                     main.removeCallbacks(expire)
-                    val dwell = if (outcome == LearnedPillPhase.REMOVED) LearnedPillTiming.REMOVED_MS else LearnedPillTiming.COULD_NOT_UNDO_MS
+                    val dwell = if (outcome == LearnedPillPhase.UNDONE) LearnedPillTiming.UNDONE_MS else LearnedPillTiming.COULD_NOT_UNDO_MS
                     // "Time to take action" lengthens the result too, not just the offer (Codex round 7).
                     main.postDelayed(expire, accessibility.getRecommendedTimeoutMillis(dwell.toInt(), AccessibilityManager.FLAG_CONTENT_TEXT).toLong())
                 }

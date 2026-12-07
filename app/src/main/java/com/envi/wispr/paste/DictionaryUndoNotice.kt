@@ -136,20 +136,33 @@ internal class DictionaryUndoNotice(private val service: AccessibilityService, p
             addView(undoButton)
             addView(closeButton, LinearLayout.LayoutParams(dp(40f), dp(40f)).apply { marginStart = dp(2f) })
         }
-        // Undo and × get their room first; the word takes what is left, so a long word on a narrow screen
-        // is shortened rather than pushing Undo off the card (Codex round 7).
-        controls.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
-        val screen = service.resources.displayMetrics.widthPixels - 2 * dp(LearnedPillLayout.SCREEN_MARGIN_DP)
-        val wordRoom = LearnedPillLayout.room(
-            available = screen - dp(12f + 6f + 36f + 12f + 16f) - controls.measuredWidth,
-            cap = dp(200f),
-            floor = dp(48f),
-        )
-        title.maxWidth = wordRoom
-        subtitle.maxWidth = wordRoom
-        val resultRoom = LearnedPillLayout.room(available = screen - dp(12f + 36f + 12f + 20f), cap = dp(240f), floor = dp(48f))
-        result.maxWidth = resultRoom
-        val row = LinearLayout(service).apply {
+        // Undo and × get their room first and the word takes what is left, at every layout, from the width
+        // the window actually has: a long word on a narrow or just-rotated screen is shortened rather than
+        // pushing Undo off the card (Codex rounds 7 and 8). The result shortens only the word, so
+        // "removed" always shows.
+        var resultRoom = 0
+        fun fitResult() {
+            if (phase != LearnedPillPhase.REMOVED) return
+            val frame = result.paint.measureText(service.getString(R.string.dictionary_removed, ""))
+            val fitted = TextUtils.ellipsize(word, result.paint, (resultRoom - frame).coerceAtLeast(0f), TextUtils.TruncateAt.END)
+            val text = service.getString(R.string.dictionary_removed, fitted)
+            if (result.text?.toString() != text) result.text = text
+        }
+        fun fitTo(windowWidth: Int) {
+            controls.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
+            val usable = windowWidth - 2 * dp(LearnedPillLayout.SCREEN_MARGIN_DP)
+            val wordRoom = LearnedPillLayout.room(
+                available = usable - dp(12f + 6f + 36f + 12f + 16f) - controls.measuredWidth,
+                cap = dp(200f),
+                floor = dp(48f),
+            )
+            if (title.maxWidth != wordRoom) title.maxWidth = wordRoom
+            if (subtitle.maxWidth != wordRoom) subtitle.maxWidth = wordRoom
+            resultRoom = LearnedPillLayout.room(available = usable - dp(12f + 36f + 12f + 20f), cap = dp(240f), floor = dp(48f))
+            if (result.maxWidth != resultRoom) result.maxWidth = resultRoom
+            fitResult()
+        }
+        val row = FittingRow(service) { fitTo(service.getSystemService(WindowManager::class.java).currentWindowMetrics.bounds.width()) }.apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(12f), dp(10f), dp(6f), dp(10f))
@@ -177,6 +190,19 @@ internal class DictionaryUndoNotice(private val service: AccessibilityService, p
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
 
+        val baseFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            baseFlags,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            y = dp(64f)
+            setTitle("Dictionary Undo")
+        }
+
         fun render(next: LearnedPillPhase) {
             phase = next
             subtitle.visibility = if (next.showsSubtitle) View.VISIBLE else View.GONE
@@ -190,10 +216,7 @@ internal class DictionaryUndoNotice(private val service: AccessibilityService, p
             rail.visibility = if (next.showsCountdown) View.VISIBLE else View.GONE
             when (next) {
                 LearnedPillPhase.REMOVED -> {
-                    // Shorten the word alone, so "removed" always shows (Codex round 7).
-                    val frame = result.paint.measureText(service.getString(R.string.dictionary_removed, ""))
-                    val fitted = TextUtils.ellipsize(word, result.paint, (resultRoom - frame).coerceAtLeast(0f), TextUtils.TruncateAt.END)
-                    result.text = service.getString(R.string.dictionary_removed, fitted)
+                    fitResult()
                     result.setTextColor(BrandPalette.TEXT)
                 }
                 LearnedPillPhase.COULD_NOT_UNDO -> {
@@ -208,6 +231,13 @@ internal class DictionaryUndoNotice(private val service: AccessibilityService, p
             if (isResult) words.contentDescription = result.text
             // With no controls on the right, the text needs the card's own end padding, not the controls' 6dp.
             row.setPaddingRelative(dp(12f), dp(10f), if (isResult) dp(20f) else dp(6f), dp(10f))
+            // Once Undo is pressed there is nothing left to tap, so taps fall through to the app beneath
+            // for the rest of the pill's life (Codex round 8).
+            val touchFlags = if (next.controlsLive) baseFlags else baseFlags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            if (params.flags != touchFlags) {
+                params.flags = touchFlags
+                if (current === card) runCatching { service.getSystemService(WindowManager::class.java).updateViewLayout(card, params) }
+            }
         }
 
         undoButton.setOnClickListener {
@@ -233,17 +263,6 @@ internal class DictionaryUndoNotice(private val service: AccessibilityService, p
         }
         render(LearnedPillPhase.OFFER)
 
-        val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
-            PixelFormat.TRANSLUCENT,
-        ).apply {
-            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            y = dp(64f)
-            setTitle("Dictionary Undo")
-        }
         if (runCatching { service.getSystemService(WindowManager::class.java).addView(card, params) }.isFailure) return false
         current = card
         main.postDelayed(expire, timeout.toLong())
@@ -257,6 +276,19 @@ internal class DictionaryUndoNotice(private val service: AccessibilityService, p
         val view = current ?: return
         current = null
         runCatching { service.getSystemService(WindowManager::class.java).removeViewImmediate(view) }
+    }
+}
+
+/**
+ * A row that runs [fit] before each measure, so its text makes room for the controls at the screen's
+ * current width, rotation included. [fit] reads the screen, not the measure spec: Android first measures
+ * a WRAP_CONTENT window at a narrower trial width, and fitting to that left the word cut short in a card
+ * that then grew to full width (emulator 2026-12-07).
+ */
+private class FittingRow(context: Context, private val fit: () -> Unit) : LinearLayout(context) {
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        fit()
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }
 }
 

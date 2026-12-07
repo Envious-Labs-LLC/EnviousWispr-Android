@@ -186,7 +186,13 @@ internal class DictionaryEditWatch(
         if (holdSessionChange(current)) return
         val samePackage = packageName != null && packageName == current.target.node.packageName?.toString()
         if (!samePackage || current.clearedInSession || !keepsWatchOnInputChange(current.deciding, current.target.eventHost != null)) {
-            cancel("input_session_changed")
+            val detail = when {
+                !samePackage -> "other_app"
+                current.clearedInSession -> "cleared_in_session"
+                current.deciding -> "handed_off"
+                else -> "delegated_editor"
+            }
+            cancel("input_session_changed detail=$detail")
             return
         }
         // The new session is tied to the watched field by what it edits (r4 #1): the text the app hands the keyboard at
@@ -195,7 +201,8 @@ internal class DictionaryEditWatch(
         // Read only now, for a live watch in the same app on a field that allows learning (r5 #2).
         val (fieldOffset, fieldText) = runCatching(readField).getOrDefault(-1 to null)
         if (!reconnectTiesToField(current.text, fieldOffset, fieldText)) {
-            cancel("input_session_changed")
+            // Lengths only: which part of the tie failed on a real phone, never the text itself.
+            cancel("input_session_changed detail=not_tied offset=$fieldOffset fieldChars=${fieldText?.length ?: -1} knownChars=${current.text.length}")
             return
         }
         current.inputGeneration = NO_INPUT
@@ -206,7 +213,7 @@ internal class DictionaryEditWatch(
             main.post {
                 if (watch !== current || current.pendingGeneration != generation) return@post
                 current.pendingGeneration = null
-                if (!onField) { cancel("input_session_changed"); return@post }
+                if (!onField) { cancel("input_session_changed detail=focus_not_on_field"); return@post }
                 current.inputGeneration = generation
                 current.reconnected = true
                 note(current, "Kept watching: check=input_restarted_on_same_field")
@@ -346,7 +353,9 @@ internal class DictionaryEditWatch(
         val why = when {
             SystemClock.uptimeMillis() >= current.deadline -> expiryReason()
             read == null -> missing
-            read.first != current.text -> "before_text_mismatch beforeChars=${read.first.length} knownChars=${current.text.length}"
+            // After a reconnect, or outside a proven keyboard session, a missed step stays unknown and ends the watch, as before.
+            read.first != current.text && (current.reconnected || current.inputGeneration == NO_INPUT || current.pendingGeneration != null) ->
+                "before_text_mismatch beforeChars=${read.first.length} knownChars=${current.text.length}"
             read.second.length > FinishedEditCandidate.MAX_FIELD_CHARS -> "field_over_limit"
             else -> null
         }
@@ -363,6 +372,15 @@ internal class DictionaryEditWatch(
                 cancel("field_cleared_before_fix")
                 return
             }
+            current.clearedInSession = true
+        }
+        // A keyboard suggestion swaps a word in two quick steps, and Android can drop the first inside the 50 ms
+        // notification timeout (S26 build 358, Gboard in WhatsApp: three of four fixes ended here). The event's after-text
+        // is the pinned field's own whole text, so the watch takes it as the field and recomputes the candidate from the
+        // dictation: a learnable fix still has to be the dictated text with one word changed. Completion evidence is
+        // reset below, and a missed step may have hidden a clear, so the watch can no longer survive a reconnect.
+        if (read.first != current.text) {
+            note(current, "Rebased on the field: check=missed_text_event beforeChars=${read.first.length} knownChars=${current.text.length}")
             current.clearedInSession = true
         }
         current.text = read.second

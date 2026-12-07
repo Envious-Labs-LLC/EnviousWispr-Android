@@ -36,8 +36,8 @@ class EditWatchKeepsWatchingTest {
         // The answer applies on main only while it is still the latest start for this watch; main makes no blocking read.
         val onMain = background.substringAfter("main.post {")
         assertTrue(onMain.contains("if (watch !== current || current.pendingGeneration != generation) return@post"))
-        assertTrue(onMain.contains("if (!onField) { cancel(\"input_session_changed\"); return@post }"))
-        assertTrue(onMain.indexOf("cancel(\"input_session_changed\")") in 0 until onMain.indexOf("current.inputGeneration = generation"))
+        assertTrue(onMain.contains("if (!onField) { cancel(\"input_session_changed detail=focus_not_on_field\"); return@post }"))
+        assertTrue(onMain.indexOf("cancel(\"input_session_changed") in 0 until onMain.indexOf("current.inputGeneration = generation"))
         assertFalse(onMain.contains("focusIsOn("))
         // Until then selection updates wait.
         assertTrue(started.indexOf("current.inputGeneration = NO_INPUT") in 0 until started.indexOf("sourceScope.launch {"))
@@ -241,9 +241,16 @@ class EditWatchKeepsWatchingTest {
     }
 
     @Test
-    fun `a before-text the watch never saw still ends it`() {
+    fun `a missed step in a proven session rebases on the field's own text, and outside one it still ends the watch`() {
         val accept = body(watch, "private fun accept(")
-        assertTrue(accept.contains("read.first != current.text -> \"before_text_mismatch beforeChars="))
+        // Outside a proven keyboard session (no input, or a restart being proved): unknown, as before.
+        assertTrue(accept.contains("read.first != current.text && (current.reconnected || current.inputGeneration == NO_INPUT || current.pendingGeneration != null) ->"))
+        // In one, the pinned field's whole after-text becomes the field; the candidate is recomputed from the dictation,
+        // and the watch can no longer be carried over a reconnect.
+        val rebase = accept.indexOf("if (read.first != current.text) {")
+        assertTrue(rebase in accept.indexOf("if (read.second.isEmpty()) {") until accept.indexOf("current.text = read.second"))
+        assertTrue(accept.substring(rebase).substringBefore("current.text = read.second").contains("current.clearedInSession = true"))
+        assertTrue(accept.indexOf("FinishedEditCandidate.from(current.insertion, current.text)") > rebase)
         assertFalse(watch.contains("bridgesMissedKeystrokes"))
     }
 }

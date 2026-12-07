@@ -304,6 +304,15 @@ internal class EditorTargetTracker(
     /** The accessibility view id of the pinned editor, or null when nothing is pinned or it has none. */
     val pinnedViewId: String? get() = pinnedTarget?.viewId
 
+    /**
+     * Whether the editor holding input focus right now is [node], editable and not protected. Blocking accessibility
+     * calls: never on main (#561). Reads nothing of this tracker, so the edit watch may ask from any thread.
+     */
+    fun inputFocusIsOn(node: AccessibilityNodeInfo): Boolean {
+        val focused = service.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
+        return focused == node && focused.isEditable && !focused.isLearningProtected()
+    }
+
     /** Copy only the already pinned identity. The edit observer must not refresh the node here. */
     fun pinnedObservationTarget(): DictionaryEditTarget? {
         val node = pinnedTarget?.node ?: return null

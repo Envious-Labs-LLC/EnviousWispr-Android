@@ -32,11 +32,18 @@ internal class DictionaryEditWatch(
     private val setListening: (Boolean) -> Unit,
     /** The finished fix, a one-time [confirm] that it still stands in the editor, and [stillWanted] checked right before the save. */
     private val onFinished: (FinishedEditCandidate, confirm: suspend () -> Boolean, stillWanted: suspend () -> Boolean) -> Job,
+    /**
+     * Whether the editor holding input focus right now is [DictionaryEditTarget.node]. A blocking accessibility call, so
+     * it runs off main (#561). WhatsApp and Claude restart the keyboard connection about a second after a dictation lands,
+     * on the same field; this tells that apart from a move to another field (S26 build 356: five of seven watches ended
+     * there before any edit).
+     */
+    private val focusIsOn: (DictionaryEditTarget) -> Boolean = { false },
 ) {
     private class Observation(
         val insertion: ObservedInsertion,
         val target: DictionaryEditTarget,
-        val inputGeneration: Long,
+        @Volatile var inputGeneration: Long,
         val takeId: String,
         val armedAt: Long,
         @Volatile var deadline: Long,
@@ -63,6 +70,8 @@ internal class DictionaryEditWatch(
         var fixStart = 0
         var fixEnd = 0
         var job: Job? = null
+        // A keyboard connection that started on the watched app and is waiting for the focus check (main only).
+        var pendingGeneration: Long? = null
     }
 
     @Volatile private var watch: Observation? = null
@@ -98,7 +107,40 @@ internal class DictionaryEditWatch(
         setListening(false)
     }
 
-    fun inputSessionChanged() = cancel("input_session_changed")
+    /** The keyboard connection ended. Text events still need the original, focused field; the next start decides. */
+    fun inputFinished() {
+        val current = watch ?: return
+        if (!keepsWatchOnInputChange(current.deciding, current.target.eventHost != null)) { cancel("input_session_changed"); return }
+        current.inputGeneration = NO_INPUT
+        current.pendingGeneration = null
+        once(current, "Kept watching: check=input_finished_awaiting_restart")
+    }
+
+    /**
+     * A keyboard connection started. In another app the watch ends, as before. In the watched app, selection updates wait
+     * while input focus is checked off main; on the original field the watch carries on under the new [generation],
+     * anywhere else it ends. A later start or finish makes this answer stale, and the later one decides.
+     */
+    fun inputStarted(packageName: String?, generation: Long) {
+        val current = watch ?: return
+        val samePackage = packageName != null && packageName == current.target.node.packageName?.toString()
+        if (!samePackage || !keepsWatchOnInputChange(current.deciding, current.target.eventHost != null)) {
+            cancel("input_session_changed")
+            return
+        }
+        current.inputGeneration = NO_INPUT
+        current.pendingGeneration = generation
+        sourceScope.launch {
+            val onField = runCatching { focusIsOn(current.target) }.getOrDefault(false)
+            main.post {
+                if (watch !== current || current.pendingGeneration != generation) return@post
+                current.pendingGeneration = null
+                if (!onField) { cancel("input_session_changed"); return@post }
+                current.inputGeneration = generation
+                note(current, "Kept watching: check=input_restarted_on_same_field")
+            }
+        }
+    }
 
     fun onTextChanged(event: AccessibilityEvent) {
         val current = watch ?: return
@@ -221,13 +263,19 @@ internal class DictionaryEditWatch(
         val why = when {
             SystemClock.uptimeMillis() >= current.deadline -> expiryReason()
             read == null -> missing
-            read.first != current.text -> "before_text_mismatch beforeChars=${read.first.length} knownChars=${current.text.length}"
             read.second.length > FinishedEditCandidate.MAX_FIELD_CHARS -> "field_over_limit"
             else -> null
         }
         if (why != null || read == null) {
             cancel(why ?: missing)
             return
+        }
+        // Android delivers only the last text event of a burst inside the service's 50 ms notification timeout, so a keyboard
+        // that deletes and retypes a word at once (S26 build 356, WhatsApp) leaves a before-text the watch never saw. The
+        // candidate is the insertion against the field as it now reads, and the save checks the live editor against that
+        // same text (editorStillAgrees), so the watch re-reads the field instead of giving up.
+        if (read.first != current.text) {
+            once(current, "Resynced text: check=missed_text_event beforeChars=${read.first.length} knownChars=${current.text.length}")
         }
         current.text = read.second
         var rejected = "unknown"
@@ -242,6 +290,7 @@ internal class DictionaryEditWatch(
     fun onSelection(generation: Long, oldStart: Int, oldEnd: Int, start: Int, end: Int, composingStart: Int, composingEnd: Int) {
         val current = watch ?: return
         val why = when {
+            current.inputGeneration == NO_INPUT -> return
             generation != current.inputGeneration -> "input_generation_changed"
             !current.target.isCurrent() -> "target_not_current"
             SystemClock.uptimeMillis() >= current.deadline -> expiryReason()
@@ -410,6 +459,8 @@ internal class DictionaryEditWatch(
 
     private companion object {
         const val TAG = "DictionaryEdit"
+        // The keyboard connection ended and no new one has started on the original field yet.
+        const val NO_INPUT = -1L
         const val WATCH_MS = 20_000L
         // The judge's whole budget plus margin for the language check and the save.
         const val SEND_CHECK_WAIT_MS = 1_000L
@@ -418,6 +469,12 @@ internal class DictionaryEditWatch(
     }
 }
 
+
+/**
+ * Whether a keyboard reconnect may leave the watch running: never once a fix is handed to the judge (that path keeps its
+ * own guard), and never for a delegated editor (Samsung Notes), whose source check is tied to the captured session.
+ */
+internal fun keepsWatchOnInputChange(deciding: Boolean, delegated: Boolean): Boolean = !deciding && !delegated
 
 internal fun AccessibilityNodeInfo.isLearningProtected(): Boolean =
     PasswordFieldRule.isPasswordField(this) || (android.os.Build.VERSION.SDK_INT >= 34 && isAccessibilityDataSensitive)

@@ -78,7 +78,7 @@ internal class EditorInputSession(service: AccessibilityService) : InputMethod(s
         endLive()
         livePackage = attribute.packageName
         generation += 1
-        dictionaryWatch?.inputSessionChanged()
+        dictionaryWatch?.inputStarted(attribute.packageName, generation)
         DebugLogger.debug(TAG, "Input started on the pipe: package=${attribute.packageName} restarting=$restarting generation=$generation")
     }
 
@@ -86,7 +86,7 @@ internal class EditorInputSession(service: AccessibilityService) : InputMethod(s
         super.onFinishInput()
         endLive()
         generation += 1
-        dictionaryWatch?.inputSessionChanged()
+        dictionaryWatch?.inputFinished()
         DebugLogger.debug(TAG, "Input finished on the pipe: generation=$generation")
     }
 

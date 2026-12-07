@@ -50,7 +50,7 @@ class NoticePreviewTest {
     }
 
     @Test fun `messages name the sample word and carry no dashes`() {
-        assertTrue(NoticePreview.SHOWN.message.contains("Added to Dictionary · Kairav"))
+        assertTrue(NoticePreview.SHOWN.message.contains("Added to dictionary notice for Kairav"))
         NoticePreview.entries.forEach { assertFalse(it.name, it.message.contains('—') || it.message.contains('–')) }
     }
 
@@ -66,7 +66,7 @@ class NoticePreviewTest {
                 File("src/main/java/com/envi/wispr/ui/DeveloperPage.kt"),
             ),
         ).mapKeys { it.key.name }
-        assertTrue(code.getValue("DictionaryUndoNotice.kt").contains("fun showPreview(word: String): Boolean = show(word) {}"))
+        assertTrue(code.getValue("DictionaryUndoNotice.kt").contains("fun showPreview(word: String): Boolean = show(word) { report -> report(true) }"))
         assertTrue(code.getValue("DeveloperPage.kt").contains("if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) NoticePreviewGroup()"))
         val service = code.getValue("PasteAccessibilityService.kt")
         val from = service.indexOf("internal fun previewDictionaryNotice()")

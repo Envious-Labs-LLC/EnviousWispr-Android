@@ -288,5 +288,14 @@ class EditWatchKeepsWatchingTest {
         assertTrue(body(watch, "private fun accept(").contains("current.acceptedRevision = revision"))
         // The edit-time check uses when the update arrived, not when it is replayed.
         assertTrue(body(watch, "private fun applySelection(").contains("if (at <= current.editTime)"))
+        // r18 #1: a held update may predate the text it is replayed on, so a completion that used one needs the pinned
+        // editor itself to show the held text with its caret where the moves ended. New text or a new session forgets it.
+        assertTrue(replay.indexOf("current.heldEvidence = true") in 0 until replay.indexOf("applySelection(current, h.at,"))
+        val claim = body(watch, "private fun applySelection(").substringAfter("current.job = onFinished(")
+        val held = claim.indexOf("current.heldEvidence && !current.reconnected && !pinnedFinishShown() -> \"pinned_editor_not_finished_after_held_selection\"")
+        assertTrue(held > claim.indexOf("current.reconnected && !pinnedFinishShown() -> "))
+        assertTrue(held < claim.indexOf("!eligible() -> \"watch_ineligible_after_pinned_check\""))
+        assertTrue(body(watch, "private fun accept(").contains("current.heldEvidence = false"))
+        assertTrue(body(watch, "private fun forgetCompletionEvidence(").contains("current.heldEvidence = false"))
     }
 }

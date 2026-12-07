@@ -76,6 +76,10 @@ internal class DictionaryEditWatch(
         @Volatile var pendingGeneration: Long? = null
         // The watch carried over a keyboard reconnect: finishing the fix then needs the pinned editor itself to show it.
         @Volatile var reconnected = false
+        // The completion evidence includes a selection update held during a source read: the keyboard reports carets
+        // apart from the text events, so a held update may predate the text it is replayed on (r18 #1). Finishing the
+        // fix then needs the pinned editor itself to show this text with its caret where the moves ended.
+        @Volatile var heldEvidence = false
         // Where the keyboard's last corroborated caret move left the caret, outside the fix.
         @Volatile var finishCaret = -1
         // While the pinned editor's finish is being read (main only): text events wait here, in order, and reach the
@@ -173,6 +177,7 @@ internal class DictionaryEditWatch(
      * candidate stays, but finishing it needs fresh caret evidence from the new session.
      */
     private fun forgetCompletionEvidence(current: Observation) {
+        current.heldEvidence = false
         current.hadOverlappingComposition = false
         current.firstCaretOutside = null
         current.lastSelectionCheck = "none"
@@ -392,6 +397,7 @@ internal class DictionaryEditWatch(
                 else -> null
             }
             if (why != null) { cancel(why); return }
+            current.heldEvidence = true
             applySelection(current, h.at, h.oldStart, h.oldEnd, h.start, h.end, h.composingStart, h.composingEnd)
         }
     }
@@ -442,6 +448,7 @@ internal class DictionaryEditWatch(
         current.candidate = FinishedEditCandidate.from(current.insertion, current.text) { rejected = it }
         current.candidate.let { note(current, if (it == null) "Edit seen: candidate=none check=$rejected" else "Edit seen: candidate originalChars=${it.original.length} replacementChars=${it.replacement.length}") }
         current.editTime = eventTime
+        current.heldEvidence = false
         current.hadOverlappingComposition = false
         current.firstCaretOutside = null
         current.lastSelectionCheck = "none"
@@ -536,6 +543,8 @@ internal class DictionaryEditWatch(
                 // After a reconnect the keyboard's caret moves may come from another field with the same text (r5 #1):
                 // the pinned editor itself must show the field as held, with its own caret where the moves ended.
                 current.reconnected && !pinnedFinishShown() -> "pinned_editor_not_finished_after_restart"
+                // A held update may predate the text it was replayed on (r18 #1): the editor's own text and caret decide.
+                current.heldEvidence && !current.reconnected && !pinnedFinishShown() -> "pinned_editor_not_finished_after_held_selection"
                 !eligible() -> "watch_ineligible_after_pinned_check"
                 else -> null
             }

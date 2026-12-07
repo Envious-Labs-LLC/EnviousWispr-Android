@@ -815,5 +815,22 @@ internal object SettingsSearchCatalog {
             keywords = listOf("zip", "export", "share", "delete", "diagnostics", "log"),
             synonymPhrases = listOf("share log", "delete shared log"),
         ),
-    )
+    ) + if (com.envi.wispr.BuildConfig.DICTIONARY_LEARNING_AVAILABLE) {
+        // The section exists only in builds with dictionary learning, so search names it only there.
+        listOf(
+            SettingsSearchEntry(
+                id = "developer-preview-notices",
+                target = SettingsSearchTarget.Page(SettingsPage.Developer, sectionHint = "Preview notices"),
+                kind = SettingsSearchEntryKind.ACTION,
+                title = "Preview notices",
+                description = "Show the Added to Dictionary notice on demand, without saving anything",
+                breadcrumb = "Developer · Preview notices",
+                developerOnly = true,
+                keywords = listOf("preview", "notice", "pill", "dictionary", "undo", "learned"),
+                synonymPhrases = listOf("preview notices", "added to dictionary"),
+            ),
+        )
+    } else {
+        emptyList()
+    }
 }

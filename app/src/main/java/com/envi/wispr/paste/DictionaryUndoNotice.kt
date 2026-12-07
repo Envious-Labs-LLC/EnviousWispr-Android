@@ -23,7 +23,9 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
+import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -115,7 +117,10 @@ internal class DictionaryUndoNotice(private val service: AccessibilityService, p
             addView(result)
             contentDescription = service.getString(R.string.dictionary_added_announcement, word)
         }
-        val undoButton = TextView(service).apply {
+        // Button and ImageButton, not TextView and ImageView, so TalkBack names them as buttons (Codex round 12).
+        val undoButton = Button(service).apply {
+            isAllCaps = false
+            stateListAnimator = null
             text = service.getString(R.string.dictionary_undo)
             setTextColor(BrandPalette.LEARNED_ACCENT)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
@@ -124,6 +129,9 @@ internal class DictionaryUndoNotice(private val service: AccessibilityService, p
             gravity = Gravity.CENTER
             // A 48dp-tall tap target around a 36dp tinted chip: the inset keeps the Mac's compact look while
             // the whole 48dp responds (Android's minimum touch target, Codex round 9).
+            // The Button style's own minimums (88dp wide) would widen the chip; ours are the 48dp target.
+            minimumWidth = 0
+            minimumHeight = 0
             minHeight = dp(48f)
             minWidth = dp(48f)
             setPadding(dp(14f), 0, dp(14f), 0)
@@ -135,9 +143,12 @@ internal class DictionaryUndoNotice(private val service: AccessibilityService, p
                 0, dp(6f), 0, dp(6f),
             )
         }
-        val closeButton = ImageView(service).apply {
+        val closeButton = ImageButton(service).apply {
+            background = null
+            scaleType = ImageView.ScaleType.FIT_CENTER
             setImageResource(R.drawable.ic_pill_close)
-            setColorFilter(BrandPalette.LEARNED_SECONDARY_TEXT)
+            // A tint list, not a colour filter: the ImageButton style's own tint would otherwise win.
+            imageTintList = android.content.res.ColorStateList.valueOf(BrandPalette.LEARNED_SECONDARY_TEXT)
             val inset = dp(16f)
             setPadding(inset, inset, inset, inset)
             contentDescription = service.getString(R.string.dictionary_close_keep, word)

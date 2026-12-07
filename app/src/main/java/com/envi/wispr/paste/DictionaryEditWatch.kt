@@ -89,7 +89,17 @@ internal class DictionaryEditWatch(
         var clearedInSession = false
         // Text events that arrived while an earlier one's source was being read (main only), handled in arrival order.
         val queuedEvents = ArrayDeque<Pair<Int, AccessibilityEvent>>()
+        // Selection updates that arrived while a source was being read (main only), replayed once the reads are done.
+        val heldSelections = ArrayDeque<HeldSelection>()
+        // The last text event whose answer was applied to [text] (main only).
+        var acceptedRevision = 0
     }
+
+    /** One selection update held during a source read, with the session and the last text event it came after. */
+    private class HeldSelection(
+        val generation: Long, val revision: Int, val at: Long,
+        val oldStart: Int, val oldEnd: Int, val start: Int, val end: Int, val composingStart: Int, val composingEnd: Int,
+    )
 
     @Volatile private var watch: Observation? = null
     private val expire = Runnable { cancel(expiryReason()) }
@@ -290,15 +300,20 @@ internal class DictionaryEditWatch(
     /** Main only, holding [sourceSlot]: resolves one text event's source off main, then hands the answer back to main. */
     private fun readSource(current: Observation, revision: Int, snapshot: AccessibilityEvent) {
         sourceReadInFlight = true
-        // The slot is released before the answer is posted, so the next queued event can take it on main.
-        fun deliver(block: () -> Unit) { sourceSlot.set(false); main.post { block(); readNext(current) } }
+        // One answer per read (r17 #1): on main, the slot and the in-flight flag are released together and once, then the
+        // answer applies and the next queued event of this watch is read. A new watch cannot arm before that callback.
+        val answered = AtomicBoolean(false)
+        fun deliver(block: () -> Unit) {
+            if (!answered.compareAndSet(false, true)) return
+            main.post { sourceSlot.set(false); sourceReadInFlight = false; block(); readNext(current) }
+        }
         sourceScope.launch {
             try {
                 fun authorized() = watch === current && DictionaryConsent.allowed && SystemClock.uptimeMillis() < current.deadline
                 if (!authorized()) {
                     // Logged where observed: a post could land after expiry clears the watch and be suppressed.
                     DebugLogger.log(TAG, "Ignored text event: check=not_authorized_before_read", current.takeId)
-                    deliver { sourceReadInFlight = false }
+                    deliver {}
                     return@launch
                 }
                 val source = runCatching { snapshot.getSource(0) }.getOrNull()
@@ -318,7 +333,7 @@ internal class DictionaryEditWatch(
                         !authorizedAtCheck -> "not_authorized"
                         else -> "delegated_source_not_accepted"
                     }
-                    deliver { sourceReadInFlight = false; if (watch === current) cancel(why) }
+                    deliver { if (watch === current) cancel(why) }
                     return@launch
                 }
                 var missing = "not_authorized"
@@ -344,16 +359,41 @@ internal class DictionaryEditWatch(
             } catch (_: Exception) {
                 deliver { accept(current, revision, true, 0, null, missing = "source_read_threw") }
             }
-        }.invokeOnCompletion { sourceSlot.set(false) }
+        }.invokeOnCompletion { deliver {} } // A read that ended without an answer still releases, once, on main.
     }
 
     /** Main only: after one read's answer, the next queued event of the same watch is read; anything else drops them. */
     private fun readNext(current: Observation) {
         if (sourceReadInFlight) return
-        if (watch !== current || current.deciding) { current.queuedEvents.clear(); return }
-        val (revision, snapshot) = current.queuedEvents.removeFirstOrNull() ?: return
+        if (watch !== current || current.deciding) { current.queuedEvents.clear(); current.heldSelections.clear(); return }
+        val next = current.queuedEvents.removeFirstOrNull()
+        if (next == null) { replaySelections(current); return }
         if (!sourceSlot.compareAndSet(false, true)) { cancel("text_event_during_source_read"); return }
-        readSource(current, revision, snapshot)
+        readSource(current, next.first, next.second)
+    }
+
+    /**
+     * Main only, after the last queued read (r17 #2): selection updates held during the reads apply in order, but only
+     * those made after the last text event, in the same keyboard session, when that event's answer was applied, so their
+     * positions describe the text the watch holds. Any other is dropped, which can only delay or miss a fix.
+     */
+    private fun replaySelections(current: Observation) {
+        if (current.heldSelections.isEmpty()) return
+        val held = current.heldSelections.toList()
+        current.heldSelections.clear()
+        for (h in held) {
+            if (watch !== current || current.deciding || sourceReadInFlight) return
+            val tied = h.generation == current.inputGeneration && current.pendingGeneration == null &&
+                h.revision == current.eventRevision && h.revision == current.acceptedRevision
+            if (!tied) { once(current, "Ignored selection: check=held_selection_not_tied"); continue }
+            val why = when {
+                !current.target.isCurrent() -> "target_not_current"
+                SystemClock.uptimeMillis() >= current.deadline -> expiryReason()
+                else -> null
+            }
+            if (why != null) { cancel(why); return }
+            applySelection(current, h.at, h.oldStart, h.oldEnd, h.start, h.end, h.composingStart, h.composingEnd)
+        }
     }
 
     private fun accept(
@@ -365,7 +405,6 @@ internal class DictionaryEditWatch(
         missing: String,
         ignored: String? = null,
     ) {
-        sourceReadInFlight = false
         // Answers arrive one at a time in arrival order (queued events wait), so each one applies in turn.
         if (watch !== current) return
         if (!current.target.isCurrent()) { cancel("target_not_current"); return }
@@ -398,6 +437,7 @@ internal class DictionaryEditWatch(
             current.clearedInSession = true
         }
         current.text = read.second
+        current.acceptedRevision = revision
         var rejected = "unknown"
         current.candidate = FinishedEditCandidate.from(current.insertion, current.text) { rejected = it }
         current.candidate.let { note(current, if (it == null) "Edit seen: candidate=none check=$rejected" else "Edit seen: candidate originalChars=${it.original.length} replacementChars=${it.replacement.length}") }
@@ -420,12 +460,22 @@ internal class DictionaryEditWatch(
             cancel(why)
             return
         }
-        // Every branch below returns exactly as before; the in-flight check is logged first so an update dropped while
-        // the first edit is still being read is visible too.
-        if (sourceReadInFlight && !current.deciding) { once(current, "Ignored selection: check=source_read_in_flight"); return }
+        if (sourceReadInFlight && !current.deciding) {
+            // Held, not dropped (r17 #2): the update may be the caret leaving a keyboard suggestion's word.
+            if (current.heldSelections.size >= MAX_QUEUED_EVENTS) { cancel("selection_updates_overflow"); return }
+            current.heldSelections.addLast(HeldSelection(generation, current.eventRevision, SystemClock.uptimeMillis(),
+                oldStart, oldEnd, start, end, composingStart, composingEnd))
+            once(current, "Held selection: check=source_read_in_flight")
+            return
+        }
+        applySelection(current, SystemClock.uptimeMillis(), oldStart, oldEnd, start, end, composingStart, composingEnd)
+    }
+
+    /** Main only: one selection update of the watch's own keyboard session, made at [at] (uptime). */
+    private fun applySelection(current: Observation, at: Long, oldStart: Int, oldEnd: Int, start: Int, end: Int, composingStart: Int, composingEnd: Int) {
         val candidate = current.candidate ?: return
         if (current.deciding) return
-        if (SystemClock.uptimeMillis() <= current.editTime) { once(current, "Ignored selection: check=not_after_edit_time"); return }
+        if (at <= current.editTime) { once(current, "Ignored selection: check=not_after_edit_time"); return }
         if (candidate.overlaps(composingStart, composingEnd)) {
             current.hadOverlappingComposition = true
             current.firstCaretOutside = null

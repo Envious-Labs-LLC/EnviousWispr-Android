@@ -92,7 +92,7 @@ class EditWatchKeepsWatchingTest {
         assertFalse(finishShownOnField(true, -1, -1, field, field, -1))
         assertFalse(finishShownOnField(true, 3, 3, null, field, 3))
         // Checked off main in the claim, only for a watch that carried over a reconnect, after the editor verification.
-        val selection = body(watch, "fun onSelection(")
+        val selection = body(watch, "private fun applySelection(")
         assertTrue(selection.indexOf("current.finishCaret = start") in 0 until selection.indexOf("current.job = onFinished("))
         val claim = selection.substringAfter("current.job = onFinished(")
         val check = claim.indexOf("current.reconnected && !pinnedFinishShown() -> ")
@@ -137,7 +137,7 @@ class EditWatchKeepsWatchingTest {
         val hold = body(watch, "private fun holdSessionChange(")
         assertTrue(hold.contains("if (!current.pinnedCheckPending) return false"))
         assertTrue(hold.contains("current.heldSessionChange = true"))
-        val claim = body(watch, "fun onSelection(").substringAfter("current.job = onFinished(")
+        val claim = body(watch, "private fun applySelection(").substringAfter("current.job = onFinished(")
         val replay = claim.indexOf("held.forEach { if (watch === current) onTextChanged(it) }")
         val after = claim.substring(replay)
         assertTrue(after.indexOf("if (current.heldSessionChange) {") in 0 until after.indexOf("true\n"))
@@ -164,7 +164,7 @@ class EditWatchKeepsWatchingTest {
         val hold = body(watch, "private fun holdSessionChange(")
         assertTrue(hold.indexOf("if (current.confirmed && current.reconnected) { keepConfirmedForSend(current); return true }") in 0 until hold.indexOf("if (!current.pinnedCheckPending) return false"))
         assertTrue(body(watch, "private fun keepConfirmedForSend(").contains("current.inputGeneration = NO_INPUT"))
-        val claim = body(watch, "fun onSelection(").substringAfter("current.job = onFinished(")
+        val claim = body(watch, "private fun applySelection(").substringAfter("current.job = onFinished(")
         assertTrue(claim.contains("if (watch === current) keepConfirmedForSend(current)"))
         // r8 #2: the clear's own protection flags count, and its source must refresh unprotected.
         val send = body(watch, "private fun confirmSend(")
@@ -177,7 +177,7 @@ class EditWatchKeepsWatchingTest {
     @Test
     fun `a save that reads an empty editor after a reconnect waits a bounded time for its clear event`() {
         // r9 #1: the judge and the editor read can finish before Android delivers the Send's clear.
-        val claim = body(watch, "fun onSelection(").substringAfter("current.job = onFinished(")
+        val claim = body(watch, "private fun applySelection(").substringAfter("current.job = onFinished(")
         val save = claim.substringAfter("val editorAgrees =")
         val wait = save.indexOf("kotlinx.coroutines.withTimeoutOrNull(CLEAR_ARRIVAL_WAIT_MS) { current.clearSeen.await() }")
         assertTrue(save.indexOf("if (!editorAgrees && current.reconnected && current.sendCheck == null &&") in 0 until wait)
@@ -254,13 +254,39 @@ class EditWatchKeepsWatchingTest {
         assertTrue(queued in text.indexOf("if (sourceReadInFlight) {") until text.indexOf("readSource(current, revision, snapshot)"))
         assertTrue(text.indexOf("if (current.queuedEvents.size >= MAX_QUEUED_EVENTS) { cancel(\"text_events_overflow\"); return }") in 0 until queued)
         val next = body(watch, "private fun readNext(")
-        assertTrue(next.contains("if (watch !== current || current.deciding) { current.queuedEvents.clear(); return }"))
+        assertTrue(next.contains("if (watch !== current || current.deciding) { current.queuedEvents.clear(); current.heldSelections.clear(); return }"))
         assertTrue(next.contains("current.queuedEvents.removeFirstOrNull()"))
-        // The slot is released before the answer posts, and the next read starts only after that answer applied on main.
+        // r17 #1: one answer per read; on main the slot and the in-flight flag are released together, once, before the
+        // answer applies and the next read starts. A read that ends without an answer releases through the same door.
         val read = body(watch, "private fun readSource(")
-        assertTrue(read.contains("fun deliver(block: () -> Unit) { sourceSlot.set(false); main.post { block(); readNext(current) } }"))
+        assertTrue(read.contains("if (!answered.compareAndSet(false, true)) return"))
+        assertTrue(read.contains("main.post { sourceSlot.set(false); sourceReadInFlight = false; block(); readNext(current) }"))
+        assertTrue(read.contains("}.invokeOnCompletion { deliver {} }"))
+        assertFalse(read.contains("invokeOnCompletion { sourceSlot.set(false) }"))
         assertFalse(read.contains("main.post { accept("))
+        assertFalse(body(watch, "private fun accept(").contains("sourceReadInFlight = false"))
+        // A new watch cannot arm while a read's answer is still on its way.
+        assertTrue(body(watch, "fun arm(").contains("if (sourceSlot.get()) {"))
         // No notification timeout while a dictionary watch listens, so Android does not replace a pending text event.
         assertTrue(service.contains("notificationTimeout = if (dictionaryEditEvents) 0 else 50"))
+    }
+
+    @Test
+    fun `selection updates during a read are held and replayed only when tied to the final accepted text`() {
+        // r17 #2: held (bounded) with the session and the last text event they followed, instead of dropped.
+        val selection = body(watch, "fun onSelection(")
+        assertFalse(selection.contains("Ignored selection: check=source_read_in_flight"))
+        val hold = selection.indexOf("current.heldSelections.addLast(HeldSelection(generation, current.eventRevision,")
+        assertTrue(selection.indexOf("if (current.heldSelections.size >= MAX_QUEUED_EVENTS) { cancel(\"selection_updates_overflow\"); return }") in 0 until hold)
+        assertTrue(selection.indexOf("generation != current.inputGeneration -> \"input_generation_changed\"") in 0 until hold)
+        // Replayed after the last queued read, only for the same session, after the last event, whose answer was applied.
+        assertTrue(body(watch, "private fun readNext(").contains("if (next == null) { replaySelections(current); return }"))
+        val replay = body(watch, "private fun replaySelections(")
+        assertTrue(replay.contains("h.generation == current.inputGeneration && current.pendingGeneration == null &&"))
+        assertTrue(replay.contains("h.revision == current.eventRevision && h.revision == current.acceptedRevision"))
+        assertTrue(replay.indexOf("if (!tied) {") < replay.indexOf("applySelection(current, h.at,"))
+        assertTrue(body(watch, "private fun accept(").contains("current.acceptedRevision = revision"))
+        // The edit-time check uses when the update arrived, not when it is replayed.
+        assertTrue(body(watch, "private fun applySelection(").contains("if (at <= current.editTime)"))
     }
 }

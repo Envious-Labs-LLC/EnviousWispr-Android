@@ -281,6 +281,7 @@ class PasteAccessibilityService : AccessibilityService() {
                 NoticePreview.decide(
                     bound = instance === service,
                     hasNotice = notice != null,
+                    recorderShowing = com.envi.wispr.shortcuts.RecordingOverlayState.snapshots.value.phase != com.envi.wispr.shortcuts.RecordingOverlayState.Phase.IDLE,
                     realNoticeShowing = notice?.isShowing == true && !notice.isPreview,
                 ) { notice?.showPreview(PREVIEW_SAMPLE_WORD) == true }
             }

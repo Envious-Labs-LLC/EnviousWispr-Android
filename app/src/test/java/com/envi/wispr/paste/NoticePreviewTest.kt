@@ -12,9 +12,15 @@ import java.io.File
  * away a real Undo), must say how to turn the service on when it is off, and its Undo must change nothing.
  */
 class NoticePreviewTest {
-    private fun decide(bound: Boolean = true, hasNotice: Boolean = true, real: Boolean = false, shows: Boolean = true): Pair<NoticePreview, Int> {
+    private fun decide(
+        bound: Boolean = true,
+        hasNotice: Boolean = true,
+        recorder: Boolean = false,
+        real: Boolean = false,
+        shows: Boolean = true,
+    ): Pair<NoticePreview, Int> {
         var calls = 0
-        val result = NoticePreview.decide(bound, hasNotice, real) { calls++; shows }
+        val result = NoticePreview.decide(bound, hasNotice, recorder, real) { calls++; shows }
         return result to calls
     }
 
@@ -29,6 +35,10 @@ class NoticePreviewTest {
 
     @Test fun `a real notice on screen is never replaced`() {
         assertEquals(NoticePreview.REAL_NOTICE_SHOWING to 0, decide(real = true))
+    }
+
+    @Test fun `the recorder wins, so a preview never covers its controls`() {
+        assertEquals(NoticePreview.RECORDER_SHOWING to 0, decide(recorder = true))
     }
 
     @Test fun `a build without the notice shows nothing`() {
@@ -63,6 +73,7 @@ class NoticePreviewTest {
         assertTrue(from >= 0)
         val body = service.substring(from).substringBefore("internal fun latePin(")
         assertTrue(body.contains("if (!BuildConfig.DICTIONARY_LEARNING_AVAILABLE) return NoticePreview.NOT_SHOWN"))
+        assertTrue(body.contains("recorderShowing = com.envi.wispr.shortcuts.RecordingOverlayState.snapshots.value.phase != com.envi.wispr.shortcuts.RecordingOverlayState.Phase.IDLE,"))
         assertTrue(body.contains("realNoticeShowing = notice?.isShowing == true && !notice.isPreview,"))
     }
 }

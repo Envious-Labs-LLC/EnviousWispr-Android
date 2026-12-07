@@ -44,8 +44,11 @@ class NoticePreviewTest {
         NoticePreview.entries.forEach { assertFalse(it.name, it.message.contains('—') || it.message.contains('–')) }
     }
 
-    /** REVERT: give `showPreview` a real undo, or drop the build gate from the page or the service. */
-    @Test fun `the preview's Undo does nothing and the page and service honour the build gate`() {
+    /**
+     * Source, not behaviour: the decision above is only as good as the service's wiring into it.
+     * REVERT: give `showPreview` a real undo, drop a build gate, or pass `realNoticeShowing = false`.
+     */
+    @Test fun `source keeps the empty preview callback, both build guards and the real-notice wiring`() {
         val code = codeOnly(
             listOf(
                 File("src/main/java/com/envi/wispr/paste/DictionaryUndoNotice.kt"),
@@ -58,6 +61,8 @@ class NoticePreviewTest {
         val service = code.getValue("PasteAccessibilityService.kt")
         val from = service.indexOf("internal fun previewDictionaryNotice()")
         assertTrue(from >= 0)
-        assertTrue(service.substring(from, from + 200).contains("if (!BuildConfig.DICTIONARY_LEARNING_AVAILABLE) return NoticePreview.NOT_SHOWN"))
+        val body = service.substring(from).substringBefore("internal fun latePin(")
+        assertTrue(body.contains("if (!BuildConfig.DICTIONARY_LEARNING_AVAILABLE) return NoticePreview.NOT_SHOWN"))
+        assertTrue(body.contains("realNoticeShowing = notice?.isShowing == true && !notice.isPreview,"))
     }
 }

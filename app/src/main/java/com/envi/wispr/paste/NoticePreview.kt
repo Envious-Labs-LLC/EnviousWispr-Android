@@ -8,7 +8,7 @@ internal const val PREVIEW_SAMPLE_WORD = "Kairav"
  * self-learning notice. The notice is drawn by the accessibility service, so the page can only ask.
  */
 internal enum class NoticePreview(val message: String) {
-    SHOWN("Showing \"Added to Dictionary · $PREVIEW_SAMPLE_WORD\" at the top of the screen. Switch to another app to see it there. It closes by itself, like the real one, and its Undo changes nothing."),
+    SHOWN("Opened \"Added to Dictionary · $PREVIEW_SAMPLE_WORD\" at the top of the screen. Switch to another app to see it there. It closes by itself, like the real one, and its Undo changes nothing in your dictionary."),
     NO_SERVICE("Turn on EnviousWispr in Accessibility to preview"),
     REAL_NOTICE_SHOWING("A real Added to Dictionary notice is on screen. Try again after it closes."),
     NOT_SHOWN("The notice could not be shown."),

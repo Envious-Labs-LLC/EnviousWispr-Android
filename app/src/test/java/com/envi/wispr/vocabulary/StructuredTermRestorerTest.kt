@@ -325,6 +325,9 @@ class StructuredTermRestorerTest {
         assertEquals("İpek ΟΔΥΣΣΕΑΣ", StructuredTermRestorer.fitHeardCase("İpek ΟΔΥΣΣΕΑΣ", "ipek οδυσσεας"))
         assertEquals("Ame\u0301lia Devi", StructuredTermRestorer.fitHeardCase("Ame\u0301liah Devi", "ame\u0301lia devi"))
         assertEquals("3D Printer", StructuredTermRestorer.fitHeardCase("3D Printr", "3d printer"))
+        assertEquals("Jean-luc Oneill", StructuredTermRestorer.fitHeardCase("Jeanluc O’Neil", "jean-luc oneill"))
+        assertEquals("Jean-Luc Oneill", StructuredTermRestorer.fitHeardCase("Jean-Luc Oneil", "jean-luc oneill"))
+        assertEquals("Anand", restore("2 Anand", listOf(CustomTerm("anand", aliases = listOf("2 anand")))))
     }
 
     private fun restore(text: String, terms: List<CustomTerm>): String =

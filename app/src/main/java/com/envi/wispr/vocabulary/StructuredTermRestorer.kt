@@ -417,18 +417,27 @@ internal object StructuredTermRestorer {
         val wanted = replacement.codePoints().toArray()
         if (wanted.any(::isCapital)) return replacement
         val spoken = heard.codePoints().toArray()
-        val spokenWords = wordRuns(spoken)
-        val wantedWords = wordRuns(wanted)
+        val spokenWords = runs(spoken, 0 until spoken.size, ::isWordPart)
+        val wantedWords = runs(wanted, 0 until wanted.size, ::isWordPart)
         if (isCaseOnly(spoken, spokenWords, wanted, wantedWords)) return heard
-        val pairs = if (spokenWords.size == wantedWords.size) {
-            spokenWords.zip(wantedWords)
-        } else {
-            listOfNotNull(spokenWords.firstOrNull()?.let { first -> wantedWords.firstOrNull()?.let { first to it } })
+        // Capitals carry by space-separated word, then by the parts inside a word ("jean-luc"), so a capital never
+        // lands on a different name; where they do not pair up, the first letter of the larger span decides.
+        fun carry(heardSpan: IntRange, entrySpan: IntRange) {
+            val heardLetter = heardSpan.firstOrNull { Character.isLetter(spoken[it]) } ?: return
+            val entryLetter = entrySpan.firstOrNull { Character.isLetter(wanted[it]) } ?: return
+            if (isCapital(spoken[heardLetter])) wanted[entryLetter] = Character.toTitleCase(wanted[entryLetter])
         }
-        pairs.forEach { (heardWord, target) ->
-            val heardLetter = heardWord.firstOrNull { Character.isLetter(spoken[it]) } ?: return@forEach
-            val targetLetter = target.firstOrNull { Character.isLetter(wanted[it]) } ?: return@forEach
-            if (isCapital(spoken[heardLetter])) wanted[targetLetter] = Character.toTitleCase(wanted[targetLetter])
+        val spokenSpaced = runs(spoken, 0 until spoken.size) { !Character.isWhitespace(it) }
+        val wantedSpaced = runs(wanted, 0 until wanted.size) { !Character.isWhitespace(it) }
+        if (spokenSpaced.size != wantedSpaced.size) {
+            carry(0 until spoken.size, 0 until wanted.size)
+        } else {
+            spokenSpaced.zip(wantedSpaced).forEach { (heardWord, entryWord) ->
+                val heardParts = runs(spoken, heardWord, ::isWordPart)
+                val entryParts = runs(wanted, entryWord, ::isWordPart)
+                if (heardParts.size == entryParts.size) heardParts.zip(entryParts).forEach { (h, e) -> carry(h, e) }
+                else carry(heardWord, entryWord)
+            }
         }
         return String(wanted, 0, wanted.size)
     }
@@ -458,21 +467,23 @@ internal object StructuredTermRestorer {
         }
     }
 
-    /** Index ranges, in code points, of the words: runs of letters, digits and the marks that sit on them. */
-    private fun wordRuns(codePoints: IntArray): List<IntRange> {
-        fun inWord(codePoint: Int) = Character.isLetterOrDigit(codePoint) || when (Character.getType(codePoint)) {
-            Character.NON_SPACING_MARK.toInt(), Character.COMBINING_SPACING_MARK.toInt(), Character.ENCLOSING_MARK.toInt() -> true
-            else -> false
-        }
-        val runs = mutableListOf<IntRange>()
+    /** A letter, a digit or a mark that sits on one: what a word is made of here. */
+    private fun isWordPart(codePoint: Int) = Character.isLetterOrDigit(codePoint) || when (Character.getType(codePoint)) {
+        Character.NON_SPACING_MARK.toInt(), Character.COMBINING_SPACING_MARK.toInt(), Character.ENCLOSING_MARK.toInt() -> true
+        else -> false
+    }
+
+    /** Index ranges, in code points within [span], of the runs whose code points all satisfy [inRun]. */
+    private fun runs(codePoints: IntArray, span: IntRange, inRun: (Int) -> Boolean): List<IntRange> {
+        val found = mutableListOf<IntRange>()
         var start = -1
-        codePoints.forEachIndexed { index, codePoint ->
-            val word = inWord(codePoint)
-            if (word && start < 0) start = index
-            if (!word && start >= 0) { runs += start until index; start = -1 }
+        span.forEach { index ->
+            val inside = inRun(codePoints[index])
+            if (inside && start < 0) start = index
+            if (!inside && start >= 0) { found += start until index; start = -1 }
         }
-        if (start >= 0) runs += start until codePoints.size
-        return runs
+        if (start >= 0) found += start..span.last
+        return found
     }
 
     fun restore(text: String, terms: List<CustomTerm>): String = compile(terms).restore(text)

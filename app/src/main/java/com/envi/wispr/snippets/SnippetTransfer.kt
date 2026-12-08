@@ -191,8 +191,8 @@ internal object SnippetTransfer {
     }
 
     /**
-     * Each web address runs from its scheme to the next space, without a trailing colon such as the one in
-     * "https://a.b: home". One pass over the line, so a long pasted snippet costs nothing extra.
+     * Each web address runs from its scheme to the next space. One pass over the line, so a long pasted
+     * snippet costs nothing extra.
      */
     private fun webAddresses(line: String): List<IntRange> {
         val found = mutableListOf<IntRange>()
@@ -202,7 +202,10 @@ internal object SnippetTransfer {
             while (start > 0 && line[start - 1].let { it.isLetterOrDigit() || it in "+.-" }) start--
             var end = at + 3
             while (end < line.length && !line[end].isWhitespace()) end++
-            val last = if (end > at + 3 && line[end - 1] == ':') end - 2 else end - 1
+            // A trigger that is itself a web address ends at its separator ("https://a.b: home"); an address
+            // after the trigger keeps every character, such as the = in "search: https://a.b/?q=".
+            val trigger = start == 0 && end > at + 3 && line[end - 1] in ":,=" && line.substring(end).isNotBlank()
+            val last = if (trigger) end - 2 else end - 1
             if (start < at) found += start..last
             at = line.indexOf("://", end)
         }

@@ -141,9 +141,11 @@ class EditWatchKeepsWatchingTest {
         val replay = claim.lastIndexOf("held.forEach { if (watch === current) onTextChanged(it) }")
         val after = claim.substring(replay)
         assertTrue(after.indexOf("if (current.heldSessionChange) {") in 0 until after.indexOf("current.claims == claim && !current.reverted"))
-        // A refused claim with a held session change ends the watch, as before.
+        // A refused claim with a held session change ends the watch, after its held edits are read (a held Send clear
+        // still finishes the fix, Codex review p2 #2).
         val refused = claim.substringAfter("note(current, \"Claim refused: check=\$refused\")").substringBefore("current.confirmed = true")
-        assertTrue(refused.indexOf("if (current.heldSessionChange) {") in 0 until refused.indexOf("cancel(\"input_session_changed\")"))
+        assertTrue(refused.indexOf("held.forEach { if (watch === current) onTextChanged(it) }") in 0 until refused.indexOf("if (sessionChanged) cancel(\"input_session_changed\")"))
+        assertTrue(refused.contains("} else if (sessionChanged) {"))
     }
 
     @Test
@@ -157,7 +159,7 @@ class EditWatchKeepsWatchingTest {
         // text as held or a verified Send.
         assertTrue(agrees.contains("if (!current.target.isCurrent()) return !current.reconnected"))
         assertTrue(agrees.contains("if (!node.refresh()) return !current.reconnected"))
-        assertTrue(agrees.indexOf("if (current.reconnected) return !node.isShowingHintText") in 0 until agrees.indexOf("text.isEmpty() || node.isShowingHintText"))
+        assertTrue(agrees.indexOf("if (current.reconnected || current.chainUnsure) return !node.isShowingHintText") in 0 until agrees.indexOf("text.isEmpty() || node.isShowingHintText"))
     }
 
     @Test
@@ -174,7 +176,7 @@ class EditWatchKeepsWatchingTest {
         assertTrue(send.contains("val eventProtected = snapshot.isPassword ||"))
         assertTrue(send.contains("!eventProtected && runCatching { source.refresh() && !source.isLearningProtected() }.getOrDefault(false)"))
         // r8 #3: a hint or an empty field is never the text as held after a reconnect.
-        assertTrue(body(watch, "private fun editorStillAgrees(").contains("if (current.reconnected) return !node.isShowingHintText && text.isNotEmpty() && text == current.text"))
+        assertTrue(body(watch, "private fun editorStillAgrees(").contains("if (current.reconnected || current.chainUnsure) return !node.isShowingHintText && text.isNotEmpty() && text == current.text"))
     }
 
     @Test

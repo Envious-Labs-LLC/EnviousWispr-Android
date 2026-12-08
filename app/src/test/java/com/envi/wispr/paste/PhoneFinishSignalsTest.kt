@@ -52,8 +52,13 @@ class PhoneFinishSignalsTest {
         assertFalse(note.contains("dictionaryJudge?.cancel()"))
         assertTrue(service.contains("DictionaryConsent.allowed && owner != null && epoch == learningEpoch &&"))
         assertFalse(service.contains("owner != null && owner == dictionaryTakeId &&"))
-        // Checked in the editor at the claim; the new take's words then change nothing about the fix.
-        assertTrue(body(watch, "private fun guardFix(").contains("if (current.signal?.trigger == NEXT_TAKE || current.endedByNextTake) return null"))
+        // Checked in the editor at the claim; the new take's words then change nothing about the fix, but an edit that
+        // makes the fix another pair ends it unsaved (Codex review p2 #4).
+        val guard = body(watch, "private fun guardFix(")
+        assertTrue(guard.contains("val nextTake = current.signal?.trigger == NEXT_TAKE || current.endedByNextTake"))
+        assertTrue(guard.contains("return if (nextTake) \"fix_edited_after_next_take\" else \"fix_edited_after_confirm\""))
+        // An event that does not chain (another field of the window) is ignored, and the save's read turns strict.
+        assertTrue(guard.contains("if (!nextTake) current.chainUnsure = true"))
         assertTrue(body(watch, "private fun editorStillAgrees(").contains("if (current.sent || current.signal?.trigger == NEXT_TAKE || current.endedByNextTake) return true"))
     }
 

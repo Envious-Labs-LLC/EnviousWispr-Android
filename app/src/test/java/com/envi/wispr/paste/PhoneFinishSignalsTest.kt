@@ -1,0 +1,115 @@
+package com.envi.wispr.paste
+
+import com.envi.wispr.dictionary.judgeAccepts
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+
+/**
+ * S26 build 360: a Gboard suggestion fix in WhatsApp, sent 3 s later, was never learned: the watch finished a fix only
+ * after two caret moves away from it, which phone users almost never make. A fix now finishes the way people leave it
+ * on a phone: Send, the next dictation, the caret leaving it, a pause, leaving the field, or the deadline.
+ */
+class PhoneFinishSignalsTest {
+    private val watch = File("src/main/java/com/envi/wispr/paste/DictionaryEditWatch.kt").readText()
+    private val service = File("src/main/java/com/envi/wispr/paste/PasteAccessibilityService.kt").readText()
+    private val judge = File("src/main/java/com/envi/wispr/dictionary/DictionaryJudgeClient.kt").readText()
+    private val editService = File("src/main/java/com/envi/wispr/dictionary/DictionaryEditService.kt").readText()
+    private val aidl = File("src/main/aidl/com/envi/wispr/dictionary/IDictionaryEngine.aidl").readText()
+
+    private fun body(source: String, start: String) = source.substringAfter(start).substringBefore("\n    }\n")
+
+    @Test
+    fun `a one-step clear of the field with a fix standing is Send, and learns the fix as it stood`() {
+        val accept = body(watch, "private fun accept(")
+        val clear = accept.substringAfter("if (read.second.isEmpty()) {")
+        assertTrue(clear.indexOf("if (current.candidate != null && read.first.length > 1 && range?.third == read.first.length) {") in
+            0 until clear.indexOf("finishSend(current, \"clear_event\")"))
+        // Before the candidate is recomputed from the empty field.
+        assertTrue(accept.indexOf("finishSend(current, \"clear_event\")") < accept.indexOf("current.candidate = FinishedEditCandidate.from("))
+        val send = body(watch, "private fun finishSend(")
+        assertTrue(send.contains("current.sent = true"))
+        assertTrue(send.contains("current.sendCheck = kotlinx.coroutines.CompletableDeferred(true)"))
+        assertTrue(send.contains("current.job = onFinished(FinishedClaim(candidate, current.takeId, strong = true,"))
+    }
+
+    @Test
+    fun `a keyboard restart on an empty field is Send only after every waiting event and a focus and clear read`() {
+        val started = body(watch, "fun inputStarted(")
+        assertTrue(started.contains("if (current.candidate != null && fieldOffset == 0 && fieldText?.isEmpty() == true) {"))
+        val check = body(watch, "private fun checkSendOnRestart(")
+        assertTrue(check.indexOf("whenDrained(current) {") in 0 until check.indexOf("sourceScope.launch {"))
+        val offMain = check.substringAfter("sourceScope.launch {").substringBefore("main.post {")
+        assertTrue(offMain.contains("focusIsOn(current.target) && pinnedEditorLooksCleared(current.target.node)"))
+        assertTrue(check.contains("if (sent) finishSend(current, \"keyboard_restart\") else finishOnLeave(current, \"restart_on_other_field\")"))
+    }
+
+    @Test
+    fun `the next dictation finishes a standing fix before it can write, and its save no longer depends on the take`() {
+        val note = service.substringAfter("internal fun noteDictionaryTake(").substringBefore("\n        }\n")
+        assertTrue(note.indexOf("service.dictionaryWatch?.finishForNextTake()") in 0 until note.indexOf("service.dictionaryTakeId = takeId"))
+        assertFalse(note.contains("dictionaryJudge?.cancel()"))
+        assertTrue(service.contains("DictionaryConsent.allowed && owner != null && epoch == learningEpoch &&"))
+        assertFalse(service.contains("owner != null && owner == dictionaryTakeId &&"))
+        // Checked in the editor at the claim; the new take's words then change nothing about the fix.
+        assertTrue(body(watch, "private fun guardFix(").contains("if (current.signal?.trigger == NEXT_TAKE || current.endedByNextTake) return null"))
+        assertTrue(body(watch, "private fun editorStillAgrees(").contains("if (current.sent || current.signal?.trigger == NEXT_TAKE || current.endedByNextTake) return true"))
+    }
+
+    @Test
+    fun `quiet windows decide the rest, strong only when the caret left the fix`() {
+        val settle = body(watch, "private fun scheduleSettle(")
+        assertTrue(settle.contains("current.caretOutside -> CARET_SETTLE_MS to FinishSignal(CARET_LEFT, strong = true)"))
+        assertTrue(settle.contains("current.composingOverFix -> COMPOSING_QUIET_MS to FinishSignal(QUIET, strong = false)"))
+        assertTrue(settle.contains("else -> QUIET_MS to FinishSignal(QUIET, strong = false)"))
+        // Every applied edit and every keyboard report restarts it.
+        assertTrue(body(watch, "private fun accept(").substringAfter("current.text = read.second").contains("scheduleSettle(current)"))
+        assertTrue(body(watch, "fun onSelection(").contains("scheduleSettle(current)"))
+        // The caret right after the word is still on it.
+        assertTrue(body(watch, "fun onSelection(").contains("(start < candidate.start || start > candidate.end)"))
+    }
+
+    @Test
+    fun `leaving the field or the deadline finish weakly, never right after an edit`() {
+        val leave = body(watch, "private fun finishOnLeave(")
+        assertTrue(leave.indexOf("MIN_QUIET_BEFORE_LEAVE_MS") in 0 until leave.indexOf("FinishSignal(LEFT_FIELD, strong = false)"))
+        assertTrue(watch.contains("finish(current, FinishSignal(DEADLINE, strong = false))"))
+        assertTrue(body(watch, "fun inputFinished(").contains("main.postDelayed(depart, DEPART_WAIT_MS)"))
+    }
+
+    @Test
+    fun `a finish waits for queued reads, and an edit before the save withdraws the claim instead of ending the watch`() {
+        val finish = body(watch, "private fun finish(")
+        assertTrue(finish.indexOf("if (sourceReadInFlight || current.queuedEvents.isNotEmpty()) { whenDrained(current) { finish(current, signal) }; return }") in
+            0 until finish.indexOf("current.deciding = true"))
+        assertTrue(finish.contains("if (current.claims >= MAX_CLAIMS) { cancel(\"claims_exhausted\"); return }"))
+        val text = body(watch, "fun onTextChanged(")
+        val edited = text.substringAfter("\"fix_edited_after_confirm\" -> {")
+        assertTrue(edited.indexOf("withdraw(current, check)") in 0 until edited.indexOf("onTextChanged(event)"))
+        assertTrue(body(watch, "private fun withdraw(").contains("current.job?.cancel()"))
+        // The claim's checks belong to that claim only.
+        assertTrue(finish.contains("fun standing() = current.claims == claim && !current.reverted"))
+    }
+
+    @Test
+    fun `weak evidence needs the Mac weak score, and a score between the bars waits for a strong end`() {
+        assertTrue(judgeAccepts(0.7, strong = true))
+        assertFalse(judgeAccepts(0.6, strong = true))
+        assertFalse(judgeAccepts(0.9, strong = false))
+        assertTrue(judgeAccepts(0.95, strong = false))
+        // The score comes through an appended engine call (the interface is append-only).
+        assertTrue(aidl.trimEnd().removeSuffix("}").trimEnd().endsWith(
+            "void judgeEditScored(String original, String replacement, String context, long deadlineElapsedMs, IDictionaryEditScore callback);"))
+        assertTrue(judge.contains("engine.judgeEditScored(candidate.original, candidate.replacement, candidate.context, deadline, callback)"))
+        assertTrue(judge.contains("reply(probability.takeIf { decided && it.isFinite() && it in 0.0..1.0 })"))
+        val learn = service.substringAfter("private fun learnDictionaryEdit(")
+        val held = learn.substringAfter("if (!judgeAccepts(score, strong)) {").substringBefore("outcome(\"Judge approved")
+        assertTrue(held.indexOf("if (strong || !judgeAccepts(score, strong = true)) {") in 0 until held.indexOf("if (!claim.strongEnd())"))
+        // Send and the next dictation are the strong ends a held claim waits for; anything else ends it unsaved.
+        assertTrue(body(watch, "private fun confirmSend(").contains("current.strongEnd.complete(own)"))
+        assertTrue(body(watch, "fun finishForNextTake(").contains("current.strongEnd.complete(true)"))
+        assertTrue(body(watch, "fun cancel(").contains("current.strongEnd.complete(false)"))
+        assertTrue(body(watch, "private fun withdraw(").contains("current.strongEnd.complete(false)"))
+    }
+}

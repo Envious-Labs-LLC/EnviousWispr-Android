@@ -25,13 +25,31 @@ internal class DictionaryEditTarget(
     val matchesBodyText: (String) -> Boolean = { true },
 )
 
+/** What finished a candidate, by name (logged), and whether it is strong evidence (Mac #3101). */
+internal class FinishSignal(val trigger: String, val strong: Boolean)
+
+/**
+ * A finished fix: the dictation's [takeId], whether [strong] evidence finished it (weak evidence must score higher), a
+ * one-time [confirm] that it still stands in the editor, [stillWanted] checked right before the save, and [strongEnd],
+ * which a weak claim the judge scored between the two bars awaits: true when the text then ends strongly (Send, the next
+ * dictation) with the fix in place, false when the watch ends otherwise (Mac #3101 held corrections).
+ */
+internal class FinishedClaim(
+    val candidate: FinishedEditCandidate,
+    val takeId: String,
+    val strong: Boolean,
+    val confirm: suspend () -> Boolean,
+    val stillWanted: suspend () -> Boolean,
+    val strongEnd: suspend () -> Boolean,
+)
+
 /** Main-thread ownership of one post-insertion observation. Source resolution alone runs off main. */
 internal class DictionaryEditWatch(
     private val main: Handler,
     private val sourceScope: CoroutineScope,
     private val setListening: (Boolean) -> Unit,
-    /** The finished fix, a one-time [confirm] that it still stands in the editor, and [stillWanted] checked right before the save. */
-    private val onFinished: (FinishedEditCandidate, confirm: suspend () -> Boolean, stillWanted: suspend () -> Boolean) -> Job,
+    /** One finished fix handed over for judging and saving (see [FinishedClaim]). */
+    private val onFinished: (FinishedClaim) -> Job,
     /**
      * Whether the editor holding input focus right now is [DictionaryEditTarget.node]. A blocking accessibility call, so
      * it runs off main (#561). WhatsApp and Claude restart the keyboard connection about a second after a dictation lands,
@@ -51,12 +69,27 @@ internal class DictionaryEditWatch(
         var eventRevision = 0
         @Volatile var text: String = insertion.text
         var candidate: FinishedEditCandidate? = null
+        // Where the dictated words stand in [text] now, moved through each text change: text typed before or after the
+        // dictation never makes the candidate (phone users fix a word, then keep typing).
+        var region = DictatedRegion(insertion.start, insertion.end)
+        // When the last edit was applied (uptime): the quiet windows count from it.
         var editTime = armedAt
-        var hadOverlappingComposition = false
-        var firstCaretOutside: Int? = null
+        // The keyboard's last report: a collapsed caret outside the fix, or a composing region over it.
+        var caretOutside = false
+        var composingOverFix = false
+        var settleSignal: FinishSignal? = null
         val earlyRejections = HashSet<String>()
         var lastSelectionCheck = "none"
         var deciding = false
+        // Claims made so far (each a finish handed to the judge); an edit can withdraw one before the save.
+        var claims = 0
+        var signal: FinishSignal? = null
+        // The current claim's strong end (see FinishedClaim.strongEnd); every claim gets its own.
+        var strongEnd = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        // The next dictation started while a confirmed claim stood: checked before that take could write.
+        @Volatile var endedByNextTake = false
+        // Run once no source read is in flight and no text event waits (main only).
+        val drainActions = ArrayList<() -> Unit>()
         // #589: the fix was confirmed in the editor before judging. From here only a text event that undoes it (the field
         // still has text but no longer the replacement) withdraws it; Send emptying the field, leaving the editor, or the
         // watch ending otherwise does not, since the judge can take seconds on a cold model.
@@ -74,12 +107,10 @@ internal class DictionaryEditWatch(
         var job: Job? = null
         // A keyboard connection that started on the watched app and is waiting for the focus check (main only).
         @Volatile var pendingGeneration: Long? = null
-        // The watch carried over a keyboard reconnect: finishing the fix then needs the pinned editor itself to show it.
+        // The watch carried over a keyboard reconnect: the save then needs the pinned editor itself to show the text.
         @Volatile var reconnected = false
-        // Where the keyboard's last corroborated caret move left the caret, outside the fix.
-        @Volatile var finishCaret = -1
-        // While the pinned editor's finish is being read (main only): text events wait here, in order, and reach the
-        // confirmed-fix guard once the finish is verified (a quick Send keeps the fix), or end the watch if it is not.
+        // While a claim's editor read runs (main only): text events wait here, in order, and reach the confirmed-fix
+        // guard once the fix is verified (a quick Send keeps the fix), or are read again if the claim is refused.
         var pinnedCheckPending = false
         val heldEvents = ArrayList<AccessibilityEvent>()
         // A keyboard session change seen during the pinned read: applied after the held events (r7 #1).
@@ -92,7 +123,26 @@ internal class DictionaryEditWatch(
     }
 
     @Volatile private var watch: Observation? = null
-    private val expire = Runnable { cancel(expiryReason()) }
+    // At the deadline a standing candidate still finishes (weak), unless it was edited just now.
+    private val expire = Runnable {
+        val current = watch ?: return@Runnable
+        if (!current.deciding && current.candidate != null &&
+            SystemClock.uptimeMillis() - current.editTime >= MIN_QUIET_BEFORE_LEAVE_MS
+        ) {
+            current.deadline = SystemClock.uptimeMillis() + CLAIM_HOLD_MS
+            finish(current, FinishSignal(DEADLINE, strong = false))
+            // Not claimed and not waiting for a read to finish: nothing more can finish it.
+            if (watch === current && !current.deciding && current.drainActions.isEmpty()) cancel(expiryReason())
+        } else {
+            cancel(expiryReason())
+        }
+    }
+    private val settle = Runnable { watch?.let { current -> current.settleSignal?.let { finish(current, it) } } }
+    // The keyboard finished and no new session on the field followed in time: the user left the field.
+    private val depart = Runnable {
+        val current = watch ?: return@Runnable
+        if (current.inputGeneration == NO_INPUT && current.pendingGeneration == null) finishOnLeave(current, "keyboard_finished")
+    }
     private var sourceReadInFlight = false
 
     fun arm(insertion: ObservedInsertion, target: DictionaryEditTarget, inputGeneration: Long, takeId: String) {
@@ -120,7 +170,11 @@ internal class DictionaryEditWatch(
         watch = null
         note(current, if (current.confirmed) "Stopped watching confirmed fix: check=$check" else "Stopped watching: check=$check")
         if (!current.confirmed) current.job?.cancel()
+        current.strongEnd.complete(false)
         main.removeCallbacks(expire)
+        main.removeCallbacks(settle)
+        main.removeCallbacks(depart)
+        current.drainActions.clear()
         setListening(false)
     }
 
@@ -128,11 +182,19 @@ internal class DictionaryEditWatch(
     fun inputFinished() {
         val current = watch ?: return
         if (holdSessionChange(current)) return
-        if (current.clearedInSession || !keepsWatchOnInputChange(current.deciding, current.target.eventHost != null)) { cancel("input_session_changed"); return }
+        if (current.clearedInSession || !keepsWatchOnInputChange(current.deciding, current.target.eventHost != null)) {
+            if (!current.deciding && current.candidate != null && current.target.eventHost == null) finishOnLeave(current, "input_finished")
+            else cancel("input_session_changed")
+            return
+        }
         current.inputGeneration = NO_INPUT
         current.pendingGeneration = null
         forgetCompletionEvidence(current)
         once(current, "Kept watching: check=input_finished_awaiting_restart")
+        // WhatsApp and Claude restart the keyboard on the same field within about a second; no restart means the
+        // keyboard went away or focus moved, and a standing fix then finishes.
+        main.removeCallbacks(depart)
+        if (current.candidate != null) main.postDelayed(depart, DEPART_WAIT_MS)
     }
 
     /**
@@ -159,13 +221,14 @@ internal class DictionaryEditWatch(
     }
 
     /**
-     * Completion evidence belongs to the keyboard session that produced it (Codex review r1 #4): after a reconnect the
-     * candidate stays, but finishing it needs fresh caret evidence from the new session.
+     * Caret evidence belongs to the keyboard session that produced it (Codex review r1 #4): after a reconnect the
+     * candidate stays and its quiet window restarts, with no caret evidence until the new session reports one.
      */
     private fun forgetCompletionEvidence(current: Observation) {
-        current.hadOverlappingComposition = false
-        current.firstCaretOutside = null
+        current.caretOutside = false
+        current.composingOverFix = false
         current.lastSelectionCheck = "none"
+        scheduleSettle(current)
     }
 
     /**
@@ -186,6 +249,7 @@ internal class DictionaryEditWatch(
             return
         }
         if (holdSessionChange(current)) return
+        main.removeCallbacks(depart)
         val samePackage = packageName != null && packageName == current.target.node.packageName?.toString()
         if (!samePackage || current.clearedInSession || !keepsWatchOnInputChange(current.deciding, current.target.eventHost != null)) {
             val detail = when {
@@ -194,7 +258,8 @@ internal class DictionaryEditWatch(
                 current.deciding -> "handed_off"
                 else -> "delegated_editor"
             }
-            cancel("input_session_changed detail=$detail")
+            if (!samePackage && !current.deciding && current.target.eventHost == null) finishOnLeave(current, detail)
+            else cancel("input_session_changed detail=$detail")
             return
         }
         // The new session is tied to the watched field by what it edits (r4 #1): the text the app hands the keyboard at
@@ -204,7 +269,13 @@ internal class DictionaryEditWatch(
         val (fieldOffset, fieldText) = runCatching(readField).getOrDefault(-1 to null)
         if (!reconnectTiesToField(current.text, fieldOffset, fieldText)) {
             // Lengths only: which part of the tie failed on a real phone, never the text itself.
-            cancel("input_session_changed detail=not_tied offset=$fieldOffset fieldChars=${fieldText?.length ?: -1} knownChars=${current.text.length}")
+            val detail = "not_tied offset=$fieldOffset fieldChars=${fieldText?.length ?: -1} knownChars=${current.text.length}"
+            if (current.candidate != null && fieldOffset == 0 && fieldText?.isEmpty() == true) {
+                checkSendOnRestart(current, generation, detail)
+                return
+            }
+            // Another field of the same app: the user left the watched one.
+            finishOnLeave(current, detail)
             return
         }
         current.inputGeneration = NO_INPUT
@@ -215,10 +286,36 @@ internal class DictionaryEditWatch(
             main.post {
                 if (watch !== current || current.pendingGeneration != generation) return@post
                 current.pendingGeneration = null
-                if (!onField) { cancel("input_session_changed detail=focus_not_on_field"); return@post }
+                if (!onField) { finishOnLeave(current, "focus_not_on_field"); return@post }
                 current.inputGeneration = generation
                 current.reconnected = true
                 note(current, "Kept watching: check=input_restarted_on_same_field")
+            }
+        }
+    }
+
+    /**
+     * A same-app keyboard start whose field reads empty, while a candidate stands: WhatsApp's Send, whose clear event can
+     * still be on its way (S26 build 360: the restart came first). Decided once every waiting text event is read, then
+     * off main: still focused on the original editor and that editor empty is Send; anything else is a move to another
+     * (empty) field, a weak finish whose editor read decides.
+     */
+    private fun checkSendOnRestart(current: Observation, generation: Long, detail: String) {
+        current.inputGeneration = NO_INPUT
+        current.pendingGeneration = generation
+        forgetCompletionEvidence(current)
+        // The Send check decides first; the quiet window would otherwise race it.
+        main.removeCallbacks(settle)
+        once(current, "Checking send: check=$detail")
+        whenDrained(current) {
+            if (watch !== current || current.deciding || current.pendingGeneration != generation) return@whenDrained
+            sourceScope.launch {
+                val sent = runCatching { focusIsOn(current.target) && pinnedEditorLooksCleared(current.target.node) }.getOrDefault(false)
+                main.post {
+                    if (watch !== current || current.deciding || current.pendingGeneration != generation) return@post
+                    current.pendingGeneration = null
+                    if (sent) finishSend(current, "keyboard_restart") else finishOnLeave(current, "restart_on_other_field")
+                }
             }
         }
     }
@@ -262,6 +359,18 @@ internal class DictionaryEditWatch(
                 "field_emptied" -> {
                     once(current, "Kept confirmed fix: check=field_emptied_source_pending")
                     confirmSend(current, AccessibilityEvent(event))
+                }
+                "fix_edited_after_confirm" -> {
+                    // A fix edited again before its save is not finished (an autocorrect undone, a second word
+                    // typed): the claim is withdrawn and the edit is read as any other.
+                    if (current.sent || current.claims >= MAX_CLAIMS) {
+                        current.reverted = true
+                        current.job?.cancel()
+                        cancel(check)
+                    } else {
+                        withdraw(current, check)
+                        onTextChanged(event)
+                    }
                 }
                 else -> {
                     current.reverted = true
@@ -345,9 +454,10 @@ internal class DictionaryEditWatch(
                     !authorizedAtCheck -> "not_authorized"
                     else -> "source_not_accepted"
                 }
-                deliver { accept(current, revision, isTarget, snapshot.eventTime, read, missing, ignored) }
+                val range = Triple(snapshot.fromIndex, snapshot.addedCount, snapshot.removedCount)
+                deliver { accept(current, revision, isTarget, read, missing, ignored, range) }
             } catch (_: Exception) {
-                deliver { accept(current, revision, true, 0, null, missing = "source_read_threw") }
+                deliver { accept(current, revision, true, null, missing = "source_read_threw") }
             }
         }.invokeOnCompletion { deliver {} } // A read that ended without an answer still releases, once, on main.
     }
@@ -355,20 +465,27 @@ internal class DictionaryEditWatch(
     /** Main only: after one read's answer, the next queued event of the same watch is read; anything else drops them. */
     private fun readNext(current: Observation) {
         if (sourceReadInFlight) return
-        if (watch !== current || current.deciding) { current.queuedEvents.clear(); return }
-        val (revision, snapshot) = current.queuedEvents.removeFirstOrNull() ?: return
+        if (watch !== current || current.deciding) { current.queuedEvents.clear(); runDrained(current); return }
+        val (revision, snapshot) = current.queuedEvents.removeFirstOrNull() ?: run { runDrained(current); return }
         if (!sourceSlot.compareAndSet(false, true)) { cancel("text_event_during_source_read"); return }
         readSource(current, revision, snapshot)
+    }
+
+    private fun runDrained(current: Observation) {
+        if (watch !== current || current.drainActions.isEmpty()) { current.drainActions.clear(); return }
+        val actions = current.drainActions.toList()
+        current.drainActions.clear()
+        actions.forEach { it() }
     }
 
     private fun accept(
         current: Observation,
         revision: Int,
         isTarget: Boolean,
-        eventTime: Long,
         read: Pair<String, String>?,
         missing: String,
         ignored: String? = null,
+        range: Triple<Int, Int, Int>? = null,
     ) {
         // Answers arrive one at a time in arrival order (queued events wait), so each one applies in turn.
         if (watch !== current) return
@@ -395,113 +512,182 @@ internal class DictionaryEditWatch(
         // In the original keyboard session a clear is tracked as on main (a delete-and-retype can still be a fix), and the
         // watch then ends at any reconnect (r12 #1). Once a reconnect is pending or has been adopted, a clear ends it.
         if (read.second.isEmpty()) {
+            // One step that empties the field with a fix standing is Send (WhatsApp, Messages): the fix is finished.
+            if (current.candidate != null && read.first.length > 1 && range?.third == read.first.length) {
+                finishSend(current, "clear_event")
+                return
+            }
             if (current.reconnected || current.inputGeneration == NO_INPUT || current.pendingGeneration != null) {
                 cancel("field_cleared_before_fix")
                 return
             }
             current.clearedInSession = true
         }
+        current.region = trackRegion(read.first, read.second, range, current.region)
         current.text = read.second
         var rejected = "unknown"
-        current.candidate = FinishedEditCandidate.from(current.insertion, current.text) { rejected = it }
+        current.candidate = FinishedEditCandidate.from(current.insertion, current.text, current.region.start, current.region.end) { rejected = it }
         current.candidate.let { note(current, if (it == null) "Edit seen: candidate=none check=$rejected" else "Edit seen: candidate originalChars=${it.original.length} replacementChars=${it.replacement.length}") }
-        current.editTime = eventTime
-        current.hadOverlappingComposition = false
-        current.firstCaretOutside = null
+        current.editTime = SystemClock.uptimeMillis()
+        // The keyboard's last report described the text before this edit.
+        current.caretOutside = false
+        current.composingOverFix = false
         current.lastSelectionCheck = "none"
+        scheduleSettle(current)
     }
 
+    /**
+     * The keyboard's caret and composing region (state only). They no longer finish a fix by themselves: they choose how
+     * soon a quiet field counts as finished. A caret outside the fix with no composition over it is the strong sign; a
+     * composing region over the fix (a name typed letter by letter stays underlined) waits longest.
+     */
     fun onSelection(generation: Long, oldStart: Int, oldEnd: Int, start: Int, end: Int, composingStart: Int, composingEnd: Int) {
         val current = watch ?: return
-        val why = when {
-            current.inputGeneration == NO_INPUT -> return
-            generation != current.inputGeneration -> "input_generation_changed"
-            !current.target.isCurrent() -> "target_not_current"
-            SystemClock.uptimeMillis() >= current.deadline -> expiryReason()
-            else -> null
-        }
-        if (why != null) {
-            cancel(why)
-            return
-        }
-        // An update during a source read is dropped (r17 #2, r18, r19): the keyboard reports carets apart from the text
-        // events and with no text, so it cannot be tied to the text it was made on. Each answer resets the evidence, so
-        // a drop can only delay a fix until the next caret moves after the read.
-        if (sourceReadInFlight && !current.deciding) { once(current, "Ignored selection: check=source_read_in_flight"); return }
-        val candidate = current.candidate ?: return
+        if (current.inputGeneration == NO_INPUT || generation != current.inputGeneration) return
+        if (!current.target.isCurrent()) { cancel("target_not_current"); return }
         if (current.deciding) return
-        if (SystemClock.uptimeMillis() <= current.editTime) { once(current, "Ignored selection: check=not_after_edit_time"); return }
-        if (candidate.overlaps(composingStart, composingEnd)) {
-            current.hadOverlappingComposition = true
-            current.firstCaretOutside = null
-            current.lastSelectionCheck = "composition_overlaps_fix"
-            return
-        }
+        // During a source read the caret cannot be tied to the text it was made on (r17 #2, r18, r19): ignored, and the
+        // quiet timer from the last edit keeps running.
+        if (sourceReadInFlight) { once(current, "Ignored selection: check=source_read_in_flight"); return }
+        val candidate = current.candidate ?: return
         val validSelection = start in 0..current.text.length && end in start..current.text.length
         if (!validSelection) { once(current, "Ignored selection: check=selection_out_of_bounds"); return }
         val composingBoundsKnown = (composingStart == -1 && composingEnd == -1) ||
             (composingStart in 0..current.text.length && composingEnd in composingStart..current.text.length)
         if (!composingBoundsKnown) { once(current, "Ignored selection: check=composing_bounds_unknown"); return }
-        val caretOutside = composingStart == -1 && start == end && start !in candidate.start..candidate.end
-        val corroborated = caretOutside && oldStart == oldEnd &&
-            current.firstCaretOutside == oldStart && start != oldStart
-        if (!current.hadOverlappingComposition && !corroborated) {
-            // Which completion condition this update failed, kept for the expiry line (state only, no text).
-            // The same predicate decides both the saved position and the label, so they cannot disagree.
-            val recordsMove = caretOutside && oldStart == oldEnd && oldStart in candidate.start..candidate.end
-            current.lastSelectionCheck = when {
-                recordsMove -> "outside_move_recorded_awaiting_confirmation"
-                composingStart != -1 -> "composing_active"
-                start != end -> "selection_is_range"
-                start in candidate.start..candidate.end -> "caret_inside_fix"
-                oldStart != oldEnd -> "previous_selection_was_range"
-                current.firstCaretOutside == null -> "outside_move_not_from_inside_fix"
-                current.firstCaretOutside != oldStart -> "move_not_from_recorded_position"
-                else -> "caret_did_not_move"
+        current.composingOverFix = candidate.overlaps(composingStart, composingEnd) ||
+            composingStart != -1 && (composingStart == candidate.end || composingEnd == candidate.start)
+        // The caret right after the fixed word still counts as on it: one more letter would change the word.
+        current.caretOutside = !current.composingOverFix && start == end && (start < candidate.start || start > candidate.end)
+        current.lastSelectionCheck = when {
+            current.caretOutside -> "caret_outside_fix"
+            current.composingOverFix -> "composition_over_fix"
+            start != end -> "selection_is_range"
+            else -> "caret_at_fix"
+        }
+        scheduleSettle(current)
+    }
+
+    /**
+     * Phone users rarely move the caret away from a fix: they send, dictate again, put the keyboard away, or stop. So a
+     * candidate finishes when the field goes quiet: [CARET_SETTLE_MS] after the caret left it (strong), [QUIET_MS] with
+     * no edit (weak), or [COMPOSING_QUIET_MS] while the keyboard still composes over it (weak). Every edit restarts it.
+     * The deadline moves with it, up to [MAX_WATCH_MS], so a fix made late still gets its quiet window.
+     */
+    private fun scheduleSettle(current: Observation) {
+        main.removeCallbacks(settle)
+        if (current.deciding || current.candidate == null) return
+        val (delay, signal) = when {
+            current.caretOutside -> CARET_SETTLE_MS to FinishSignal(CARET_LEFT, strong = true)
+            current.composingOverFix -> COMPOSING_QUIET_MS to FinishSignal(QUIET, strong = false)
+            else -> QUIET_MS to FinishSignal(QUIET, strong = false)
+        }
+        val at = SystemClock.uptimeMillis() + delay
+        current.settleSignal = signal
+        extendDeadline(current, at + SETTLE_MARGIN_MS)
+        main.postAtTime(settle, at)
+    }
+
+    private fun extendDeadline(current: Observation, until: Long) {
+        val target = minOf(until, current.armedAt + MAX_WATCH_MS)
+        if (target <= current.deadline) return
+        current.deadline = target
+        main.removeCallbacks(expire)
+        main.postAtTime(expire, target)
+    }
+
+    /** Main only: [action] once no source read is in flight and no text event waits, so it sees every edit. */
+    private fun whenDrained(current: Observation, action: () -> Unit) {
+        if (!sourceReadInFlight && current.queuedEvents.isEmpty()) action() else current.drainActions.add(action)
+    }
+
+    /** The next dictation starts: a candidate finishes now (strong), before the new take can change the field. */
+    fun finishForNextTake() {
+        val current = watch ?: return
+        if (current.deciding) {
+            // A claim already confirmed and held for a strong end gets it: the fix stood until this take began.
+            if (current.confirmed && !current.reverted) {
+                current.endedByNextTake = true
+                current.strongEnd.complete(true)
             }
-            current.firstCaretOutside = start.takeIf { recordsMove }
             return
         }
+        if (current.candidate == null) { cancel("new_take"); return }
+        whenDrained(current) { finish(current, FinishSignal(NEXT_TAKE, strong = true)) }
+    }
+
+    /** Left the field (keyboard away, another field or app): a weak finish, unless the last edit was just now. */
+    private fun finishOnLeave(current: Observation, detail: String) {
+        if (current.deciding) return
+        if (current.candidate == null) { cancel("input_session_changed detail=$detail"); return }
+        if (SystemClock.uptimeMillis() - current.editTime < MIN_QUIET_BEFORE_LEAVE_MS) { cancel("left_mid_edit detail=$detail"); return }
+        whenDrained(current) { finish(current, FinishSignal(LEFT_FIELD, strong = false)) }
+    }
+
+    /**
+     * Hands the current candidate to the judge, after the editor itself shows the field as the watch holds it (off main,
+     * no focus or caret needed: a reconnect, a hidden keyboard or the next take all leave the text in place). Text events
+     * during that read wait, then go through the confirmed-fix guard. A claim is not final: an edit to the fix before the
+     * save withdraws it and the watch carries on, at most [MAX_CLAIMS] times.
+     */
+    private fun finish(current: Observation, signal: FinishSignal) {
+        if (watch !== current || current.deciding) return
+        val candidate = current.candidate ?: return
+        if (!DictionaryConsent.allowed) return
+        if (sourceReadInFlight || current.queuedEvents.isNotEmpty()) { whenDrained(current) { finish(current, signal) }; return }
+        if (current.claims >= MAX_CLAIMS) { cancel("claims_exhausted"); return }
+        main.removeCallbacks(settle)
+        main.removeCallbacks(depart)
+        val claim = ++current.claims
         current.deciding = true
-        current.finishCaret = start
-        current.job = onFinished(candidate, {
-            // Every keyboard reconnect is proved at its start, and selection updates count only from the proved session,
-            // so a confirm needs no second focus read (r2 #3: one would let a quick Send cancel a good fix).
-            fun eligible() = watch === current && DictionaryConsent.allowed &&
-                current.target.isCurrent() && SystemClock.uptimeMillis() < current.deadline &&
-                current.inputGeneration != NO_INPUT && current.pendingGeneration == null
+        current.signal = signal
+        val strongEnd = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        current.strongEnd = strongEnd
+        current.pinnedCheckPending = true
+        extendDeadline(current, SystemClock.uptimeMillis() + CLAIM_HOLD_MS)
+        note(current, "Finishing: trigger=${signal.trigger} evidence=${if (signal.strong) "strong" else "weak"} claim=$claim")
+        current.job = onFinished(FinishedClaim(candidate, current.takeId, signal.strong, confirm = {
+            fun eligible() = watch === current && current.claims == claim && DictionaryConsent.allowed &&
+                current.target.isCurrent() && SystemClock.uptimeMillis() < current.deadline
             val verify = current.target.verifyForSave
-            suspend fun pinnedFinishShown(): Boolean {
-                current.pinnedCheckPending = true
-                try {
-                    return withContext(Dispatchers.IO) {
-                        runCatching { pinnedEditorShowsFinish(current.target.node, current.text, current.finishCaret) }.getOrDefault(false)
-                    }
-                } finally {
-                    current.pinnedCheckPending = false
+            val refused = try {
+                when {
+                    !eligible() -> "watch_ineligible_before_verify"
+                    verify != null && !withContext(Dispatchers.IO) {
+                        runCatching { verify { watch === current && DictionaryConsent.allowed && SystemClock.uptimeMillis() < current.deadline } }.getOrDefault(false)
+                    } -> "editor_verification_failed"
+                    !eligible() -> "watch_ineligible_after_verify"
+                    // The editor itself must show the field as held: ties the finish to the pinned editor, whatever
+                    // field the keyboard's last session was on (r5 #1).
+                    !withContext(Dispatchers.IO) {
+                        runCatching { pinnedEditorShowsText(current.target.node, current.text) }.getOrDefault(false)
+                    } -> "editor_not_showing_fix"
+                    !eligible() -> "watch_ineligible_after_editor_check"
+                    else -> null
                 }
-            }
-            // Same checks in the same order; each refusal names the one that failed.
-            val refused = when {
-                !eligible() -> "watch_ineligible_before_verify"
-                verify != null && !withContext(Dispatchers.IO) {
-                    runCatching { verify { watch === current && DictionaryConsent.allowed && SystemClock.uptimeMillis() < current.deadline } }.getOrDefault(false)
-                } -> "editor_verification_failed"
-                !eligible() -> "watch_ineligible_after_verify"
-                // After a reconnect the keyboard's caret moves may come from another field with the same text (r5 #1):
-                // the pinned editor itself must show the field as held, with its own caret where the moves ended.
-                current.reconnected && !pinnedFinishShown() -> "pinned_editor_not_finished_after_restart"
-                !eligible() -> "watch_ineligible_after_pinned_check"
-                else -> null
+            } finally {
+                current.pinnedCheckPending = false
             }
             if (refused != null) {
                 note(current, "Claim refused: check=$refused")
-                // A text event held during the pinned read is unverified: it ends the watch, as one during a handoff does.
-                if (current.heldEvents.isNotEmpty() || current.heldSessionChange) {
-                    val why = if (current.heldEvents.isNotEmpty()) "text_event_in_window_after_handoff" else "input_session_changed"
-                    current.heldEvents.clear()
-                    current.heldSessionChange = false
-                    if (watch === current) cancel(why)
+                if (watch === current && current.claims == claim) {
+                    if (current.heldSessionChange) {
+                        current.heldEvents.clear()
+                        current.heldSessionChange = false
+                        cancel("input_session_changed")
+                    } else if (current.heldEvents.isNotEmpty()) {
+                        // Edits made during the read: the claim is withdrawn and they are read like any other.
+                        withdraw(current, "edited_during_claim")
+                        val held = current.heldEvents.toList()
+                        current.heldEvents.clear()
+                        held.forEach { if (watch === current) onTextChanged(it) }
+                    } else if (current.signal?.trigger.let { it == QUIET || it == CARET_LEFT } && current.claims < MAX_CLAIMS) {
+                        // The editor may show an edit whose event has not arrived yet: wait for the field to go quiet again.
+                        withdraw(current, "editor_differs")
+                        scheduleSettle(current)
+                    } else {
+                        cancel("claim_refused")
+                    }
                 }
                 false
             } else {
@@ -510,12 +696,7 @@ internal class DictionaryEditWatch(
                 current.fixEnd = candidate.end
                 note(current, "Confirmed fix in editor")
                 // The undo guard stays up while the judge may still run; the watch's other checks no longer withdraw it.
-                val hold = SystemClock.uptimeMillis() + CONFIRMED_HOLD_MS
-                if (hold > current.deadline) {
-                    current.deadline = hold
-                    main.removeCallbacks(expire)
-                    main.postAtTime(expire, hold)
-                }
+                extendDeadline(current, SystemClock.uptimeMillis() + CONFIRMED_HOLD_MS)
                 // Held events replay now, on main and in order, through the confirmed-fix guard (r6 #2).
                 val held = current.heldEvents.toList()
                 current.heldEvents.clear()
@@ -525,14 +706,15 @@ internal class DictionaryEditWatch(
                     current.heldSessionChange = false
                     if (watch === current) keepConfirmedForSend(current)
                 }
-                true
+                current.claims == claim && !current.reverted
             }
-        }, {
+        }, stillWanted = stillWanted@{
             // A clear seen after confirmation is decided by its source (bounded; unknown withdraws), checked again on main
             // after the editor read, since a clear can arrive during it.
             suspend fun clearOk(): Boolean =
                 current.sendCheck?.let { kotlinx.coroutines.withTimeoutOrNull(SEND_CHECK_WAIT_MS) { it.await() } ?: false } ?: true
-            if (!clearOk() || current.reverted) return@onFinished false
+            fun standing() = current.claims == claim && !current.reverted
+            if (!clearOk() || !standing()) return@stillWanted false
             val editorAgrees = withContext(Dispatchers.IO) { runCatching { editorStillAgrees(current) }.getOrDefault(false) }
             // After a reconnect an empty editor is no evidence by itself, but its clear event can still be on its way
             // (Android delivers it up to the notification timeout late): wait a bounded time for it, then for its source
@@ -543,8 +725,48 @@ internal class DictionaryEditWatch(
                 kotlinx.coroutines.withTimeoutOrNull(CLEAR_ARRIVAL_WAIT_MS) { current.clearSeen.await() }
             }
             // A clear verified as the original editor's (a Send) outranks the snapshot, which may already show the next draft.
-            clearOk() && !current.reverted && (editorAgrees || current.sent)
-        })
+            clearOk() && standing() && (editorAgrees || current.sent)
+        }, strongEnd = { strongEnd.await() && current.claims == claim && !current.reverted }))
+    }
+
+    /**
+     * Send: the original editor was emptied in one step while a candidate stood (a source-verified clear event, or a
+     * keyboard restart on the same, focused field that reads empty). The candidate as it stood before the clear is the
+     * finished fix (strong). Composition over it does not matter: an app's Send button empties the field without asking
+     * the keyboard to finish its word. Whatever is typed next is a new message.
+     */
+    private fun finishSend(current: Observation, via: String) {
+        if (watch !== current || current.deciding) return
+        val candidate = current.candidate ?: run { cancel("field_cleared_before_fix"); return }
+        if (current.claims >= MAX_CLAIMS) { cancel("claims_exhausted"); return }
+        main.removeCallbacks(settle)
+        main.removeCallbacks(depart)
+        val claim = ++current.claims
+        current.deciding = true
+        current.confirmed = true
+        current.sent = true
+        current.signal = FinishSignal(SEND, strong = true)
+        current.sendCheck = kotlinx.coroutines.CompletableDeferred(true)
+        current.clearSeen.complete(Unit)
+        current.text = ""
+        current.queuedEvents.clear()
+        extendDeadline(current, SystemClock.uptimeMillis() + CONFIRMED_HOLD_MS)
+        note(current, "Finishing: trigger=$SEND via=$via evidence=strong claim=$claim")
+        current.job = onFinished(FinishedClaim(candidate, current.takeId, strong = true,
+            confirm = { watch === current && DictionaryConsent.allowed }, stillWanted = { !current.reverted }, strongEnd = { true }))
+    }
+
+    /** Main only: a claim not yet saved is withdrawn (its judge ends) and the watch reads edits again. */
+    private fun withdraw(current: Observation, why: String) {
+        current.job?.cancel()
+        current.strongEnd.complete(false)
+        current.job = null
+        current.deciding = false
+        current.confirmed = false
+        current.signal = null
+        current.caretOutside = false
+        current.composingOverFix = false
+        note(current, "Claim withdrawn: check=$why")
     }
 
     /**
@@ -555,6 +777,9 @@ internal class DictionaryEditWatch(
         // After a clear the fix's span is gone and the clear's source alone decides (the save waits for that answer):
         // later text, such as the next message, is not about the fix.
         if (current.sendCheck != null) return null
+        // Finished by the next dictation: checked in the editor before that take could write, and its words are not a
+        // change to the fix.
+        if (current.signal?.trigger == NEXT_TAKE || current.endedByNextTake) return null
         if (before != current.text) return "text_chain_broken_after_confirm"
         if (change == null) return "fix_unknown_after_confirm"
         // Texts are folded on read, so an event that only swapped a space for a no-break space (Gmail) leaves the field
@@ -586,8 +811,10 @@ internal class DictionaryEditWatch(
                 (android.os.Build.VERSION.SDK_INT >= 34 && snapshot.isAccessibilityDataSensitive)
             val own = source != null && (source == current.target.node || source == current.target.eventHost) &&
                 !eventProtected && runCatching { source.refresh() && !source.isLearningProtected() }.getOrDefault(false)
-            // Answered whatever the watch does meanwhile: the save consumes it even after the editor is gone.
+            // Answered whatever the watch does meanwhile: the save consumes it even after the editor is gone. A Send is
+            // the strong end a weak claim held back for.
             if (own) current.sent = true else current.reverted = true
+            current.strongEnd.complete(own)
             check.complete(own)
             main.post {
                 if (watch !== current) return@post
@@ -603,7 +830,7 @@ internal class DictionaryEditWatch(
      * Any other text means an edit the delayed events have not delivered yet, so the fix is withdrawn.
      */
     private fun editorStillAgrees(current: Observation): Boolean {
-        if (current.sent) return true
+        if (current.sent || current.signal?.trigger == NEXT_TAKE || current.endedByNextTake) return true
         // After a reconnect only a verified Send or the editor itself showing the text as held is evidence (r7 #3).
         if (!current.target.isCurrent()) return !current.reconnected
         val node = current.target.node
@@ -623,8 +850,7 @@ internal class DictionaryEditWatch(
             current.deciding && current.job?.isActive == true -> "handed_off_job_active"
             current.deciding -> "handed_off_job_done"
             current.candidate == null -> "no_candidate"
-            current.hadOverlappingComposition -> "candidate_not_finished overlappingComposition=true lastSelection=${current.lastSelectionCheck}"
-            else -> "candidate_not_finished firstCaretOutside=${current.firstCaretOutside != null} lastSelection=${current.lastSelectionCheck}"
+            else -> "candidate_not_finished claims=${current.claims} lastSelection=${current.lastSelectionCheck}"
         }
         return "deadline_passed state=$state readPending=$sourceReadInFlight"
     }
@@ -641,6 +867,26 @@ internal class DictionaryEditWatch(
         // The keyboard connection ended and no new one has started on the original field yet.
         const val NO_INPUT = -1L
         const val WATCH_MS = 20_000L
+        // The latest a quiet window can move the deadline to, from arming.
+        const val MAX_WATCH_MS = 30_000L
+        // Quiet windows (see scheduleSettle).
+        const val CARET_SETTLE_MS = 1_500L
+        const val QUIET_MS = 3_000L
+        const val COMPOSING_QUIET_MS = 5_000L
+        const val SETTLE_MARGIN_MS = 200L
+        // A keyboard that finished with no restart on the field by then has gone (WhatsApp restarts within about 1 s).
+        const val DEPART_WAIT_MS = 1_500L
+        // Leaving the field or the deadline right after an edit is a half-typed word, not a finish.
+        const val MIN_QUIET_BEFORE_LEAVE_MS = 600L
+        // How long a claim may take to read the editor before the watch's own deadline would refuse it.
+        const val CLAIM_HOLD_MS = 3_000L
+        const val MAX_CLAIMS = 2
+        const val SEND = "send"
+        const val CARET_LEFT = "caret_left"
+        const val QUIET = "quiet"
+        const val NEXT_TAKE = "next_dictation"
+        const val LEFT_FIELD = "left_field"
+        const val DEADLINE = "deadline"
         // The judge's whole budget plus margin for the language check and the save.
         const val SEND_CHECK_WAIT_MS = 1_000L
         // Text events that may wait for an earlier source read; more is a burst the watch cannot follow.
@@ -672,20 +918,20 @@ internal const val RECONNECT_TEXT_CHARS = 2_048
 internal const val RECONNECT_TIE_MAX_CHARS = 1_024
 
 /**
- * Off main: the pinned editor, read fresh through a private copy, shows exactly [known] with a collapsed caret at
- * [caret]. Ties a finish seen by the keyboard after a reconnect to the watched field itself, not to whichever field the
- * new keyboard session edits.
+ * Off main: the pinned editor, read fresh through a private copy, is unprotected, not showing its hint, and shows exactly
+ * [known]. Ties a finish to the watched field itself, not to whichever field the keyboard last edited.
  */
-internal fun pinnedEditorShowsFinish(node: AccessibilityNodeInfo, known: String, caret: Int): Boolean {
+internal fun pinnedEditorShowsText(node: AccessibilityNodeInfo, known: String): Boolean {
     val copy = AccessibilityNodeInfo.obtain(node)
     return try {
-        copy.refresh() && !copy.isLearningProtected() && finishShownOnField(
-            copy.isFocused, copy.textSelectionStart, copy.textSelectionEnd, copy.text?.toString(), known, caret,
-        )
+        copy.refresh() && !copy.isLearningProtected() && editorShowsText(copy.isShowingHintText, copy.text?.toString(), known)
     } finally {
         copy.recycle()
     }
 }
+
+internal fun editorShowsText(showingHint: Boolean, fieldText: String?, known: String): Boolean =
+    !showingHint && known.isNotEmpty() && fieldText != null && AccessibilityInsertionRules.foldSpaces(fieldText) == known
 
 /** Off main: the pinned editor, refreshed through a private copy, is unprotected and empty or showing its hint. */
 internal fun pinnedEditorLooksCleared(node: AccessibilityNodeInfo): Boolean {
@@ -697,10 +943,6 @@ internal fun pinnedEditorLooksCleared(node: AccessibilityNodeInfo): Boolean {
         copy.recycle()
     }
 }
-
-internal fun finishShownOnField(focused: Boolean, selStart: Int, selEnd: Int, fieldText: String?, known: String, caret: Int): Boolean =
-    focused && caret >= 0 && selStart == caret && selEnd == caret && fieldText != null &&
-        AccessibilityInsertionRules.foldSpaces(fieldText) == known
 
 /**
  * Whether a keyboard reconnect may leave the watch running: never once a fix is handed to the judge (that path keeps its
@@ -742,8 +984,51 @@ internal class TextChange private constructor(val start: Int, val end: Int, val 
             return TextChange(from, from + removed, added - removed, after, after.isEmpty())
         }
 
+        /** The smallest single change that turns [before] into [after]: common start, then common end. */
+        fun between(before: String, after: String): TextChange {
+            val prefix = before.commonPrefixWith(after).length
+            val suffix = before.substring(prefix).commonSuffixWith(after.substring(prefix)).length
+            return TextChange(prefix, before.length - suffix, after.length - before.length, after, after.isEmpty())
+        }
+
         private fun wordPart(char: Char): Boolean = FinishedEditCandidate.wordPart(char)
     }
+}
+
+/**
+ * Where the dictated words stand in the field: [start, end), and where the last change to them ended ([editStart],
+ * [editEnd], -1 before any), so typing that continues an edit at the region's edge joins it.
+ */
+internal data class DictatedRegion(val start: Int, val end: Int, val editStart: Int = -1, val editEnd: Int = -1)
+
+/**
+ * Where [region] of [before] stands in [after]. The change is the event's own range when it agrees with its texts and is
+ * not a whole-buffer replace (Compose and WebView report those), else the smallest change between the texts. A change
+ * belongs to the dictated words when it overlaps them, joins a word to them, or adds word characters at their end where
+ * a word ends or where the last edit of them ended (a word deleted, then retyped). Anything else is outside: before them
+ * it moves them, after them it leaves them. A space or punctuation typed at their end is outside, so words typed after
+ * the dictation never join it. A clear empties them.
+ */
+internal fun trackRegion(before: String, after: String, range: Triple<Int, Int, Int>?, region: DictatedRegion): DictatedRegion {
+    if (after.isEmpty()) return DictatedRegion(0, 0, 0, 0)
+    val fromEvent = range?.let { (from, added, removed) -> TextChange.fromEvent(before, after, from, added, removed) }
+    val wholeBuffer = range != null && range.first == 0 && range.third == before.length && range.second == after.length
+    val change = fromEvent?.takeUnless { wholeBuffer || it.emptied } ?: TextChange.between(before, after)
+    val inserted = after.substring(change.start, change.end + change.delta)
+    val overlaps = change.start < region.end && change.end > region.start
+    val wordEndsHere = region.end > region.start && FinishedEditCandidate.wordPart(before[region.end - 1])
+    val atEnd = change.start == region.end && inserted.firstOrNull()?.let(FinishedEditCandidate::wordPart) == true &&
+        (wordEndsHere || region.end == region.editEnd)
+    val atStart = change.end == region.start && inserted.lastOrNull()?.let(FinishedEditCandidate::wordPart) == true &&
+        region.start == region.editStart
+    val joins = inserted.isEmpty() && change.start < change.end && !overlaps && change.touches(region.start, region.end)
+    if (overlaps || atEnd || atStart || joins) {
+        val end = change.end + change.delta
+        return DictatedRegion(minOf(region.start, change.start), maxOf(region.end + change.delta, end), change.start, end)
+    }
+    if (change.end > region.start) return region
+    fun moved(position: Int) = if (position >= change.end) position + change.delta else position
+    return DictatedRegion(region.start + change.delta, region.end + change.delta, moved(region.editStart), moved(region.editEnd))
 }
 
 /**

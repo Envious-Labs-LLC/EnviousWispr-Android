@@ -1,0 +1,139 @@
+package com.envi.wispr.paste
+
+import com.envi.wispr.dictionary.FinishedEditCandidate
+import com.envi.wispr.dictionary.ObservedInsertion
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** How people fix a dictated word on a phone: the fix is found whatever else they type around it. */
+class PhoneFixCandidateTest {
+    private val dictated = "I use Visprize to do UAT. "
+    private val insertion = ObservedInsertion(dictated, 0, dictated.length)
+
+    /** Replays typed edits through the region tracker, one text change at a time, as the watch does. */
+    private class Field(var text: String, start: Int, end: Int) {
+        var region = DictatedRegion(start, end)
+        val start get() = region.start
+        val end get() = region.end
+        fun replace(from: Int, to: Int, with: String) {
+            val after = text.substring(0, from) + with + text.substring(to)
+            region = trackRegion(text, after, Triple(from, with.length, to - from), region)
+            text = after
+        }
+        fun type(at: Int, chars: String) = chars.forEachIndexed { i, c -> replace(at + i, at + i, c.toString()) }
+        fun backspace(at: Int, count: Int) = repeat(count) { replace(at - it - 1, at - it, "") }
+    }
+
+    private fun candidate(field: Field, rejected: MutableList<String> = mutableListOf()) =
+        FinishedEditCandidate.from(insertion, field.text, field.start, field.end) { rejected += it }
+
+    @Test
+    fun aLetterByLetterRetypeIsTheFix() {
+        val field = Field(dictated, 0, dictated.length)
+        field.backspace(14, 8)
+        field.type(6, "WisprEyes")
+        val fix = checkNotNull(candidate(field))
+        assertEquals("Visprize", fix.original)
+        assertEquals("WisprEyes", fix.replacement)
+        assertEquals("WisprEyes", field.text.substring(fix.start, fix.end))
+    }
+
+    @Test
+    fun textTypedAfterTheDictationKeepsTheFix() {
+        val field = Field(dictated, 0, dictated.length)
+        field.replace(6, 14, "WisprEyes")
+        field.type(field.text.length, "See you soon")
+        assertEquals("WisprEyes", checkNotNull(candidate(field)).replacement)
+    }
+
+    @Test
+    fun textTypedBeforeTheDictationKeepsTheFix() {
+        val field = Field(dictated, 0, dictated.length)
+        field.replace(6, 14, "WisprEyes")
+        field.type(0, "Hi. ")
+        val fix = checkNotNull(candidate(field))
+        assertEquals("WisprEyes", field.text.substring(fix.start, fix.end))
+    }
+
+    @Test
+    fun aReplacedLastWordThenMoreWordsLearnsOnlyTheWord() {
+        val casual = "I use Visprize"
+        val field = Field(casual, 0, casual.length)
+        field.backspace(14, 8)
+        field.type(6, "WisprEyes and it rocks")
+        val fix = checkNotNull(FinishedEditCandidate.from(ObservedInsertion(casual, 0, casual.length), field.text, field.start, field.end))
+        assertEquals("WisprEyes", fix.replacement)
+    }
+
+    @Test
+    fun punctuationChangedBesideTheFixIsIgnored() {
+        val field = Field(dictated, 0, dictated.length)
+        field.replace(6, 14, "WisprEyes")
+        field.replace(field.text.indexOf('.'), field.text.indexOf('.') + 1, "!")
+        assertEquals("WisprEyes", checkNotNull(candidate(field)).replacement)
+    }
+
+    @Test
+    fun twoSeparateWordFixesAreNoCandidate() {
+        val field = Field(dictated, 0, dictated.length)
+        field.replace(6, 14, "WisprEyes")
+        field.replace(field.text.indexOf("UAT"), field.text.indexOf("UAT") + 3, "QA")
+        val rejected = mutableListOf<String>()
+        assertNull(candidate(field, rejected))
+        assertEquals(listOf("several_word_edits"), rejected)
+    }
+
+    @Test
+    fun aGboardSuggestionPickInTwoStepsLandsTheWord() {
+        val field = Field(dictated, 0, dictated.length)
+        field.replace(6, 14, "")
+        field.replace(6, 6, "WisprEyes")
+        assertEquals("WisprEyes", checkNotNull(candidate(field)).replacement)
+    }
+
+    @Test
+    fun aWholeBufferEventStillFindsTheChange() {
+        val after = dictated.replace("Visprize", "WisprEyes")
+        val region = trackRegion(dictated, after, Triple(0, after.length, dictated.length), DictatedRegion(0, dictated.length))
+        assertEquals("WisprEyes", checkNotNull(FinishedEditCandidate.from(insertion, after, region.start, region.end)).replacement)
+    }
+
+    @Test
+    fun aBackspaceStoppedHalfWayIsNotLearned() {
+        val field = Field(dictated, 0, dictated.length)
+        field.backspace(14, 4)
+        val rejected = mutableListOf<String>()
+        assertNull(candidate(field, rejected))
+        assertEquals(listOf("unfinished_deletion"), rejected)
+    }
+
+    @Test
+    fun deletionRuleMatchesTheMac() {
+        assertTrue(FinishedEditCandidate.isDeletionOnly("Visprize", "Visp"))
+        assertTrue(FinishedEditCandidate.isDeletionOnly("John Smith", "John"))
+        assertTrue(FinishedEditCandidate.isDeletionOnly("test experience", "texperience"))
+        assertFalse(FinishedEditCandidate.isDeletionOnly("Saurabhs", "Saurabh"))
+        assertFalse(FinishedEditCandidate.isDeletionOnly("Whisper", "Wispr"))
+        assertFalse(FinishedEditCandidate.isDeletionOnly("Whisper Eyes", "WisprEyes"))
+        assertFalse(FinishedEditCandidate.isDeletionOnly("Visprize", "WisprEyes"))
+    }
+
+    @Test
+    fun aTwoWordNameJoinedIsOneFix() {
+        val text = "I use Wispr Eyes daily. "
+        val fix = checkNotNull(FinishedEditCandidate.from(ObservedInsertion(text, 0, text.length), "I use WisprEyes daily. "))
+        assertEquals("Wispr Eyes", fix.original)
+        assertEquals("WisprEyes", fix.replacement)
+    }
+
+    @Test
+    fun aSpaceTypedAtTheEndOfTheDictationIsOutsideIt() {
+        val casual = "I use Visprize"
+        val field = Field(casual, 0, casual.length)
+        field.type(casual.length, " ok")
+        assertEquals(0 to casual.length, field.start to field.end)
+    }
+}

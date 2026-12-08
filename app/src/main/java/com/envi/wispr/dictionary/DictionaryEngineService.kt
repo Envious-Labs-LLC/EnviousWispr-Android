@@ -62,6 +62,16 @@ class DictionaryEngineService : Service() {
             if (callback != null) publish(callback, null)
         }
 
+        override fun judgeEditScored(
+            original: String?,
+            replacement: String?,
+            context: String?,
+            deadlineElapsedMs: Long,
+            callback: IDictionaryEditScore?,
+        ) {
+            runCatching { callback?.scored(false, 0.0) }
+        }
+
         // Unkeyed calls from before B6-R9: a check only ever scores a state warmed for its own take, so these abstain.
         override fun checkUse(
             word: String?,

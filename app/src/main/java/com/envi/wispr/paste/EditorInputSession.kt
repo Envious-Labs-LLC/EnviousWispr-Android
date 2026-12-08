@@ -60,7 +60,7 @@ internal class EditorInputSession(service: AccessibilityService) : InputMethod(s
     fun observationGeneration(packageName: String, captured: Captured): Long? {
         val info = currentInputEditorInfo ?: return null
         if (!isLive(captured) || captured.packageName != packageName || info.packageName != packageName ||
-            info.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING != 0
+            optsOutOfLearning(info)
         ) return null
         return captured.generation
     }
@@ -78,7 +78,12 @@ internal class EditorInputSession(service: AccessibilityService) : InputMethod(s
         endLive()
         livePackage = attribute.packageName
         generation += 1
-        dictionaryWatch?.inputSessionChanged()
+        // The field's own text as the app hands it to the keyboard: how the watch ties a reconnect to its field (#574).
+        // Read lazily: only a live watch in the same app on a field that allows learning asks for it.
+        dictionaryWatch?.inputStarted(attribute.packageName, generation, optsOutOfLearning(attribute)) {
+            val initial = attribute.getInitialSurroundingText(RECONNECT_TEXT_CHARS, RECONNECT_TEXT_CHARS, 0)
+            (initial?.offset ?: -1) to initial?.text?.toString()
+        }
         DebugLogger.debug(TAG, "Input started on the pipe: package=${attribute.packageName} restarting=$restarting generation=$generation")
     }
 
@@ -86,9 +91,12 @@ internal class EditorInputSession(service: AccessibilityService) : InputMethod(s
         super.onFinishInput()
         endLive()
         generation += 1
-        dictionaryWatch?.inputSessionChanged()
+        dictionaryWatch?.inputFinished()
         DebugLogger.debug(TAG, "Input finished on the pipe: generation=$generation")
     }
+
+    /** A field that asks keyboards not to learn from it: never watched, at arming or at any later start. */
+    private fun optsOutOfLearning(info: EditorInfo): Boolean = info.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING != 0
 
     /** The current session, or null when no editor has input started on this pipe right now. */
     fun capture(): Captured? {

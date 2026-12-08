@@ -60,7 +60,7 @@ internal object SnippetTransfer {
         val candidates = mutableListOf<Snippet>()
         val existing = mutableListOf<Snippet>()
         // An untouched built-in example never blocks the user's own snippet with the same trigger.
-        val examples = current.snippets.filter { it.isUneditedExample() }.mapTo(mutableSetOf()) { it.words }
+        val examples = current.snippets.filter { it.isUneditedExample() }.associate { it.words to it.expansion }
         val keys = current.snippets.filterNot { it.isUneditedExample() }.mapTo(mutableSetOf()) { it.words }
         var skipped = 0
         var scalars = 0
@@ -70,7 +70,9 @@ internal object SnippetTransfer {
             scalars += entrySize(item)
             require(scalars <= 4_000_000) { "This snippet import is too large." }
             require(candidates.size + existing.size < CANDIDATE_LIMIT) { "Import up to 5,000 snippets at once." }
-            if (keys.add(item.words)) candidates += item else existing += item
+            // Text identical to an untouched example is already included; the example keeps its badge.
+            if (examples[item.words] == item.expansion) existing += item
+            else if (keys.add(item.words)) candidates += item else existing += item
         }
         when (chosen) {
             SnippetFormat.JSON -> backup(text).snippets.forEach { row(it.trigger, it.expansion) }
@@ -107,7 +109,7 @@ internal object SnippetTransfer {
             SnippetFormat.AUTO -> error("Format must be resolved before import")
         }
         require(candidates.isNotEmpty() || existing.isNotEmpty()) { "No snippets found. Use a trigger and text on each row." }
-        val replaces = candidates.filter { it.words in examples }.mapTo(mutableSetOf()) { it.id }
+        val replaces = candidates.filter { it.words in examples.keys }.mapTo(mutableSetOf()) { it.id }
         return SnippetImport(current.snippets, candidates, existing, skipped, if (ambiguous) text else null, chosen, replaces)
     }
 

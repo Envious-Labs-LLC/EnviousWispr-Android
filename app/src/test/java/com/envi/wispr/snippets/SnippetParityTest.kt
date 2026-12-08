@@ -91,6 +91,9 @@ class SnippetParityTest {
         assertEquals(setOf(own.candidates.single().id), own.replacesExample)
         val saved = own.commit(fresh, own.replacesExample).snippets.filter { it.trigger == "my signature" }
         assertEquals(listOf("Best, Sam"), saved.map { it.expansion })
+        val same = SnippetTransfer.preview(SnippetSerializer.encode(fresh), SnippetFormat.JSON, fresh)
+        assertTrue(same.candidates.isEmpty())
+        assertEquals(fresh.snippets.size, same.alreadySaved.size)
         val edited = SnippetLibrary(snippets = starterSnippets().map { if (it.trigger == "my signature") it.copy(expansion = "Mine") else it })
         assertEquals(1, SnippetTransfer.preview("my signature = Best, Sam", SnippetFormat.LIST, edited).alreadySaved.size)
         val long = "a".repeat(19_000)

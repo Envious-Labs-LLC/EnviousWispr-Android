@@ -138,12 +138,16 @@ class PhoneFinishSignalsTest {
 
     @Test
     fun `words typed beside a fix keep it, for the too-long rejection only`() {
-        // Codex review p5 #1: "WisprEyes" then " on my old laptop" typed after it is still the fix.
-        val kept = body(watch, "private fun keptBeside(")
-        assertTrue(kept.indexOf("if (rejected != \"correction_not_a_term\") return null") in 0 until kept.indexOf("FinishedEditCandidate(previous.original"))
-        assertTrue(kept.contains("if (change.touches(previous.start, previous.end)) return null"))
-        assertTrue(kept.contains("after.substring(start, end) != previous.replacement"))
-        assertTrue(body(watch, "private fun accept(").contains("?: previous?.let { keptBeside(it, read.first, read.second, range, rejected) }"))
-        assertTrue(body(watch, "private fun guardFix(").contains("?: keptBeside(claimed, before, change.after, change.range(), rejected)"))
+        // Codex review p5 #1, p6 #1: the fix as last made on the dictated word is kept through text typed beside it, and
+        // is the fallback when that text makes the changed run too long, whether typed at once or word by word.
+        val beside = body(watch, "private fun besideOnly(")
+        assertTrue(beside.indexOf("if (change.touches(anchor.start, anchor.end)) return null") in 0 until beside.indexOf("FinishedEditCandidate(anchor.original"))
+        assertTrue(beside.contains("change.after.substring(start, end) != anchor.replacement"))
+        val accept = body(watch, "private fun accept(")
+        assertTrue(accept.contains("?: anchor?.takeIf { rejected == \"correction_not_a_term\" }"))
+        assertTrue(accept.contains("current.anchor = anchor ?: current.candidate"))
+        val guard = body(watch, "private fun guardFix(")
+        assertTrue(guard.contains("?: anchor?.takeIf { rejected == \"correction_not_a_term\" }"))
+        assertTrue(guard.contains("current.anchor = anchor ?: now"))
     }
 }

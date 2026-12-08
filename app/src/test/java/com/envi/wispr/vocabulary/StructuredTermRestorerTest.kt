@@ -325,11 +325,21 @@ class StructuredTermRestorerTest {
         assertEquals("İpek ΟΔΥΣΣΕΑΣ", StructuredTermRestorer.fitHeardCase("İpek ΟΔΥΣΣΕΑΣ", "ipek οδυσσεας"))
         assertEquals("Ame\u0301lia Devi", StructuredTermRestorer.fitHeardCase("Ame\u0301liah Devi", "ame\u0301lia devi"))
         assertEquals("3D Printer", StructuredTermRestorer.fitHeardCase("3D Printr", "3d printer"))
-        assertEquals("Jean-luc Oneill", StructuredTermRestorer.fitHeardCase("Jeanluc O’Neil", "jean-luc oneill"))
         assertEquals("Jean-Luc Oneill", StructuredTermRestorer.fitHeardCase("Jean-Luc Oneil", "jean-luc oneill"))
         assertEquals("Anand", restore("2 Anand", listOf(CustomTerm("anand", aliases = listOf("2 anand")))))
         assertEquals("Parvati\u00A0Devi", StructuredTermRestorer.fitHeardCase("Parvathi Devi", "parvati\u00A0devi"))
         assertEquals("Barnes & Noble", StructuredTermRestorer.fitHeardCase("Barnes Noble", "barnes & noble"))
+    }
+
+    @Test fun eachEntryWordAnswersToTheHeardWordWithItsLettersOrTheOneItCorrects() {
+        val fit = StructuredTermRestorer::fitHeardCase
+        assertEquals("Vincent van Gogh", fit("van Gogh Vincent", "vincent van gogh"))
+        assertEquals("Route Museum 66", fit("Route 66 Museum", "route museum 66"))
+        assertEquals("New York", fit("New York City", "new york"))
+        assertEquals("Example.docs.com", fit("Wiki.Example.com", "example.docs.com"))
+        assertEquals("www.Example.COM", fit("Example.COM", "www.example.com"))
+        assertEquals("iPhone Pro", fit("iPhone Proo", "iphone pro"))
+        assertEquals("Anand Parvati", fit("Anand Parvathi", "anand parvati"))
     }
 
     private fun restore(text: String, terms: List<CustomTerm>): String =

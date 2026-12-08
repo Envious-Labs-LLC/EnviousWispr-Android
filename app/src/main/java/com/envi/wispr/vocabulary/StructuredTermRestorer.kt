@@ -405,70 +405,104 @@ internal object StructuredTermRestorer {
 
     fun compile(terms: List<CustomTerm>): Matcher = Matcher(terms)
 
+    /** How alike a heard word and an entry word must be ([score]) for the entry word to be its correction. */
+    private const val CORRECTION_RESEMBLANCE = 0.6
+
     /**
      * An entry written with its own capitals ("WisprEyes", "iPhone") is the spelling to use. An entry with no
      * capitals ("anand", as an import or sync may store a name) says only which letters, so the heard words keep
-     * their capitals: a case-only match leaves the heard text as it was, and a corrected span keeps each heard
-     * word's capital first letter ("Irvind" with entry "arvind" becomes "Arvind"; "Parvathi Devi" with entry
-     * "parvati devi" becomes "Parvati Devi"). When the heard and entry words do not pair up one to one, only the
-     * span's first capital carries over.
+     * their capitals. A case-only match leaves the heard text as it was. Otherwise each entry word, a run of
+     * letters, digits and marks, takes its case from the heard word it answers to, found in this order:
+     * 1. the heard word with the same letters, wherever it sits, copied as heard ("New York City" with entry
+     *    "new york" gives "New York"; "Example.COM" with entry "www.example.com" gives "www.Example.COM");
+     * 2. the heard word it most resembles, as its correction, so a heard capital first letter carries over
+     *    ("Irvind" with entry "arvind" gives "Arvind"; "Parvathi Devi" with entry "parvati devi" gives
+     *    "Parvati Devi");
+     * 3. the heard word in the same place, when the heard text and the entry have as many words.
+     * An entry word that answers to no heard word stays as the entry writes it, and the entry's separators stay.
      */
     internal fun fitHeardCase(heard: String, replacement: String): String {
         val wanted = replacement.codePoints().toArray()
         if (wanted.any(::isCapital)) return replacement
         val spoken = heard.codePoints().toArray()
-        val spokenWords = runs(spoken, 0 until spoken.size, ::isWordPart)
-        val wantedWords = runs(wanted, 0 until wanted.size, ::isWordPart)
-        if (isCaseOnly(spoken, spokenWords, wanted, wantedWords)) return heard
-        // Capitals carry by space-separated word, then by the parts inside a word ("jean-luc"), so a capital never
-        // lands on a different name; where they do not pair up, the first letter of the larger span decides.
-        fun carry(heardSpan: IntRange, entrySpan: IntRange) {
-            val heardLetter = heardSpan.firstOrNull { Character.isLetter(spoken[it]) } ?: return
-            val entryLetter = entrySpan.firstOrNull { Character.isLetter(wanted[it]) } ?: return
-            if (isCapital(spoken[heardLetter])) wanted[entryLetter] = Character.toTitleCase(wanted[entryLetter])
+        val heardWords = runs(spoken, spoken.indices, ::isWordPart)
+        val entryWords = runs(wanted, wanted.indices, ::isWordPart)
+        if (isCaseOnly(spoken, heardWords, wanted, entryWords)) return heard
+        val heardTexts = heardWords.map { text(spoken, it) }
+        val entryTexts = entryWords.map { text(wanted, it) }
+
+        val taken = BooleanArray(heardWords.size)
+        val sameLetters = arrayOfNulls<Int>(entryWords.size)
+        val correctionOf = arrayOfNulls<Int>(entryWords.size)
+        entryTexts.forEachIndexed { entry, entryText ->
+            val match = heardTexts.indices.firstOrNull { !taken[it] && hasSameLetters(heardTexts[it], entryText) }
+            if (match != null) { taken[match] = true; sameLetters[entry] = match }
         }
-        // Words split on any space the matcher treats as one (a no-break space too); a span with no letter or
-        // digit ("&") is not a word, so it does not throw the pairing off, and stays in the output as written.
-        fun spacedWords(codePoints: IntArray) = runs(codePoints, codePoints.indices) { !Character.isSpaceChar(it) && !Character.isWhitespace(it) }
-            .filter { word -> word.any { isWordPart(codePoints[it]) } }
-        val spokenSpaced = spacedWords(spoken)
-        val wantedSpaced = spacedWords(wanted)
-        if (spokenSpaced.size != wantedSpaced.size) {
-            carry(0 until spoken.size, 0 until wanted.size)
-        } else {
-            spokenSpaced.zip(wantedSpaced).forEach { (heardWord, entryWord) ->
-                val heardParts = runs(spoken, heardWord, ::isWordPart)
-                val entryParts = runs(wanted, entryWord, ::isWordPart)
-                if (heardParts.size == entryParts.size) heardParts.zip(entryParts).forEach { (h, e) -> carry(h, e) }
-                else carry(heardWord, entryWord)
+        val alike = entryTexts.indices.filter { sameLetters[it] == null }.flatMap { entry ->
+            heardTexts.indices.filter { !taken[it] }.map { heardIndex -> Triple(entry, heardIndex, score(heardTexts[heardIndex], entryTexts[entry])) }
+        }.filter { it.third >= CORRECTION_RESEMBLANCE }.sortedByDescending { it.third }
+        alike.forEach { (entry, heardIndex, _) ->
+            if (correctionOf[entry] == null && !taken[heardIndex]) { taken[heardIndex] = true; correctionOf[entry] = heardIndex }
+        }
+        if (heardWords.size == entryWords.size) {
+            entryWords.indices.forEach { entry ->
+                if (sameLetters[entry] == null && correctionOf[entry] == null && !taken[entry]) {
+                    taken[entry] = true
+                    correctionOf[entry] = entry
+                }
             }
         }
-        return String(wanted, 0, wanted.size)
+
+        val out = StringBuilder()
+        var cursor = 0
+        entryWords.forEachIndexed { entry, range ->
+            out.append(String(wanted, cursor, range.first - cursor))
+            val copied = sameLetters[entry]
+            val corrected = correctionOf[entry]
+            when {
+                copied != null -> out.append(heardTexts[copied])
+                corrected != null && startsWithCapital(spoken, heardWords[corrected]) -> {
+                    val word = wanted.copyOfRange(range.first, range.last + 1)
+                    val letter = word.indexOfFirst(Character::isLetter)
+                    if (letter >= 0) word[letter] = Character.toTitleCase(word[letter])
+                    out.append(String(word, 0, word.size))
+                }
+                else -> out.append(entryTexts[entry])
+            }
+            cursor = range.last + 1
+        }
+        out.append(String(wanted, cursor, wanted.size - cursor))
+        return out.toString()
     }
 
     private fun isCapital(codePoint: Int) = Character.isUpperCase(codePoint) || Character.isTitleCase(codePoint)
 
+    private fun text(codePoints: IntArray, range: IntRange) = String(codePoints, range.first, range.last - range.first + 1)
+
+    private fun startsWithCapital(codePoints: IntArray, word: IntRange): Boolean =
+        word.firstOrNull { Character.isLetter(codePoints[it]) }?.let { isCapital(codePoints[it]) } == true
+
     /**
-     * Case-only when the words pair up with identical separators and each heard word folds to its entry word,
-     * by the matcher's own fold ([String.lowercase], so a final "Σ" is "ς") or letter by letter ("İ" is a
-     * capital "i"); distinct lowercase letters ("ı" and "i") are never a case difference.
+     * The same letters up to case: by the matcher's own fold ([String.lowercase], so a final "Σ" is "ς") or letter
+     * by letter ("İ" is a capital "i"); distinct lowercase letters ("ı" and "i") are never a case difference.
      */
-    private fun isCaseOnly(spoken: IntArray, spokenWords: List<IntRange>, wanted: IntArray, wantedWords: List<IntRange>): Boolean {
-        if (spokenWords.size != wantedWords.size) return false
-        fun text(codePoints: IntArray, range: IntRange) = String(codePoints, range.first, range.last - range.first + 1)
+    private fun hasSameLetters(heard: String, entry: String): Boolean {
+        if (heard.lowercase() == entry) return true
+        val spoken = heard.codePoints().toArray()
+        val wanted = entry.codePoints().toArray()
+        return spoken.size == wanted.size && spoken.indices.all { Character.toLowerCase(spoken[it]) == wanted[it] }
+    }
+
+    /** Case-only when the words pair up in order with identical separators and each has [hasSameLetters]. */
+    private fun isCaseOnly(spoken: IntArray, heardWords: List<IntRange>, wanted: IntArray, entryWords: List<IntRange>): Boolean {
+        if (String(spoken, 0, spoken.size).lowercase() == String(wanted, 0, wanted.size)) return true
+        if (heardWords.size != entryWords.size) return false
         fun gaps(codePoints: IntArray, words: List<IntRange>): List<String> {
             val bounds = listOf(-1) + words.flatMap { listOf(it.first, it.last) } + listOf(codePoints.size)
             return bounds.chunked(2).map { (end, next) -> String(codePoints, end + 1, next - end - 1) }
         }
-        if (gaps(spoken, spokenWords) != gaps(wanted, wantedWords)) return false
-        return spokenWords.zip(wantedWords).all { (heardWord, entryWord) ->
-            val heardText = text(spoken, heardWord)
-            val entryText = text(wanted, entryWord)
-            heardText.lowercase() == entryText || (
-                heardWord.count() == entryWord.count() &&
-                    (0 until heardWord.count()).all { Character.toLowerCase(spoken[heardWord.first + it]) == wanted[entryWord.first + it] }
-                )
-        }
+        if (gaps(spoken, heardWords) != gaps(wanted, entryWords)) return false
+        return heardWords.zip(entryWords).all { (heardWord, entryWord) -> hasSameLetters(text(spoken, heardWord), text(wanted, entryWord)) }
     }
 
     /** A letter, a digit or a mark that sits on one: what a word is made of here. */

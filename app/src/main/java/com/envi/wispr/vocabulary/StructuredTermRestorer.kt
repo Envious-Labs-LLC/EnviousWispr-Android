@@ -1,6 +1,5 @@
 package com.envi.wispr.vocabulary
 
-import java.util.Locale
 import kotlin.math.abs
 
 /**
@@ -413,16 +412,19 @@ internal object StructuredTermRestorer {
      * first letter ("Irvind" with entry "arvind" becomes "Arvind").
      */
     internal fun fitHeardCase(heard: String, replacement: String): String {
-        fun Char.isCapital() = isUpperCase() || isTitleCase()
-        if (replacement.any { it.isCapital() }) return replacement
-        // Only a pure case difference keeps the heard text: Turkish dotless "ı" and "i" are distinct lowercase letters.
-        if (heard.lowercase(Locale.ROOT) == replacement) return heard
-        val first = heard.firstOrNull { it.isLetter() } ?: return replacement
-        if (!first.isCapital()) return replacement
-        val index = replacement.indexOfFirst { it.isLetter() }
+        fun isCapital(codePoint: Int) = Character.isUpperCase(codePoint) || Character.isTitleCase(codePoint)
+        val wanted = replacement.codePoints().toArray()
+        if (wanted.any(::isCapital)) return replacement
+        // Letter by letter, so a pure case difference keeps the heard text ("İ" lowercases to "i") while distinct
+        // lowercase letters ("ı" and "i") still take the entry's spelling.
+        val spoken = heard.codePoints().toArray()
+        if (spoken.size == wanted.size && spoken.indices.all { Character.toLowerCase(spoken[it]) == wanted[it] }) return heard
+        val first = spoken.firstOrNull(Character::isLetter) ?: return replacement
+        if (!isCapital(first)) return replacement
+        val index = wanted.indexOfFirst(Character::isLetter)
         if (index < 0) return replacement
-        return replacement.substring(0, index) + replacement[index].titlecase() +
-            replacement.substring(index + 1)
+        wanted[index] = Character.toTitleCase(wanted[index])
+        return String(wanted, 0, wanted.size)
     }
 
     fun restore(text: String, terms: List<CustomTerm>): String = compile(terms).restore(text)

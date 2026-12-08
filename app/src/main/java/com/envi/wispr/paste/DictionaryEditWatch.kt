@@ -639,12 +639,15 @@ internal class DictionaryEditWatch(
 
     /**
      * Of several fixed words in one message, the one [change] just edited (its span overlaps or meets the changed text),
-     * else the one the watch held before, else none. Main only.
+     * else the one the watch held before, else the first. Main only.
      */
     private fun oneOfSeveral(candidates: List<FinishedEditCandidate>, change: TextChange, previous: FinishedEditCandidate?): FinishedEditCandidate? {
         val changedEnd = change.end + change.delta
         return candidates.firstOrNull { it.start <= changedEnd && change.start <= it.end }
             ?: previous?.let { held -> candidates.firstOrNull { sameFix(it, held, change) } ?: sameFixReplaced(candidates, held, change) }
+            // An edit elsewhere (undoing another fix) leaves the message's fixes standing: any one of them is held, and
+            // Send judges the rest (Codex review r18).
+            ?: candidates.firstOrNull()
     }
 
     /**

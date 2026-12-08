@@ -23,6 +23,8 @@ internal object SnippetTransfer {
     private const val EXPORT_LIMIT = 64 * 1024 * 1024
     private const val CANDIDATE_LIMIT = 5_000
     private val separators = Regex("\\t|=>|->|→|=")
+    /** A web address up to the next space, without a trailing separator such as the colon in "https://a.b: home". */
+    private val webAddress = Regex("[A-Za-z][A-Za-z0-9+.-]*://\\S*?(?=[:,=]?(\\s|$))")
     private val quotes = mapOf('"' to '"', '\'' to '\'', '“' to '”', '‘' to '’')
 
     private fun entrySize(item: Snippet): Int {
@@ -45,7 +47,8 @@ internal object SnippetTransfer {
         return Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString().removePrefix("\uFEFF")
     }
 
-    fun preview(text: String, format: SnippetFormat, current: SnippetLibrary): SnippetImport {
+    fun preview(input: String, format: SnippetFormat, current: SnippetLibrary): SnippetImport {
+        val text = input.removePrefix("\uFEFF")
         val detected = if (format == SnippetFormat.AUTO) detect(text) else format
         val ambiguous = detected == SnippetFormat.AUTO
         val chosen = if (ambiguous) SnippetFormat.LIST else detected
@@ -65,7 +68,7 @@ internal object SnippetTransfer {
             if (keys.add(item.words)) candidates += item else existing += item
         }
         when (chosen) {
-            SnippetFormat.JSON -> SnippetSerializer.decode(text).snippets.forEach { row(it.trigger, it.expansion) }
+            SnippetFormat.JSON -> backup(text).snippets.forEach { row(it.trigger, it.expansion) }
             SnippetFormat.CSV -> {
                 var first = true
                 var named: CsvHeader? = null
@@ -108,21 +111,34 @@ internal object SnippetTransfer {
     private fun header(left: String, right: String): Boolean =
         left.trim().lowercase() in triggerNames && right.trim().lowercase() in textNames
 
+    private const val DAMAGED_BACKUP = "This looks like a snippet backup, but it is damaged or incomplete."
+    private val backupKey = Regex("^\\s*\\{\\s*\"(version|keyword|snippets)\"\\s*:")
+
+    private fun backup(text: String): SnippetLibrary =
+        try { SnippetSerializer.decode(text) } catch (e: org.json.JSONException) { throw IllegalArgumentException(DAMAGED_BACKUP, e) }
+
     private class CsvHeader(val trigger: Int, val text: Int, val width: Int)
 
-    /** A first row naming a trigger column and a text column, in either order. */
+    /**
+     * A first row naming a trigger column and a text column, in either order. Away from the first two
+     * columns only the unmistakable names count, so a row such as "form fields,Name,Text" stays a snippet.
+     */
     private fun csvHeader(fields: List<String>): CsvHeader? {
         val names = fields.map { it.trim().lowercase() }
         val trigger = names.indexOfFirst { it in triggerNames }
         val text = names.indexOfFirst { it in textNames }
-        return if (trigger >= 0 && text >= 0) CsvHeader(trigger, text, fields.size) else null
+        if (trigger < 0 || text < 0) return null
+        val plain = trigger == 0 && text == 1
+        val unmistakable = names[trigger] == "trigger" || names[text] == "expansion"
+        return if (plain || unmistakable) CsvHeader(trigger, text, fields.size) else null
     }
 
     private fun detect(text: String): SnippetFormat {
-        if (text.trimStart().startsWith("{")) {
-            require(runCatching { org.json.JSONObject(text) }.isSuccess) { "This looks like a snippet backup, but it is damaged or incomplete." }
+        if (backupKey.containsMatchIn(text)) {
+            require(runCatching { org.json.JSONObject(text) }.isSuccess) { DAMAGED_BACKUP }
             return SnippetFormat.JSON
         }
+        if (text.trimStart().startsWith("{") && runCatching { org.json.JSONObject(text) }.isSuccess) return SnippetFormat.JSON
         val lines = text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }
         val firstLine = lines.firstOrNull().orEmpty()
         val firstJoin = quotedJoin(firstLine)
@@ -178,9 +194,9 @@ internal object SnippetTransfer {
 
     private fun splitLine(line: String): Pair<String, String>? {
         quotedJoin(line)?.let { return unquote(line.substring(0, it.triggerEnd)) to unquote(line.substring(it.expansionStart)) }
-        // A web address in the text keeps its own = and , characters: only a separator before it splits.
-        val url = line.indexOf("://").let { if (it < 0) line.length else it }
-        fun first(pattern: Regex) = pattern.find(line)?.takeIf { it.range.first < url }
+        // A web address keeps its own =, : and , characters: a separator inside one never splits the line.
+        val urls = webAddress.findAll(line).map { it.range }.toList()
+        fun first(pattern: Regex) = pattern.findAll(line).firstOrNull { sep -> urls.none { sep.range.first in it } }
         val sep = first(separators) ?: first(Regex(",")) ?: first(Regex(":(?!//)")) ?: return null
         return unquote(line.substring(0, sep.range.first)) to unquote(line.substring(sep.range.last + 1))
     }

@@ -72,6 +72,15 @@ class SnippetParityTest {
         val torn = """{"version":1,"keyword":"snippet","snippets":[{"trigger":"sig","expansion":"Hi"}]"""
         val error = assertThrows(IllegalArgumentException::class.java) { SnippetTransfer.preview(torn, SnippetFormat.AUTO, empty) }
         assertTrue(error.message!!.contains("damaged or incomplete"))
+        val fileError = assertThrows(IllegalArgumentException::class.java) { SnippetTransfer.preview(torn, SnippetFormat.JSON, empty) }
+        assertTrue(fileError.message!!.contains("damaged or incomplete"))
+        assertEquals(listOf("form fields" to "Name,Text", "sig" to "Best,Sam"), pairs("form fields,Name,Text\nsig,Best,Sam", SnippetFormat.CSV))
+        assertEquals(listOf("https://example.com" to "homepage"), pairs("https://example.com: homepage", SnippetFormat.LIST))
+        assertEquals(listOf("{date}" to "September 16"), pairs("{date} = September 16"))
+        val library = SnippetLibrary(snippets = listOf(newSnippet("sig", "Hi")))
+        val marked = "﻿" + SnippetSerializer.encode(library)
+        assertEquals(listOf("sig" to "Hi"), pairs(marked))
+        assertEquals(SnippetFormat.JSON, SnippetTransfer.preview(marked, SnippetFormat.AUTO, empty).readAs)
     }
 
     @Test fun oversizedManualSnippetIsRefusedBeforeItCanMakeAnUnrestorableBackup() {

@@ -140,7 +140,9 @@ class PhoneFinishSignalsTest {
     fun `words typed beside a fix keep it, for the too-long rejection only`() {
         // Codex review p5 #1, p6 #1: the fix as last made on the dictated word is kept through text typed beside it, and
         // is the fallback when that text makes the changed run too long, whether typed at once or word by word.
-        val beside = body(watch, "private fun besideOnly(")
+        val beside = body(watch, "private fun anchorThrough(")
+        // Codex review p7 #1: an edit inside the fixed word remakes the fix from that word alone.
+        assertTrue(beside.indexOf("FinishedEditCandidate.withReplacement(anchor,") in 0 until beside.indexOf("if (change.touches(anchor.start, anchor.end)) return null"))
         assertTrue(beside.indexOf("if (change.touches(anchor.start, anchor.end)) return null") in 0 until beside.indexOf("FinishedEditCandidate(anchor.original"))
         assertTrue(beside.contains("change.after.substring(start, end) != anchor.replacement"))
         val accept = body(watch, "private fun accept(")

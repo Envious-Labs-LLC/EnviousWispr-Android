@@ -207,4 +207,15 @@ class PhoneFixCandidateTest {
         val fix = checkNotNull(FinishedEditCandidate.from(ObservedInsertion(text, 0, text.length), field.text, field.start, field.end))
         assertEquals("Visprize" to "WisprEyes", fix.original to fix.replacement)
     }
+
+    @Test
+    fun aFixRemadeFromItsWordKeepsTheCandidateChecks() {
+        val fix = checkNotNull(FinishedEditCandidate.from(insertion, "I use WisprEyez to do UAT. ", 0, 27))
+        val remade = checkNotNull(FinishedEditCandidate.withReplacement(fix, "WisprEyes", fix.start))
+        assertEquals("Visprize" to "WisprEyes", remade.original to remade.replacement)
+        assertEquals(fix.start + 9, remade.end)
+        // A case-only change or a half backspace is no fix.
+        assertNull(FinishedEditCandidate.withReplacement(fix, "visprize", fix.start))
+        assertNull(FinishedEditCandidate.withReplacement(fix, "Visp", fix.start))
+    }
 }

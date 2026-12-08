@@ -88,6 +88,18 @@ internal class FinishedEditCandidate(
             )
         }
 
+        /**
+         * [candidate] with its replacement now [replacement] at [start], under the same checks as [from]: a possible term,
+         * more than a case change, and no half-finished backspace. Null when it no longer passes.
+         */
+        fun withReplacement(candidate: FinishedEditCandidate, replacement: String, start: Int): FinishedEditCandidate? {
+            if (replacement.isEmpty() || replacement.first().isWhitespace() || replacement.last().isWhitespace()) return null
+            if (!isPossibleTerm(replacement)) return null
+            if (comparisonForm(candidate.original) == comparisonForm(replacement)) return null
+            if (isDeletionOnly(candidate.original, replacement)) return null
+            return FinishedEditCandidate(candidate.original, replacement, candidate.context, start, start + replacement.length)
+        }
+
         /** A letter, digit or combining mark: the one word-character rule (the #589 undo guard uses it too). */
         fun wordPart(char: Char): Boolean =
             char.isLetterOrDigit() || Character.getType(char) in Character.NON_SPACING_MARK.toInt()..Character.COMBINING_SPACING_MARK.toInt()

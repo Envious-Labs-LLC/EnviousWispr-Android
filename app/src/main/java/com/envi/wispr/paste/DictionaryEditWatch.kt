@@ -591,7 +591,7 @@ internal class DictionaryEditWatch(
         var rejected = "unknown"
         val previous = current.candidate
         val change = changeOf(read.first, read.second, range)
-        val anchor = current.anchor?.let { besideOnly(it, change) }
+        val anchor = current.anchor?.let { anchorThrough(it, change) }
         current.candidate = FinishedEditCandidate.from(current.insertion, current.text, current.region.start, current.region.end) { rejected = it }
             ?: anchor?.takeIf { rejected == "correction_not_a_term" }
         current.anchor = anchor ?: current.candidate
@@ -619,7 +619,14 @@ internal class DictionaryEditWatch(
      * Words typed after a fix ("WisprEyes", then " on my old laptop" word by word) keep it as the fallback when they make
      * the changed run too long to be a term (Codex review p5 #1, p6 #1). Main only.
      */
-    private fun besideOnly(anchor: FinishedEditCandidate, change: TextChange): FinishedEditCandidate? {
+    private fun anchorThrough(anchor: FinishedEditCandidate, change: TextChange): FinishedEditCandidate? {
+        // An edit inside the fixed word ("WisprEyez" to "WisprEyes" after a phrase was added beside it) remakes the fix
+        // from that word alone; one reaching past it is a change to other text (Codex review p7 #1).
+        if (change.start >= anchor.start && change.end <= anchor.end) {
+            val end = anchor.end + change.delta
+            if (end <= anchor.start || end > change.after.length) return null
+            return FinishedEditCandidate.withReplacement(anchor, change.after.substring(anchor.start, end), anchor.start)
+        }
         if (change.touches(anchor.start, anchor.end)) return null
         val shift = if (change.end <= anchor.start) change.delta else 0
         val start = anchor.start + shift
@@ -994,7 +1001,7 @@ internal class DictionaryEditWatch(
         val region = trackRegion(before, change.after, change.range(), current.region)
         val claimed = current.candidate ?: return "fix_unknown_after_confirm"
         var rejected = "unknown"
-        val anchor = current.anchor?.let { besideOnly(it, change) }
+        val anchor = current.anchor?.let { anchorThrough(it, change) }
         val now = FinishedEditCandidate.from(current.insertion, change.after, region.start, region.end) { rejected = it }
             ?: anchor?.takeIf { rejected == "correction_not_a_term" }
         if (now == null || now.original != claimed.original || now.replacement != claimed.replacement) {

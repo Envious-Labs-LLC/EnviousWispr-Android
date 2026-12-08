@@ -405,22 +405,27 @@ internal object StructuredTermRestorer {
 
     fun compile(terms: List<CustomTerm>): Matcher = Matcher(terms)
 
-    /** How alike a heard word and an entry word must be ([score]) for the entry word to be its correction. */
+    /** How alike a heard word and an entry word must be ([score]) to count as its correction. */
     private const val CORRECTION_RESEMBLANCE = 0.55
+
+    /** The most words one heard word may split into, or join from, in [fitHeardCase]'s alignment. */
+    private const val MAX_JOIN = 3
 
     /**
      * An entry written with its own capitals ("WisprEyes", "iPhone") is the spelling to use. An entry with no
      * capitals ("anand", as an import or sync may store a name) says only which letters, so the heard words keep
-     * their capitals. A case-only match leaves the heard text as it was. Otherwise each entry word, a run of
-     * letters, digits and marks, takes its case from the heard word it answers to, found in this order:
-     * 1. the heard word with the same letters, wherever it sits, copied as heard ("New York City" with entry
-     *    "new york" gives "New York"; "Example.COM" with entry "www.example.com" gives "www.Example.COM");
-     * 2. the heard word it most resembles, as its correction, so a heard capital first letter carries over
-     *    ("Irvind" with entry "arvind" gives "Arvind"; "Parvathi Devi" with entry "parvati devi" gives
-     *    "Parvati Devi");
-     * 3. for the entry's opening word only, the heard text's opening capital, unless the heard opening word is
-     *    itself one of the entry's words ("Mary Jane" with entry "maryjane" gives "Maryjane").
-     * An entry word that answers to none of these stays as the entry writes it, and the entry's separators stay.
+     * their capitals. A case-only match leaves the heard text as it was. Otherwise the heard words and the entry's
+     * words (runs of letters, digits and marks) are lined up in order, the alignment that scores best, where an
+     * entry word lines up with:
+     * - a heard word with the same letters, which it copies as heard ("New York City" with entry "new york" gives
+     *   "New York"; "Example.COM" with entry "www.example.com" gives "www.Example.COM");
+     * - adjacent heard words whose letters join to it, or one heard word whose letters split into it and its
+     *   neighbours ("Mary Jane" with entry "maryjane" gives "Maryjane"; "Sanfrancisco" with entry
+     *   "san francisco" gives "San francisco");
+     * - the heard word it corrects, closely alike or the only word between two lined-up words ("Irvind" with entry
+     *   "arvind" gives "Arvind"; "Lake St Louis" with entry "lake saint louis" gives "Lake Saint Louis").
+     * A corrected, joined or split word takes the heard word's capital first letter. An entry word left unaligned
+     * stays as the entry writes it, and the entry's separators stay.
      */
     internal fun fitHeardCase(heard: String, replacement: String): String {
         val wanted = replacement.codePoints().toArray()
@@ -431,46 +436,84 @@ internal object StructuredTermRestorer {
         if (isCaseOnly(spoken, heardWords, wanted, entryWords)) return heard
         val heardTexts = heardWords.map { text(spoken, it) }
         val entryTexts = entryWords.map { text(wanted, it) }
-
-        val taken = BooleanArray(heardWords.size)
-        val sameLetters = arrayOfNulls<Int>(entryWords.size)
-        val correctionOf = arrayOfNulls<Int>(entryWords.size)
-        entryTexts.forEachIndexed { entry, entryText ->
-            val match = heardTexts.indices.firstOrNull { !taken[it] && hasSameLetters(heardTexts[it], entryText) }
-            if (match != null) { taken[match] = true; sameLetters[entry] = match }
-        }
-        val alike = entryTexts.indices.filter { sameLetters[it] == null }.flatMap { entry ->
-            heardTexts.indices.filter { !taken[it] }.map { heardIndex -> Triple(entry, heardIndex, score(heardTexts[heardIndex], entryTexts[entry])) }
-        }.filter { it.third >= CORRECTION_RESEMBLANCE }.sortedByDescending { it.third }
-        alike.forEach { (entry, heardIndex, _) ->
-            if (correctionOf[entry] == null && !taken[heardIndex]) { taken[heardIndex] = true; correctionOf[entry] = heardIndex }
-        }
-        // The heard text's opening capital (a sentence start or a name) stays on the entry's opening word when
-        // that word answers to nothing else and the heard opening word is not itself one of the entry's words.
-        val opensCapital = heardWords.isNotEmpty() && startsWithCapital(spoken, heardWords.first()) &&
-            sameLetters.none { it == 0 }
-        if (opensCapital && entryWords.isNotEmpty() && sameLetters[0] == null && correctionOf[0] == null) correctionOf[0] = 0
+        val alignment = align(heardTexts, entryTexts)
 
         val out = StringBuilder()
         var cursor = 0
         entryWords.forEachIndexed { entry, range ->
             out.append(String(wanted, cursor, range.first - cursor))
-            val copied = sameLetters[entry]
-            val corrected = correctionOf[entry]
-            when {
-                copied != null -> out.append(heardTexts[copied])
-                corrected != null && startsWithCapital(spoken, heardWords[corrected]) -> {
+            when (val source = alignment[entry]) {
+                is Aligned.Copy -> out.append(heardTexts[source.heard])
+                is Aligned.Capital -> if (startsWithCapital(spoken, heardWords[source.heard])) {
                     val word = wanted.copyOfRange(range.first, range.last + 1)
                     val letter = word.indexOfFirst(Character::isLetter)
                     if (letter >= 0) word[letter] = Character.toTitleCase(word[letter])
                     out.append(String(word, 0, word.size))
+                } else {
+                    out.append(entryTexts[entry])
                 }
-                else -> out.append(entryTexts[entry])
+                null -> out.append(entryTexts[entry])
             }
             cursor = range.last + 1
         }
         out.append(String(wanted, cursor, wanted.size - cursor))
         return out.toString()
+    }
+
+    private sealed interface Aligned {
+        /** The heard word has the entry word's letters: use it as heard. */
+        data class Copy(val heard: Int) : Aligned
+        /** The entry word stands for this heard word: take its capital first letter, if any. */
+        data class Capital(val heard: Int) : Aligned
+    }
+
+    /**
+     * The in-order alignment of heard words to entry words with the best total weight: a same-letters pair, join
+     * or split weighs 3, a correction 1 plus its [score], a pair that is neither 0.5 (so a lone word between two
+     * lined-up words still pairs), and an unaligned word 0. Returns each entry word's source, or null.
+     */
+    private fun align(heard: List<String>, entry: List<String>): Array<Aligned?> {
+        val n = heard.size
+        val m = entry.size
+        val best = Array(n + 1) { DoubleArray(m + 1) }
+        val move = Array(n + 1) { arrayOfNulls<IntArray>(m + 1) }
+        fun pairWeight(i: Int, j: Int): Double = when {
+            hasSameLetters(heard[i], entry[j]) -> 3.0
+            else -> score(heard[i], entry[j]).let { if (it >= CORRECTION_RESEMBLANCE) 1.0 + it else 0.5 }
+        }
+        for (i in n downTo 0) for (j in m downTo 0) {
+            if (i == n || j == m) continue
+            // Moves are (heard words used, entry words used); (1, 0) and (0, 1) leave a word unaligned.
+            var bestWeight = best[i + 1][j]
+            var bestMove = intArrayOf(1, 0)
+            fun consider(weight: Double, usedHeard: Int, usedEntry: Int) {
+                val total = weight + best[i + usedHeard][j + usedEntry]
+                if (total > bestWeight) { bestWeight = total; bestMove = intArrayOf(usedHeard, usedEntry) }
+            }
+            consider(0.0, 0, 1)
+            consider(pairWeight(i, j), 1, 1)
+            for (k in 2..MAX_JOIN) {
+                if (i + k <= n && hasSameLetters(heard.subList(i, i + k).joinToString(""), entry[j])) consider(3.0, k, 1)
+                if (j + k <= m && hasSameLetters(heard[i], entry.subList(j, j + k).joinToString(""))) consider(3.0, 1, k)
+            }
+            best[i][j] = bestWeight
+            move[i][j] = bestMove
+        }
+        val sources = arrayOfNulls<Aligned>(m)
+        var i = 0
+        var j = 0
+        while (i < n && j < m) {
+            val (usedHeard, usedEntry) = move[i][j]!!.let { it[0] to it[1] }
+            when {
+                usedHeard == 1 && usedEntry == 1 ->
+                    sources[j] = if (hasSameLetters(heard[i], entry[j])) Aligned.Copy(i) else Aligned.Capital(i)
+                usedHeard > 1 && usedEntry == 1 -> sources[j] = Aligned.Capital(i)
+                usedHeard == 1 && usedEntry > 1 -> sources[j] = Aligned.Capital(i)
+            }
+            i += usedHeard
+            j += usedEntry
+        }
+        return sources
     }
 
     private fun isCapital(codePoint: Int) = Character.isUpperCase(codePoint) || Character.isTitleCase(codePoint)

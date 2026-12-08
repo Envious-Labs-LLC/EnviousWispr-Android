@@ -331,10 +331,8 @@ class StructuredTermRestorerTest {
         assertEquals("Barnes & Noble", StructuredTermRestorer.fitHeardCase("Barnes Noble", "barnes & noble"))
     }
 
-    @Test fun eachEntryWordAnswersToTheHeardWordWithItsLettersOrTheOneItCorrects() {
+    @Test fun theHeardAndEntryWordsLineUpInOrder() {
         val fit = StructuredTermRestorer::fitHeardCase
-        assertEquals("Vincent van Gogh", fit("van Gogh Vincent", "vincent van gogh"))
-        assertEquals("Route Museum 66", fit("Route 66 Museum", "route museum 66"))
         assertEquals("New York", fit("New York City", "new york"))
         assertEquals("Example.docs.com", fit("Wiki.Example.com", "example.docs.com"))
         assertEquals("www.Example.COM", fit("Example.COM", "www.example.com"))
@@ -342,7 +340,11 @@ class StructuredTermRestorerTest {
         assertEquals("Anand Parvati", fit("Anand Parvathi", "anand parvati"))
         assertEquals("Jean-luc Oneill", fit("Jeanluc O’Neil", "jean-luc oneill"))
         assertEquals("Maryjane", fit("Mary Jane", "maryjane"))
-        assertEquals("San Francisco", fit("Sanfrancisco", "san francisco"))
+        assertEquals("John Maryjane", fit("John Mary Jane", "john maryjane"))
+        assertEquals("San francisco", fit("Sanfrancisco", "san francisco"))
+        assertEquals("da Vinci", fit("Vincy", "da vinci"))
+        assertEquals("Sara sahara", fit("Saria sarah", "sara sahara"))
+        assertEquals("Lake Saint Louis", fit("Lake St Louis", "lake saint louis"))
     }
 
     private fun restore(text: String, terms: List<CustomTerm>): String =

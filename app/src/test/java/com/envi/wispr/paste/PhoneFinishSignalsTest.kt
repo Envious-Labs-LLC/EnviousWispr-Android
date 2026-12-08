@@ -160,6 +160,8 @@ class PhoneFinishSignalsTest {
         val several = body(watch, "private fun oneOfSeveral(")
         assertTrue(several.indexOf("it.start <= changedEnd && change.start <= it.end") in 0 until several.indexOf("previous?.let"))
         val guard = body(watch, "private fun guardFix(")
-        assertTrue(guard.contains("scan.candidates.firstOrNull { it.original == claimed.original && it.replacement == claimed.replacement }"))
+        assertTrue(guard.contains("scan.candidates.firstOrNull { sameFix(it, claimed, change) }"))
+        val same = body(watch, "private fun sameFix(")
+        assertTrue(same.contains("return candidate.start == start && candidate.end == end"))
     }
 }

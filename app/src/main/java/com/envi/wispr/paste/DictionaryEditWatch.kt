@@ -620,7 +620,19 @@ internal class DictionaryEditWatch(
     private fun oneOfSeveral(candidates: List<FinishedEditCandidate>, change: TextChange, previous: FinishedEditCandidate?): FinishedEditCandidate? {
         val changedEnd = change.end + change.delta
         return candidates.firstOrNull { it.start <= changedEnd && change.start <= it.end }
-            ?: previous?.let { held -> candidates.firstOrNull { it.original == held.original && it.replacement == held.replacement } }
+            ?: previous?.let { held -> candidates.firstOrNull { sameFix(it, held, change) } }
+    }
+
+    /**
+     * [candidate] is [held] still: the same pair at the same place, [held]'s span moved by [change] (a word dictated twice
+     * and fixed twice is two fixes; Codex review r11).
+     */
+    private fun sameFix(candidate: FinishedEditCandidate, held: FinishedEditCandidate, change: TextChange): Boolean {
+        if (candidate.original != held.original || candidate.replacement != held.replacement) return false
+        // Text added right before the word moves its start; text added right after it does not move its end.
+        val start = if (change.end <= held.start) held.start + change.delta else held.start
+        val end = if (change.end <= held.end && change.start < held.end) held.end + change.delta else held.end
+        return candidate.start == start && candidate.end == end
     }
 
     /** One read's change, from the event's own range when it agrees with the texts, else the smallest single change. */
@@ -1019,7 +1031,7 @@ internal class DictionaryEditWatch(
         val scan = FinishedEditCandidate.scan(current.insertion, change.after, region.start, region.end) { rejected = it }
         // The claimed fix stands while it is still one of the fixed words: fixing another word of the message next
         // (S26 build 361, "Ulex" after "Wisprized") is no edit to it.
-        val now = scan.candidates.firstOrNull { it.original == claimed.original && it.replacement == claimed.replacement }
+        val now = scan.candidates.firstOrNull { sameFix(it, claimed, change) }
             ?: anchor?.takeIf { scan.changes <= 1 && rejected == "correction_not_a_term" }?.candidate()
         if (now == null || now.original != claimed.original || now.replacement != claimed.replacement) {
             return if (nextTake) "fix_edited_after_next_take" else "fix_edited_after_confirm"

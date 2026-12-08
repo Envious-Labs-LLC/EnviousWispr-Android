@@ -407,24 +407,54 @@ internal object StructuredTermRestorer {
 
     /**
      * An entry written with its own capitals ("WisprEyes", "iPhone") is the spelling to use. An entry with no
-     * capitals ("anand", as an import or sync may store a name) says only which letters, so the heard word keeps
-     * its capitals: a case-only match leaves the heard word as it was, and a corrected word keeps a heard capital
-     * first letter ("Irvind" with entry "arvind" becomes "Arvind").
+     * capitals ("anand", as an import or sync may store a name) says only which letters, so the heard words keep
+     * their capitals: a case-only match leaves the heard text as it was, and a corrected span keeps each heard
+     * word's capital first letter ("Irvind" with entry "arvind" becomes "Arvind"; "Parvathi Devi" with entry
+     * "parvati devi" becomes "Parvati Devi"). When the heard and entry words do not pair up one to one, only the
+     * span's first capital carries over.
      */
     internal fun fitHeardCase(heard: String, replacement: String): String {
-        fun isCapital(codePoint: Int) = Character.isUpperCase(codePoint) || Character.isTitleCase(codePoint)
         val wanted = replacement.codePoints().toArray()
         if (wanted.any(::isCapital)) return replacement
-        // Letter by letter, so a pure case difference keeps the heard text ("İ" lowercases to "i") while distinct
-        // lowercase letters ("ı" and "i") still take the entry's spelling.
+        if (isCaseOnly(heard, replacement)) return heard
         val spoken = heard.codePoints().toArray()
-        if (spoken.size == wanted.size && spoken.indices.all { Character.toLowerCase(spoken[it]) == wanted[it] }) return heard
-        val first = spoken.firstOrNull(Character::isLetter) ?: return replacement
-        if (!isCapital(first)) return replacement
-        val index = wanted.indexOfFirst(Character::isLetter)
-        if (index < 0) return replacement
-        wanted[index] = Character.toTitleCase(wanted[index])
+        val spokenWords = letterRuns(spoken)
+        val wantedWords = letterRuns(wanted)
+        val pairs = if (spokenWords.size == wantedWords.size) {
+            spokenWords.zip(wantedWords)
+        } else {
+            listOfNotNull(spokenWords.firstOrNull()?.let { first -> wantedWords.firstOrNull()?.let { first to it } })
+        }
+        pairs.forEach { (heardWord, target) ->
+            if (isCapital(spoken[heardWord.first])) wanted[target.first] = Character.toTitleCase(wanted[target.first])
+        }
         return String(wanted, 0, wanted.size)
+    }
+
+    private fun isCapital(codePoint: Int) = Character.isUpperCase(codePoint) || Character.isTitleCase(codePoint)
+
+    /**
+     * The same fold the matcher's lookup uses ([String.lowercase], so a final "Σ" is "ς"), or letter by letter
+     * ("İ" is a capital "i"); distinct lowercase letters ("ı" and "i") are never a case difference.
+     */
+    private fun isCaseOnly(heard: String, replacement: String): Boolean {
+        if (heard.lowercase() == replacement) return true
+        val spoken = heard.codePoints().toArray()
+        val wanted = replacement.codePoints().toArray()
+        return spoken.size == wanted.size && spoken.indices.all { Character.toLowerCase(spoken[it]) == wanted[it] }
+    }
+
+    /** Index ranges of the letter-and-digit runs, in code points. */
+    private fun letterRuns(codePoints: IntArray): List<IntRange> {
+        val runs = mutableListOf<IntRange>()
+        var start = -1
+        codePoints.forEachIndexed { index, codePoint ->
+            val inWord = Character.isLetterOrDigit(codePoint)
+            if (inWord && start < 0) start = index
+            if (!inWord && start >= 0) { runs += start until index; start = -1 }
+        }
+        if (start >= 0) runs += start until codePoints.size
+        return runs
     }
 
     fun restore(text: String, terms: List<CustomTerm>): String = compile(terms).restore(text)

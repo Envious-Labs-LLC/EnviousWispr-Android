@@ -311,6 +311,19 @@ class StructuredTermRestorerTest {
         assertEquals("\uD801\uDC00bc", StructuredTermRestorer.fitHeardCase("\uD801\uDC00xc", "\uD801\uDC28bc"))
     }
 
+    @Test fun eachHeardWordKeepsItsCapitalWhenTheWordsPairUp() {
+        assertEquals(
+            "Hi Parvati Devi",
+            restore("Hi Parvathi Devi", listOf(CustomTerm("parvati devi", aliases = listOf("parvathi devi")))),
+        )
+        assertEquals("O'Brien", StructuredTermRestorer.fitHeardCase("O’Brien", "o'brien"))
+        assertEquals("Obrien", StructuredTermRestorer.fitHeardCase("O'Brien", "obrien"))
+    }
+
+    @Test fun theMatchersOwnFoldDecidesACaseOnlyMatch() {
+        assertEquals("ΟΔΥΣΣΕΑΣ", restore("ΟΔΥΣΣΕΑΣ", listOf(CustomTerm("οδυσσεας"))))
+    }
+
     private fun restore(text: String, terms: List<CustomTerm>): String =
         StructuredTermRestorer.restore(text, terms)
 }

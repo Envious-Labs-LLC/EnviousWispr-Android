@@ -1065,7 +1065,8 @@ internal class DictionaryEditWatch(
         val claimed = current.candidate
         if (claimed == null || current.chainUnsure || current.region == UNKNOWN_REGION) return
         val all = FinishedEditCandidate.scan(current.insertion, current.text, current.region.start, current.region.end).candidates
-        current.sentPairs = all.mapTo(HashSet()) { it.original to it.replacement }
+        // The fix the watch holds counts as sent too: its own guard (or its anchor) keeps it in the text (r17 #2).
+        current.sentPairs = all.mapTo(HashSet()) { it.original to it.replacement } + (claimed.original to claimed.replacement)
         current.restAtSend = all
             .filterNot { it.original == claimed.original && it.replacement == claimed.replacement }
             .filter { isFresh(current, it) }
@@ -1084,7 +1085,9 @@ internal class DictionaryEditWatch(
     private fun learnRest(current: Observation) {
         if (!current.sent || current.reverted || current.restStarted || current.job?.isActive == true) return
         current.restStarted = true
-        val rest = (listOfNotNull(current.undecided?.takeIf { (it.original to it.replacement) in current.sentPairs }) + current.restAtSend)
+        // The claim in hand is done here (its job is not active): its outcome is read now, whichever callback ran first (r17 #1).
+        val retry = current.undecided ?: current.lastClaim?.takeIf { !it.decided }?.candidate
+        val rest = (listOfNotNull(retry?.takeIf { (it.original to it.replacement) in current.sentPairs }) + current.restAtSend)
             .filter { (it.original to it.replacement) !in current.judgedPairs }
             .distinctBy { it.original to it.replacement }
         current.judgedPairs += rest.map { it.original to it.replacement }
@@ -1146,6 +1149,7 @@ internal class DictionaryEditWatch(
         current.chainUnsure = false
         // A fix kept for Send was changed: it is read again like any other (Codex review r16 #1).
         current.undecided = null
+        current.lastClaim = null
         note(current, "Claim withdrawn: check=$why")
     }
 

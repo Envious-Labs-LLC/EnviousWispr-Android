@@ -170,7 +170,8 @@ class PhoneFinishSignalsTest {
         // S26 build 362: a name was learned, then the watch ended and three more fixed names were never read.
         val after = body(watch, "private fun afterClaim(")
         assertTrue(after.indexOf("current.lastClaim?.let { if (!it.decided && current.undecided == null) current.undecided = it.candidate }") in 0 until after.indexOf("nextFix(current, done)"))
-        assertTrue(body(watch, "private fun learnRest(").contains("current.undecided?.takeIf { (it.original to it.replacement) in current.sentPairs }"))
+        assertTrue(body(watch, "private fun learnRest(").contains("val retry = current.undecided ?: current.lastClaim?.takeIf { !it.decided }?.candidate"))
+        assertTrue(body(watch, "private fun learnRest(").contains("retry?.takeIf { (it.original to it.replacement) in current.sentPairs }"))
         val next = body(watch, "private fun nextFix(")
         assertTrue(next.contains("current.insertion = ObservedInsertion(text"))
         assertTrue(next.contains("current.claims = 0"))

@@ -188,4 +188,12 @@ class PhoneFixCandidateTest {
         assertNull(FinishedEditCandidate.from(ObservedInsertion(text, 0, text.length), "Call Saurabh vaish tomorrow. ", 0, 29) { rejected += it })
         assertEquals(listOf("several_word_edits"), rejected)
     }
+
+    @Test
+    fun aWordAddedInTheNextSentenceIsNotJoinedToTheFix() {
+        // Antigravity 56f7d285 #1: "Ok " added after ". " stays apart from the fixed word.
+        val text = "I use Visprize. See you."
+        val fix = checkNotNull(FinishedEditCandidate.from(ObservedInsertion(text, 0, text.length), "I use WisprEyes. Ok See you.", 0, 28))
+        assertEquals("Visprize" to "WisprEyes", fix.original to fix.replacement)
+    }
 }

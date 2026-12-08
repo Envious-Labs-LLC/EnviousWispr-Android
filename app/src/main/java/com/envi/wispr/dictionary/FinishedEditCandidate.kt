@@ -160,7 +160,11 @@ internal class FinishedEditCandidate(
             val out = ArrayList<Hunk>()
             for (hunk in hunks) {
                 val last = out.lastOrNull()
-                if (last != null && dictated.subList(last.oldTo, hunk.oldFrom).none { it.word }) {
+                // Only two changed dictated words with nothing but spaces between them; a sentence break, or a word only
+                // added, keeps them apart (Antigravity 56f7d285 #1).
+                if (last != null && last.oldTokens(dictated).any { it.word } && hunk.oldTokens(dictated).any { it.word } &&
+                    dictated.subList(last.oldTo, hunk.oldFrom).all { it.text.isBlank() }
+                ) {
                     out[out.size - 1] = Hunk(last.oldFrom, hunk.oldTo, last.newFrom, hunk.newTo)
                 } else {
                     out += hunk

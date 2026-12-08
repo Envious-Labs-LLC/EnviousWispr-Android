@@ -190,7 +190,7 @@ internal class DictionaryEditWatch(
         if (!current.confirmed) current.job?.cancel()
         current.strongEnd.complete(false)
         main.removeCallbacks(expire)
-        main.removeCallbacks(settle)
+        stopSettle(current)
         main.removeCallbacks(depart)
         current.drainActions.clear()
         setListening(false)
@@ -355,7 +355,7 @@ internal class DictionaryEditWatch(
         current.pendingGeneration = generation
         forgetCompletionEvidence(current)
         // The Send check decides first; the quiet window would otherwise race it.
-        main.removeCallbacks(settle)
+        stopSettle(current)
         once(current, "Checking send: check=$detail")
         whenDrained(current) {
             if (watch !== current || current.deciding || current.pendingGeneration != generation) return@whenDrained
@@ -631,7 +631,7 @@ internal class DictionaryEditWatch(
      * The deadline moves with it, up to [MAX_WATCH_MS], so a fix made late still gets its quiet window.
      */
     private fun scheduleSettle(current: Observation) {
-        if (current.deciding || current.candidate == null) { main.removeCallbacks(settle); return }
+        if (current.deciding || current.candidate == null) { stopSettle(current); return }
         val (delay, signal) = when {
             current.caretOutside -> CARET_SETTLE_MS to FinishSignal(CARET_LEFT, strong = true)
             current.composingOverFix -> COMPOSING_QUIET_MS to FinishSignal(QUIET, strong = false)
@@ -641,7 +641,7 @@ internal class DictionaryEditWatch(
         // The caret moving on outside the fix (typing the next sentence) keeps the window that started when it left
         // (Antigravity b2f0683b #1); an edit to the fix resets the caret evidence and so the window.
         if (signal.trigger == CARET_LEFT && current.settleSignal?.trigger == CARET_LEFT && current.settleAt > now) return
-        main.removeCallbacks(settle)
+        stopSettle(current)
         val at = now + delay
         current.settleSignal = signal
         current.settleAt = at
@@ -654,6 +654,12 @@ internal class DictionaryEditWatch(
      * by its length and the claim count instead, so a fix confirmed near the cap can still see its Send (Codex review
      * p2 #3).
      */
+    /** Stops the quiet window; a later one starts afresh (no caret window is left to keep, Antigravity 4718b493 #2). */
+    private fun stopSettle(current: Observation) {
+        main.removeCallbacks(settle)
+        current.settleAt = 0L
+    }
+
     private fun extendDeadline(current: Observation, until: Long, capped: Boolean = true) {
         val target = if (capped) minOf(until, current.armedAt + MAX_WATCH_MS) else until
         if (target <= current.deadline) return
@@ -732,7 +738,7 @@ internal class DictionaryEditWatch(
             cancel("claims_exhausted")
             return
         }
-        main.removeCallbacks(settle)
+        stopSettle(current)
         main.removeCallbacks(depart)
         val claim = ++current.claims
         current.deciding = true
@@ -846,7 +852,7 @@ internal class DictionaryEditWatch(
         if (watch !== current || current.deciding) return
         val candidate = current.candidate ?: run { cancel("field_cleared_before_fix"); return }
         if (current.claims > MAX_CLAIMS) { cancel("claims_exhausted"); return }
-        main.removeCallbacks(settle)
+        stopSettle(current)
         main.removeCallbacks(depart)
         val claim = ++current.claims
         current.deciding = true

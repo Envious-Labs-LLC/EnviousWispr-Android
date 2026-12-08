@@ -82,8 +82,8 @@ internal class DictionaryActions(
     val onSearchChange: (String) -> Unit,
     val onAdd: (CustomTerm) -> Unit,
     val onEdit: (CustomTermRecord, CustomTerm) -> Unit,
-    val onDelete: (CustomTermRecord) -> Unit,
-    val onBulkDelete: (Set<Long>) -> Unit,
+    /** Deletes one row or a selection from the one list (learned words included), by DictionaryListEntry.key. */
+    val onDelete: (Set<String>) -> Unit,
     val onImport: (String) -> Unit,
     val onSetLearningEnabled: (Boolean) -> Unit = {},
     val onRemoveLearningFiles: (() -> Unit)? = null,
@@ -91,29 +91,14 @@ internal class DictionaryActions(
     val onConfirmLearningRoute: (() -> Unit)? = null,
     val onRetryLearning: (() -> Unit)? = null,
     val onLearningRemovalSettled: (() -> Unit)? = null,
-    val onRemoveLearned: (String) -> Unit = {},
+    /** Saves a learned word as the user's own: its row key, the learned forms the editor showed, the edited word. */
+    val onEditLearned: (String, List<String>, CustomTerm) -> Unit = { _, _, _ -> },
     val onForgetDismissed: () -> Unit = {},
+    val onAllowLearnedAgain: (com.envi.wispr.vocabulary.BlockedLearnedFix) -> Unit = {},
+    val onClearLearningMemoryResult: () -> Unit = {},
     val onPreviewContacts: suspend () -> ContactsImportPlan = { ContactsImportPlan.EMPTY },
     val onApplyContacts: (ContactsImportPlan) -> Unit = {},
-) {
-    constructor(
-        onSearchChange: (String) -> Unit,
-        onAdd: (CustomTerm) -> Unit,
-        onEdit: (CustomTermRecord, CustomTerm) -> Unit,
-        onDelete: (CustomTermRecord) -> Unit,
-        onBulkDelete: (Set<Long>) -> Unit,
-        onImport: (String) -> Unit,
-    ) : this(
-        onSearchChange = onSearchChange,
-        onAdd = onAdd,
-        onEdit = onEdit,
-        onDelete = onDelete,
-        onBulkDelete = onBulkDelete,
-        onImport = onImport,
-        onPreviewContacts = { ContactsImportPlan.EMPTY },
-        onApplyContacts = {},
-    )
-}
+)
 
 internal class TranscriptionActions(
     val onProcessingChanged: (ProcessingPreference) -> Unit = {},

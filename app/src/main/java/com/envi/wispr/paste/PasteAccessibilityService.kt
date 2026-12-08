@@ -479,7 +479,8 @@ class PasteAccessibilityService : AccessibilityService() {
             ) return@launch
             dictionaryNotice?.show(candidate.replacement) { report ->
                 historyScope.launch {
-                    val removed = runCatching { repository.dismissLearned(learned.revision) }.getOrDefault(false)
+                    // One row asked for, one removed: the pill reports whether Undo worked.
+                    val removed = runCatching { repository.dismissLearned(listOf(learned.revision)) == 1 }.getOrDefault(false)
                     report(removed)
                     if (removed) DebugLogger.log("DictionaryEdit", "Undid one pair")
                 }

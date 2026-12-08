@@ -121,6 +121,9 @@ internal class DictionaryEditWatch(
         val heldEvents = ArrayList<AccessibilityEvent>()
         // A keyboard session change seen during the pinned read: applied after the held events (r7 #1).
         var heldSessionChange = false
+        // That held change was a keyboard restart in the same app on an empty field (a possible Send): its generation,
+        // checked as Send once the read answers (Codex review p3 #2).
+        var heldEmptyRestart: Long? = null
         // The field was emptied in the original keyboard session (main only): a clear-and-retype is tracked as on main,
         // but the watch can no longer survive a reconnect (r12 #1).
         var clearedInSession = false
@@ -269,11 +272,15 @@ internal class DictionaryEditWatch(
             return
         }
         val samePackage = packageName != null && packageName == current.target.node.packageName?.toString()
+        // Read at most once, and only for a live watch in the same app on a field that allows learning (r5 #2).
+        val field by lazy { runCatching(readField).getOrDefault(-1 to null) }
+        fun emptyField() = field.first == 0 && field.second?.isEmpty() == true
         // WhatsApp's Send can show only as a keyboard restart on the emptied field: for a confirmed fix that is checked
         // off main and, when it is the original editor, ends the fix strongly.
-        if (current.confirmed && samePackage && !current.sent && current.sendCheck == null) {
-            val (fieldOffset, fieldText) = runCatching(readField).getOrDefault(-1 to null)
-            if (fieldOffset == 0 && fieldText?.isEmpty() == true) confirmSendOnRestart(current)
+        if (current.confirmed && samePackage && !current.sent && current.sendCheck == null && emptyField()) confirmSendOnRestart(current)
+        // During the claim's editor read the restart waits; an empty one is kept as a possible Send.
+        if (!current.confirmed && current.pinnedCheckPending && samePackage && current.target.eventHost == null && emptyField()) {
+            current.heldEmptyRestart = generation
         }
         if (holdSessionChange(current)) return
         main.removeCallbacks(depart)
@@ -291,12 +298,13 @@ internal class DictionaryEditWatch(
         // The new session is tied to the watched field by what it edits (r4 #1): the text the app hands the keyboard at
         // the start must be the whole field exactly as the watch holds it. A browser or Compose view hosting several
         // fields gives another field's text, and an app that gives none is not tied: both end the watch, as before.
-        // Read only now, for a live watch in the same app on a field that allows learning (r5 #2).
-        val (fieldOffset, fieldText) = runCatching(readField).getOrDefault(-1 to null)
+        val (fieldOffset, fieldText) = field
         if (!reconnectTiesToField(current.text, fieldOffset, fieldText)) {
             // Lengths only: which part of the tie failed on a real phone, never the text itself.
             val detail = "not_tied offset=$fieldOffset fieldChars=${fieldText?.length ?: -1} knownChars=${current.text.length}"
-            if (current.candidate != null && fieldOffset == 0 && fieldText?.isEmpty() == true) {
+            // A fix still being read counts too: the Send check waits for it (Codex review p3 #1).
+            val readsPending = sourceReadInFlight || current.queuedEvents.isNotEmpty()
+            if ((current.candidate != null || readsPending) && emptyField()) {
                 checkSendOnRestart(current, generation, detail)
                 return
             }
@@ -359,6 +367,7 @@ internal class DictionaryEditWatch(
         once(current, "Checking send: check=$detail")
         whenDrained(current) {
             if (watch !== current || current.deciding || current.pendingGeneration != generation) return@whenDrained
+            if (current.candidate == null) { cancel("input_session_changed detail=$detail"); return@whenDrained }
             sourceScope.launch {
                 val sent = runCatching { focusIsOn(current.target) && pinnedEditorLooksCleared(current.target.node) }.getOrDefault(false)
                 main.post {
@@ -715,6 +724,10 @@ internal class DictionaryEditWatch(
     /** Left the field (keyboard away, another field or app): a weak finish, unless the last edit was just now. */
     private fun finishOnLeave(current: Observation, detail: String) {
         if (current.deciding) return
+        if (current.candidate == null && (sourceReadInFlight || current.queuedEvents.isNotEmpty())) {
+            whenDrained(current) { if (watch === current) finishOnLeave(current, detail) }
+            return
+        }
         if (current.candidate == null) { cancel("input_session_changed detail=$detail"); return }
         if (SystemClock.uptimeMillis() - current.editTime < MIN_QUIET_BEFORE_LEAVE_MS) { cancel("left_mid_edit detail=$detail"); return }
         whenDrained(current) { finish(current, FinishSignal(LEFT_FIELD, strong = false)) }
@@ -780,7 +793,19 @@ internal class DictionaryEditWatch(
                 if (watch === current && current.claims == claim) {
                     val sessionChanged = current.heldSessionChange
                     current.heldSessionChange = false
-                    if (current.heldEvents.isNotEmpty()) {
+                    val emptyRestart = current.heldEmptyRestart
+                    current.heldEmptyRestart = null
+                    if (emptyRestart != null) {
+                        // A keyboard restart on the emptied field during the read: the held edits are read, then the
+                        // restart is checked as Send for the candidate as it then stands (Codex review p3 #2).
+                        withdraw(current, "restart_during_claim")
+                        val held = current.heldEvents.toList()
+                        current.heldEvents.clear()
+                        held.forEach { if (watch === current) onTextChanged(it) }
+                        whenDrained(current) {
+                            if (watch === current && !current.deciding) checkSendOnRestart(current, emptyRestart, "held_restart")
+                        }
+                    } else if (current.heldEvents.isNotEmpty()) {
                         // Edits made during the read: the claim is withdrawn and they are read like any other, first, so
                         // a Send's clear among them still finishes the fix (Codex review p2 #2). A held session change
                         // then ends a watch that nothing finished.
@@ -816,6 +841,11 @@ internal class DictionaryEditWatch(
                 if (current.heldSessionChange) {
                     current.heldSessionChange = false
                     if (watch === current) keepConfirmedForSend(current)
+                }
+                // A keyboard restart on the emptied field during the read is checked as Send now (Codex review p3 #2).
+                if (current.heldEmptyRestart != null) {
+                    current.heldEmptyRestart = null
+                    if (watch === current && current.claims == claim) confirmSendOnRestart(current)
                 }
                 // The next take started during the read: the confirmed fix ends strongly once the editor still shows it.
                 if (current.nextTakeStarted && current.claims == claim) endForNextTake(current)
@@ -1170,8 +1200,14 @@ internal fun trackRegion(before: String, after: String, range: Triple<Int, Int, 
     // region the user emptied (a backspaced " Visprize" with its leading space): its retyping, space first, is the fix
     // (Antigravity v2 1A).
     val emptiedByEdit = region.start == region.end && region.end == region.editEnd
+    // The user's own last edit ended at the region's end with a space or punctuation after words ("WisprEyes " typed
+    // over "Visprize "): the next word is new text, not part of the fix (Codex review p3 #3). After a deletion, or when
+    // the region holds no word yet, typing on continues the edit.
+    val endsWithTypedSeparator = region.editEnd > region.editStart && !wordEndsHere &&
+        (region.start until region.end).any { FinishedEditCandidate.wordPart(before[it]) }
+    val continuesEdit = region.end == region.editEnd && !endsWithTypedSeparator
     val atEnd = change.start == region.end && inserted.isNotEmpty() &&
-        (FinishedEditCandidate.wordPart(inserted.first()) && (wordEndsHere || region.end == region.editEnd) || emptiedByEdit)
+        (FinishedEditCandidate.wordPart(inserted.first()) && (wordEndsHere || continuesEdit) || emptiedByEdit)
     val atStart = change.end == region.start && inserted.lastOrNull()?.let(FinishedEditCandidate::wordPart) == true &&
         region.start == region.editStart
     val joins = inserted.isEmpty() && change.start < change.end && !overlaps && change.touches(region.start, region.end)

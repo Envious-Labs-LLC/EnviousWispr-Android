@@ -196,4 +196,15 @@ class PhoneFixCandidateTest {
         val fix = checkNotNull(FinishedEditCandidate.from(ObservedInsertion(text, 0, text.length), "I use WisprEyes. Ok See you.", 0, 28))
         assertEquals("Visprize" to "WisprEyes", fix.original to fix.replacement)
     }
+
+    @Test
+    fun aWordTypedAfterAFixEndingInASpaceIsNotPartOfTheFix() {
+        // Codex review p3 #3: "Visprize " replaced with "WisprEyes " in one step, then "today" typed after it.
+        val text = "I use Visprize "
+        val field = Field(text, 0, text.length)
+        field.replace(6, 15, "WisprEyes ")
+        field.type(field.text.length, "today")
+        val fix = checkNotNull(FinishedEditCandidate.from(ObservedInsertion(text, 0, text.length), field.text, field.start, field.end))
+        assertEquals("Visprize" to "WisprEyes", fix.original to fix.replacement)
+    }
 }

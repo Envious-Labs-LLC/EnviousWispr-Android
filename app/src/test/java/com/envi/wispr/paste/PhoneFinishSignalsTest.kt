@@ -37,9 +37,16 @@ class PhoneFinishSignalsTest {
     @Test
     fun `a keyboard restart on an empty field is Send only after every waiting event and a focus and clear read`() {
         val started = body(watch, "fun inputStarted(")
-        assertTrue(started.contains("if (current.candidate != null && fieldOffset == 0 && fieldText?.isEmpty() == true) {"))
+        // A fix still being read counts too, and the check refuses once drained with no candidate (Codex review p3 #1).
+        assertTrue(started.contains("if ((current.candidate != null || readsPending) && emptyField()) {"))
+        // An empty restart during the claim's editor read is kept and checked as Send after it (Codex review p3 #2).
+        assertTrue(started.contains("current.heldEmptyRestart = generation"))
+        val claim = body(watch, "private fun finish(")
+        assertTrue(claim.contains("checkSendOnRestart(current, emptyRestart, \"held_restart\")"))
+        assertTrue(claim.contains("if (watch === current && current.claims == claim) confirmSendOnRestart(current)"))
         val check = body(watch, "private fun checkSendOnRestart(")
         assertTrue(check.indexOf("whenDrained(current) {") in 0 until check.indexOf("sourceScope.launch {"))
+        assertTrue(check.indexOf("if (current.candidate == null) { cancel(") in 0 until check.indexOf("sourceScope.launch {"))
         val offMain = check.substringAfter("sourceScope.launch {").substringBefore("main.post {")
         assertTrue(offMain.contains("focusIsOn(current.target) && pinnedEditorLooksCleared(current.target.node)"))
         assertTrue(check.contains("if (sent) finishSend(current, \"keyboard_restart\") else finishOnLeave(current, \"restart_on_other_field\")"))

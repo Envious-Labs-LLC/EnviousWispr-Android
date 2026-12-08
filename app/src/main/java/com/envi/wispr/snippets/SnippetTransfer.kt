@@ -216,6 +216,10 @@ internal object SnippetTransfer {
         quotedJoin(line)?.let { return unquote(line.substring(0, it.triggerEnd)) to unquote(line.substring(it.expansionStart)) }
         // A web address keeps its own =, : and , characters: a separator inside one never splits the line.
         val urls = webAddresses(line)
+        // A trigger that is a web address splits at the separator right after it; the rest is all text.
+        urls.firstOrNull()?.takeIf { it.first == 0 && line.getOrNull(it.last + 1)?.let { c -> c in ":,=" } == true }?.let {
+            return line.substring(0, it.last + 1) to unquote(line.substring(it.last + 2))
+        }
         fun first(pattern: Regex) = pattern.findAll(line).firstOrNull { sep -> urls.none { sep.range.first in it } }
         val sep = first(separators) ?: first(Regex(",")) ?: first(Regex(":(?!//)")) ?: return null
         return unquote(line.substring(0, sep.range.first)) to unquote(line.substring(sep.range.last + 1))

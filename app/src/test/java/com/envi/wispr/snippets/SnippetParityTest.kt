@@ -82,6 +82,7 @@ class SnippetParityTest {
         assertEquals(listOf("https://example.com" to "homepage"), pairs("https://example.com, homepage", SnippetFormat.LIST))
         assertEquals(listOf("https://example.com" to "homepage"), pairs("https://example.com= homepage", SnippetFormat.LIST))
         assertEquals(listOf("search" to "https://a.b/?q= more"), pairs("search: https://a.b/?q= more", SnippetFormat.LIST))
+        assertEquals(listOf("https://example.com" to "Set MODE=demo"), pairs("https://example.com: Set MODE=demo", SnippetFormat.LIST))
         val long = "a".repeat(19_000)
         assertEquals(listOf("long" to long), pairs("long = $long", SnippetFormat.LIST))
         val library = SnippetLibrary(snippets = listOf(newSnippet("sig", "Hi")))

@@ -23,8 +23,6 @@ internal object SnippetTransfer {
     private const val EXPORT_LIMIT = 64 * 1024 * 1024
     private const val CANDIDATE_LIMIT = 5_000
     private val separators = Regex("\\t|=>|->|→|=")
-    /** A web address up to the next space, without a trailing separator such as the colon in "https://a.b: home". */
-    private val webAddress = Regex("[A-Za-z][A-Za-z0-9+.-]*://\\S*?(?=[:,=]?(\\s|$))")
     private val quotes = mapOf('"' to '"', '\'' to '\'', '“' to '”', '‘' to '’')
 
     private fun entrySize(item: Snippet): Int {
@@ -128,7 +126,7 @@ internal object SnippetTransfer {
         val trigger = names.indexOfFirst { it in triggerNames }
         val text = names.indexOfFirst { it in textNames }
         if (trigger < 0 || text < 0) return null
-        val plain = trigger == 0 && text == 1
+        val plain = setOf(trigger, text) == setOf(0, 1)
         val unmistakable = names[trigger] == "trigger" || names[text] == "expansion"
         return if (plain || unmistakable) CsvHeader(trigger, text, fields.size) else null
     }
@@ -192,10 +190,29 @@ internal object SnippetTransfer {
         return if (s.length >= 2 && quotes[s.first()] == s.last()) s.substring(1, s.lastIndex) else s
     }
 
+    /**
+     * Each web address runs from its scheme to the next space, without a trailing colon such as the one in
+     * "https://a.b: home". One pass over the line, so a long pasted snippet costs nothing extra.
+     */
+    private fun webAddresses(line: String): List<IntRange> {
+        val found = mutableListOf<IntRange>()
+        var at = line.indexOf("://")
+        while (at >= 0) {
+            var start = at
+            while (start > 0 && line[start - 1].let { it.isLetterOrDigit() || it in "+.-" }) start--
+            var end = at + 3
+            while (end < line.length && !line[end].isWhitespace()) end++
+            val last = if (end > at + 3 && line[end - 1] == ':') end - 2 else end - 1
+            if (start < at) found += start..last
+            at = line.indexOf("://", end)
+        }
+        return found
+    }
+
     private fun splitLine(line: String): Pair<String, String>? {
         quotedJoin(line)?.let { return unquote(line.substring(0, it.triggerEnd)) to unquote(line.substring(it.expansionStart)) }
         // A web address keeps its own =, : and , characters: a separator inside one never splits the line.
-        val urls = webAddress.findAll(line).map { it.range }.toList()
+        val urls = webAddresses(line)
         fun first(pattern: Regex) = pattern.findAll(line).firstOrNull { sep -> urls.none { sep.range.first in it } }
         val sep = first(separators) ?: first(Regex(",")) ?: first(Regex(":(?!//)")) ?: return null
         return unquote(line.substring(0, sep.range.first)) to unquote(line.substring(sep.range.last + 1))

@@ -33,7 +33,7 @@ class EditWatchSpacesTest {
         assertFalse(watch.contains("guardFix(current, event.beforeText?.toString(), change)"))
         // A space-type swap alone is no edit: the guard keeps the fix and the candidate path keeps its state.
         val guard = watch.substringAfter("private fun guardFix(").substringBefore("\n    }\n")
-        assertTrue(guard.indexOf("if (change.after == before) return null") in 0 until guard.indexOf("change.touches("))
+        assertTrue(guard.indexOf("if (change.after == before) return null") in 0 until guard.indexOf("trackRegion("))
         // The space-type swap is dropped at the event (isFoldedNoOp); the source read never skips an event on equal
         // texts, so a clear whose hint equals the old text still resets the candidate (Codex review m4).
         assertFalse(watch.contains("read.second == read.first"))

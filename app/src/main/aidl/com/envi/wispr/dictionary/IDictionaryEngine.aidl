@@ -1,6 +1,7 @@
 package com.envi.wispr.dictionary;
 
 import com.envi.wispr.dictionary.IDictionaryEditResult;
+import com.envi.wispr.dictionary.IDictionaryEditScore;
 import com.envi.wispr.dictionary.IDictionaryPrepareGate;
 
 oneway interface IDictionaryEngine {
@@ -22,4 +23,7 @@ oneway interface IDictionaryEngine {
     void abortPrepare();
     // Appended (review r8 #1): prepareUse whose native start and commit each ask [gate] in the main process first.
     void prepareUseGated(String route, IDictionaryPrepareGate gate, IDictionaryEditResult callback);
+    // Appended (#574 phone finish signals): judgeEdit that answers with the score itself. The app applies the thresholds:
+    // a fix finished by weak evidence (a pause, leaving the field, the deadline) must score higher (Mac #3101).
+    void judgeEditScored(String original, String replacement, String context, long deadlineElapsedMs, IDictionaryEditScore callback);
 }

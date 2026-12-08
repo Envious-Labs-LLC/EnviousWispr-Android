@@ -4,7 +4,8 @@ import com.envi.wispr.BuildConfig
 import com.envi.wispr.dictionary.DictionaryConsent
 import com.envi.wispr.dictionary.FinishedEditCandidate
 import com.envi.wispr.dictionary.ObservedInsertion
-import com.envi.wispr.dictionary.judgeDictionaryEdit
+import com.envi.wispr.dictionary.judgeAccepts
+import com.envi.wispr.dictionary.scoreDictionaryEdit
 import com.envi.wispr.vocabulary.CustomTermRepository
 import com.envi.wispr.history.HistoryRow
 import android.accessibilityservice.AccessibilityService
@@ -253,6 +254,7 @@ class PasteAccessibilityService : AccessibilityService() {
         internal fun stopDictionaryObservation() {
             val service = instance ?: return
             service.dictionaryTakeId = null
+            service.learningEpoch++
             service.dictionaryJudge?.cancel()
             service.dictionaryWatch?.cancel("learning_not_ready")
             service.dictionaryNotice?.close()
@@ -261,11 +263,10 @@ class PasteAccessibilityService : AccessibilityService() {
         internal fun noteDictionaryTake(takeId: String) {
             if (!BuildConfig.DICTIONARY_LEARNING_AVAILABLE) return
             val service = instance ?: return
+            // A fix still standing finishes now, before this take can write to the field: dictating the next sentence is
+            // how a phone user moves on. A judge already running for the last fix keeps going and can still save.
+            service.dictionaryWatch?.finishForNextTake()
             service.dictionaryTakeId = takeId.takeIf { DictionaryConsent.allowed }
-            // A judge still loading for the last edit could no longer save (its take is superseded): end it now, so its
-            // model load never competes with this take (#589).
-            service.dictionaryJudge?.cancel()
-            service.dictionaryWatch?.cancel("new_take")
             service.dictionaryNotice?.close()
         }
 
@@ -355,6 +356,8 @@ class PasteAccessibilityService : AccessibilityService() {
         if (instance === this) observedFieldState.value = traits
     }
     private var dictionaryTakeId: String? = null
+    // Bumped when learning stops: a judge started before can no longer save.
+    private var learningEpoch = 0
     // The edit judge in flight, if any; a new take or learning turning off cancels it, which unbinds `:dictionary`.
     @Volatile private var dictionaryJudge: kotlinx.coroutines.Job? = null
     private var insertionContentEvents = false
@@ -396,20 +399,25 @@ class PasteAccessibilityService : AccessibilityService() {
 
     private val editLanguage by lazy { com.envi.wispr.polish.MlKitLanguageDetector(applicationContext) }
 
-    private fun learnDictionaryEdit(candidate: FinishedEditCandidate, confirm: suspend () -> Boolean, stillWanted: suspend () -> Boolean) =
+    private fun learnDictionaryEdit(claim: FinishedClaim) =
         historyScope.launch(Dispatchers.Main.immediate) {
-            val owner = dictionaryTakeId
+            val candidate = claim.candidate
+            val strong = claim.strong
+            // The fix belongs to the dictation it corrected, even when the next take has started (it finished that fix).
+            val owner: String? = claim.takeId
+            val epoch = learningEpoch
             val saveToken = DictionaryConsent.currentSaveToken()
             // Each outcome names the check that decided it, with the take it belongs to and counts only.
             fun outcome(message: String) = DebugLogger.log("DictionaryEdit", message, owner)
-            outcome("Finished candidate originalChars=${candidate.original.length} replacementChars=${candidate.replacement.length}")
+            outcome("Finished candidate originalChars=${candidate.original.length} replacementChars=${candidate.replacement.length} evidence=${if (strong) "strong" else "weak"}")
+            // A later take does not stop this save (the next dictation is how a fix often ends); learning switched off does.
             val canSend = {
-                DictionaryConsent.allowed && owner != null && owner == dictionaryTakeId &&
+                DictionaryConsent.allowed && owner != null && epoch == learningEpoch &&
                     instance === this@PasteAccessibilityService
             }
             // #589: the fix is confirmed in the editor first, then judged. The judge can take seconds on a cold model, and a
             // chat user sends right after fixing a word; the watch keeps only an undo guard from here (see DictionaryEditWatch).
-            if (!confirm()) { outcome("Not learned: check=claim_refused"); return@launch }
+            if (!claim.confirm()) { outcome("Not learned: check=claim_refused"); return@launch }
             // One absolute edit deadline covers detection and judging (review r2 #8).
             val editDeadline = android.os.SystemClock.elapsedRealtime() + com.envi.wispr.dictionary.DICTIONARY_EDIT_BUDGET_MS
             // D11: learn only from confident English context, detected off main inside the edit budget.
@@ -434,9 +442,9 @@ class PasteAccessibilityService : AccessibilityService() {
             outcome("Language check passed $languageTiming")
             if (!canSend()) { outcome("Not learned: check=cannot_send_before_judge"); return@launch }
             val judgeStart = android.os.SystemClock.elapsedRealtime()
-            val judge = async { judgeDictionaryEdit(this@PasteAccessibilityService, candidate, canSend, editDeadline) }
+            val judge = async { scoreDictionaryEdit(this@PasteAccessibilityService, candidate, canSend, editDeadline) }
             dictionaryJudge = judge
-            val verdict = try {
+            val score = try {
                 judge.await()
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 // Only the judge was cancelled (a new take, or learning off): this job goes on to log it.
@@ -447,16 +455,23 @@ class PasteAccessibilityService : AccessibilityService() {
             }
             // Counts only: how long the judge took, so cold loads on each phone are measured against the budget.
             val judgeTiming = "judgeMs=${android.os.SystemClock.elapsedRealtime() - judgeStart}"
-            if (verdict != true) {
-                outcome(when {
-                    judge.isCancelled -> "Not learned: check=judge_cancelled $judgeTiming"
-                    verdict == false -> "Not learned: check=judge_declined $judgeTiming"
-                    else -> "Not learned: check=judge_no_decision $judgeTiming"
-                })
+            if (score == null) {
+                outcome(if (judge.isCancelled) "Not learned: check=judge_cancelled $judgeTiming" else "Not learned: check=judge_no_decision $judgeTiming")
                 return@launch
             }
-            outcome("Judge approved $judgeTiming")
-            if (!stillWanted()) { outcome("Not learned: check=fix_gone_before_save"); return@launch }
+            val scoreText = "score=${"%.3f".format(java.util.Locale.ROOT, score)}"
+            if (!judgeAccepts(score, strong)) {
+                if (strong || !judgeAccepts(score, strong = true)) {
+                    outcome("Not learned: check=judge_declined $scoreText $judgeTiming")
+                    return@launch
+                }
+                // Mac #3101: a weak finish that would pass on strong evidence waits for the text to end strongly.
+                outcome("Held for a strong finish $scoreText $judgeTiming")
+                if (!claim.strongEnd()) { outcome("Not learned: check=no_strong_finish $scoreText"); return@launch }
+                outcome("Strong finish arrived")
+            }
+            outcome("Judge approved $scoreText $judgeTiming")
+            if (!claim.stillWanted()) { outcome("Not learned: check=fix_gone_before_save"); return@launch }
             // After the editor check, which can wait: a take started meanwhile owns the moment now.
             if (!canSend()) { outcome("Not learned: check=cannot_send_before_save"); return@launch }
             val repository = CustomTermRepository(applicationContext)

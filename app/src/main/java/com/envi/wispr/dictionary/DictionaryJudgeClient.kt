@@ -12,18 +12,31 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 
-internal suspend fun judgeDictionaryEdit(
+/** The edit judge's probability that [candidate] is a vocabulary correction, or null for no decision. */
+internal suspend fun scoreDictionaryEdit(
     context: Context,
     candidate: FinishedEditCandidate,
     canSend: () -> Boolean,
     endAt: Long = SystemClock.elapsedRealtime() + DICTIONARY_EDIT_BUDGET_MS,
-): Boolean? {
+): Double? {
     // `:dictionaryEdit` ends after every reply and on cancellation, so its death marks the judge's end (EditJudgeLiveness).
-    return dictionaryDecision(context, endAt, canSend, EngineBindings.Engine.DICTIONARY_EDIT) { engine, deadline, callback ->
+    return engineReply<Double>(context, endAt, canSend, EngineBindings.Engine.DICTIONARY_EDIT) { engine, deadline, reply ->
         EditJudgeLiveness.sent(engine.asBinder(), deadline)
-        engine.judgeEdit(candidate.original, candidate.replacement, candidate.context, deadline, callback)
+        val callback = object : IDictionaryEditScore.Stub() {
+            override fun scored(decided: Boolean, probability: Double) {
+                reply(probability.takeIf { decided && it.isFinite() && it in 0.0..1.0 })
+            }
+        }
+        engine.judgeEditScored(candidate.original, candidate.replacement, candidate.context, deadline, callback)
     }
 }
+
+/**
+ * Whether a judge [score] saves a fix: strong evidence (Send, the next dictation, the caret leaving the fix) needs the Mac
+ * reference threshold, weak evidence (a pause, leaving the field, the deadline) the Mac weak-evidence one (#3101).
+ */
+internal fun judgeAccepts(score: Double, strong: Boolean): Boolean =
+    score >= if (strong) MAC_REFERENCE_THRESHOLD else WEAK_EVIDENCE_THRESHOLD
 
 /**
  * #589: whether an edit judge may still be loading or scoring in `:dictionaryEdit`. The judge runs natively until its
@@ -100,19 +113,28 @@ private suspend fun dictionaryDecision(
     canSend: () -> Boolean,
     target: EngineBindings.Engine = EngineBindings.Engine.DICTIONARY,
     send: (IDictionaryEngine, Long, IDictionaryEditResult) -> Unit,
-): Boolean? = withTimeoutOrNull(endAt - SystemClock.elapsedRealtime()) {
+): Boolean? = engineReply(context, endAt, canSend, target) { engine, deadline, reply ->
+    send(engine, deadline, object : IDictionaryEditResult.Stub() {
+        override fun finished(decided: Boolean, approved: Boolean) = reply(if (decided) approved else null)
+    })
+}
+
+/** Binds [target], sends one request, and waits a bounded time for its one reply (null: none, or no decision). */
+private suspend fun <T : Any> engineReply(
+    context: Context,
+    endAt: Long,
+    canSend: () -> Boolean,
+    target: EngineBindings.Engine,
+    send: (IDictionaryEngine, Long, reply: (T?) -> Unit) -> Unit,
+): T? = withTimeoutOrNull(endAt - SystemClock.elapsedRealtime()) {
     suspendCancellableCoroutine { continuation ->
         val main = Handler(Looper.getMainLooper())
         lateinit var connection: ServiceConnection
-        fun finish(result: Boolean?) {
+        fun finish(result: T?) {
             EngineBindings.unbind(connection)
             if (continuation.isActive) continuation.resume(result)
         }
-        val callback = object : IDictionaryEditResult.Stub() {
-            override fun finished(decided: Boolean, approved: Boolean) {
-                main.post { finish(if (decided) approved else null) }
-            }
-        }
+        val reply: (T?) -> Unit = { result -> main.post { finish(result) } }
         connection = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName, binder: IBinder) {
                 if (!continuation.isActive || !canSend()) {
@@ -120,7 +142,7 @@ private suspend fun dictionaryDecision(
                     return
                 }
                 val engine = IDictionaryEngine.Stub.asInterface(binder)
-                runCatching { send(engine, endAt, callback) }
+                runCatching { send(engine, endAt, reply) }
                     .onFailure { finish(null) }
             }
 

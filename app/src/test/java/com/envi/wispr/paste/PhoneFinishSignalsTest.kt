@@ -169,7 +169,8 @@ class PhoneFinishSignalsTest {
     fun `every fixed word of a message is judged, one after another and at Send`() {
         // S26 build 362: a name was learned, then the watch ended and three more fixed names were never read.
         val after = body(watch, "private fun afterClaim(")
-        assertTrue(after.indexOf("if (current.sent) { learnRest(current); return }") in 0 until after.indexOf("nextFix(current, done)"))
+        assertTrue(after.indexOf("current.lastClaim?.let { if (!it.decided && current.undecided == null) current.undecided = it.candidate }") in 0 until after.indexOf("nextFix(current, done)"))
+        assertTrue(body(watch, "private fun learnRest(").contains("current.undecided?.takeIf { (it.original to it.replacement) in current.sentPairs }"))
         val next = body(watch, "private fun nextFix(")
         assertTrue(next.contains("current.insertion = ObservedInsertion(text"))
         assertTrue(next.contains("current.claims = 0"))
@@ -179,7 +180,6 @@ class PhoneFinishSignalsTest {
         assertTrue(rest.contains(".invokeOnCompletion { main.post { next(i + 1) } }"))
         assertTrue(after.indexOf("if (current.lastClaim?.decided != true) {") in 0 until after.indexOf("nextFix(current, done)"))
         assertTrue(body(watch, "private fun isFresh(").contains("current.joined.none"))
-        assertTrue(rest.contains("listOfNotNull(current.undecided) + current.restAtSend"))
-        assertTrue(body(watch, "private fun finishSend(").let { it.indexOf("current.restAtSend = restOfMessage(current)") in 0 until it.indexOf("current.text = \"\"") })
+        assertTrue(body(watch, "private fun finishSend(").let { it.indexOf("snapshotAtSend(current)") in 0 until it.indexOf("current.text = \"\"") })
     }
 }

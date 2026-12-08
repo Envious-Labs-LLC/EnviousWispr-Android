@@ -95,6 +95,8 @@ internal class DictionaryEditWatch(
         // The claim in hand, and a confirmed fix whose judge gave no decision (a cold timeout): kept for Send (r15 #2).
         var lastClaim: FinishedClaim? = null
         var undecided: FinishedEditCandidate? = null
+        // Every fixed pair in the text Send emptied: a retry is judged only if it was sent (Codex review r16 #1).
+        var sentPairs: Set<Pair<String, String>> = emptySet()
         // The keyboard's last report: a collapsed caret outside the fix, or a composing region over it.
         var caretOutside = false
         var composingOverFix = false
@@ -365,7 +367,7 @@ internal class DictionaryEditWatch(
                 val sent = runCatching { focusIsOn(current.target) && pinnedEditorLooksCleared(current.target.node) }.getOrDefault(false)
                 main.post {
                     if (!sent || !standing()) return@post
-                    current.restAtSend = restOfMessage(current)
+                    snapshotAtSend(current)
                     current.sent = true
                     current.strongEnd.complete(true)
                     learnRest(current)
@@ -995,7 +997,12 @@ internal class DictionaryEditWatch(
      * own claims and time (a phone user fixes the words of a message one after another).
      */
     private fun afterClaim(current: Observation, claim: Int) {
-        if (current.sent) { learnRest(current); return }
+        if (current.sent) {
+            // A claim whose judge gave no decision after Send was verified is judged once more with the rest (r16 #2).
+            current.lastClaim?.let { if (!it.decided && current.undecided == null) current.undecided = it.candidate }
+            learnRest(current)
+            return
+        }
         whenDrained(current) {
             if (watch !== current || current.claims != claim || !current.confirmed || current.reverted ||
                 current.sendCheck != null || current.chainUnsure || current.endedByNextTake || current.nextTakeStarted
@@ -1050,11 +1057,16 @@ internal class DictionaryEditWatch(
         if (current.candidate != null) scheduleSettle(current)
     }
 
-    /** Main only: the message's other fixed words as the field held them before Send emptied it. */
-    private fun restOfMessage(current: Observation): List<FinishedEditCandidate> {
-        val claimed = current.candidate ?: return emptyList()
-        if (current.chainUnsure || current.region == UNKNOWN_REGION) return emptyList()
-        return FinishedEditCandidate.scan(current.insertion, current.text, current.region.start, current.region.end).candidates
+    /**
+     * Main only, as Send empties the field: every fixed pair it held ([Observation.sentPairs]) and the message's other
+     * fixed words ([Observation.restAtSend]).
+     */
+    private fun snapshotAtSend(current: Observation) {
+        val claimed = current.candidate
+        if (claimed == null || current.chainUnsure || current.region == UNKNOWN_REGION) return
+        val all = FinishedEditCandidate.scan(current.insertion, current.text, current.region.start, current.region.end).candidates
+        current.sentPairs = all.mapTo(HashSet()) { it.original to it.replacement }
+        current.restAtSend = all
             .filterNot { it.original == claimed.original && it.replacement == claimed.replacement }
             .filter { isFresh(current, it) }
             .distinctBy { it.original to it.replacement }
@@ -1072,7 +1084,7 @@ internal class DictionaryEditWatch(
     private fun learnRest(current: Observation) {
         if (!current.sent || current.reverted || current.restStarted || current.job?.isActive == true) return
         current.restStarted = true
-        val rest = (listOfNotNull(current.undecided) + current.restAtSend)
+        val rest = (listOfNotNull(current.undecided?.takeIf { (it.original to it.replacement) in current.sentPairs }) + current.restAtSend)
             .filter { (it.original to it.replacement) !in current.judgedPairs }
             .distinctBy { it.original to it.replacement }
         current.judgedPairs += rest.map { it.original to it.replacement }
@@ -1097,7 +1109,11 @@ internal class DictionaryEditWatch(
         if (watch !== current || current.deciding) return
         val candidate = current.candidate ?: run { cancel("field_cleared_before_fix"); return }
         if (current.claims > MAX_CLAIMS) { cancel("claims_exhausted"); return }
-        current.restAtSend = restOfMessage(current)
+        snapshotAtSend(current)
+        // The Send claim's own pair is judged here, never again in the batch (r16 #1).
+        current.judgedPairs += candidate.original to candidate.replacement
+        current.lastClaim = null
+        current.undecided = null
         stopSettle(current)
         main.removeCallbacks(depart)
         val claim = ++current.claims
@@ -1128,6 +1144,8 @@ internal class DictionaryEditWatch(
         current.composingOverFix = false
         // From here every edit is source-read and chained again before any new claim.
         current.chainUnsure = false
+        // A fix kept for Send was changed: it is read again like any other (Codex review r16 #1).
+        current.undecided = null
         note(current, "Claim withdrawn: check=$why")
     }
 
@@ -1155,7 +1173,7 @@ internal class DictionaryEditWatch(
         if (change.after == before) return null
         if (change.emptied) {
             if (nextTake) return null
-            current.restAtSend = restOfMessage(current)
+            snapshotAtSend(current)
             current.text = ""
             return "field_emptied"
         }

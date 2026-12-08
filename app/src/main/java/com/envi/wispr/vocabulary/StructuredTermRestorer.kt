@@ -427,8 +427,12 @@ internal object StructuredTermRestorer {
             val entryLetter = entrySpan.firstOrNull { Character.isLetter(wanted[it]) } ?: return
             if (isCapital(spoken[heardLetter])) wanted[entryLetter] = Character.toTitleCase(wanted[entryLetter])
         }
-        val spokenSpaced = runs(spoken, 0 until spoken.size) { !Character.isWhitespace(it) }
-        val wantedSpaced = runs(wanted, 0 until wanted.size) { !Character.isWhitespace(it) }
+        // Words split on any space the matcher treats as one (a no-break space too); a span with no letter or
+        // digit ("&") is not a word, so it does not throw the pairing off, and stays in the output as written.
+        fun spacedWords(codePoints: IntArray) = runs(codePoints, codePoints.indices) { !Character.isSpaceChar(it) && !Character.isWhitespace(it) }
+            .filter { word -> word.any { isWordPart(codePoints[it]) } }
+        val spokenSpaced = spacedWords(spoken)
+        val wantedSpaced = spacedWords(wanted)
         if (spokenSpaced.size != wantedSpaced.size) {
             carry(0 until spoken.size, 0 until wanted.size)
         } else {

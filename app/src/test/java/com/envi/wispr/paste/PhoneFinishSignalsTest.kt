@@ -164,4 +164,19 @@ class PhoneFinishSignalsTest {
         val same = body(watch, "private fun sameFix(")
         assertTrue(same.contains("return candidate.start == start && candidate.end == end"))
     }
+
+    @Test
+    fun `every fixed word of a message is judged, one after another and at Send`() {
+        // S26 build 362: a name was learned, then the watch ended and three more fixed names were never read.
+        val after = body(watch, "private fun afterClaim(")
+        assertTrue(after.indexOf("if (current.sent) { learnRest(current); return }") in 0 until after.indexOf("nextFix(current, done)"))
+        val next = body(watch, "private fun nextFix(")
+        assertTrue(next.contains("current.insertion = ObservedInsertion(text"))
+        assertTrue(next.contains("current.claims = 0"))
+        assertTrue(next.contains("current.capFrom = now"))
+        val rest = body(watch, "private fun learnRest(")
+        assertTrue(rest.contains("current.job?.isActive == true"))
+        assertTrue(rest.contains(".invokeOnCompletion { main.post { next(i + 1) } }"))
+        assertTrue(body(watch, "private fun finishSend(").let { it.indexOf("current.restAtSend = restOfMessage(current)") in 0 until it.indexOf("current.text = \"\"") })
+    }
 }

@@ -247,12 +247,30 @@ class PhoneFixCandidateTest {
     }
 
     @Test
-    fun moreThanThreeChangedWordsIsARewrite() {
-        val said = "one two three four five six seven. "
+    fun moreThanFiveChangedWordsIsARewrite() {
+        val said = "one two three four five six seven eight nine ten eleven. "
+        val edited = "One2 two Three2 four Five2 six Seven2 eight Nine2 ten Eleven2. "
         val rejected = mutableListOf<String>()
-        val scan = FinishedEditCandidate.scan(ObservedInsertion(said, 0, said.length), "One2 two Three2 four Five2 six Seven2. ", 0, 39) { rejected += it }
-        assertEquals(4, scan.changes)
+        val scan = FinishedEditCandidate.scan(ObservedInsertion(said, 0, said.length), edited, 0, edited.length) { rejected += it }
+        assertEquals(6, scan.changes)
         assertTrue(scan.candidates.isEmpty())
         assertTrue(rejected.isEmpty())
+    }
+
+    @Test
+    fun eachFixKnowsWhereItsHeardWordWasSoItCanJoinTheDictation() {
+        // S26 build 362: four names fixed in one message; each judged word joins the dictation and the next is read alone.
+        val said = "My name is Zourab and my sister is Parviti. "
+        val field = Field(said, 0, said.length)
+        field.replace(11, 17, "Saurabh")
+        val p = field.text.indexOf("Parviti")
+        field.replace(p, p + 7, "Parvati")
+        val scan = FinishedEditCandidate.scan(ObservedInsertion(said, 0, said.length), field.text, field.start, field.end)
+        val first = scan.candidates.first()
+        assertEquals("Zourab", said.substring(first.heardStart, first.heardEnd))
+        val joined = said.substring(0, first.heardStart) + first.replacement + said.substring(first.heardEnd)
+        val next = FinishedEditCandidate.scan(ObservedInsertion(joined, 0, joined.length), field.text, field.start, field.end)
+        assertEquals(1, next.changes)
+        assertEquals(listOf("Parviti" to "Parvati"), next.candidates.map { it.original to it.replacement })
     }
 }

@@ -59,7 +59,9 @@ internal class DictionaryEditWatch(
     private val focusIsOn: (DictionaryEditTarget) -> Boolean = { false },
 ) {
     private class Observation(
-        val insertion: ObservedInsertion,
+        // The dictation as the watch compares against it: each fixed word judged in this message joins it, so the next
+        // fixed word is read on its own (S26 build 362: a name was learned and three more fixed names were never read).
+        var insertion: ObservedInsertion,
         val target: DictionaryEditTarget,
         @Volatile var inputGeneration: Long,
         val takeId: String,
@@ -77,6 +79,11 @@ internal class DictionaryEditWatch(
         var region = DictatedRegion(insertion.start, insertion.end)
         // When the last edit was applied (uptime): the quiet windows count from it.
         var editTime = armedAt
+        // The watch's own time cap counts from here: the arm, then each next fixed word of the message.
+        var capFrom = armedAt
+        // At Send: the message's other fixed words, each judged once the claim in hand is done (main only).
+        var restAtSend: List<FinishedEditCandidate> = emptyList()
+        var restStarted = false
         // The keyboard's last report: a collapsed caret outside the fix, or a composing region over it.
         var caretOutside = false
         var composingOverFix = false
@@ -347,8 +354,10 @@ internal class DictionaryEditWatch(
                 val sent = runCatching { focusIsOn(current.target) && pinnedEditorLooksCleared(current.target.node) }.getOrDefault(false)
                 main.post {
                     if (!sent || !standing()) return@post
+                    current.restAtSend = restOfMessage(current)
                     current.sent = true
                     current.strongEnd.complete(true)
+                    learnRest(current)
                     cancel("send_on_keyboard_restart")
                 }
             }
@@ -751,7 +760,7 @@ internal class DictionaryEditWatch(
     }
 
     private fun extendDeadline(current: Observation, until: Long, capped: Boolean = true) {
-        val target = if (capped) minOf(until, current.armedAt + MAX_WATCH_MS) else until
+        val target = if (capped) minOf(until, current.capFrom + MAX_WATCH_MS) else until
         if (target <= current.deadline) return
         current.deadline = target
         main.removeCallbacks(expire)
@@ -963,6 +972,84 @@ internal class DictionaryEditWatch(
             // A clear verified as the original editor's (a Send) outranks the snapshot, which may already show the next draft.
             clearOk() && standing() && (editorAgrees || current.sent)
         }, strongEnd = { strongEnd.await() && current.claims == claim && !current.reverted }))
+        current.job?.invokeOnCompletion { main.post { afterClaim(current, claim) } }
+    }
+
+    /**
+     * Main only: a claim's judging is done (learned or not). After Send the message's other fixed words are judged; while
+     * the user is still editing, the judged word joins the dictation and the watch reads the next fixed word, with its
+     * own claims and time (a phone user fixes the words of a message one after another).
+     */
+    private fun afterClaim(current: Observation, claim: Int) {
+        if (current.sent) { learnRest(current); return }
+        whenDrained(current) {
+            if (watch !== current || current.claims != claim || !current.confirmed || current.reverted ||
+                current.sendCheck != null || current.chainUnsure || current.endedByNextTake || current.nextTakeStarted
+            ) return@whenDrained
+            val done = current.candidate ?: return@whenDrained
+            if (done.heardStart < 0) return@whenDrained
+            nextFix(current, done)
+        }
+    }
+
+    /** Main only: [done] joins the dictation, and the watch starts over on the field as it stands. */
+    private fun nextFix(current: Observation, done: FinishedEditCandidate) {
+        val before = current.insertion
+        val text = before.text.substring(0, done.heardStart) + done.replacement + before.text.substring(done.heardEnd)
+        current.insertion = ObservedInsertion(text, before.start, before.end + done.replacement.length - (done.heardEnd - done.heardStart))
+        current.deciding = false
+        current.confirmed = false
+        current.signal = null
+        current.job = null
+        current.claims = 0
+        current.strongEnd = kotlinx.coroutines.CompletableDeferred()
+        current.settleSignal = null
+        val now = SystemClock.uptimeMillis()
+        current.capFrom = now
+        var rejected = "unknown"
+        val scan = FinishedEditCandidate.scan(current.insertion, current.text, current.region.start, current.region.end) { rejected = it }
+        val edited = current.region.editStart
+        current.candidate = if (scan.changes > 1) {
+            scan.candidates.firstOrNull { edited >= 0 && it.start <= current.region.editEnd && edited <= it.end } ?: scan.candidates.firstOrNull()
+        } else {
+            scan.candidates.singleOrNull()
+        }
+        current.anchor = current.candidate?.let(::FixAnchor)
+        note(current, "Next fix in message: changes=${scan.changes} candidate=${if (current.candidate == null) "none check=$rejected" else "found"}")
+        current.editTime = now
+        current.caretOutside = false
+        current.composingOverFix = false
+        current.lastSelectionCheck = "none"
+        extendDeadline(current, now + WATCH_MS)
+        if (current.candidate != null) scheduleSettle(current)
+    }
+
+    /** Main only: the message's other fixed words as the field held them before Send emptied it. */
+    private fun restOfMessage(current: Observation): List<FinishedEditCandidate> {
+        val claimed = current.candidate ?: return emptyList()
+        if (current.chainUnsure || current.region == UNKNOWN_REGION) return emptyList()
+        return FinishedEditCandidate.scan(current.insertion, current.text, current.region.start, current.region.end).candidates
+            .filterNot { it.original == claimed.original && it.replacement == claimed.replacement }
+            .distinctBy { it.original to it.replacement }
+    }
+
+    /**
+     * Main only: after a verified Send, once the claim in hand is done, each other fixed word of the message is judged in
+     * turn, on the same strong evidence as the Send claim itself.
+     */
+    private fun learnRest(current: Observation) {
+        if (!current.sent || current.reverted || current.restStarted || current.job?.isActive == true) return
+        current.restStarted = true
+        val rest = current.restAtSend
+        if (rest.isEmpty()) return
+        note(current, "Judging the message's other fixes: count=${rest.size}")
+        fun next(i: Int) {
+            if (i >= rest.size || current.reverted || !DictionaryConsent.allowed) return
+            onFinished(FinishedClaim(rest[i], current.takeId, strong = true,
+                confirm = { DictionaryConsent.allowed && !current.reverted }, stillWanted = { !current.reverted }, strongEnd = { true }))
+                .invokeOnCompletion { main.post { next(i + 1) } }
+        }
+        next(0)
     }
 
     /**
@@ -975,6 +1062,7 @@ internal class DictionaryEditWatch(
         if (watch !== current || current.deciding) return
         val candidate = current.candidate ?: run { cancel("field_cleared_before_fix"); return }
         if (current.claims > MAX_CLAIMS) { cancel("claims_exhausted"); return }
+        current.restAtSend = restOfMessage(current)
         stopSettle(current)
         main.removeCallbacks(depart)
         val claim = ++current.claims
@@ -990,6 +1078,7 @@ internal class DictionaryEditWatch(
         note(current, "Finishing: trigger=$SEND via=$via evidence=strong claim=$claim")
         current.job = onFinished(FinishedClaim(candidate, current.takeId, strong = true,
             confirm = { watch === current && DictionaryConsent.allowed }, stillWanted = { !current.reverted }, strongEnd = { true }))
+        current.job?.invokeOnCompletion { main.post { afterClaim(current, claim) } }
     }
 
     /** Main only: a claim not yet saved is withdrawn (its judge ends) and the watch reads edits again. */
@@ -1031,6 +1120,7 @@ internal class DictionaryEditWatch(
         if (change.after == before) return null
         if (change.emptied) {
             if (nextTake) return null
+            current.restAtSend = restOfMessage(current)
             current.text = ""
             return "field_emptied"
         }
@@ -1077,6 +1167,7 @@ internal class DictionaryEditWatch(
             current.strongEnd.complete(own)
             check.complete(own)
             main.post {
+                if (own) learnRest(current)
                 if (watch !== current) return@post
                 if (own) cancel("clear_from_original_editor")
                 else { current.job?.cancel(); cancel("clear_not_from_original_editor") }

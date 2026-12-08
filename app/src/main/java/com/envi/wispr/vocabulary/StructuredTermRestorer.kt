@@ -406,7 +406,7 @@ internal object StructuredTermRestorer {
     fun compile(terms: List<CustomTerm>): Matcher = Matcher(terms)
 
     /** How alike a heard word and an entry word must be ([score]) for the entry word to be its correction. */
-    private const val CORRECTION_RESEMBLANCE = 0.6
+    private const val CORRECTION_RESEMBLANCE = 0.55
 
     /**
      * An entry written with its own capitals ("WisprEyes", "iPhone") is the spelling to use. An entry with no
@@ -418,8 +418,9 @@ internal object StructuredTermRestorer {
      * 2. the heard word it most resembles, as its correction, so a heard capital first letter carries over
      *    ("Irvind" with entry "arvind" gives "Arvind"; "Parvathi Devi" with entry "parvati devi" gives
      *    "Parvati Devi");
-     * 3. the heard word in the same place, when the heard text and the entry have as many words.
-     * An entry word that answers to no heard word stays as the entry writes it, and the entry's separators stay.
+     * 3. for the entry's opening word only, the heard text's opening capital, unless the heard opening word is
+     *    itself one of the entry's words ("Mary Jane" with entry "maryjane" gives "Maryjane").
+     * An entry word that answers to none of these stays as the entry writes it, and the entry's separators stay.
      */
     internal fun fitHeardCase(heard: String, replacement: String): String {
         val wanted = replacement.codePoints().toArray()
@@ -444,14 +445,11 @@ internal object StructuredTermRestorer {
         alike.forEach { (entry, heardIndex, _) ->
             if (correctionOf[entry] == null && !taken[heardIndex]) { taken[heardIndex] = true; correctionOf[entry] = heardIndex }
         }
-        if (heardWords.size == entryWords.size) {
-            entryWords.indices.forEach { entry ->
-                if (sameLetters[entry] == null && correctionOf[entry] == null && !taken[entry]) {
-                    taken[entry] = true
-                    correctionOf[entry] = entry
-                }
-            }
-        }
+        // The heard text's opening capital (a sentence start or a name) stays on the entry's opening word when
+        // that word answers to nothing else and the heard opening word is not itself one of the entry's words.
+        val opensCapital = heardWords.isNotEmpty() && startsWithCapital(spoken, heardWords.first()) &&
+            sameLetters.none { it == 0 }
+        if (opensCapital && entryWords.isNotEmpty() && sameLetters[0] == null && correctionOf[0] == null) correctionOf[0] = 0
 
         val out = StringBuilder()
         var cursor = 0

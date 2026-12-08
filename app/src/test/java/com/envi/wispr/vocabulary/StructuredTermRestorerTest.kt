@@ -340,6 +340,9 @@ class StructuredTermRestorerTest {
         assertEquals("www.Example.COM", fit("Example.COM", "www.example.com"))
         assertEquals("iPhone Pro", fit("iPhone Proo", "iphone pro"))
         assertEquals("Anand Parvati", fit("Anand Parvathi", "anand parvati"))
+        assertEquals("Jean-luc Oneill", fit("Jeanluc O’Neil", "jean-luc oneill"))
+        assertEquals("Maryjane", fit("Mary Jane", "maryjane"))
+        assertEquals("San Francisco", fit("Sanfrancisco", "san francisco"))
     }
 
     private fun restore(text: String, terms: List<CustomTerm>): String =

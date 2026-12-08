@@ -400,7 +400,7 @@ internal class DictionaryEditWatch(
                 "fix_edited_after_confirm" -> {
                     // A fix edited again before its save is not finished (an autocorrect undone, a second word
                     // typed): the claim is withdrawn and the edit is read as any other.
-                    if (current.sent || current.claims >= MAX_CLAIMS) {
+                    if (current.sent || current.claims > MAX_CLAIMS) {
                         current.reverted = true
                         current.job?.cancel()
                         cancel(check)
@@ -564,8 +564,13 @@ internal class DictionaryEditWatch(
         current.region = trackRegion(read.first, read.second, range, current.region)
         current.text = read.second
         var rejected = "unknown"
+        val previous = current.candidate
         current.candidate = FinishedEditCandidate.from(current.insertion, current.text, current.region.start, current.region.end) { rejected = it }
         current.candidate.let { note(current, if (it == null) "Edit seen: candidate=none check=$rejected" else "Edit seen: candidate originalChars=${it.original.length} replacementChars=${it.replacement.length}") }
+        // Typing on elsewhere (the next sentence) leaves the fix as it was: its quiet window and caret evidence keep
+        // running, so a fix followed by long typing still finishes (Antigravity bbc49b23 7C).
+        val fix = current.candidate
+        if (previous != null && fix != null && previous.original == fix.original && previous.replacement == fix.replacement) return
         current.editTime = SystemClock.uptimeMillis()
         // The keyboard's last report described the text before this edit.
         current.caretOutside = false
@@ -697,7 +702,13 @@ internal class DictionaryEditWatch(
         val candidate = current.candidate ?: return
         if (!DictionaryConsent.allowed) return
         if (sourceReadInFlight || current.queuedEvents.isNotEmpty()) { whenDrained(current) { finish(current, signal) }; return }
-        if (current.claims >= MAX_CLAIMS) { cancel("claims_exhausted"); return }
+        // Pauses and caret moves make at most [MAX_CLAIMS] claims (an autocorrect fight can use them up); Send and the
+        // next dictation, the ends a chat user gives, always get one more (Antigravity bbc49b23 3b).
+        if (current.claims >= MAX_CLAIMS + if (signal.trigger == NEXT_TAKE) 1 else 0) {
+            if (signal.trigger == QUIET || signal.trigger == CARET_LEFT) { once(current, "Not finishing: check=claims_exhausted_awaiting_send"); return }
+            cancel("claims_exhausted")
+            return
+        }
         main.removeCallbacks(settle)
         main.removeCallbacks(depart)
         val claim = ++current.claims
@@ -806,7 +817,7 @@ internal class DictionaryEditWatch(
     private fun finishSend(current: Observation, via: String) {
         if (watch !== current || current.deciding) return
         val candidate = current.candidate ?: run { cancel("field_cleared_before_fix"); return }
-        if (current.claims >= MAX_CLAIMS) { cancel("claims_exhausted"); return }
+        if (current.claims > MAX_CLAIMS) { cancel("claims_exhausted"); return }
         main.removeCallbacks(settle)
         main.removeCallbacks(depart)
         val claim = ++current.claims

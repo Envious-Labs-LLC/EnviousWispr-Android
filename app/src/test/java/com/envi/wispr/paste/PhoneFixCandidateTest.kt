@@ -174,4 +174,18 @@ class PhoneFixCandidateTest {
         assertEquals(listOf("region_unknown"), rejected)
         assertEquals(UNKNOWN_REGION, trackRegion("", "a", Triple(0, 1, 0), UNKNOWN_REGION))
     }
+
+    @Test
+    fun aTwoWordNameFixedWordByWordIsOneFix() {
+        // Antigravity bbc49b23 7A: the space kept between two fixed words does not split them into two edits.
+        val text = "Call saurab vaish today. "
+        val field = Field(text, 0, text.length)
+        field.replace(5, 17, "Saurabh Vaish")
+        val fix = checkNotNull(FinishedEditCandidate.from(ObservedInsertion(text, 0, text.length), field.text, field.start, field.end))
+        assertEquals("saurab vaish" to "Saurabh Vaish", fix.original to fix.replacement)
+        // Two fixes with a dictated word between them stay two edits.
+        val rejected = mutableListOf<String>()
+        assertNull(FinishedEditCandidate.from(ObservedInsertion(text, 0, text.length), "Call Saurabh vaish tomorrow. ", 0, 29) { rejected += it })
+        assertEquals(listOf("several_word_edits"), rejected)
+    }
 }

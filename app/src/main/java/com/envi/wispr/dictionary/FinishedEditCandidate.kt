@@ -61,7 +61,7 @@ internal class FinishedEditCandidate(
             val original = insertion.text
             val dictated = tokens(original, insertion.start, insertion.end)
             val now = tokens(edited, regionStart, regionEnd)
-            val wordHunks = align(dictated, now).filter { hunk ->
+            val wordHunks = joinAcrossSpaces(align(dictated, now), dictated).filter { hunk ->
                 hunk.oldTokens(dictated).any { it.word } || hunk.newTokens(now).any { it.word }
             }
             // Words only added apart from the fix ("thanks" typed after the last dictated word) change no dictated word:
@@ -150,6 +150,23 @@ internal class FinishedEditCandidate(
         private class Hunk(val oldFrom: Int, val oldTo: Int, val newFrom: Int, val newTo: Int) {
             fun oldTokens(tokens: List<Token>) = tokens.subList(oldFrom, oldTo)
             fun newTokens(tokens: List<Token>) = tokens.subList(newFrom, newTo)
+        }
+
+        /**
+         * Changed runs kept apart only by matching spaces or punctuation are one change: "vis prize" to "Wispr Eyes"
+         * keeps the space between, and the two words are one fix, not two (Antigravity bbc49b23 7A).
+         */
+        private fun joinAcrossSpaces(hunks: List<Hunk>, dictated: List<Token>): List<Hunk> {
+            val out = ArrayList<Hunk>()
+            for (hunk in hunks) {
+                val last = out.lastOrNull()
+                if (last != null && dictated.subList(last.oldTo, hunk.oldFrom).none { it.word }) {
+                    out[out.size - 1] = Hunk(last.oldFrom, hunk.oldTo, last.newFrom, hunk.newTo)
+                } else {
+                    out += hunk
+                }
+            }
+            return out
         }
 
         private fun List<Token>.trimToWords(): List<Token> {

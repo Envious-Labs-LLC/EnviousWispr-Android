@@ -83,7 +83,10 @@ class PhoneFinishSignalsTest {
         val finish = body(watch, "private fun finish(")
         assertTrue(finish.indexOf("if (sourceReadInFlight || current.queuedEvents.isNotEmpty()) { whenDrained(current) { finish(current, signal) }; return }") in
             0 until finish.indexOf("current.deciding = true"))
-        assertTrue(finish.contains("if (current.claims >= MAX_CLAIMS) { cancel(\"claims_exhausted\"); return }"))
+        // Pauses get MAX_CLAIMS claims, then wait for Send; the next dictation always gets one more.
+        assertTrue(finish.contains("if (current.claims >= MAX_CLAIMS + if (signal.trigger == NEXT_TAKE) 1 else 0) {"))
+        assertTrue(finish.contains("once(current, \"Not finishing: check=claims_exhausted_awaiting_send\")"))
+        assertTrue(body(watch, "private fun finishSend(").contains("if (current.claims > MAX_CLAIMS) { cancel(\"claims_exhausted\"); return }"))
         val text = body(watch, "fun onTextChanged(")
         val edited = text.substringAfter("\"fix_edited_after_confirm\" -> {")
         assertTrue(edited.indexOf("withdraw(current, check)") in 0 until edited.indexOf("onTextChanged(event)"))

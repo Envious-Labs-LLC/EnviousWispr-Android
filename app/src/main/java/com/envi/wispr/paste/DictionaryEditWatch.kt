@@ -78,6 +78,8 @@ internal class DictionaryEditWatch(
         var caretOutside = false
         var composingOverFix = false
         var settleSignal: FinishSignal? = null
+        // When the scheduled quiet window ends (uptime), for the caret window that caret moves must not push out.
+        var settleAt = 0L
         val earlyRejections = HashSet<String>()
         var lastSelectionCheck = "none"
         var deciding = false
@@ -618,15 +620,20 @@ internal class DictionaryEditWatch(
      * The deadline moves with it, up to [MAX_WATCH_MS], so a fix made late still gets its quiet window.
      */
     private fun scheduleSettle(current: Observation) {
-        main.removeCallbacks(settle)
-        if (current.deciding || current.candidate == null) return
+        if (current.deciding || current.candidate == null) { main.removeCallbacks(settle); return }
         val (delay, signal) = when {
             current.caretOutside -> CARET_SETTLE_MS to FinishSignal(CARET_LEFT, strong = true)
             current.composingOverFix -> COMPOSING_QUIET_MS to FinishSignal(QUIET, strong = false)
             else -> QUIET_MS to FinishSignal(QUIET, strong = false)
         }
-        val at = SystemClock.uptimeMillis() + delay
+        val now = SystemClock.uptimeMillis()
+        // The caret moving on outside the fix (typing the next sentence) keeps the window that started when it left
+        // (Antigravity b2f0683b #1); an edit to the fix resets the caret evidence and so the window.
+        if (signal.trigger == CARET_LEFT && current.settleSignal?.trigger == CARET_LEFT && current.settleAt > now) return
+        main.removeCallbacks(settle)
+        val at = now + delay
         current.settleSignal = signal
+        current.settleAt = at
         extendDeadline(current, at + SETTLE_MARGIN_MS)
         main.postAtTime(settle, at)
     }

@@ -262,6 +262,40 @@ class StructuredTermRestorerTest {
         assertTrue(StructuredTermRestorer.score("banana", "kubernetes") < StructuredTermRestorer.DEFAULT_THRESHOLD)
     }
 
+    // S26 build 363, take 08a500c9: lowercase entries turned the heard names "Anand" and "Parvati" lowercase.
+    @Test fun lowercaseEntriesKeepTheHeardCapitalsWhileAMixedCaseEntryStillWins() {
+        val words = listOf(
+            CustomTerm("anand"),
+            CustomTerm("parvati"),
+            CustomTerm("Arvind", aliases = listOf("irvind")),
+        )
+        assertEquals(
+            "my brother's name is Anand, my sister's name is Parvati and my dad's name is Arvind",
+            restore("my brother's name is Anand, my sister's name is Parvati and my dad's name is Irvind", words),
+        )
+    }
+
+    @Test fun lowercaseEntryStillSpellsTheWordAndKeepsAHeardCapitalFirstLetter() {
+        val words = listOf(CustomTerm("parvati"), CustomTerm("arvind", aliases = listOf("irvind")))
+        assertEquals("Parvati and Arvind", restore("Parvathi and Irvind", words))
+        assertEquals("ask parvati and arvind", restore("ask parvathi and irvind", words))
+        assertEquals("ANAND called", restore("ANAND called", listOf(CustomTerm("anand"))))
+    }
+
+    @Test fun anEntryWithItsOwnCapitalsAlwaysWins() {
+        assertEquals(
+            "WisprEyes is on",
+            restore("Whisper eyes is on", listOf(CustomTerm("WisprEyes", aliases = listOf("whisper eyes")))),
+        )
+        assertEquals("WisprEyes works", restore("Wispreyes works", listOf(CustomTerm("WisprEyes"))))
+        assertEquals("eBay sells", restore("Ebay sells", listOf(CustomTerm("eBay"))))
+    }
+
+    @Test fun lowercaseMultiWordAndCompoundEntriesKeepHeardCapitals() {
+        assertEquals("Hi Parvati Devi", restore("Hi Parvati Devi", listOf(CustomTerm("parvati devi"))))
+        assertEquals("Hi Parvatidevi", restore("Hi Parvati devi", listOf(CustomTerm("parvatidevi"))))
+    }
+
     private fun restore(text: String, terms: List<CustomTerm>): String =
         StructuredTermRestorer.restore(text, terms)
 }

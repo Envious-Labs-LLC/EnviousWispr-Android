@@ -168,7 +168,7 @@ internal object StructuredTermRestorer {
                     }
                     current = current.replaceRange(
                         window.first().range.first..window.last().range.last,
-                        markerFor(owner.term.spelling, current),
+                        markerFor(fitHeardCase(raw, owner.term.spelling), current),
                     )
                     tokens = tokenRegex.findAll(current).toList()
                     replaced = true
@@ -218,10 +218,9 @@ internal object StructuredTermRestorer {
                     if (outcome is FuzzyChoice.None) continue
                     val replacement = when (outcome) {
                         is FuzzyChoice.AlreadyCorrect -> raw
-                        is FuzzyChoice.Candidate -> reattachDomain(
-                            outcome.value.scored.surface.term.spelling,
-                            domain,
-                            outcome.value.usedPeeled,
+                        is FuzzyChoice.Candidate -> fitHeardCase(
+                            raw,
+                            reattachDomain(outcome.value.scored.surface.term.spelling, domain, outcome.value.usedPeeled),
                         )
                         FuzzyChoice.None -> error("handled above")
                     }
@@ -248,7 +247,7 @@ internal object StructuredTermRestorer {
                 val rawOwner = exactOwner(exactSingle[raw.lowercase()].orEmpty(), raw)
                 val peeledOwner = domain?.let { exactOwner(exactSingle[it.bare.lowercase()].orEmpty(), it.bare) }
                 val owner = rawOwner ?: peeledOwner ?: return@forEach
-                val replacement = reattachDomain(owner.term.spelling, domain, rawOwner == null)
+                val replacement = fitHeardCase(raw, reattachDomain(owner.term.spelling, domain, rawOwner == null))
                 current = current.replaceRange(token.range, markerFor(replacement, current))
             }
             return current
@@ -266,10 +265,9 @@ internal object StructuredTermRestorer {
                 if (outcome is FuzzyChoice.None) return@forEach
                 val replacement = when (outcome) {
                     FuzzyChoice.AlreadyCorrect -> raw
-                    is FuzzyChoice.Candidate -> reattachDomain(
-                        outcome.value.scored.surface.term.spelling,
-                        domain,
-                        outcome.value.usedPeeled,
+                    is FuzzyChoice.Candidate -> fitHeardCase(
+                        raw,
+                        reattachDomain(outcome.value.scored.surface.term.spelling, domain, outcome.value.usedPeeled),
                     )
                     FuzzyChoice.None -> error("handled above")
                 }
@@ -389,6 +387,23 @@ internal object StructuredTermRestorer {
     }
 
     fun compile(terms: List<CustomTerm>): Matcher = Matcher(terms)
+
+    /**
+     * An entry written with its own capitals ("WisprEyes", "iPhone") is the spelling to use. An entry with no
+     * capitals ("anand", as an import or sync may store a name) says only which letters, so the heard word keeps
+     * its capitals: a case-only match leaves the heard word as it was, and a corrected word keeps a heard capital
+     * first letter ("Irvind" with entry "arvind" becomes "Arvind").
+     */
+    internal fun fitHeardCase(heard: String, replacement: String): String {
+        if (replacement.any(Char::isUpperCase)) return replacement
+        if (heard.equals(replacement, ignoreCase = true)) return heard
+        val first = heard.firstOrNull { it.isLetter() } ?: return replacement
+        if (!first.isUpperCase()) return replacement
+        val index = replacement.indexOfFirst { it.isLetter() }
+        if (index < 0) return replacement
+        return replacement.substring(0, index) + replacement[index].titlecase() +
+            replacement.substring(index + 1)
+    }
 
     fun restore(text: String, terms: List<CustomTerm>): String = compile(terms).restore(text)
 

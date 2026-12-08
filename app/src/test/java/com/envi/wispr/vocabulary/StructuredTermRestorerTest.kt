@@ -296,6 +296,18 @@ class StructuredTermRestorerTest {
         assertEquals("Hi Parvatidevi", restore("Hi Parvati devi", listOf(CustomTerm("parvatidevi"))))
     }
 
+    @Test fun aPeeledDomainSuffixDoesNotDecideTheNamesCapitals() {
+        val words = listOf(CustomTerm("arvind", aliases = listOf("irvind")))
+        assertEquals("Arvind.COM", restore("Irvind.COM", words))
+        assertEquals("arvind.COM", restore("irvind.COM", words))
+    }
+
+    @Test fun onlyATrueCaseDifferenceKeepsTheHeardLetters() {
+        assertEquals("ılık", restore("ilik", listOf(CustomTerm("ılık", aliases = listOf("ilik")))))
+        assertEquals("ǅuro", restore("ǆuro", listOf(CustomTerm("ǅuro", aliases = listOf("ǆuro")))))
+        assertEquals("ǅuro", StructuredTermRestorer.fitHeardCase("ǅuro", "ǆuro"))
+    }
+
     private fun restore(text: String, terms: List<CustomTerm>): String =
         StructuredTermRestorer.restore(text, terms)
 }

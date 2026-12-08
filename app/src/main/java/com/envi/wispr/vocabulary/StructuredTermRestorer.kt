@@ -1,5 +1,6 @@
 package com.envi.wispr.vocabulary
 
+import java.util.Locale
 import kotlin.math.abs
 
 /**
@@ -218,9 +219,12 @@ internal object StructuredTermRestorer {
                     if (outcome is FuzzyChoice.None) continue
                     val replacement = when (outcome) {
                         is FuzzyChoice.AlreadyCorrect -> raw
-                        is FuzzyChoice.Candidate -> fitHeardCase(
+                        is FuzzyChoice.Candidate -> place(
                             raw,
-                            reattachDomain(outcome.value.scored.surface.term.spelling, domain, outcome.value.usedPeeled),
+                            peeled,
+                            outcome.value.scored.surface.term.spelling,
+                            domain,
+                            outcome.value.usedPeeled,
                         )
                         FuzzyChoice.None -> error("handled above")
                     }
@@ -247,7 +251,7 @@ internal object StructuredTermRestorer {
                 val rawOwner = exactOwner(exactSingle[raw.lowercase()].orEmpty(), raw)
                 val peeledOwner = domain?.let { exactOwner(exactSingle[it.bare.lowercase()].orEmpty(), it.bare) }
                 val owner = rawOwner ?: peeledOwner ?: return@forEach
-                val replacement = fitHeardCase(raw, reattachDomain(owner.term.spelling, domain, rawOwner == null))
+                val replacement = place(raw, domain?.bare, owner.term.spelling, domain, rawOwner == null)
                 current = current.replaceRange(token.range, markerFor(replacement, current))
             }
             return current
@@ -265,9 +269,12 @@ internal object StructuredTermRestorer {
                 if (outcome is FuzzyChoice.None) return@forEach
                 val replacement = when (outcome) {
                     FuzzyChoice.AlreadyCorrect -> raw
-                    is FuzzyChoice.Candidate -> fitHeardCase(
+                    is FuzzyChoice.Candidate -> place(
                         raw,
-                        reattachDomain(outcome.value.scored.surface.term.spelling, domain, outcome.value.usedPeeled),
+                        domain?.bare,
+                        outcome.value.scored.surface.term.spelling,
+                        domain,
+                        outcome.value.usedPeeled,
                     )
                     FuzzyChoice.None -> error("handled above")
                 }
@@ -380,9 +387,20 @@ internal object StructuredTermRestorer {
             return FuzzyOutcome.Candidate(winner)
         }
 
-        private fun reattachDomain(canonical: String, split: DomainSplit?, usedPeeled: Boolean): String {
-            if (!usedPeeled || split == null || isDomainShaped(canonical)) return canonical
-            return canonical + split.suffix
+        /**
+         * The entry's spelling in the heard word's case ([fitHeardCase]), judged against the words it replaces: the
+         * heard text minus a peeled domain suffix ([heardBare]) when the match peeled one, which is then reattached.
+         */
+        private fun place(
+            heard: String,
+            heardBare: String?,
+            canonical: String,
+            split: DomainSplit?,
+            usedPeeled: Boolean,
+        ): String {
+            if (!usedPeeled || split == null || heardBare == null) return fitHeardCase(heard, canonical)
+            val fitted = fitHeardCase(heardBare, canonical)
+            return if (isDomainShaped(canonical)) fitted else fitted + split.suffix
         }
     }
 
@@ -395,10 +413,12 @@ internal object StructuredTermRestorer {
      * first letter ("Irvind" with entry "arvind" becomes "Arvind").
      */
     internal fun fitHeardCase(heard: String, replacement: String): String {
-        if (replacement.any(Char::isUpperCase)) return replacement
-        if (heard.equals(replacement, ignoreCase = true)) return heard
+        fun Char.isCapital() = isUpperCase() || isTitleCase()
+        if (replacement.any { it.isCapital() }) return replacement
+        // Only a pure case difference keeps the heard text: Turkish dotless "ı" and "i" are distinct lowercase letters.
+        if (heard.lowercase(Locale.ROOT) == replacement) return heard
         val first = heard.firstOrNull { it.isLetter() } ?: return replacement
-        if (!first.isUpperCase()) return replacement
+        if (!first.isCapital()) return replacement
         val index = replacement.indexOfFirst { it.isLetter() }
         if (index < 0) return replacement
         return replacement.substring(0, index) + replacement[index].titlecase() +

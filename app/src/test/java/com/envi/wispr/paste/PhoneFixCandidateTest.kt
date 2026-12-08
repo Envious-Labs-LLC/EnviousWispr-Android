@@ -218,4 +218,41 @@ class PhoneFixCandidateTest {
         assertNull(FinishedEditCandidate.withReplacement(fix.original, fix.context, "visprize", fix.start))
         assertNull(FinishedEditCandidate.withReplacement(fix.original, fix.context, "Visp", fix.start))
     }
+
+    @Test
+    fun twoFixedWordsInOneMessageAreEachACandidate() {
+        // S26 build 361: "Wisprized" and "Ulex" both fixed before Send.
+        val said = "I used Wisprized to fix my Ulex. "
+        val field = Field(said, 0, said.length)
+        field.replace(7, 16, "WisprEyes")
+        val ulex = field.text.indexOf("Ulex")
+        field.backspace(ulex + 4, 4)
+        field.type(ulex, "Alexa")
+        val scan = FinishedEditCandidate.scan(ObservedInsertion(said, 0, said.length), field.text, field.start, field.end)
+        assertEquals(2, scan.changes)
+        assertEquals(listOf("Wisprized" to "WisprEyes", "Ulex" to "Alexa"), scan.candidates.map { it.original to it.replacement })
+        scan.candidates.forEach { assertEquals(it.replacement, field.text.substring(it.start, it.end)) }
+    }
+
+    @Test
+    fun aHalfDeletedSecondWordLeavesTheFirstFixAsTheOnlyCandidate() {
+        val said = "I used Wisprized to fix my Ulex. "
+        val field = Field(said, 0, said.length)
+        field.replace(7, 16, "WisprEyes")
+        val ulex = field.text.indexOf("Ulex")
+        field.backspace(ulex + 4, 2)
+        val scan = FinishedEditCandidate.scan(ObservedInsertion(said, 0, said.length), field.text, field.start, field.end)
+        assertEquals(2, scan.changes)
+        assertEquals(listOf("WisprEyes"), scan.candidates.map { it.replacement })
+    }
+
+    @Test
+    fun moreThanThreeChangedWordsIsARewrite() {
+        val said = "one two three four five six seven. "
+        val rejected = mutableListOf<String>()
+        val scan = FinishedEditCandidate.scan(ObservedInsertion(said, 0, said.length), "One2 two Three2 four Five2 six Seven2. ", 0, 39) { rejected += it }
+        assertEquals(4, scan.changes)
+        assertTrue(scan.candidates.isEmpty())
+        assertTrue(rejected.isEmpty())
+    }
 }

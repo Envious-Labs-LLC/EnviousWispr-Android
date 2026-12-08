@@ -592,8 +592,13 @@ internal class DictionaryEditWatch(
         val previous = current.candidate
         val change = changeOf(read.first, read.second, range)
         val anchor = current.anchor?.let { anchorThrough(it, change) }
-        current.candidate = FinishedEditCandidate.from(current.insertion, current.text, current.region.start, current.region.end) { rejected = it }
-            ?: anchor?.takeIf { rejected == "correction_not_a_term" }?.candidate()
+        val scan = FinishedEditCandidate.scan(current.insertion, current.text, current.region.start, current.region.end) { rejected = it }
+        current.candidate = if (scan.changes > 1) {
+            // Several words fixed in one message: the one being edited now, else the one the watch held.
+            oneOfSeveral(scan.candidates, change, previous).also { if (it == null) rejected = "several_word_edits" }
+        } else {
+            scan.candidates.singleOrNull() ?: anchor?.takeIf { rejected == "correction_not_a_term" }?.candidate()
+        }
         current.anchor = anchor ?: current.candidate?.let(::FixAnchor)
         current.candidate.let { note(current, if (it == null) "Edit seen: candidate=none check=$rejected" else "Edit seen: candidate originalChars=${it.original.length} replacementChars=${it.replacement.length}") }
         // Typing on elsewhere (the next sentence) leaves the fix as it was: its quiet window and caret evidence keep
@@ -606,6 +611,40 @@ internal class DictionaryEditWatch(
         current.composingOverFix = false
         current.lastSelectionCheck = "none"
         scheduleSettle(current)
+    }
+
+    /**
+     * Of several fixed words in one message, the one [change] just edited (its span overlaps or meets the changed text),
+     * else the one the watch held before, else none. Main only.
+     */
+    private fun oneOfSeveral(candidates: List<FinishedEditCandidate>, change: TextChange, previous: FinishedEditCandidate?): FinishedEditCandidate? {
+        val changedEnd = change.end + change.delta
+        return candidates.firstOrNull { it.start <= changedEnd && change.start <= it.end }
+            ?: previous?.let { held -> candidates.firstOrNull { sameFix(it, held, change) } ?: sameFixReplaced(candidates, held, change) }
+    }
+
+    /**
+     * When [change] replaced text over [held] (a paste of the word with quotes round it), the one candidate with [held]'s
+     * pair inside the replaced text, if there is exactly one (Codex review r12).
+     */
+    private fun sameFixReplaced(candidates: List<FinishedEditCandidate>, held: FinishedEditCandidate, change: TextChange): FinishedEditCandidate? {
+        if (change.start >= held.end || change.end <= held.start) return null
+        val newEnd = change.end + change.delta
+        return candidates.filter {
+            it.original == held.original && it.replacement == held.replacement && it.start >= change.start && it.end <= newEnd
+        }.singleOrNull()
+    }
+
+    /**
+     * [candidate] is [held] still: the same pair at the same place, [held]'s span moved by [change] (a word dictated twice
+     * and fixed twice is two fixes; Codex review r11).
+     */
+    private fun sameFix(candidate: FinishedEditCandidate, held: FinishedEditCandidate, change: TextChange): Boolean {
+        if (candidate.original != held.original || candidate.replacement != held.replacement) return false
+        // Text added right before the word moves its start; text added right after it does not move its end.
+        val start = if (change.end <= held.start) held.start + change.delta else held.start
+        val end = if (change.end <= held.end && change.start < held.end) held.end + change.delta else held.end
+        return candidate.start == start && candidate.end == end
     }
 
     /** One read's change, from the event's own range when it agrees with the texts, else the smallest single change. */
@@ -1001,8 +1040,11 @@ internal class DictionaryEditWatch(
         val claimed = current.candidate ?: return "fix_unknown_after_confirm"
         var rejected = "unknown"
         val anchor = current.anchor?.let { anchorThrough(it, change) }
-        val now = FinishedEditCandidate.from(current.insertion, change.after, region.start, region.end) { rejected = it }
-            ?: anchor?.takeIf { rejected == "correction_not_a_term" }?.candidate()
+        val scan = FinishedEditCandidate.scan(current.insertion, change.after, region.start, region.end) { rejected = it }
+        // The claimed fix stands while it is still one of the fixed words: fixing another word of the message next
+        // (S26 build 361, "Ulex" after "Wisprized") is no edit to it.
+        val now = scan.candidates.firstOrNull { sameFix(it, claimed, change) } ?: sameFixReplaced(scan.candidates, claimed, change)
+            ?: anchor?.takeIf { scan.changes <= 1 && rejected == "correction_not_a_term" }?.candidate()
         if (now == null || now.original != claimed.original || now.replacement != claimed.replacement) {
             return if (nextTake) "fix_edited_after_next_take" else "fix_edited_after_confirm"
         }

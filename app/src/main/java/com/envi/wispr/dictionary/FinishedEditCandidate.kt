@@ -25,6 +25,8 @@ internal class FinishedEditCandidate(
         private const val MAX_CONTEXT_SIDE_CHARS = 160
         // Tokens of the changed middle that are aligned word by word; a longer middle is one hunk.
         private const val MAX_ALIGNED_TOKENS = 400
+        // Separately fixed words in one dictation that are each still a candidate.
+        const val MAX_CHANGES = 3
 
         /**
          * The field must hold the text around the dictation exactly as it was: [edited] is compared with the original
@@ -55,7 +57,27 @@ internal class FinishedEditCandidate(
             regionEnd: Int,
             onReject: (String) -> Unit = {},
         ): FinishedEditCandidate? {
-            fun reject(check: String): FinishedEditCandidate? = null.also { onReject(check) }
+            val scan = scan(insertion, edited, regionStart, regionEnd, onReject)
+            if (scan.changes > 1) return null.also { onReject("several_word_edits") }
+            return scan.candidates.singleOrNull()
+        }
+
+        /** The changed runs of dictated words ([changes]) and, of those, the ones that are a possible fix. */
+        class Scan(val changes: Int, val candidates: List<FinishedEditCandidate>)
+
+        /**
+         * Every changed run of dictated words in the region, each checked as [from] checks one. A phone user often fixes
+         * two words of one message (S26 build 361: "Wisprized" and "Ulex"); each fixed word is its own candidate, at most
+         * [MAX_CHANGES] of them. [onReject] gets the one run's refusal when there is one run, or why there is none.
+         */
+        fun scan(
+            insertion: ObservedInsertion,
+            edited: String,
+            regionStart: Int,
+            regionEnd: Int,
+            onReject: (String) -> Unit = {},
+        ): Scan {
+            fun reject(check: String): Scan = Scan(0, emptyList()).also { onReject(check) }
             if (edited.length > MAX_FIELD_CHARS) return reject("field_over_limit")
             if (regionStart < 0 || regionEnd < regionStart || regionEnd > edited.length) return reject("region_unknown")
             val original = insertion.text
@@ -68,8 +90,24 @@ internal class FinishedEditCandidate(
             // with a fix elsewhere they are not a second edit (Antigravity v2 1B).
             val hunks = if (wordHunks.size > 1) wordHunks.filter { hunk -> hunk.oldTokens(dictated).any { it.word } } else wordHunks
             if (hunks.isEmpty()) return reject("text_unchanged")
-            if (hunks.size > 1) return reject("several_word_edits")
-            val hunk = hunks.single()
+            // More changed runs than a fix of a few words is a rewrite, not a correction.
+            if (hunks.size > MAX_CHANGES) return Scan(hunks.size, emptyList())
+            val candidates = hunks.mapNotNull { hunk ->
+                check(hunk, dictated, now, original, edited) { if (hunks.size == 1) onReject(it) }
+            }
+            return Scan(hunks.size, candidates)
+        }
+
+        /** One changed run as a candidate, or null with the check that refused it. */
+        private fun check(
+            hunk: Hunk,
+            dictated: List<Token>,
+            now: List<Token>,
+            original: String,
+            edited: String,
+            onReject: (String) -> Unit,
+        ): FinishedEditCandidate? {
+            fun reject(check: String): FinishedEditCandidate? = null.also { onReject(check) }
             // Spaces and punctuation at either end of the changed run are not part of the word.
             val old = hunk.oldTokens(dictated).trimToWords()
             val new = hunk.newTokens(now).trimToWords()

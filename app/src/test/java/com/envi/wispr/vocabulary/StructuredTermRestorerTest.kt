@@ -353,6 +353,9 @@ class StructuredTermRestorerTest {
         val words = listOf(CustomTerm("good morning", aliases = listOf("morning")), CustomTerm("da vinci", aliases = listOf("vincy")))
         assertEquals("Good Morning! I read about da Vinci.", restore("Morning! I read about Vincy.", words))
         assertEquals("\"Da Vinci\" again", restore("\"Vincy\" again", words))
+        assertEquals("He yelled “Stop!” Da Vinci kept walking.", restore("He yelled “Stop!” Vincy kept walking.", words))
+        assertEquals("“Stop!” said da Vinci.", restore("“Stop!” said Vincy.", words))
+        assertEquals("Dr. da Vinci will see you. Da Vinci is late.", restore("Dr. Vincy will see you. Vincy is late.", words))
     }
 
     private fun restore(text: String, terms: List<CustomTerm>): String =

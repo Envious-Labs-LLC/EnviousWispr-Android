@@ -478,13 +478,24 @@ internal object StructuredTermRestorer {
         return String(letters, 0, letters.size)
     }
 
+    /** Short titles and abbreviations whose full stop does not end a sentence ("Dr. Vinci"). */
+    private val nonFinalAbbreviations = setOf(
+        "mr", "mrs", "ms", "dr", "prof", "st", "sr", "jr", "mt", "fr", "rev", "gen", "col", "capt", "lt", "sgt",
+        "vs", "etc", "e.g", "i.e", "no", "vol", "fig", "approx",
+    )
+
     /**
-     * Whether a match starting at [index] of [text] opens a sentence: nothing but space and opening quotes or
-     * brackets before it, after the text's start or a full stop, question mark or exclamation mark.
+     * Whether a match starting at [index] of [text] opens a sentence: before it, past any space, quotes and
+     * brackets, is the text's start or a full stop, question mark or exclamation mark (also inside closing quotes,
+     * "Stop!" Vinci), but not the full stop of a title or abbreviation ("Dr. Vinci").
      */
     internal fun opensSentence(text: String, index: Int): Boolean {
-        val before = text.substring(0, index).trimEnd { it.isWhitespace() || it in "\"'“‘«([{¿¡" }
-        return before.isEmpty() || before.last() in ".!?…"
+        val before = text.substring(0, index).trimEnd { it.isWhitespace() || it in "\"'“”‘’«»()[]{}¿¡" }
+        if (before.isEmpty()) return true
+        if (before.last() !in ".!?…") return false
+        if (before.last() != '.') return true
+        val word = before.dropLast(1).takeLastWhile { it.isLetter() || it == '.' }.lowercase()
+        return word !in nonFinalAbbreviations
     }
 
     private sealed interface Aligned {

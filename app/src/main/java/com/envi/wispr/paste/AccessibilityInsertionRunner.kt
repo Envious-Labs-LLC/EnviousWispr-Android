@@ -172,14 +172,21 @@ internal class AccessibilityInsertionRunner(
         val learningAllowedAtQueue = DictionaryConsent.allowed
         pending.attempt = InsertionAttempt(
             editor = ServiceEditor(pending),
-            text = text,
-            smartInsertion = policy.smartInsertion,
+            text = if (policy.snippetWordSpacing == true && !text.endsWith(" ")) "$text " else text,
+            smartInsertion = policy.smartInsertion && policy.snippetWordSpacing == null,
             deadlineMs = pending.deadlineMs,
-            captureObservation = onObservedInsertion != null && learningAllowedAtQueue && takeId != null && recoveryTranscriptId == null,
+            // A snippet take's text is partly snippet output, not speech, so its edits never teach the dictionary.
+            captureObservation = onObservedInsertion != null && learningAllowedAtQueue && takeId != null && recoveryTranscriptId == null &&
+                policy.snippetWordSpacing == null,
         )
         if (onObservedInsertion != null && takeId != null && recoveryTranscriptId == null && !pending.attempt.captureObservation) {
             // Decided here, so it is logged whatever the insertion's outcome.
-            DebugLogger.log("DictionaryEdit", "Not watching: check=learning_not_allowed_at_queue", takeId)
+            // Same order as the capture decision above: readiness is tested before snippet status.
+            DebugLogger.log(
+                "DictionaryEdit",
+                if (!learningAllowedAtQueue) "Not watching: check=learning_not_allowed_at_queue" else "Not watching: check=snippet_take",
+                takeId,
+            )
         }
         pendingInsertion = pending
         setContentChanges(true)

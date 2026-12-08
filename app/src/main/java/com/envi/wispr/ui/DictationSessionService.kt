@@ -1,5 +1,6 @@
 package com.envi.wispr.ui
 
+import com.envi.wispr.snippets.matchSnippets
 import com.envi.wispr.BuildConfig
 import com.envi.wispr.dictionary.DictionaryConsent
 import com.envi.wispr.dictionary.DictionaryMemoryAdmission
@@ -262,6 +263,7 @@ class DictationSessionService : Service() {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val mainDispatcher = Dispatchers.Main.immediate
         coordinator = DictationSessionCoordinator(
+            matchSnippets = applicationContext::matchSnippets,
             host = host,
             surface = OverlayRecorderSurface,
             notices = SessionNoticePresenter(OverlayRecorderSurface, AccessibilityInsertionGateway, host, scope, mainDispatcher, DebugSessionLog),

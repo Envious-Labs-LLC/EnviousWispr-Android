@@ -15,7 +15,7 @@ import com.envi.wispr.vocabulary.LearnedDictionaryPairDao
 
 @Database(
     entities = [TranscriptEntity::class, CustomTermEntity::class, TakeJournalEntry::class, DeletedTake::class, LearnedDictionaryPair::class],
-    version = 12,
+    version = 13,
     exportSchema = true,
 )
 internal abstract class EnviousWisprDatabase : RoomDatabase() {
@@ -34,7 +34,7 @@ internal abstract class EnviousWisprDatabase : RoomDatabase() {
                     context.applicationContext,
                     EnviousWisprDatabase::class.java,
                     "enviouswispr.db",
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12).build().also { database -> instance = database }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13).build().also { database -> instance = database }
             }
         }
 
@@ -130,6 +130,12 @@ internal abstract class EnviousWisprDatabase : RoomDatabase() {
         }
 
         /** Additive recovery provenance; legacy words, timing facts and deletion marks keep their values. */
+        internal val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE transcripts ADD COLUMN snippetWordSpacing INTEGER")
+            }
+        }
+
         internal val MIGRATION_10_11 = object : Migration(10, 11) {
             override fun migrate(database: SupportSQLiteDatabase) {
                 database.execSQL("ALTER TABLE transcripts ADD COLUMN recoveryStartSample INTEGER")
@@ -138,8 +144,19 @@ internal abstract class EnviousWisprDatabase : RoomDatabase() {
             }
         }
 
-        internal val MIGRATION_11_12 = object : Migration(11, 12) {
+        /**
+         * #574 learned dictionary pairs. Version 12 is Snippets' word-spacing column (already on internal testers'
+         * phones), so the learned dictionary is version 13 here. Additive and IF NOT EXISTS, so a database that already
+         * has the table (from a dictionary-first build whose 12 was this table) is left as it is, and such a database also
+         * gets the Snippets column it lacks. Either version-12 layout reaches the same version 13.
+         */
+        internal val MIGRATION_12_13 = object : Migration(12, 13) {
             override fun migrate(database: SupportSQLiteDatabase) {
+                val hasSnippetSpacing = database.query("PRAGMA table_info(transcripts)").use { cursor ->
+                    val name = cursor.getColumnIndexOrThrow("name")
+                    generateSequence { if (cursor.moveToNext()) cursor.getString(name) else null }.any { it == "snippetWordSpacing" }
+                }
+                if (!hasSnippetSpacing) database.execSQL("ALTER TABLE transcripts ADD COLUMN snippetWordSpacing INTEGER")
                 database.execSQL(
                     "CREATE TABLE IF NOT EXISTS learned_dictionary_pairs (" +
                         "heardKey TEXT NOT NULL, replacementKey TEXT NOT NULL, revision TEXT NOT NULL, " +

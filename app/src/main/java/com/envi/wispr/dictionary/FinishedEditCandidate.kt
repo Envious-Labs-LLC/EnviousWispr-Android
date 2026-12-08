@@ -61,9 +61,12 @@ internal class FinishedEditCandidate(
             val original = insertion.text
             val dictated = tokens(original, insertion.start, insertion.end)
             val now = tokens(edited, regionStart, regionEnd)
-            val hunks = align(dictated, now).filter { hunk ->
+            val wordHunks = align(dictated, now).filter { hunk ->
                 hunk.oldTokens(dictated).any { it.word } || hunk.newTokens(now).any { it.word }
             }
+            // Words only added apart from the fix ("thanks" typed after the last dictated word) change no dictated word:
+            // with a fix elsewhere they are not a second edit (Antigravity v2 1B).
+            val hunks = if (wordHunks.size > 1) wordHunks.filter { hunk -> hunk.oldTokens(dictated).any { it.word } } else wordHunks
             if (hunks.isEmpty()) return reject("text_unchanged")
             if (hunks.size > 1) return reject("several_word_edits")
             val hunk = hunks.single()

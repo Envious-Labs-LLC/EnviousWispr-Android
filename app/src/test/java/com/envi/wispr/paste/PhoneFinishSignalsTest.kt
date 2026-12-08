@@ -108,7 +108,13 @@ class PhoneFinishSignalsTest {
         assertTrue(held.indexOf("if (strong || !judgeAccepts(score, strong = true)) {") in 0 until held.indexOf("if (!claim.strongEnd())"))
         // Send and the next dictation are the strong ends a held claim waits for; anything else ends it unsaved.
         assertTrue(body(watch, "private fun confirmSend(").contains("current.strongEnd.complete(own)"))
-        assertTrue(body(watch, "fun finishForNextTake(").contains("current.strongEnd.complete(true)"))
+        assertTrue(body(watch, "fun finishForNextTake(").contains("if (current.confirmed) endForNextTake(current)"))
+        // Codex review p1 #3: the next take's strong end needs the editor to still show the fix as held.
+        val nextTake = body(watch, "private fun endForNextTake(")
+        assertTrue(nextTake.indexOf("pinnedEditorShowsText(current.target.node, known)") in 0 until nextTake.indexOf("current.strongEnd.complete(true)"))
+        // Codex review p1 #5: a keyboard restart on the emptied original editor is the Send a held claim waits for.
+        val restart = body(watch, "private fun confirmSendOnRestart(")
+        assertTrue(restart.indexOf("focusIsOn(current.target) && pinnedEditorLooksCleared(current.target.node)") in 0 until restart.indexOf("current.strongEnd.complete(true)"))
         assertTrue(body(watch, "fun cancel(").contains("current.strongEnd.complete(false)"))
         assertTrue(body(watch, "private fun withdraw(").contains("current.strongEnd.complete(false)"))
     }

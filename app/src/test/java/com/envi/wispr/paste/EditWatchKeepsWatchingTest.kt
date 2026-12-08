@@ -164,7 +164,8 @@ class EditWatchKeepsWatchingTest {
     fun `a fix confirmed after a reconnect waits for a late Send clear, and only an unprotected verified clear counts`() {
         // r8 #1: a session change no longer ends a confirmed reconnected watch; it stops counting selections and waits.
         val hold = body(watch, "private fun holdSessionChange(")
-        assertTrue(hold.indexOf("if (current.confirmed && current.reconnected) { keepConfirmedForSend(current); return true }") in 0 until hold.indexOf("if (!current.pinnedCheckPending) return false"))
+        // Codex review p1 #5: every confirmed fix waits, so a held weak claim can still see its Send.
+        assertTrue(hold.indexOf("if (current.confirmed) { keepConfirmedForSend(current); return true }") in 0 until hold.indexOf("if (!current.pinnedCheckPending) return false"))
         assertTrue(body(watch, "private fun keepConfirmedForSend(").contains("current.inputGeneration = NO_INPUT"))
         val claim = body(watch, "private fun finish(").substringAfter("current.job = onFinished(")
         assertTrue(claim.contains("if (watch === current) keepConfirmedForSend(current)"))

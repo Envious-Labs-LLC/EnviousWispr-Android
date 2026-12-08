@@ -88,6 +88,9 @@ internal class DictionaryEditWatch(
         var strongEnd = kotlinx.coroutines.CompletableDeferred<Boolean>()
         // The next dictation started while a confirmed claim stood: checked before that take could write.
         @Volatile var endedByNextTake = false
+        // The next dictation started while this fix was being read or claimed: it ends the fix strongly once the editor
+        // shows the fix as held (main only).
+        var nextTakeStarted = false
         // Run once no source read is in flight and no text event waits (main only).
         val drainActions = ArrayList<() -> Unit>()
         // #589: the fix was confirmed in the editor before judging. From here only a text event that undoes it (the field
@@ -101,9 +104,6 @@ internal class DictionaryEditWatch(
         @Volatile var sendCheck: kotlinx.coroutines.CompletableDeferred<Boolean>? = null
         // Completed when a clear of the field is seen after confirmation, before its source is resolved (r9 #1).
         val clearSeen = kotlinx.coroutines.CompletableDeferred<Unit>()
-        // The confirmed replacement's span in [text], moved as text changes before it.
-        var fixStart = 0
-        var fixEnd = 0
         var job: Job? = null
         // A keyboard connection that started on the watched app and is waiting for the focus check (main only).
         @Volatile var pendingGeneration: Long? = null
@@ -124,7 +124,7 @@ internal class DictionaryEditWatch(
 
     @Volatile private var watch: Observation? = null
     // At the deadline a standing candidate still finishes (weak), unless it was edited just now.
-    private val expire = Runnable {
+    private val expire: Runnable = Runnable {
         val current = watch ?: return@Runnable
         if (!current.deciding && current.candidate != null &&
             SystemClock.uptimeMillis() - current.editTime >= MIN_QUIET_BEFORE_LEAVE_MS
@@ -133,11 +133,23 @@ internal class DictionaryEditWatch(
             finish(current, FinishSignal(DEADLINE, strong = false))
             // Not claimed and not waiting for a read to finish: nothing more can finish it.
             if (watch === current && !current.deciding && current.drainActions.isEmpty()) cancel(expiryReason())
+            // Past the cap no window moves the deadline again: this timer ends the claim (or the wait for a read) at its
+            // hold, so a weak claim cannot wait for a strong end forever (Codex review p1 #2).
+            else if (watch === current) main.postAtTime(expire, current.deadline)
         } else {
             cancel(expiryReason())
         }
     }
-    private val settle = Runnable { watch?.let { current -> current.settleSignal?.let { finish(current, it) } } }
+    // A quiet window that ends while an edit is still being read does not finish: that edit may restart the window or
+    // reset the caret evidence, so the window is worked out again once the reads are done (Codex review p1 #6).
+    private val settle = Runnable {
+        val current = watch ?: return@Runnable
+        if (sourceReadInFlight || current.queuedEvents.isNotEmpty()) {
+            whenDrained(current) { if (watch === current && !current.deciding) scheduleSettle(current) }
+            return@Runnable
+        }
+        current.settleSignal?.let { finish(current, it) }
+    }
     // The keyboard finished and no new session on the field followed in time: the user left the field.
     private val depart = Runnable {
         val current = watch ?: return@Runnable
@@ -202,7 +214,9 @@ internal class DictionaryEditWatch(
      * the read answers, after any held text events, instead of cancelling the claim before a Send could reach its guard.
      */
     private fun holdSessionChange(current: Observation): Boolean {
-        if (current.confirmed && current.reconnected) { keepConfirmedForSend(current); return true }
+        // A confirmed fix stays guarded through a session change until its deadline: Send can end or restart input before
+        // its clear arrives, and a weak claim held for a strong end must still see that Send (Codex review p1 #5).
+        if (current.confirmed) { keepConfirmedForSend(current); return true }
         if (!current.pinnedCheckPending) return false
         current.heldSessionChange = true
         once(current, "Held session change: check=pinned_check_pending")
@@ -248,9 +262,15 @@ internal class DictionaryEditWatch(
             cancel("input_opts_out_of_learning")
             return
         }
+        val samePackage = packageName != null && packageName == current.target.node.packageName?.toString()
+        // WhatsApp's Send can show only as a keyboard restart on the emptied field: for a confirmed fix that is checked
+        // off main and, when it is the original editor, ends the fix strongly.
+        if (current.confirmed && samePackage && !current.sent && current.sendCheck == null) {
+            val (fieldOffset, fieldText) = runCatching(readField).getOrDefault(-1 to null)
+            if (fieldOffset == 0 && fieldText?.isEmpty() == true) confirmSendOnRestart(current)
+        }
         if (holdSessionChange(current)) return
         main.removeCallbacks(depart)
-        val samePackage = packageName != null && packageName == current.target.node.packageName?.toString()
         if (!samePackage || current.clearedInSession || !keepsWatchOnInputChange(current.deciding, current.target.eventHost != null)) {
             val detail = when {
                 !samePackage -> "other_app"
@@ -290,6 +310,23 @@ internal class DictionaryEditWatch(
                 current.inputGeneration = generation
                 current.reconnected = true
                 note(current, "Kept watching: check=input_restarted_on_same_field")
+            }
+        }
+    }
+
+    /**
+     * A confirmed fix whose field restarted empty: still focused on the original editor and that editor empty is Send,
+     * the strong end a held claim waits for. Anything else changes nothing (the clear event, or the deadline, decides).
+     */
+    private fun confirmSendOnRestart(current: Observation) {
+        val claim = current.claims
+        sourceScope.launch {
+            val sent = runCatching { focusIsOn(current.target) && pinnedEditorLooksCleared(current.target.node) }.getOrDefault(false)
+            main.post {
+                if (!sent || watch !== current || current.claims != claim || current.reverted) return@post
+                current.sent = true
+                current.strongEnd.complete(true)
+                cancel("send_on_keyboard_restart")
             }
         }
     }
@@ -370,6 +407,7 @@ internal class DictionaryEditWatch(
                     } else {
                         withdraw(current, check)
                         onTextChanged(event)
+                        if (current.nextTakeStarted) whenDrained(current) { finishPendingNextTake(current) }
                     }
                 }
                 else -> {
@@ -604,16 +642,40 @@ internal class DictionaryEditWatch(
     /** The next dictation starts: a candidate finishes now (strong), before the new take can change the field. */
     fun finishForNextTake() {
         val current = watch ?: return
+        current.nextTakeStarted = true
         if (current.deciding) {
-            // A claim already confirmed and held for a strong end gets it: the fix stood until this take began.
-            if (current.confirmed && !current.reverted) {
+            // A confirmed claim gets its strong end once the editor shows the fix as held (an edit whose event is still on
+            // its way withdraws it instead, Codex review p1 #3). A claim still being confirmed gets it from confirm().
+            if (current.confirmed) endForNextTake(current)
+            return
+        }
+        // An edit still being read may be the fix itself (Codex review p1 #4): decided once every read is done.
+        whenDrained(current) { finishPendingNextTake(current) }
+    }
+
+    /** Main only: after the next take started, a standing candidate finishes strongly; none ends the watch. */
+    private fun finishPendingNextTake(current: Observation) {
+        if (watch !== current || current.deciding) return
+        if (current.candidate == null) cancel("new_take") else finish(current, FinishSignal(NEXT_TAKE, strong = true))
+    }
+
+    /**
+     * Main only: a confirmed claim ends strongly for the next take when the pinned editor, read off main before that take
+     * can write, still shows the field as the guard holds it.
+     */
+    private fun endForNextTake(current: Observation) {
+        if (current.reverted || current.endedByNextTake) return
+        val claim = current.claims
+        val known = current.text
+        sourceScope.launch {
+            val shows = runCatching { pinnedEditorShowsText(current.target.node, known) }.getOrDefault(false)
+            main.post {
+                if (current.claims != claim || current.reverted || current.text != known) return@post
+                if (!shows) { note(current, "Next take: check=editor_differs_from_fix"); return@post }
                 current.endedByNextTake = true
                 current.strongEnd.complete(true)
             }
-            return
         }
-        if (current.candidate == null) { cancel("new_take"); return }
-        whenDrained(current) { finish(current, FinishSignal(NEXT_TAKE, strong = true)) }
     }
 
     /** Left the field (keyboard away, another field or app): a weak finish, unless the last edit was just now. */
@@ -653,6 +715,11 @@ internal class DictionaryEditWatch(
             val refused = try {
                 when {
                     !eligible() -> "watch_ineligible_before_verify"
+                    // Gmail and bottom-sheet replies close the editor on Send, with no clear event: an editor gone after
+                    // the user left it, with no edit waiting, ends the fix as last read (weak evidence; Antigravity v2 #5).
+                    signal.trigger == LEFT_FIELD && !current.reconnected && current.heldEvents.isEmpty() &&
+                        withContext(Dispatchers.IO) { runCatching { pinnedEditorClosed(current.target.node) }.getOrDefault(false) } ->
+                        if (eligible() && current.heldEvents.isEmpty()) null else "watch_ineligible_after_close_check"
                     verify != null && !withContext(Dispatchers.IO) {
                         runCatching { verify { watch === current && DictionaryConsent.allowed && SystemClock.uptimeMillis() < current.deadline } }.getOrDefault(false)
                     } -> "editor_verification_failed"
@@ -681,10 +748,11 @@ internal class DictionaryEditWatch(
                         val held = current.heldEvents.toList()
                         current.heldEvents.clear()
                         held.forEach { if (watch === current) onTextChanged(it) }
+                        if (current.nextTakeStarted) whenDrained(current) { finishPendingNextTake(current) }
                     } else if (current.signal?.trigger.let { it == QUIET || it == CARET_LEFT } && current.claims < MAX_CLAIMS) {
                         // The editor may show an edit whose event has not arrived yet: wait for the field to go quiet again.
                         withdraw(current, "editor_differs")
-                        scheduleSettle(current)
+                        if (current.nextTakeStarted) whenDrained(current) { finishPendingNextTake(current) } else scheduleSettle(current)
                     } else {
                         cancel("claim_refused")
                     }
@@ -692,8 +760,6 @@ internal class DictionaryEditWatch(
                 false
             } else {
                 current.confirmed = true
-                current.fixStart = candidate.start
-                current.fixEnd = candidate.end
                 note(current, "Confirmed fix in editor")
                 // The undo guard stays up while the judge may still run; the watch's other checks no longer withdraw it.
                 extendDeadline(current, SystemClock.uptimeMillis() + CONFIRMED_HOLD_MS)
@@ -706,6 +772,8 @@ internal class DictionaryEditWatch(
                     current.heldSessionChange = false
                     if (watch === current) keepConfirmedForSend(current)
                 }
+                // The next take started during the read: the confirmed fix ends strongly once the editor still shows it.
+                if (current.nextTakeStarted && current.claims == claim) endForNextTake(current)
                 current.claims == claim && !current.reverted
             }
         }, stillWanted = stillWanted@{
@@ -786,11 +854,14 @@ internal class DictionaryEditWatch(
         // as confirmed: it neither edits nor undoes the fix (Codex review m1).
         if (change.after == before) return null
         if (change.emptied) { current.text = ""; return "field_emptied" }
-        if (change.touches(current.fixStart, current.fixEnd)) return "fix_edited_after_confirm"
-        if (change.end <= current.fixStart) {
-            current.fixStart += change.delta
-            current.fixEnd += change.delta
-        }
+        // The dictated region moves with every kept edit, and the fix is read again from it: any edit that makes the
+        // fix another pair (a second word typed after it, a letter changed, the old word back) withdraws the claim.
+        val region = trackRegion(before, change.after, change.range(), current.region)
+        val claimed = current.candidate ?: return "fix_unknown_after_confirm"
+        val now = FinishedEditCandidate.from(current.insertion, change.after, region.start, region.end)
+        if (now == null || now.original != claimed.original || now.replacement != claimed.replacement) return "fix_edited_after_confirm"
+        current.region = region
+        current.candidate = now
         current.text = change.after
         return null
     }
@@ -933,6 +1004,12 @@ internal fun pinnedEditorShowsText(node: AccessibilityNodeInfo, known: String): 
 internal fun editorShowsText(showingHint: Boolean, fieldText: String?, known: String): Boolean =
     !showingHint && known.isNotEmpty() && fieldText != null && AccessibilityInsertionRules.foldSpaces(fieldText) == known
 
+/** Off main: the pinned editor no longer refreshes (its view is gone: the screen holding it closed). */
+internal fun pinnedEditorClosed(node: AccessibilityNodeInfo): Boolean {
+    val copy = AccessibilityNodeInfo.obtain(node)
+    return try { !copy.refresh() } finally { copy.recycle() }
+}
+
 /** Off main: the pinned editor, refreshed through a private copy, is unprotected and empty or showing its hint. */
 internal fun pinnedEditorLooksCleared(node: AccessibilityNodeInfo): Boolean {
     val copy = AccessibilityNodeInfo.obtain(node)
@@ -963,6 +1040,9 @@ internal class TextChange private constructor(val start: Int, val end: Int, val 
      * True when the change edits the span [spanStart, spanEnd): it overlaps it, or adds word characters right against it
      * (typing onto the word changes the word; a space or punctuation beside it does not), or joins it to a word.
      */
+    /** The event range (from, added, removed) this change stands for, as [trackRegion] takes it. */
+    fun range(): Triple<Int, Int, Int> = Triple(start, end + delta - start, end - start)
+
     fun touches(spanStart: Int, spanEnd: Int): Boolean {
         if (start < spanEnd && end > spanStart) return true
         val inserted = after.substring(start, end + delta)
@@ -1001,6 +1081,9 @@ internal class TextChange private constructor(val start: Int, val end: Int, val 
  */
 internal data class DictatedRegion(val start: Int, val end: Int, val editStart: Int = -1, val editEnd: Int = -1)
 
+/** A region that lost track of the text: every candidate from it is refused. */
+internal val UNKNOWN_REGION = DictatedRegion(-1, -1)
+
 /**
  * Where [region] of [before] stands in [after]. The change is the event's own range when it agrees with its texts and is
  * not a whole-buffer replace (Compose and WebView report those), else the smallest change between the texts. A change
@@ -1010,6 +1093,9 @@ internal data class DictatedRegion(val start: Int, val end: Int, val editStart: 
  * the dictation never join it. A clear empties them.
  */
 internal fun trackRegion(before: String, after: String, range: Triple<Int, Int, Int>?, region: DictatedRegion): DictatedRegion {
+    // A region that no longer fits the text it is applied to is unknown from here on: the candidate refuses it
+    // (region_unknown) instead of reading past the text (Codex review p1 #1).
+    if (region.start < 0 || region.start > region.end || region.end > before.length) return UNKNOWN_REGION
     if (after.isEmpty()) return DictatedRegion(0, 0, 0, 0)
     val fromEvent = range?.let { (from, added, removed) -> TextChange.fromEvent(before, after, from, added, removed) }
     val wholeBuffer = range != null && range.first == 0 && range.third == before.length && range.second == after.length
@@ -1017,8 +1103,13 @@ internal fun trackRegion(before: String, after: String, range: Triple<Int, Int, 
     val inserted = after.substring(change.start, change.end + change.delta)
     val overlaps = change.start < region.end && change.end > region.start
     val wordEndsHere = region.end > region.start && FinishedEditCandidate.wordPart(before[region.end - 1])
-    val atEnd = change.start == region.end && inserted.firstOrNull()?.let(FinishedEditCandidate::wordPart) == true &&
-        (wordEndsHere || region.end == region.editEnd)
+    // Typing on at the region's end joins it when it continues a word there (or the user's own last edit there). A space
+    // or punctuation ends the dictated words: what follows is the next part of the sentence. The one exception is a
+    // region the user emptied (a backspaced " Visprize" with its leading space): its retyping, space first, is the fix
+    // (Antigravity v2 1A).
+    val emptiedByEdit = region.start == region.end && region.end == region.editEnd
+    val atEnd = change.start == region.end && inserted.isNotEmpty() &&
+        (FinishedEditCandidate.wordPart(inserted.first()) && (wordEndsHere || region.end == region.editEnd) || emptiedByEdit)
     val atStart = change.end == region.start && inserted.lastOrNull()?.let(FinishedEditCandidate::wordPart) == true &&
         region.start == region.editStart
     val joins = inserted.isEmpty() && change.start < change.end && !overlaps && change.touches(region.start, region.end)

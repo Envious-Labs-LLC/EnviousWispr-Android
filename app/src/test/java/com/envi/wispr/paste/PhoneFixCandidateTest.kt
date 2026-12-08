@@ -136,4 +136,42 @@ class PhoneFixCandidateTest {
         field.type(casual.length, " ok")
         assertEquals(0 to casual.length, field.start to field.end)
     }
+
+    @Test
+    fun aBackspacedWordWithItsLeadingSpaceIsRetypedSpaceFirst() {
+        // The insertion carries its leading space (" Visprize" after "I use"): backspacing it empties the region, and
+        // the retyping, space first, is the fix (Antigravity v2 1A).
+        val text = "I use Visprize"
+        val field = Field(text, 5, text.length)
+        field.backspace(text.length, 9)
+        field.type(5, " WisprEyes")
+        val fix = checkNotNull(FinishedEditCandidate.from(ObservedInsertion(text, 5, text.length), field.text, field.start, field.end))
+        assertEquals("Visprize" to "WisprEyes", fix.original to fix.replacement)
+    }
+
+    @Test
+    fun aWordAddedApartFromTheFixIsNotASecondEdit() {
+        val field = Field(dictated, 0, dictated.length)
+        field.replace(6, 14, "WisprEyes")
+        // "really" typed between two dictated words, apart from the fix: no dictated word changed there.
+        field.replace(2, 2, "really ")
+        val fix = checkNotNull(candidate(field))
+        assertEquals("Visprize" to "WisprEyes", fix.original to fix.replacement)
+        // Two changed dictated words are still two edits.
+        field.replace(field.text.indexOf("UAT"), field.text.indexOf("UAT") + 3, "QA")
+        val rejected = mutableListOf<String>()
+        assertNull(candidate(field, rejected))
+        assertEquals(listOf("several_word_edits"), rejected)
+    }
+
+    @Test
+    fun aRegionThatNoLongerFitsTheTextIsRefusedNotRead() {
+        // Codex review p1 #1: a stale region past the text's end must not be indexed.
+        val stale = DictatedRegion(4, 18, 10, 18)
+        assertEquals(UNKNOWN_REGION, trackRegion("Ask Maren.", "Ask Maren!", Triple(9, 1, 1), stale))
+        val rejected = mutableListOf<String>()
+        assertNull(FinishedEditCandidate.from(insertion, dictated, UNKNOWN_REGION.start, UNKNOWN_REGION.end) { rejected += it })
+        assertEquals(listOf("region_unknown"), rejected)
+        assertEquals(UNKNOWN_REGION, trackRegion("", "a", Triple(0, 1, 0), UNKNOWN_REGION))
+    }
 }

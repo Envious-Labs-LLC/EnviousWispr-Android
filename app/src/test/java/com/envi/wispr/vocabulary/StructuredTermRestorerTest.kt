@@ -332,7 +332,7 @@ class StructuredTermRestorerTest {
     }
 
     @Test fun theHeardAndEntryWordsLineUpInOrder() {
-        val fit = StructuredTermRestorer::fitHeardCase
+        val fit = { heard: String, entry: String -> StructuredTermRestorer.fitHeardCase(heard, entry) }
         assertEquals("New York", fit("New York City", "new york"))
         assertEquals("Example.docs.com", fit("Wiki.Example.com", "example.docs.com"))
         assertEquals("www.Example.COM", fit("Example.COM", "www.example.com"))
@@ -346,7 +346,13 @@ class StructuredTermRestorerTest {
         assertEquals("Sara sahara", fit("Saria sarah", "sara sahara"))
         assertEquals("Lake Saint Louis", fit("Lake St Louis", "lake saint louis"))
         assertEquals("2Pac", fit("2 Pac", "2pac"))
-        assertEquals("Hello", fit("Good morning", "hello"))
+        assertEquals("Hello", StructuredTermRestorer.fitHeardCase("Good morning", "hello"))
+    }
+
+    @Test fun aSentenceOpeningCapitalStaysOnTheWordThatNowOpensIt() {
+        val words = listOf(CustomTerm("good morning", aliases = listOf("morning")), CustomTerm("da vinci", aliases = listOf("vincy")))
+        assertEquals("Good Morning! I read about da Vinci.", restore("Morning! I read about Vincy.", words))
+        assertEquals("\"Da Vinci\" again", restore("\"Vincy\" again", words))
     }
 
     private fun restore(text: String, terms: List<CustomTerm>): String =

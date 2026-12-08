@@ -168,7 +168,7 @@ internal object StructuredTermRestorer {
                     }
                     current = current.replaceRange(
                         window.first().range.first..window.last().range.last,
-                        markerFor(fitHeardCase(raw, owner.term.spelling), current),
+                        markerFor(fitHeardCase(raw, owner.term.spelling, opensSentence(current, window.first().range.first)), current),
                     )
                     tokens = tokenRegex.findAll(current).toList()
                     replaced = true
@@ -224,6 +224,7 @@ internal object StructuredTermRestorer {
                             outcome.value.scored.surface.term.spelling,
                             domain,
                             outcome.value.usedPeeled,
+                            opensSentence(current, window.first().range.first),
                         )
                         FuzzyChoice.None -> error("handled above")
                     }
@@ -250,7 +251,14 @@ internal object StructuredTermRestorer {
                 val rawOwner = exactOwner(exactSingle[raw.lowercase()].orEmpty(), raw)
                 val peeledOwner = domain?.let { exactOwner(exactSingle[it.bare.lowercase()].orEmpty(), it.bare) }
                 val owner = rawOwner ?: peeledOwner ?: return@forEach
-                val replacement = place(raw, domain?.bare, owner.term.spelling, domain, rawOwner == null)
+                val replacement = place(
+                    raw,
+                    domain?.bare,
+                    owner.term.spelling,
+                    domain,
+                    rawOwner == null,
+                    opensSentence(current, token.range.first),
+                )
                 current = current.replaceRange(token.range, markerFor(replacement, current))
             }
             return current
@@ -274,6 +282,7 @@ internal object StructuredTermRestorer {
                         outcome.value.scored.surface.term.spelling,
                         domain,
                         outcome.value.usedPeeled,
+                        opensSentence(current, token.range.first),
                     )
                     FuzzyChoice.None -> error("handled above")
                 }
@@ -396,9 +405,10 @@ internal object StructuredTermRestorer {
             canonical: String,
             split: DomainSplit?,
             usedPeeled: Boolean,
+            sentenceStart: Boolean,
         ): String {
-            if (!usedPeeled || split == null || heardBare == null) return fitHeardCase(heard, canonical)
-            val fitted = fitHeardCase(heardBare, canonical)
+            if (!usedPeeled || split == null || heardBare == null) return fitHeardCase(heard, canonical, sentenceStart)
+            val fitted = fitHeardCase(heardBare, canonical, sentenceStart)
             return if (isDomainShaped(canonical)) fitted else fitted + split.suffix
         }
     }
@@ -425,9 +435,10 @@ internal object StructuredTermRestorer {
      * - the heard word it corrects, closely alike or the only word between two lined-up words ("Irvind" with entry
      *   "arvind" gives "Arvind"; "Lake St Louis" with entry "lake saint louis" gives "Lake Saint Louis").
      * A corrected, joined or split word takes the heard word's capital first letter. An entry word left unaligned
-     * stays as the entry writes it, and the entry's separators stay.
+     * stays as the entry writes it, and the entry's separators stay. When the match opens a sentence
+     * ([sentenceStart]) and the heard text began with a capital, the result begins with one too.
      */
-    internal fun fitHeardCase(heard: String, replacement: String): String {
+    internal fun fitHeardCase(heard: String, replacement: String, sentenceStart: Boolean = false): String {
         val wanted = replacement.codePoints().toArray()
         if (wanted.any(::isCapital)) return replacement
         val spoken = heard.codePoints().toArray()
@@ -457,7 +468,23 @@ internal object StructuredTermRestorer {
             cursor = range.last + 1
         }
         out.append(String(wanted, cursor, wanted.size - cursor))
-        return out.toString()
+        val fitted = out.toString()
+        if (!sentenceStart || !startsWithCapital(spoken, heardWords)) return fitted
+        // A capital the heard text opened a sentence with opens the sentence still, even on a word the entry adds.
+        val letters = fitted.codePoints().toArray()
+        val first = letters.indexOfFirst(Character::isLetter)
+        if (first < 0 || isCapital(letters[first])) return fitted
+        letters[first] = Character.toTitleCase(letters[first])
+        return String(letters, 0, letters.size)
+    }
+
+    /**
+     * Whether a match starting at [index] of [text] opens a sentence: nothing but space and opening quotes or
+     * brackets before it, after the text's start or a full stop, question mark or exclamation mark.
+     */
+    internal fun opensSentence(text: String, index: Int): Boolean {
+        val before = text.substring(0, index).trimEnd { it.isWhitespace() || it in "\"'“‘«([{¿¡" }
+        return before.isEmpty() || before.last() in ".!?…"
     }
 
     private sealed interface Aligned {

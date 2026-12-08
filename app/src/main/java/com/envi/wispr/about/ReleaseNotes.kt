@@ -47,6 +47,16 @@ internal object ReleaseNotes {
 
     val entries: List<ReleaseNote> = listOf(
         ReleaseNote(
+            version = "0.4.0",
+            date = "December 2026",
+            lines = listOf(
+                "New: Snippets. Say a short command to insert saved text, such as your signature.",
+                "Self-learning now fits how you type on a phone: with it on, fix a misheard word, then send or keep typing, and Dictionary can learn it. Each fixed word in a message counts.",
+                "Learned words now sit in your one Dictionary list, with a notice and Undo when a word is learned.",
+                "Interrupted recordings recover more reliably.",
+            ),
+        ),
+        ReleaseNote(
             version = "0.3.0",
             date = "November 2026",
             lines = listOf(

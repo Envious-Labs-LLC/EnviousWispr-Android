@@ -232,15 +232,15 @@ class EnviousWisprDatabaseMigrationTest {
         }
     }
 
-    @Test fun migration11To12PreservesManualWordsAndProvidesAnEmptyLearnedDictionary() {
-        helper.createDatabase(TEST_DATABASE, 11).use { database ->
+    @Test fun migration12To13PreservesManualWordsAndProvidesAnEmptyLearnedDictionary() {
+        helper.createDatabase(TEST_DATABASE, 12).use { database ->
             database.execSQL(
                 "INSERT INTO custom_terms (id, spelling, aliases, priority, forceReplace, caseSensitive, " +
                     "usageCount, imported, createdAtMs, updatedAtMs) " +
                     "VALUES (1, 'Existing word', '', 0, 0, 0, 0, 0, 123, 123)",
             )
         }
-        helper.runMigrationsAndValidate(TEST_DATABASE, 12, true, EnviousWisprDatabase.MIGRATION_11_12).use { database ->
+        helper.runMigrationsAndValidate(TEST_DATABASE, 13, true, EnviousWisprDatabase.MIGRATION_12_13).use { database ->
             database.query("SELECT spelling FROM custom_terms WHERE id = 1").use { cursor ->
                 assertTrue(cursor.moveToFirst())
                 assertEquals("Existing word", cursor.getString(0))
@@ -249,6 +249,32 @@ class EnviousWisprDatabaseMigrationTest {
                 assertTrue(cursor.moveToFirst())
                 assertEquals(0, cursor.getInt(0))
             }
+        }
+    }
+
+    /** A dictionary-first version 12 (the learned table, no Snippets column) reaches the same version 13. */
+    @Test fun migration12To13FromDictionaryFirstLayoutAddsTheSnippetColumnAndKeepsLearnedPairs() {
+        helper.createDatabase(TEST_DATABASE, 11).use { database ->
+            database.execSQL(
+                "CREATE TABLE IF NOT EXISTS learned_dictionary_pairs (" +
+                    "heardKey TEXT NOT NULL, replacementKey TEXT NOT NULL, revision TEXT NOT NULL, " +
+                    "heard TEXT, replacement TEXT, PRIMARY KEY(heardKey, replacementKey))",
+            )
+            database.execSQL(
+                "CREATE UNIQUE INDEX IF NOT EXISTS index_learned_dictionary_pairs_revision ON learned_dictionary_pairs (revision)",
+            )
+            database.execSQL(
+                "INSERT INTO learned_dictionary_pairs (heardKey, replacementKey, revision, heard, replacement) " +
+                    "VALUES ('basil', 'bazel', 'r1', 'basil', 'Bazel')",
+            )
+            database.version = 12
+        }
+        helper.runMigrationsAndValidate(TEST_DATABASE, 13, true, EnviousWisprDatabase.MIGRATION_12_13).use { database ->
+            database.query("SELECT replacement FROM learned_dictionary_pairs WHERE heardKey = 'basil'").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals("Bazel", cursor.getString(0))
+            }
+            database.query("SELECT snippetWordSpacing FROM transcripts").use { cursor -> assertEquals(0, cursor.count) }
         }
     }
 
@@ -293,9 +319,19 @@ class EnviousWisprDatabaseMigrationTest {
                 for (column in 0..2) assertTrue("Legacy recovery provenance must remain unknown", it.isNull(column))
             }
         }
+        helper.runMigrationsAndValidate(TEST_DATABASE, 12, true, EnviousWisprDatabase.MIGRATION_11_12).use { database ->
+            tables.forEach { table ->
+                val original = before.getValue(table)
+                assertEquals(original, snapshot(database, table).filterKeys { it in original })
+            }
+            database.query("SELECT snippetWordSpacing FROM transcripts WHERE id = 12").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertTrue(cursor.isNull(0))
+            }
+        }
         val reopened = Room.databaseBuilder(InstrumentationRegistry.getInstrumentation().targetContext,
             EnviousWisprDatabase::class.java, TEST_DATABASE)
-            .addMigrations(EnviousWisprDatabase.MIGRATION_11_12).build()
+            .addMigrations(EnviousWisprDatabase.MIGRATION_11_12, EnviousWisprDatabase.MIGRATION_12_13).build()
         try {
             runBlocking {
                 val row = requireNotNull(reopened.transcriptDao().findByTakeId("legacy-take"))
@@ -309,17 +345,16 @@ class EnviousWisprDatabaseMigrationTest {
         } finally { reopened.close() }
     }
 
-    /** The whole supported chain, 1 through 12, against the exported schemas: what an old install walks. */
+    /** The whole supported chain, 1 through 13, against the exported schemas: what an old install walks. */
     @Test
-    fun theWholeMigrationChainReachesVersion12() {
+    fun theWholeMigrationChainReachesVersion13() {
         helper.createDatabase(TEST_DATABASE, 1).close()
         helper.runMigrationsAndValidate(
-            TEST_DATABASE, 12, true,
+            TEST_DATABASE, 13, true,
             EnviousWisprDatabase.MIGRATION_1_2, EnviousWisprDatabase.MIGRATION_2_3, EnviousWisprDatabase.MIGRATION_3_4,
             EnviousWisprDatabase.MIGRATION_4_5, EnviousWisprDatabase.MIGRATION_5_6, EnviousWisprDatabase.MIGRATION_6_7,
             EnviousWisprDatabase.MIGRATION_7_8, EnviousWisprDatabase.MIGRATION_8_9, EnviousWisprDatabase.MIGRATION_9_10,
-            EnviousWisprDatabase.MIGRATION_10_11,
-            EnviousWisprDatabase.MIGRATION_11_12,
+            EnviousWisprDatabase.MIGRATION_10_11, EnviousWisprDatabase.MIGRATION_11_12, EnviousWisprDatabase.MIGRATION_12_13,
         ).close()
     }
 

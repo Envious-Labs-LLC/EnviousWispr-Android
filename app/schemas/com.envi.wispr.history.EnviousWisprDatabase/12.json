@@ -2,11 +2,11 @@
   "formatVersion": 1,
   "database": {
     "version": 12,
-    "identityHash": "df8b4ddb1822239df8148df40a41e144",
+    "identityHash": "db22d86e7cef82aa5b56d273baab11d0",
     "entities": [
       {
         "tableName": "transcripts",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `originalText` TEXT NOT NULL, `finalText` TEXT NOT NULL, `createdAtMs` INTEGER NOT NULL, `durationMs` INTEGER NOT NULL, `speechEngine` TEXT NOT NULL, `polishEngine` TEXT NOT NULL, `polishLatencyMs` INTEGER NOT NULL, `insertionResult` TEXT NOT NULL, `kept` INTEGER NOT NULL, `recovered` INTEGER NOT NULL, `interrupted` INTEGER NOT NULL, `status` TEXT NOT NULL, `stateChangedAtMs` INTEGER NOT NULL, `polishReason` TEXT NOT NULL DEFAULT '', `polishStatus` INTEGER NOT NULL DEFAULT 0, `polishContext` TEXT NOT NULL DEFAULT '', `captureDevice` TEXT NOT NULL DEFAULT '', `takeId` TEXT, `liveAfterMs` INTEGER, `asrMs` INTEGER, `insertionMs` INTEGER, `endToEndMs` INTEGER, `recoveryStartSample` INTEGER, `recoveryPartial` INTEGER, `recoveryModelIdentity` TEXT)",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `originalText` TEXT NOT NULL, `finalText` TEXT NOT NULL, `createdAtMs` INTEGER NOT NULL, `durationMs` INTEGER NOT NULL, `speechEngine` TEXT NOT NULL, `polishEngine` TEXT NOT NULL, `polishLatencyMs` INTEGER NOT NULL, `insertionResult` TEXT NOT NULL, `kept` INTEGER NOT NULL, `recovered` INTEGER NOT NULL, `interrupted` INTEGER NOT NULL, `status` TEXT NOT NULL, `stateChangedAtMs` INTEGER NOT NULL, `polishReason` TEXT NOT NULL DEFAULT '', `polishStatus` INTEGER NOT NULL DEFAULT 0, `polishContext` TEXT NOT NULL DEFAULT '', `captureDevice` TEXT NOT NULL DEFAULT '', `takeId` TEXT, `liveAfterMs` INTEGER, `asrMs` INTEGER, `insertionMs` INTEGER, `endToEndMs` INTEGER, `recoveryStartSample` INTEGER, `recoveryPartial` INTEGER, `recoveryModelIdentity` TEXT, `snippetWordSpacing` INTEGER)",
         "fields": [
           {
             "fieldPath": "id",
@@ -159,6 +159,11 @@
             "fieldPath": "recoveryModelIdentity",
             "columnName": "recoveryModelIdentity",
             "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "snippetWordSpacing",
+            "columnName": "snippetWordSpacing",
+            "affinity": "INTEGER"
           }
         ],
         "primaryKey": {
@@ -384,63 +389,11 @@
             "takeId"
           ]
         }
-      },
-      {
-        "tableName": "learned_dictionary_pairs",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`heardKey` TEXT NOT NULL, `replacementKey` TEXT NOT NULL, `revision` TEXT NOT NULL, `heard` TEXT, `replacement` TEXT, PRIMARY KEY(`heardKey`, `replacementKey`))",
-        "fields": [
-          {
-            "fieldPath": "heardKey",
-            "columnName": "heardKey",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "replacementKey",
-            "columnName": "replacementKey",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "revision",
-            "columnName": "revision",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "heard",
-            "columnName": "heard",
-            "affinity": "TEXT"
-          },
-          {
-            "fieldPath": "replacement",
-            "columnName": "replacement",
-            "affinity": "TEXT"
-          }
-        ],
-        "primaryKey": {
-          "autoGenerate": false,
-          "columnNames": [
-            "heardKey",
-            "replacementKey"
-          ]
-        },
-        "indices": [
-          {
-            "name": "index_learned_dictionary_pairs_revision",
-            "unique": true,
-            "columnNames": [
-              "revision"
-            ],
-            "orders": [],
-            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `index_learned_dictionary_pairs_revision` ON `${TABLE_NAME}` (`revision`)"
-          }
-        ]
       }
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'df8b4ddb1822239df8148df40a41e144')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'db22d86e7cef82aa5b56d273baab11d0')"
     ]
   }
 }

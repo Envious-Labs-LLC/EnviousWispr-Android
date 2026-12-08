@@ -121,6 +121,7 @@ internal class DictationSessionCoordinator(
     /** The main process's model-swap gate (#108); a test passes its own. */
     private val swapGate: com.envi.wispr.models.ModelSwapGate = com.envi.wispr.models.ModelSwapGate.main,
     private val recordingProtection: RecordingProtectionOwner? = null,
+    private val matchSnippets: suspend (String) -> com.envi.wispr.snippets.SnippetExpansion = { com.envi.wispr.snippets.SnippetExpansion.unchanged(it) },
     private val rescueWaitBoundMs: Long = RescuedWords.RESCUE_WRITE_BOUND_MS,
     private val dictionaryReady: () -> Boolean = { true },
     private val loadLearnedInventory: (suspend () -> LearnedUseInventory?)? = null,
@@ -521,6 +522,7 @@ internal class DictationSessionCoordinator(
             isProcessing = { state.get() == SessionState.PROCESSING && take.arbiter.isOpen },
             isLive = ::polishStillWanted,
             onPrepared = ::publishPrepared,
+            matchSnippets = matchSnippets,
             mainDispatcher = mainDispatcher,
             stillPublishable = { !destroyed.get() && take.arbiter.isOpen },
             nowMs = host::elapsedRealtimeMs,
@@ -1119,7 +1121,9 @@ internal class DictationSessionCoordinator(
         val route = learnedUseRoute
         // D11: later use runs only on confident English; the fallback carries no resolved language, so it abstains.
         val english = prepared.languageCode?.substringBefore('-')?.lowercase() == "en"
-        if (inventory == null || !inventory.isCompleted || check == null || route == null || !english) {
+        // A take where a snippet fired carries snippet text the user never dictated: no learned use on it.
+        val snippetFired = prepared.snippetWordSpacing != null
+        if (inventory == null || !inventory.isCompleted || check == null || route == null || !english || snippetFired) {
             publishPreparedText(prepared)
             return
         }
@@ -1165,9 +1169,9 @@ internal class DictationSessionCoordinator(
 
     private fun publishPreparedText(prepared: PreparedText, application: ApprovedLearnedUse? = null) = when (prepared) {
         is PreparedText.Polished ->
-            publishResult(prepared.text, prepared.engine, prepared.latencyMs, prepared.reason, prepared.statusCode, prepared.context, prepared.processing, prepared.requestId, prepared.diagnostics, prepared.waitMs, application)
+            publishResult(prepared.text, prepared.engine, prepared.latencyMs, prepared.reason, prepared.statusCode, prepared.context, prepared.processing, prepared.requestId, prepared.diagnostics, prepared.waitMs, prepared.snippetWordSpacing, application)
         is PreparedText.Fallback ->
-            publishResult(prepared.text, PolishEngineLabels.DETERMINISTIC, 0, prepared.reason, 0, prepared.context, polishWaitMs = prepared.waitMs, application = application)
+            publishResult(prepared.text, PolishEngineLabels.DETERMINISTIC, 0, prepared.reason, 0, prepared.context, polishWaitMs = prepared.waitMs, snippetWordSpacing = prepared.snippetWordSpacing, application = application)
     }
 
     /**
@@ -1189,6 +1193,7 @@ internal class DictationSessionCoordinator(
         requestId: Long = 0,
         diagnostics: com.envi.wispr.polish.LocalPolishDiagnostics? = null,
         polishWaitMs: Long? = null,
+        snippetWordSpacing: Boolean? = null,
         application: ApprovedLearnedUse? = null,
     ) {
         // The polish facts, written before the reservation so an ending committed by anyone after this
@@ -1205,6 +1210,7 @@ internal class DictationSessionCoordinator(
             finalText = selectedText.ifBlank { rawTranscript },
             engine = if (text.isBlank() && rawTranscript.isNotBlank()) PolishEngineLabels.RAW_FALLBACK else engine,
             originalText = rawTranscript,
+            snippetWordSpacing = snippetWordSpacing,
             latencyMs = latencyMs,
             durationMs = recordingDurationMs,
             captureDevice = captureDeviceLabel,

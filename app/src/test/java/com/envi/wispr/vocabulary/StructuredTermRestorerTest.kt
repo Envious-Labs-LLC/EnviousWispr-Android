@@ -322,6 +322,9 @@ class StructuredTermRestorerTest {
 
     @Test fun theMatchersOwnFoldDecidesACaseOnlyMatch() {
         assertEquals("ΟΔΥΣΣΕΑΣ", restore("ΟΔΥΣΣΕΑΣ", listOf(CustomTerm("οδυσσεας"))))
+        assertEquals("İpek ΟΔΥΣΣΕΑΣ", StructuredTermRestorer.fitHeardCase("İpek ΟΔΥΣΣΕΑΣ", "ipek οδυσσεας"))
+        assertEquals("Ame\u0301lia Devi", StructuredTermRestorer.fitHeardCase("Ame\u0301liah Devi", "ame\u0301lia devi"))
+        assertEquals("3D Printer", StructuredTermRestorer.fitHeardCase("3D Printr", "3d printer"))
     }
 
     private fun restore(text: String, terms: List<CustomTerm>): String =

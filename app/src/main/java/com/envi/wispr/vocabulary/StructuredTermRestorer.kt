@@ -416,17 +416,19 @@ internal object StructuredTermRestorer {
     internal fun fitHeardCase(heard: String, replacement: String): String {
         val wanted = replacement.codePoints().toArray()
         if (wanted.any(::isCapital)) return replacement
-        if (isCaseOnly(heard, replacement)) return heard
         val spoken = heard.codePoints().toArray()
-        val spokenWords = letterRuns(spoken)
-        val wantedWords = letterRuns(wanted)
+        val spokenWords = wordRuns(spoken)
+        val wantedWords = wordRuns(wanted)
+        if (isCaseOnly(spoken, spokenWords, wanted, wantedWords)) return heard
         val pairs = if (spokenWords.size == wantedWords.size) {
             spokenWords.zip(wantedWords)
         } else {
             listOfNotNull(spokenWords.firstOrNull()?.let { first -> wantedWords.firstOrNull()?.let { first to it } })
         }
         pairs.forEach { (heardWord, target) ->
-            if (isCapital(spoken[heardWord.first])) wanted[target.first] = Character.toTitleCase(wanted[target.first])
+            val heardLetter = heardWord.firstOrNull { Character.isLetter(spoken[it]) } ?: return@forEach
+            val targetLetter = target.firstOrNull { Character.isLetter(wanted[it]) } ?: return@forEach
+            if (isCapital(spoken[heardLetter])) wanted[targetLetter] = Character.toTitleCase(wanted[targetLetter])
         }
         return String(wanted, 0, wanted.size)
     }
@@ -434,24 +436,40 @@ internal object StructuredTermRestorer {
     private fun isCapital(codePoint: Int) = Character.isUpperCase(codePoint) || Character.isTitleCase(codePoint)
 
     /**
-     * The same fold the matcher's lookup uses ([String.lowercase], so a final "Σ" is "ς"), or letter by letter
-     * ("İ" is a capital "i"); distinct lowercase letters ("ı" and "i") are never a case difference.
+     * Case-only when the words pair up with identical separators and each heard word folds to its entry word,
+     * by the matcher's own fold ([String.lowercase], so a final "Σ" is "ς") or letter by letter ("İ" is a
+     * capital "i"); distinct lowercase letters ("ı" and "i") are never a case difference.
      */
-    private fun isCaseOnly(heard: String, replacement: String): Boolean {
-        if (heard.lowercase() == replacement) return true
-        val spoken = heard.codePoints().toArray()
-        val wanted = replacement.codePoints().toArray()
-        return spoken.size == wanted.size && spoken.indices.all { Character.toLowerCase(spoken[it]) == wanted[it] }
+    private fun isCaseOnly(spoken: IntArray, spokenWords: List<IntRange>, wanted: IntArray, wantedWords: List<IntRange>): Boolean {
+        if (spokenWords.size != wantedWords.size) return false
+        fun text(codePoints: IntArray, range: IntRange) = String(codePoints, range.first, range.last - range.first + 1)
+        fun gaps(codePoints: IntArray, words: List<IntRange>): List<String> {
+            val bounds = listOf(-1) + words.flatMap { listOf(it.first, it.last) } + listOf(codePoints.size)
+            return bounds.chunked(2).map { (end, next) -> String(codePoints, end + 1, next - end - 1) }
+        }
+        if (gaps(spoken, spokenWords) != gaps(wanted, wantedWords)) return false
+        return spokenWords.zip(wantedWords).all { (heardWord, entryWord) ->
+            val heardText = text(spoken, heardWord)
+            val entryText = text(wanted, entryWord)
+            heardText.lowercase() == entryText || (
+                heardWord.count() == entryWord.count() &&
+                    (0 until heardWord.count()).all { Character.toLowerCase(spoken[heardWord.first + it]) == wanted[entryWord.first + it] }
+                )
+        }
     }
 
-    /** Index ranges of the letter-and-digit runs, in code points. */
-    private fun letterRuns(codePoints: IntArray): List<IntRange> {
+    /** Index ranges, in code points, of the words: runs of letters, digits and the marks that sit on them. */
+    private fun wordRuns(codePoints: IntArray): List<IntRange> {
+        fun inWord(codePoint: Int) = Character.isLetterOrDigit(codePoint) || when (Character.getType(codePoint)) {
+            Character.NON_SPACING_MARK.toInt(), Character.COMBINING_SPACING_MARK.toInt(), Character.ENCLOSING_MARK.toInt() -> true
+            else -> false
+        }
         val runs = mutableListOf<IntRange>()
         var start = -1
         codePoints.forEachIndexed { index, codePoint ->
-            val inWord = Character.isLetterOrDigit(codePoint)
-            if (inWord && start < 0) start = index
-            if (!inWord && start >= 0) { runs += start until index; start = -1 }
+            val word = inWord(codePoint)
+            if (word && start < 0) start = index
+            if (!word && start >= 0) { runs += start until index; start = -1 }
         }
         if (start >= 0) runs += start until codePoints.size
         return runs

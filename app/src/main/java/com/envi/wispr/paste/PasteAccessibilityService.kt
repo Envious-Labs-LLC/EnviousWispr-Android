@@ -431,6 +431,9 @@ class PasteAccessibilityService : AccessibilityService() {
             // the next, take turns, each waiting for the last one's judge process to end (Codex review r20).
             val (score, judgeStart, judge) = dictionaryJudgeTurn.withLock {
                 while (com.envi.wispr.dictionary.EditJudgeLiveness.busy && canSend()) kotlinx.coroutines.delay(JUDGE_TURN_POLL_MS)
+                // The watch guarded the fix while it waited; it holds on for the judging from here.
+                claim.turnStarted = true
+                claim.onTurn()
                 // One absolute deadline for the judging, from the fix's turn (review r2 #8).
                 val editDeadline = android.os.SystemClock.elapsedRealtime() + com.envi.wispr.dictionary.DICTIONARY_EDIT_BUDGET_MS
                 val start = android.os.SystemClock.elapsedRealtime()

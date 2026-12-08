@@ -44,6 +44,10 @@ internal class FinishedClaim(
 ) {
     /** Set by the learner once the judge (or the language check) decided this fix, learned or not. */
     @Volatile var decided = false
+    /** Set by the learner when this fix's turn at the judge comes (fixes take turns): the watch guards it until then. */
+    @Volatile var turnStarted = false
+    /** Called by the learner, off main, when [turnStarted] is set. */
+    var onTurn: () -> Unit = {}
 }
 
 /** Main-thread ownership of one post-insertion observation. Source resolution alone runs off main. */
@@ -158,6 +162,14 @@ internal class DictionaryEditWatch(
     // At the deadline a standing candidate still finishes (weak), unless it was edited just now.
     private val expire: Runnable = Runnable {
         val current = watch ?: return@Runnable
+        // A confirmed fix still waiting its turn at the judge stays guarded: its edits and Send are still seen
+        // (Codex review r21). Its turn extends the hold again.
+        val waiting = current.lastClaim
+        if (current.confirmed && !current.sent && current.job?.isActive == true && waiting != null && !waiting.turnStarted) {
+            current.deadline = SystemClock.uptimeMillis() + JUDGE_TURN_RECHECK_MS
+            main.postAtTime(expire, current.deadline)
+            return@Runnable
+        }
         if (!current.deciding && current.candidate != null &&
             SystemClock.uptimeMillis() - current.editTime >= MIN_QUIET_BEFORE_LEAVE_MS
         ) {
@@ -990,7 +1002,16 @@ internal class DictionaryEditWatch(
             }
             // A clear verified as the original editor's (a Send) outranks the snapshot, which may already show the next draft.
             clearOk() && standing() && (editorAgrees || current.sent)
-        }, strongEnd = { strongEnd.await() && current.claims == claim && !current.reverted }).also { current.lastClaim = it })
+        }, strongEnd = { strongEnd.await() && current.claims == claim && !current.reverted }).also { handed ->
+            current.lastClaim = handed
+            handed.onTurn = {
+                main.post {
+                    if (watch === current && current.claims == claim) {
+                        extendDeadline(current, SystemClock.uptimeMillis() + CONFIRMED_HOLD_MS, capped = false)
+                    }
+                }
+            }
+        })
         current.job?.invokeOnCompletion { main.post { afterClaim(current, claim) } }
     }
 
@@ -1294,6 +1315,8 @@ internal class DictionaryEditWatch(
         const val MIN_QUIET_BEFORE_LEAVE_MS = 600L
         // How long a claim may take to read the editor before the watch's own deadline would refuse it.
         const val CLAIM_HOLD_MS = 3_000L
+        // How often a confirmed fix waiting its turn at the judge checks again before its hold may end.
+        const val JUDGE_TURN_RECHECK_MS = 1_000L
         const val MAX_CLAIMS = 2
         const val SEND = "send"
         const val CARET_LEFT = "caret_left"

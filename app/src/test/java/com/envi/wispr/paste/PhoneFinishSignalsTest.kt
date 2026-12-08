@@ -27,7 +27,7 @@ class PhoneFinishSignalsTest {
         assertTrue(clear.indexOf("if (current.candidate != null && read.first.length > 1 && range?.third == read.first.length) {") in
             0 until clear.indexOf("finishSend(current, \"clear_event\")"))
         // Before the candidate is recomputed from the empty field.
-        assertTrue(accept.indexOf("finishSend(current, \"clear_event\")") < accept.indexOf("current.candidate = FinishedEditCandidate.from("))
+        assertTrue(accept.indexOf("finishSend(current, \"clear_event\")") < accept.indexOf("val scan = FinishedEditCandidate.scan("))
         val send = body(watch, "private fun finishSend(")
         assertTrue(send.contains("current.sent = true"))
         assertTrue(send.contains("current.sendCheck = kotlinx.coroutines.CompletableDeferred(true)"))
@@ -148,7 +148,18 @@ class PhoneFinishSignalsTest {
         assertTrue(accept.contains("?: anchor?.takeIf { rejected == \"correction_not_a_term\" }?.candidate()"))
         assertTrue(accept.contains("current.anchor = anchor ?: current.candidate?.let(::FixAnchor)"))
         val guard = body(watch, "private fun guardFix(")
-        assertTrue(guard.contains("?: anchor?.takeIf { rejected == \"correction_not_a_term\" }?.candidate()"))
+        assertTrue(guard.contains("?: anchor?.takeIf { scan.changes <= 1 && rejected == \"correction_not_a_term\" }?.candidate()"))
         assertTrue(guard.contains("current.anchor = anchor ?: now?.let(::FixAnchor)"))
+    }
+
+    @Test
+    fun `two fixed words in one message keep the one being edited, and a claim stands while its fix is one of them`() {
+        // S26 build 361: "Wisprized" then "Ulex" fixed in one WhatsApp message; Send learned nothing.
+        val accept = body(watch, "private fun accept(")
+        assertTrue(accept.contains("oneOfSeveral(scan.candidates, change, previous)"))
+        val several = body(watch, "private fun oneOfSeveral(")
+        assertTrue(several.indexOf("it.start <= changedEnd && change.start <= it.end") in 0 until several.indexOf("previous?.let"))
+        val guard = body(watch, "private fun guardFix(")
+        assertTrue(guard.contains("scan.candidates.firstOrNull { it.original == claimed.original && it.replacement == claimed.replacement }"))
     }
 }

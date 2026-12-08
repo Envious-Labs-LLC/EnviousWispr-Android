@@ -414,6 +414,8 @@ class PasteAccessibilityService : AccessibilityService() {
             // The detector blocks, so the timeout cannot cut it short: the measured time is logged with every outcome.
             val languageTiming = "elapsedMs=$languageMs overBudget=${languageMs > EDIT_LANGUAGE_BUDGET_MS}"
             if (language != com.envi.wispr.cleanup.CleanupLanguage.Known("en")) {
+                // The text around the fix decides this, and it does not change: a decision, like the judge's.
+                if (language != null) claim.decided = true
                 outcome(when (language) {
                     null -> "Not learned: check=language_timeout_null $languageTiming"
                     com.envi.wispr.cleanup.CleanupLanguage.Unknown -> "Not learned: check=language_unknown $languageTiming"
@@ -442,6 +444,7 @@ class PasteAccessibilityService : AccessibilityService() {
                 return@launch
             }
             val scoreText = "score=${"%.3f".format(java.util.Locale.ROOT, score)}"
+            claim.decided = true
             if (!judgeAccepts(score, strong)) {
                 if (strong || !judgeAccepts(score, strong = true)) {
                     outcome("Not learned: check=judge_declined $scoreText $judgeTiming")

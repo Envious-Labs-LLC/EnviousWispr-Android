@@ -156,7 +156,7 @@ class PhoneFinishSignalsTest {
     fun `two fixed words in one message keep the one being edited, and a claim stands while its fix is one of them`() {
         // S26 build 361: "Wisprized" then "Ulex" fixed in one WhatsApp message; Send learned nothing.
         val accept = body(watch, "private fun accept(")
-        assertTrue(accept.contains("oneOfSeveral(scan.candidates, change, previous)"))
+        assertTrue(accept.contains("oneOfSeveral(fresh, change, previous)"))
         val several = body(watch, "private fun oneOfSeveral(")
         assertTrue(several.indexOf("it.start <= changedEnd && change.start <= it.end") in 0 until several.indexOf("previous?.let"))
         val guard = body(watch, "private fun guardFix(")
@@ -177,6 +177,9 @@ class PhoneFinishSignalsTest {
         val rest = body(watch, "private fun learnRest(")
         assertTrue(rest.contains("current.job?.isActive == true"))
         assertTrue(rest.contains(".invokeOnCompletion { main.post { next(i + 1) } }"))
+        assertTrue(after.indexOf("if (current.lastClaim?.decided != true) {") in 0 until after.indexOf("nextFix(current, done)"))
+        assertTrue(body(watch, "private fun isFresh(").contains("current.joined.none"))
+        assertTrue(rest.contains("listOfNotNull(current.undecided) + current.restAtSend"))
         assertTrue(body(watch, "private fun finishSend(").let { it.indexOf("current.restAtSend = restOfMessage(current)") in 0 until it.indexOf("current.text = \"\"") })
     }
 }

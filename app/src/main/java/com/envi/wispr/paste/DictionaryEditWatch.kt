@@ -41,7 +41,10 @@ internal class FinishedClaim(
     val confirm: suspend () -> Boolean,
     val stillWanted: suspend () -> Boolean,
     val strongEnd: suspend () -> Boolean,
-)
+) {
+    /** Set by the learner once the judge (or the language check) decided this fix, learned or not. */
+    @Volatile var decided = false
+}
 
 /** Main-thread ownership of one post-insertion observation. Source resolution alone runs off main. */
 internal class DictionaryEditWatch(
@@ -84,6 +87,14 @@ internal class DictionaryEditWatch(
         // At Send: the message's other fixed words, each judged once the claim in hand is done (main only).
         var restAtSend: List<FinishedEditCandidate> = emptyList()
         var restStarted = false
+        // Pairs handed to the judge in this message: never judged twice (Codex review r15 #3).
+        val judgedPairs = HashSet<Pair<String, String>>()
+        // Where judged words now stand in [insertion]'s text: a later edit of one is a revision, not a dictated word
+        // (Codex review r15 #1).
+        val joined = ArrayList<Pair<Int, Int>>()
+        // The claim in hand, and a confirmed fix whose judge gave no decision (a cold timeout): kept for Send (r15 #2).
+        var lastClaim: FinishedClaim? = null
+        var undecided: FinishedEditCandidate? = null
         // The keyboard's last report: a collapsed caret outside the fix, or a composing region over it.
         var caretOutside = false
         var composingOverFix = false
@@ -602,11 +613,13 @@ internal class DictionaryEditWatch(
         val change = changeOf(read.first, read.second, range)
         val anchor = current.anchor?.let { anchorThrough(it, change) }
         val scan = FinishedEditCandidate.scan(current.insertion, current.text, current.region.start, current.region.end) { rejected = it }
+        val fresh = scan.candidates.filter { isFresh(current, it) }
+        if (fresh.size < scan.candidates.size && fresh.isEmpty()) rejected = "already_judged"
         current.candidate = if (scan.changes > 1) {
             // Several words fixed in one message: the one being edited now, else the one the watch held.
-            oneOfSeveral(scan.candidates, change, previous).also { if (it == null) rejected = "several_word_edits" }
+            oneOfSeveral(fresh, change, previous).also { if (it == null && rejected != "already_judged") rejected = "several_word_edits" }
         } else {
-            scan.candidates.singleOrNull() ?: anchor?.takeIf { rejected == "correction_not_a_term" }?.candidate()
+            fresh.singleOrNull() ?: anchor?.takeIf { rejected == "correction_not_a_term" }?.candidate()
         }
         current.anchor = anchor ?: current.candidate?.let(::FixAnchor)
         current.candidate.let { note(current, if (it == null) "Edit seen: candidate=none check=$rejected" else "Edit seen: candidate originalChars=${it.original.length} replacementChars=${it.replacement.length}") }
@@ -859,6 +872,7 @@ internal class DictionaryEditWatch(
         current.pinnedCheckPending = true
         extendDeadline(current, SystemClock.uptimeMillis() + CLAIM_HOLD_MS, capped = false)
         note(current, "Finishing: trigger=${signal.trigger} evidence=${if (signal.strong) "strong" else "weak"} claim=$claim")
+        current.lastClaim = null
         current.job = onFinished(FinishedClaim(candidate, current.takeId, signal.strong, confirm = {
             fun eligible() = watch === current && current.claims == claim && DictionaryConsent.allowed &&
                 current.target.isCurrent() && SystemClock.uptimeMillis() < current.deadline
@@ -971,7 +985,7 @@ internal class DictionaryEditWatch(
             }
             // A clear verified as the original editor's (a Send) outranks the snapshot, which may already show the next draft.
             clearOk() && standing() && (editorAgrees || current.sent)
-        }, strongEnd = { strongEnd.await() && current.claims == claim && !current.reverted }))
+        }, strongEnd = { strongEnd.await() && current.claims == claim && !current.reverted }).also { current.lastClaim = it })
         current.job?.invokeOnCompletion { main.post { afterClaim(current, claim) } }
     }
 
@@ -987,6 +1001,12 @@ internal class DictionaryEditWatch(
                 current.sendCheck != null || current.chainUnsure || current.endedByNextTake || current.nextTakeStarted
             ) return@whenDrained
             val done = current.candidate ?: return@whenDrained
+            // No decision (the judge timed out or was cancelled): the fix stays in hand for Send (Codex review r15 #2).
+            if (current.lastClaim?.decided != true) {
+                current.undecided = done
+                note(current, "Claim undecided: check=kept_for_send")
+                return@whenDrained
+            }
             if (done.heardStart < 0) return@whenDrained
             nextFix(current, done)
         }
@@ -996,7 +1016,12 @@ internal class DictionaryEditWatch(
     private fun nextFix(current: Observation, done: FinishedEditCandidate) {
         val before = current.insertion
         val text = before.text.substring(0, done.heardStart) + done.replacement + before.text.substring(done.heardEnd)
-        current.insertion = ObservedInsertion(text, before.start, before.end + done.replacement.length - (done.heardEnd - done.heardStart))
+        val delta = done.replacement.length - (done.heardEnd - done.heardStart)
+        current.insertion = ObservedInsertion(text, before.start, before.end + delta)
+        current.judgedPairs += done.original to done.replacement
+        current.joined.replaceAll { (s, e) -> if (s >= done.heardEnd) (s + delta) to (e + delta) else s to e }
+        current.joined += done.heardStart to (done.heardStart + done.replacement.length)
+        current.lastClaim = null
         current.deciding = false
         current.confirmed = false
         current.signal = null
@@ -1008,11 +1033,12 @@ internal class DictionaryEditWatch(
         current.capFrom = now
         var rejected = "unknown"
         val scan = FinishedEditCandidate.scan(current.insertion, current.text, current.region.start, current.region.end) { rejected = it }
+        val fresh = scan.candidates.filter { isFresh(current, it) }
         val edited = current.region.editStart
         current.candidate = if (scan.changes > 1) {
-            scan.candidates.firstOrNull { edited >= 0 && it.start <= current.region.editEnd && edited <= it.end } ?: scan.candidates.firstOrNull()
+            fresh.firstOrNull { edited >= 0 && it.start <= current.region.editEnd && edited <= it.end } ?: fresh.firstOrNull()
         } else {
-            scan.candidates.singleOrNull()
+            fresh.singleOrNull()
         }
         current.anchor = current.candidate?.let(::FixAnchor)
         note(current, "Next fix in message: changes=${scan.changes} candidate=${if (current.candidate == null) "none check=$rejected" else "found"}")
@@ -1030,8 +1056,14 @@ internal class DictionaryEditWatch(
         if (current.chainUnsure || current.region == UNKNOWN_REGION) return emptyList()
         return FinishedEditCandidate.scan(current.insertion, current.text, current.region.start, current.region.end).candidates
             .filterNot { it.original == claimed.original && it.replacement == claimed.replacement }
+            .filter { isFresh(current, it) }
             .distinctBy { it.original to it.replacement }
     }
+
+    /** Not yet judged in this message, and not a revision of a word already judged. */
+    private fun isFresh(current: Observation, candidate: FinishedEditCandidate): Boolean =
+        (candidate.original to candidate.replacement) !in current.judgedPairs &&
+            current.joined.none { (s, e) -> candidate.heardStart < e && s < candidate.heardEnd }
 
     /**
      * Main only: after a verified Send, once the claim in hand is done, each other fixed word of the message is judged in
@@ -1040,7 +1072,10 @@ internal class DictionaryEditWatch(
     private fun learnRest(current: Observation) {
         if (!current.sent || current.reverted || current.restStarted || current.job?.isActive == true) return
         current.restStarted = true
-        val rest = current.restAtSend
+        val rest = (listOfNotNull(current.undecided) + current.restAtSend)
+            .filter { (it.original to it.replacement) !in current.judgedPairs }
+            .distinctBy { it.original to it.replacement }
+        current.judgedPairs += rest.map { it.original to it.replacement }
         if (rest.isEmpty()) return
         note(current, "Judging the message's other fixes: count=${rest.size}")
         fun next(i: Int) {

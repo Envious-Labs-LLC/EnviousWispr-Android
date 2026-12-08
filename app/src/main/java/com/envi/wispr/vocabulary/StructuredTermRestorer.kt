@@ -97,16 +97,17 @@ internal object StructuredTermRestorer {
                 return marker
             }
 
-            var result = restoreClaims(text, ::markerFor)
-            protected.asReversed().forEach { (marker, replacement) -> result = result.replace(marker, replacement) }
-            return result
+            fun expand(value: String): String =
+                protected.asReversed().fold(value) { expanded, (marker, replacement) -> expanded.replace(marker, replacement) }
+
+            return expand(restoreClaims(text, ::markerFor, ::expand))
         }
 
         /** Qualification conservatively skips the whole sentence if any manual or built-in claim exists. */
         internal fun hasClaim(text: String): Boolean {
             if (terms.isEmpty() || text.isBlank()) return false
             return try {
-                restoreClaims(text, { _, _ -> throw VocabularyClaimFound }, { throw VocabularyClaimFound })
+                restoreClaims(text, { _, _ -> throw VocabularyClaimFound }, { it }, { throw VocabularyClaimFound })
                 false
             } catch (_: VocabularyClaimFound) {
                 true
@@ -118,13 +119,17 @@ internal object StructuredTermRestorer {
         private fun restoreClaims(
             text: String,
             markerFor: (String, String) -> String,
+            expand: (String) -> String,
             onCanonicalCompound: () -> Unit = {},
         ): String {
-            var result = replaceCompounds(text, markerFor, onCanonicalCompound)
-            result = replaceMulti(result, markerFor, fuzzy = false)
-            result = replaceMulti(result, markerFor, fuzzy = true)
-            result = replaceSingleExact(result, markerFor)
-            return replaceSingleFuzzy(result, markerFor)
+            // [expand] turns the markers of earlier replacements back into words, so a sentence boundary is read
+            // from what the text will say ("prof." is still a title once a marker stands in for "Prof").
+            fun opensSentenceAt(current: String, index: Int) = opensSentence(expand(current.substring(0, index)))
+            var result = replaceCompounds(text, markerFor, ::opensSentenceAt, onCanonicalCompound)
+            result = replaceMulti(result, markerFor, ::opensSentenceAt, fuzzy = false)
+            result = replaceMulti(result, markerFor, ::opensSentenceAt, fuzzy = true)
+            result = replaceSingleExact(result, markerFor, ::opensSentenceAt)
+            return replaceSingleFuzzy(result, markerFor, ::opensSentenceAt)
         }
 
         private fun addAlias(surface: Surface) {
@@ -145,6 +150,7 @@ internal object StructuredTermRestorer {
         private fun replaceCompounds(
             text: String,
             markerFor: (String, String) -> String,
+            opensSentenceAt: (String, Int) -> Boolean,
             onCanonicalCompound: () -> Unit,
         ): String {
             var current = text
@@ -168,7 +174,7 @@ internal object StructuredTermRestorer {
                     }
                     current = current.replaceRange(
                         window.first().range.first..window.last().range.last,
-                        markerFor(owner.term.spelling, current),
+                        markerFor(fitHeardCase(raw, owner.term.spelling, opensSentenceAt(current, window.first().range.first)), current),
                     )
                     tokens = tokenRegex.findAll(current).toList()
                     replaced = true
@@ -182,6 +188,7 @@ internal object StructuredTermRestorer {
         private fun replaceMulti(
             text: String,
             markerFor: (String, String) -> String,
+            opensSentenceAt: (String, Int) -> Boolean,
             fuzzy: Boolean,
         ): String {
             if (maxMultiSpan < 2) return text
@@ -218,10 +225,13 @@ internal object StructuredTermRestorer {
                     if (outcome is FuzzyChoice.None) continue
                     val replacement = when (outcome) {
                         is FuzzyChoice.AlreadyCorrect -> raw
-                        is FuzzyChoice.Candidate -> reattachDomain(
+                        is FuzzyChoice.Candidate -> place(
+                            raw,
+                            peeled,
                             outcome.value.scored.surface.term.spelling,
                             domain,
                             outcome.value.usedPeeled,
+                            opensSentenceAt(current, window.first().range.first),
                         )
                         FuzzyChoice.None -> error("handled above")
                     }
@@ -238,7 +248,11 @@ internal object StructuredTermRestorer {
             return current
         }
 
-        private fun replaceSingleExact(text: String, markerFor: (String, String) -> String): String {
+        private fun replaceSingleExact(
+            text: String,
+            markerFor: (String, String) -> String,
+            opensSentenceAt: (String, Int) -> Boolean,
+        ): String {
             var current = text
             tokenRegex.findAll(current).toList().asReversed().forEach { token ->
                 val raw = token.value
@@ -248,13 +262,24 @@ internal object StructuredTermRestorer {
                 val rawOwner = exactOwner(exactSingle[raw.lowercase()].orEmpty(), raw)
                 val peeledOwner = domain?.let { exactOwner(exactSingle[it.bare.lowercase()].orEmpty(), it.bare) }
                 val owner = rawOwner ?: peeledOwner ?: return@forEach
-                val replacement = reattachDomain(owner.term.spelling, domain, rawOwner == null)
+                val replacement = place(
+                    raw,
+                    domain?.bare,
+                    owner.term.spelling,
+                    domain,
+                    rawOwner == null,
+                    opensSentenceAt(current, token.range.first),
+                )
                 current = current.replaceRange(token.range, markerFor(replacement, current))
             }
             return current
         }
 
-        private fun replaceSingleFuzzy(text: String, markerFor: (String, String) -> String): String {
+        private fun replaceSingleFuzzy(
+            text: String,
+            markerFor: (String, String) -> String,
+            opensSentenceAt: (String, Int) -> Boolean,
+        ): String {
             var current = text
             tokenRegex.findAll(current).toList().asReversed().forEach { token ->
                 val raw = token.value
@@ -266,10 +291,13 @@ internal object StructuredTermRestorer {
                 if (outcome is FuzzyChoice.None) return@forEach
                 val replacement = when (outcome) {
                     FuzzyChoice.AlreadyCorrect -> raw
-                    is FuzzyChoice.Candidate -> reattachDomain(
+                    is FuzzyChoice.Candidate -> place(
+                        raw,
+                        domain?.bare,
                         outcome.value.scored.surface.term.spelling,
                         domain,
                         outcome.value.usedPeeled,
+                        opensSentenceAt(current, token.range.first),
                     )
                     FuzzyChoice.None -> error("handled above")
                 }
@@ -382,13 +410,217 @@ internal object StructuredTermRestorer {
             return FuzzyOutcome.Candidate(winner)
         }
 
-        private fun reattachDomain(canonical: String, split: DomainSplit?, usedPeeled: Boolean): String {
-            if (!usedPeeled || split == null || isDomainShaped(canonical)) return canonical
-            return canonical + split.suffix
+        /**
+         * The entry's spelling in the heard word's case ([fitHeardCase]), judged against the words it replaces: the
+         * heard text minus a peeled domain suffix ([heardBare]) when the match peeled one, which is then reattached.
+         */
+        private fun place(
+            heard: String,
+            heardBare: String?,
+            canonical: String,
+            split: DomainSplit?,
+            usedPeeled: Boolean,
+            sentenceStart: Boolean,
+        ): String {
+            if (!usedPeeled || split == null || heardBare == null) return fitHeardCase(heard, canonical, sentenceStart)
+            val fitted = fitHeardCase(heardBare, canonical, sentenceStart)
+            return if (isDomainShaped(canonical)) fitted else fitted + split.suffix
         }
     }
 
     fun compile(terms: List<CustomTerm>): Matcher = Matcher(terms)
+
+    /** How alike a heard word and an entry word must be ([score]) to count as its correction. */
+    private const val CORRECTION_RESEMBLANCE = 0.55
+
+    /** The most words one heard word may split into, or join from, in [fitHeardCase]'s alignment. */
+    private const val MAX_JOIN = 3
+
+    /**
+     * An entry written with its own capitals ("WisprEyes", "iPhone") is the spelling to use. An entry with no
+     * capitals ("anand", as an import or sync may store a name) says only which letters, so the heard words keep
+     * their capitals. A case-only match leaves the heard text as it was. Otherwise the heard words and the entry's
+     * words (runs of letters, digits and marks) are lined up in order, the alignment that scores best, where an
+     * entry word lines up with:
+     * - a heard word with the same letters, which it copies as heard ("New York City" with entry "new york" gives
+     *   "New York"; "Example.COM" with entry "www.example.com" gives "www.Example.COM");
+     * - adjacent heard words whose letters join to it, or one heard word whose letters split into it and its
+     *   neighbours ("Mary Jane" with entry "maryjane" gives "Maryjane"; "Sanfrancisco" with entry
+     *   "san francisco" gives "San francisco");
+     * - the heard word it corrects, closely alike or the only word between two lined-up words ("Irvind" with entry
+     *   "arvind" gives "Arvind"; "Lake St Louis" with entry "lake saint louis" gives "Lake Saint Louis").
+     * A corrected, joined or split word takes the heard word's capital first letter. An entry word left unaligned
+     * stays as the entry writes it, and the entry's separators stay. When the match opens a sentence
+     * ([sentenceStart]) and the heard text began with a capital, the result begins with one too.
+     */
+    internal fun fitHeardCase(heard: String, replacement: String, sentenceStart: Boolean = false): String {
+        val wanted = replacement.codePoints().toArray()
+        if (wanted.any(::isCapital)) return replacement
+        val spoken = heard.codePoints().toArray()
+        val heardWords = runs(spoken, spoken.indices, ::isWordPart)
+        val entryWords = runs(wanted, wanted.indices, ::isWordPart)
+        if (isCaseOnly(spoken, heardWords, wanted, entryWords)) return heard
+        val heardTexts = heardWords.map { text(spoken, it) }
+        val entryTexts = entryWords.map { text(wanted, it) }
+        val alignment = align(heardTexts, entryTexts)
+
+        val out = StringBuilder()
+        var cursor = 0
+        entryWords.forEachIndexed { entry, range ->
+            out.append(String(wanted, cursor, range.first - cursor))
+            when (val source = alignment[entry]) {
+                is Aligned.Copy -> out.append(heardTexts[source.heard])
+                is Aligned.Capital -> if (startsWithCapital(spoken, heardWords.subList(source.heard, source.heard + source.count))) {
+                    val word = wanted.copyOfRange(range.first, range.last + 1)
+                    val letter = word.indexOfFirst(Character::isLetter)
+                    if (letter >= 0) word[letter] = Character.toTitleCase(word[letter])
+                    out.append(String(word, 0, word.size))
+                } else {
+                    out.append(entryTexts[entry])
+                }
+                null -> out.append(entryTexts[entry])
+            }
+            cursor = range.last + 1
+        }
+        out.append(String(wanted, cursor, wanted.size - cursor))
+        val fitted = out.toString()
+        if (!sentenceStart || !startsWithCapital(spoken, heardWords)) return fitted
+        // A capital the heard text opened a sentence with opens the sentence still, even on a word the entry adds.
+        val letters = fitted.codePoints().toArray()
+        val first = letters.indexOfFirst(Character::isLetter)
+        if (first < 0 || isCapital(letters[first])) return fitted
+        letters[first] = Character.toTitleCase(letters[first])
+        return String(letters, 0, letters.size)
+    }
+
+    /** Titles whose full stop comes before a name and never ends a sentence ("Dr. Vinci"). */
+    private val titles = setOf(
+        "mr", "mrs", "ms", "dr", "prof", "sr", "jr", "fr", "rev", "gen", "col", "capt", "lt", "sgt",
+    )
+
+    /**
+     * Whether a match after [before] opens a sentence: past any space, quotes and brackets, [before] is empty or
+     * ends with a full stop, question mark or exclamation mark (also inside closing quotes, "Stop!" Vinci), but
+     * not the full stop of a title or of a single-letter initial ("Dr. Vinci", "L. Vinci").
+     */
+    internal fun opensSentence(before: String): Boolean {
+        val trimmed = before.trimEnd { it.isWhitespace() || it in "\"'“”‘’«»()[]{}¿¡" }
+        if (trimmed.isEmpty()) return true
+        if (trimmed.last() !in ".!?…") return false
+        if (trimmed.last() != '.') return true
+        val word = trimmed.dropLast(1).takeLastWhile { it.isLetter() }
+        if (word.length == 1 && word[0].isUpperCase()) return false
+        return word.lowercase() !in titles
+    }
+
+    private sealed interface Aligned {
+        /** The heard word has the entry word's letters: use it as heard. */
+        data class Copy(val heard: Int) : Aligned
+        /** The entry word stands for [count] heard words from [heard]: take their capital first letter, if any. */
+        data class Capital(val heard: Int, val count: Int = 1) : Aligned
+    }
+
+    /**
+     * The in-order alignment of heard words to entry words with the best total weight: a same-letters pair, join
+     * or split weighs 3, a correction 1 plus its [score], a pair that is neither 0.5 (so a lone word between two
+     * lined-up words still pairs), and an unaligned word 0. Returns each entry word's source, or null.
+     */
+    private fun align(heard: List<String>, entry: List<String>): Array<Aligned?> {
+        val n = heard.size
+        val m = entry.size
+        val best = Array(n + 1) { DoubleArray(m + 1) }
+        val move = Array(n + 1) { arrayOfNulls<IntArray>(m + 1) }
+        fun pairWeight(i: Int, j: Int): Double = when {
+            hasSameLetters(heard[i], entry[j]) -> 3.0
+            else -> score(heard[i], entry[j]).let { if (it >= CORRECTION_RESEMBLANCE) 1.0 + it else 0.5 }
+        }
+        for (i in n downTo 0) for (j in m downTo 0) {
+            if (i == n || j == m) continue
+            // Moves are (heard words used, entry words used); (1, 0) and (0, 1) leave a word unaligned. On a tie the
+            // first move considered wins, so a pair beats skipping, and the earlier heard word is the one paired.
+            var bestWeight = Double.NEGATIVE_INFINITY
+            var bestMove = intArrayOf(1, 0)
+            fun consider(weight: Double, usedHeard: Int, usedEntry: Int) {
+                val total = weight + best[i + usedHeard][j + usedEntry]
+                if (total > bestWeight) { bestWeight = total; bestMove = intArrayOf(usedHeard, usedEntry) }
+            }
+            consider(pairWeight(i, j), 1, 1)
+            for (k in 2..MAX_JOIN) {
+                if (i + k <= n && hasSameLetters(heard.subList(i, i + k).joinToString(""), entry[j])) consider(3.0, k, 1)
+                if (j + k <= m && hasSameLetters(heard[i], entry.subList(j, j + k).joinToString(""))) consider(3.0, 1, k)
+            }
+            consider(0.0, 0, 1)
+            consider(0.0, 1, 0)
+            best[i][j] = bestWeight
+            move[i][j] = bestMove
+        }
+        val sources = arrayOfNulls<Aligned>(m)
+        var i = 0
+        var j = 0
+        while (i < n && j < m) {
+            val (usedHeard, usedEntry) = move[i][j]!!.let { it[0] to it[1] }
+            when {
+                usedHeard == 1 && usedEntry == 1 ->
+                    sources[j] = if (hasSameLetters(heard[i], entry[j])) Aligned.Copy(i) else Aligned.Capital(i)
+                usedHeard > 1 && usedEntry == 1 -> sources[j] = Aligned.Capital(i, usedHeard)
+                usedHeard == 1 && usedEntry > 1 -> sources[j] = Aligned.Capital(i)
+            }
+            i += usedHeard
+            j += usedEntry
+        }
+        return sources
+    }
+
+    private fun isCapital(codePoint: Int) = Character.isUpperCase(codePoint) || Character.isTitleCase(codePoint)
+
+    private fun text(codePoints: IntArray, range: IntRange) = String(codePoints, range.first, range.last - range.first + 1)
+
+    /** Whether the first letter across [words] is a capital. */
+    private fun startsWithCapital(codePoints: IntArray, words: List<IntRange>): Boolean =
+        words.asSequence().flatMap { it.asSequence() }.firstOrNull { Character.isLetter(codePoints[it]) }
+            ?.let { isCapital(codePoints[it]) } == true
+
+    /**
+     * The same letters up to case: by the matcher's own fold ([String.lowercase], so a final "Σ" is "ς") or letter
+     * by letter ("İ" is a capital "i"); distinct lowercase letters ("ı" and "i") are never a case difference.
+     */
+    private fun hasSameLetters(heard: String, entry: String): Boolean {
+        if (heard.lowercase() == entry) return true
+        val spoken = heard.codePoints().toArray()
+        val wanted = entry.codePoints().toArray()
+        return spoken.size == wanted.size && spoken.indices.all { Character.toLowerCase(spoken[it]) == wanted[it] }
+    }
+
+    /** Case-only when the words pair up in order with identical separators and each has [hasSameLetters]. */
+    private fun isCaseOnly(spoken: IntArray, heardWords: List<IntRange>, wanted: IntArray, entryWords: List<IntRange>): Boolean {
+        if (String(spoken, 0, spoken.size).lowercase() == String(wanted, 0, wanted.size)) return true
+        if (heardWords.size != entryWords.size) return false
+        fun gaps(codePoints: IntArray, words: List<IntRange>): List<String> {
+            val bounds = listOf(-1) + words.flatMap { listOf(it.first, it.last) } + listOf(codePoints.size)
+            return bounds.chunked(2).map { (end, next) -> String(codePoints, end + 1, next - end - 1) }
+        }
+        if (gaps(spoken, heardWords) != gaps(wanted, entryWords)) return false
+        return heardWords.zip(entryWords).all { (heardWord, entryWord) -> hasSameLetters(text(spoken, heardWord), text(wanted, entryWord)) }
+    }
+
+    /** A letter, a digit or a mark that sits on one: what a word is made of here. */
+    private fun isWordPart(codePoint: Int) = Character.isLetterOrDigit(codePoint) || when (Character.getType(codePoint)) {
+        Character.NON_SPACING_MARK.toInt(), Character.COMBINING_SPACING_MARK.toInt(), Character.ENCLOSING_MARK.toInt() -> true
+        else -> false
+    }
+
+    /** Index ranges, in code points within [span], of the runs whose code points all satisfy [inRun]. */
+    private fun runs(codePoints: IntArray, span: IntRange, inRun: (Int) -> Boolean): List<IntRange> {
+        val found = mutableListOf<IntRange>()
+        var start = -1
+        span.forEach { index ->
+            val inside = inRun(codePoints[index])
+            if (inside && start < 0) start = index
+            if (!inside && start >= 0) { found += start until index; start = -1 }
+        }
+        if (start >= 0) found += start..span.last
+        return found
+    }
 
     fun restore(text: String, terms: List<CustomTerm>): String = compile(terms).restore(text)
 

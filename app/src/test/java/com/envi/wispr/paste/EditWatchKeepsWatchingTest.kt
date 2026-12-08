@@ -157,8 +157,8 @@ class EditWatchKeepsWatchingTest {
         assertTrue(body(watch, "private fun confirmSend(").contains("!source.isLearningProtected()"))
         // r7 #3: after a reconnect, no refresh, no current target, an empty field or a hint is not evidence; only the
         // text as held or a verified Send.
-        assertTrue(agrees.contains("if (!current.target.isCurrent()) return !current.reconnected"))
-        assertTrue(agrees.contains("if (!node.refresh()) return !current.reconnected"))
+        assertTrue(agrees.contains("if (!current.target.isCurrent()) return !strict"))
+        assertTrue(agrees.contains("if (!node.refresh()) return !strict"))
         assertTrue(agrees.indexOf("if (current.reconnected || current.chainUnsure) return !node.isShowingHintText") in 0 until agrees.indexOf("text.isEmpty() || node.isShowingHintText"))
     }
 
@@ -185,7 +185,7 @@ class EditWatchKeepsWatchingTest {
         val claim = body(watch, "private fun finish(").substringAfter("current.job = onFinished(")
         val save = claim.substringAfter("val editorAgrees =")
         val wait = save.indexOf("kotlinx.coroutines.withTimeoutOrNull(CLEAR_ARRIVAL_WAIT_MS) { current.clearSeen.await() }")
-        assertTrue(save.indexOf("if (!editorAgrees && current.reconnected && current.sendCheck == null &&") in 0 until wait)
+        assertTrue(save.indexOf("if (!editorAgrees && (current.reconnected || current.chainUnsure) && current.sendCheck == null &&") in 0 until wait)
         assertTrue(save.contains("pinnedEditorLooksCleared(current.target.node)"))
         // The source check of that clear still decides, through clearOk() after the wait.
         assertTrue(save.indexOf("clearOk() && standing() && (editorAgrees || current.sent)") > wait)

@@ -832,7 +832,7 @@ internal class DictionaryEditWatch(
             // After a reconnect an empty editor is no evidence by itself, but its clear event can still be on its way
             // (Android delivers it up to the notification timeout late): wait a bounded time for it, then for its source
             // check through clearOk() below. A timeout, a cancellation or an unverified clear abstains (r9 #1).
-            if (!editorAgrees && current.reconnected && current.sendCheck == null &&
+            if (!editorAgrees && (current.reconnected || current.chainUnsure) && current.sendCheck == null &&
                 withContext(Dispatchers.IO) { runCatching { pinnedEditorLooksCleared(current.target.node) }.getOrDefault(false) }
             ) {
                 kotlinx.coroutines.withTimeoutOrNull(CLEAR_ARRIVAL_WAIT_MS) { current.clearSeen.await() }
@@ -879,6 +879,8 @@ internal class DictionaryEditWatch(
         current.signal = null
         current.caretOutside = false
         current.composingOverFix = false
+        // From here every edit is source-read and chained again before any new claim.
+        current.chainUnsure = false
         note(current, "Claim withdrawn: check=$why")
     }
 
@@ -960,9 +962,12 @@ internal class DictionaryEditWatch(
     private fun editorStillAgrees(current: Observation): Boolean {
         if (current.sent || current.signal?.trigger == NEXT_TAKE || current.endedByNextTake) return true
         // After a reconnect only a verified Send or the editor itself showing the text as held is evidence (r7 #3).
-        if (!current.target.isCurrent()) return !current.reconnected
+        // After a reconnect or an event the guard could not chain, only the editor showing the text as held counts: a
+        // gone editor is no evidence (Antigravity 2c25d159).
+        val strict = current.reconnected || current.chainUnsure
+        if (!current.target.isCurrent()) return !strict
         val node = current.target.node
-        if (!node.refresh()) return !current.reconnected
+        if (!node.refresh()) return !strict
         // A field that became protected after the reconnect or the confirm is never learned from (r7 #2).
         if (node.isLearningProtected()) return false
         val text = AccessibilityInsertionRules.foldSpaces(node.text?.toString().orEmpty())

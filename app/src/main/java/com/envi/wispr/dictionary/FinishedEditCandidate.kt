@@ -16,6 +16,9 @@ internal class FinishedEditCandidate(
     val context: String,
     val start: Int,
     val end: Int,
+    /** Where [original] stands in the insertion's text, or -1 when not known (a fix rebuilt from its anchor). */
+    val heardStart: Int = -1,
+    val heardEnd: Int = -1,
 ) {
     fun overlaps(start: Int, end: Int): Boolean = start >= 0 && end > start && start < this.end && end > this.start
 
@@ -26,7 +29,7 @@ internal class FinishedEditCandidate(
         // Tokens of the changed middle that are aligned word by word; a longer middle is one hunk.
         private const val MAX_ALIGNED_TOKENS = 400
         // Separately fixed words in one dictation that are each still a candidate.
-        const val MAX_CHANGES = 3
+        const val MAX_CHANGES = 5
 
         /**
          * The field must hold the text around the dictation exactly as it was: [edited] is compared with the original
@@ -122,7 +125,7 @@ internal class FinishedEditCandidate(
             val contextEnd = minOf(original.length, old.last().end + MAX_CONTEXT_SIDE_CHARS)
             return FinishedEditCandidate(
                 heard, corrected, original.substring(contextStart, contextEnd),
-                new.first().start, new.last().end,
+                new.first().start, new.last().end, old.first().start, old.last().end,
             )
         }
 

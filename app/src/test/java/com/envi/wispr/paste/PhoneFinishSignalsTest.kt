@@ -156,12 +156,32 @@ class PhoneFinishSignalsTest {
     fun `two fixed words in one message keep the one being edited, and a claim stands while its fix is one of them`() {
         // S26 build 361: "Wisprized" then "Ulex" fixed in one WhatsApp message; Send learned nothing.
         val accept = body(watch, "private fun accept(")
-        assertTrue(accept.contains("oneOfSeveral(scan.candidates, change, previous)"))
+        assertTrue(accept.contains("oneOfSeveral(fresh, change, previous)"))
         val several = body(watch, "private fun oneOfSeveral(")
         assertTrue(several.indexOf("it.start <= changedEnd && change.start <= it.end") in 0 until several.indexOf("previous?.let"))
+        assertTrue(several.indexOf("previous?.let") in 0 until several.indexOf("?: candidates.firstOrNull()"))
         val guard = body(watch, "private fun guardFix(")
         assertTrue(guard.contains("scan.candidates.firstOrNull { sameFix(it, claimed, change) } ?: sameFixReplaced(scan.candidates, claimed, change)"))
         val same = body(watch, "private fun sameFix(")
         assertTrue(same.contains("return candidate.start == start && candidate.end == end"))
+    }
+
+    @Test
+    fun `every fixed word of a message is judged, one after another and at Send`() {
+        // S26 build 362: a name was learned, then the watch ended and three more fixed names were never read.
+        val after = body(watch, "private fun afterClaim(")
+        assertTrue(after.indexOf("current.lastClaim?.let { if (!it.decided && current.undecided == null) current.undecided = it.candidate }") in 0 until after.indexOf("nextFix(current, done)"))
+        assertTrue(body(watch, "private fun learnRest(").contains("val retry = current.undecided ?: current.lastClaim?.takeIf { !it.decided }?.candidate"))
+        assertTrue(body(watch, "private fun learnRest(").contains("retry?.takeIf { (it.original to it.replacement) in current.sentPairs }"))
+        val next = body(watch, "private fun nextFix(")
+        assertTrue(next.contains("current.insertion = ObservedInsertion(text"))
+        assertTrue(next.contains("current.claims = 0"))
+        assertTrue(next.contains("current.capFrom = now"))
+        val rest = body(watch, "private fun learnRest(")
+        assertTrue(rest.contains("current.job?.isActive == true"))
+        assertTrue(rest.contains(".invokeOnCompletion { main.post { next(i + 1) } }"))
+        assertTrue(after.indexOf("if (current.lastClaim?.decided != true) {") in 0 until after.indexOf("nextFix(current, done)"))
+        assertTrue(body(watch, "private fun isFresh(").contains("current.joined.none"))
+        assertTrue(body(watch, "private fun finishSend(").let { it.indexOf("snapshotAtSend(current)") in 0 until it.indexOf("current.text = \"\"") })
     }
 }

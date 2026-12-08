@@ -97,16 +97,17 @@ internal object StructuredTermRestorer {
                 return marker
             }
 
-            var result = restoreClaims(text, ::markerFor)
-            protected.asReversed().forEach { (marker, replacement) -> result = result.replace(marker, replacement) }
-            return result
+            fun expand(value: String): String =
+                protected.asReversed().fold(value) { expanded, (marker, replacement) -> expanded.replace(marker, replacement) }
+
+            return expand(restoreClaims(text, ::markerFor, ::expand))
         }
 
         /** Qualification conservatively skips the whole sentence if any manual or built-in claim exists. */
         internal fun hasClaim(text: String): Boolean {
             if (terms.isEmpty() || text.isBlank()) return false
             return try {
-                restoreClaims(text, { _, _ -> throw VocabularyClaimFound }, { throw VocabularyClaimFound })
+                restoreClaims(text, { _, _ -> throw VocabularyClaimFound }, { it }, { throw VocabularyClaimFound })
                 false
             } catch (_: VocabularyClaimFound) {
                 true
@@ -118,13 +119,17 @@ internal object StructuredTermRestorer {
         private fun restoreClaims(
             text: String,
             markerFor: (String, String) -> String,
+            expand: (String) -> String,
             onCanonicalCompound: () -> Unit = {},
         ): String {
-            var result = replaceCompounds(text, markerFor, onCanonicalCompound)
-            result = replaceMulti(result, markerFor, fuzzy = false)
-            result = replaceMulti(result, markerFor, fuzzy = true)
-            result = replaceSingleExact(result, markerFor)
-            return replaceSingleFuzzy(result, markerFor)
+            // [expand] turns the markers of earlier replacements back into words, so a sentence boundary is read
+            // from what the text will say ("prof." is still a title once a marker stands in for "Prof").
+            fun opensSentenceAt(current: String, index: Int) = opensSentence(expand(current.substring(0, index)))
+            var result = replaceCompounds(text, markerFor, ::opensSentenceAt, onCanonicalCompound)
+            result = replaceMulti(result, markerFor, ::opensSentenceAt, fuzzy = false)
+            result = replaceMulti(result, markerFor, ::opensSentenceAt, fuzzy = true)
+            result = replaceSingleExact(result, markerFor, ::opensSentenceAt)
+            return replaceSingleFuzzy(result, markerFor, ::opensSentenceAt)
         }
 
         private fun addAlias(surface: Surface) {
@@ -145,6 +150,7 @@ internal object StructuredTermRestorer {
         private fun replaceCompounds(
             text: String,
             markerFor: (String, String) -> String,
+            opensSentenceAt: (String, Int) -> Boolean,
             onCanonicalCompound: () -> Unit,
         ): String {
             var current = text
@@ -168,7 +174,7 @@ internal object StructuredTermRestorer {
                     }
                     current = current.replaceRange(
                         window.first().range.first..window.last().range.last,
-                        markerFor(fitHeardCase(raw, owner.term.spelling, opensSentence(current, window.first().range.first)), current),
+                        markerFor(fitHeardCase(raw, owner.term.spelling, opensSentenceAt(current, window.first().range.first)), current),
                     )
                     tokens = tokenRegex.findAll(current).toList()
                     replaced = true
@@ -182,6 +188,7 @@ internal object StructuredTermRestorer {
         private fun replaceMulti(
             text: String,
             markerFor: (String, String) -> String,
+            opensSentenceAt: (String, Int) -> Boolean,
             fuzzy: Boolean,
         ): String {
             if (maxMultiSpan < 2) return text
@@ -224,7 +231,7 @@ internal object StructuredTermRestorer {
                             outcome.value.scored.surface.term.spelling,
                             domain,
                             outcome.value.usedPeeled,
-                            opensSentence(current, window.first().range.first),
+                            opensSentenceAt(current, window.first().range.first),
                         )
                         FuzzyChoice.None -> error("handled above")
                     }
@@ -241,7 +248,11 @@ internal object StructuredTermRestorer {
             return current
         }
 
-        private fun replaceSingleExact(text: String, markerFor: (String, String) -> String): String {
+        private fun replaceSingleExact(
+            text: String,
+            markerFor: (String, String) -> String,
+            opensSentenceAt: (String, Int) -> Boolean,
+        ): String {
             var current = text
             tokenRegex.findAll(current).toList().asReversed().forEach { token ->
                 val raw = token.value
@@ -257,14 +268,18 @@ internal object StructuredTermRestorer {
                     owner.term.spelling,
                     domain,
                     rawOwner == null,
-                    opensSentence(current, token.range.first),
+                    opensSentenceAt(current, token.range.first),
                 )
                 current = current.replaceRange(token.range, markerFor(replacement, current))
             }
             return current
         }
 
-        private fun replaceSingleFuzzy(text: String, markerFor: (String, String) -> String): String {
+        private fun replaceSingleFuzzy(
+            text: String,
+            markerFor: (String, String) -> String,
+            opensSentenceAt: (String, Int) -> Boolean,
+        ): String {
             var current = text
             tokenRegex.findAll(current).toList().asReversed().forEach { token ->
                 val raw = token.value
@@ -282,7 +297,7 @@ internal object StructuredTermRestorer {
                         outcome.value.scored.surface.term.spelling,
                         domain,
                         outcome.value.usedPeeled,
-                        opensSentence(current, token.range.first),
+                        opensSentenceAt(current, token.range.first),
                     )
                     FuzzyChoice.None -> error("handled above")
                 }
@@ -478,24 +493,24 @@ internal object StructuredTermRestorer {
         return String(letters, 0, letters.size)
     }
 
-    /** Short titles and abbreviations whose full stop does not end a sentence ("Dr. Vinci"). */
-    private val nonFinalAbbreviations = setOf(
-        "mr", "mrs", "ms", "dr", "prof", "st", "sr", "jr", "mt", "fr", "rev", "gen", "col", "capt", "lt", "sgt",
-        "vs", "etc", "e.g", "i.e", "no", "vol", "fig", "approx",
+    /** Titles whose full stop comes before a name and never ends a sentence ("Dr. Vinci"). */
+    private val titles = setOf(
+        "mr", "mrs", "ms", "dr", "prof", "sr", "jr", "fr", "rev", "gen", "col", "capt", "lt", "sgt",
     )
 
     /**
-     * Whether a match starting at [index] of [text] opens a sentence: before it, past any space, quotes and
-     * brackets, is the text's start or a full stop, question mark or exclamation mark (also inside closing quotes,
-     * "Stop!" Vinci), but not the full stop of a title or abbreviation ("Dr. Vinci").
+     * Whether a match after [before] opens a sentence: past any space, quotes and brackets, [before] is empty or
+     * ends with a full stop, question mark or exclamation mark (also inside closing quotes, "Stop!" Vinci), but
+     * not the full stop of a title or of a single-letter initial ("Dr. Vinci", "L. Vinci").
      */
-    internal fun opensSentence(text: String, index: Int): Boolean {
-        val before = text.substring(0, index).trimEnd { it.isWhitespace() || it in "\"'“”‘’«»()[]{}¿¡" }
-        if (before.isEmpty()) return true
-        if (before.last() !in ".!?…") return false
-        if (before.last() != '.') return true
-        val word = before.dropLast(1).takeLastWhile { it.isLetter() || it == '.' }.lowercase()
-        return word !in nonFinalAbbreviations
+    internal fun opensSentence(before: String): Boolean {
+        val trimmed = before.trimEnd { it.isWhitespace() || it in "\"'“”‘’«»()[]{}¿¡" }
+        if (trimmed.isEmpty()) return true
+        if (trimmed.last() !in ".!?…") return false
+        if (trimmed.last() != '.') return true
+        val word = trimmed.dropLast(1).takeLastWhile { it.isLetter() }
+        if (word.length == 1 && word[0].isUpperCase()) return false
+        return word.lowercase() !in titles
     }
 
     private sealed interface Aligned {

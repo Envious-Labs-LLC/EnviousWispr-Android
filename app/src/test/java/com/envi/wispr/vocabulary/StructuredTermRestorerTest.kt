@@ -356,6 +356,9 @@ class StructuredTermRestorerTest {
         assertEquals("He yelled “Stop!” Da Vinci kept walking.", restore("He yelled “Stop!” Vincy kept walking.", words))
         assertEquals("“Stop!” said da Vinci.", restore("“Stop!” said Vincy.", words))
         assertEquals("Dr. da Vinci will see you. Da Vinci is late.", restore("Dr. Vincy will see you. Vincy is late.", words))
+        assertEquals("I met Prof. da Vinci.", restore("I met prof. Vincy.", words + CustomTerm("Prof", aliases = listOf("prof"))))
+        assertEquals("Bring cups, etc. Da Vinci can help.", restore("Bring cups, etc. Vincy can help.", words))
+        assertEquals("I met L. da Vinci yesterday.", restore("I met L. Vincy yesterday.", words))
     }
 
     private fun restore(text: String, terms: List<CustomTerm>): String =

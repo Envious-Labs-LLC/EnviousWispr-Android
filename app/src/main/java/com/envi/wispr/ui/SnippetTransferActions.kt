@@ -135,6 +135,7 @@ internal fun SnippetTransferActions(current: SnippetLibrary, showError: (String)
                             Text(row.trigger, style = MaterialTheme.typography.titleSmall)
                             Text(row.expansion, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             if (SnippetFillIns.needsClipboard(row.expansion)) Text("Clipboard fill-in unavailable on Android.")
+                            if (row.id in batch.replacesExample) Text("Replaces the example with this trigger.")
                         }
                     }
                 }

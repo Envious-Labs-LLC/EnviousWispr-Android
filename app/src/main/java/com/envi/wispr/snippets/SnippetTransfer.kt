@@ -10,10 +10,15 @@ internal data class SnippetImport(
     val skippedLines: Int,
     val ambiguousInput: String? = null,
     val readAs: SnippetFormat = SnippetFormat.AUTO,
+    /** Candidates that take the place of an untouched built-in example with the same trigger. */
+    val replacesExample: Set<String> = emptySet(),
 ) {
     fun commit(current: SnippetLibrary, selected: Set<String>): SnippetLibrary {
         require(current.snippets == before) { "Your snippets changed. Review the import again." }
-        return current.copy(snippets = candidates.filter { it.id in selected } + current.snippets).also(SnippetTransfer::validateLibrary)
+        val chosen = candidates.filter { it.id in selected }
+        val words = chosen.mapTo(mutableSetOf()) { it.words }
+        val kept = current.snippets.filterNot { it.isUneditedExample() && it.words in words }
+        return current.copy(snippets = chosen + kept).also(SnippetTransfer::validateLibrary)
     }
 }
 
@@ -54,7 +59,9 @@ internal object SnippetTransfer {
         require(text.length <= limit && text.toByteArray().size <= limit) { "This file is too large." }
         val candidates = mutableListOf<Snippet>()
         val existing = mutableListOf<Snippet>()
-        val keys = current.snippets.mapTo(mutableSetOf()) { it.words }
+        // An untouched built-in example never blocks the user's own snippet with the same trigger.
+        val examples = current.snippets.filter { it.isUneditedExample() }.mapTo(mutableSetOf()) { it.words }
+        val keys = current.snippets.filterNot { it.isUneditedExample() }.mapTo(mutableSetOf()) { it.words }
         var skipped = 0
         var scalars = 0
         fun row(trigger: String, expansion: String) {
@@ -100,7 +107,8 @@ internal object SnippetTransfer {
             SnippetFormat.AUTO -> error("Format must be resolved before import")
         }
         require(candidates.isNotEmpty() || existing.isNotEmpty()) { "No snippets found. Use a trigger and text on each row." }
-        return SnippetImport(current.snippets, candidates, existing, skipped, if (ambiguous) text else null, chosen)
+        val replaces = candidates.filter { it.words in examples }.mapTo(mutableSetOf()) { it.id }
+        return SnippetImport(current.snippets, candidates, existing, skipped, if (ambiguous) text else null, chosen, replaces)
     }
 
     private val triggerNames = setOf("trigger", "name", "snippet")
@@ -221,7 +229,8 @@ internal object SnippetTransfer {
             return line.substring(0, it.last + 1) to unquote(line.substring(it.last + 2))
         }
         fun first(pattern: Regex) = pattern.findAll(line).firstOrNull { sep -> urls.none { sep.range.first in it } }
-        val sep = first(separators) ?: first(Regex(",")) ?: first(Regex(":(?!//)")) ?: return null
+        // Between a comma and a colon the earlier one splits, so "signature: Best, Sam" keeps "Best, Sam".
+        val sep = first(separators) ?: listOfNotNull(first(Regex(",")), first(Regex(":(?!//)"))).minByOrNull { it.range.first } ?: return null
         return unquote(line.substring(0, sep.range.first)) to unquote(line.substring(sep.range.last + 1))
     }
 

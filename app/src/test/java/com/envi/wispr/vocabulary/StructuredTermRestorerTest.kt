@@ -262,6 +262,105 @@ class StructuredTermRestorerTest {
         assertTrue(StructuredTermRestorer.score("banana", "kubernetes") < StructuredTermRestorer.DEFAULT_THRESHOLD)
     }
 
+    // S26 build 363, take 08a500c9: lowercase entries turned the heard names "Anand" and "Parvati" lowercase.
+    @Test fun lowercaseEntriesKeepTheHeardCapitalsWhileAMixedCaseEntryStillWins() {
+        val words = listOf(
+            CustomTerm("anand"),
+            CustomTerm("parvati"),
+            CustomTerm("Arvind", aliases = listOf("irvind")),
+        )
+        assertEquals(
+            "my brother's name is Anand, my sister's name is Parvati and my dad's name is Arvind",
+            restore("my brother's name is Anand, my sister's name is Parvati and my dad's name is Irvind", words),
+        )
+    }
+
+    @Test fun lowercaseEntryStillSpellsTheWordAndKeepsAHeardCapitalFirstLetter() {
+        val words = listOf(CustomTerm("parvati"), CustomTerm("arvind", aliases = listOf("irvind")))
+        assertEquals("Parvati and Arvind", restore("Parvathi and Irvind", words))
+        assertEquals("ask parvati and arvind", restore("ask parvathi and irvind", words))
+        assertEquals("ANAND called", restore("ANAND called", listOf(CustomTerm("anand"))))
+    }
+
+    @Test fun anEntryWithItsOwnCapitalsAlwaysWins() {
+        assertEquals(
+            "WisprEyes is on",
+            restore("Whisper eyes is on", listOf(CustomTerm("WisprEyes", aliases = listOf("whisper eyes")))),
+        )
+        assertEquals("WisprEyes works", restore("Wispreyes works", listOf(CustomTerm("WisprEyes"))))
+        assertEquals("eBay sells", restore("Ebay sells", listOf(CustomTerm("eBay"))))
+    }
+
+    @Test fun lowercaseMultiWordAndCompoundEntriesKeepHeardCapitals() {
+        assertEquals("Hi Parvati Devi", restore("Hi Parvati Devi", listOf(CustomTerm("parvati devi"))))
+        assertEquals("Hi Parvatidevi", restore("Hi Parvati devi", listOf(CustomTerm("parvatidevi"))))
+    }
+
+    @Test fun aPeeledDomainSuffixDoesNotDecideTheNamesCapitals() {
+        val words = listOf(CustomTerm("arvind", aliases = listOf("irvind")))
+        assertEquals("Arvind.COM", restore("Irvind.COM", words))
+        assertEquals("arvind.COM", restore("irvind.COM", words))
+    }
+
+    @Test fun onlyATrueCaseDifferenceKeepsTheHeardLetters() {
+        assertEquals("ılık", restore("ilik", listOf(CustomTerm("ılık", aliases = listOf("ilik")))))
+        assertEquals("ǅuro", restore("ǆuro", listOf(CustomTerm("ǅuro", aliases = listOf("ǆuro")))))
+        assertEquals("ǅuro", StructuredTermRestorer.fitHeardCase("ǅuro", "ǆuro"))
+        assertEquals("İstanbul", StructuredTermRestorer.fitHeardCase("İstanbul", "istanbul"))
+        assertEquals("\uD801\uDC00abc", StructuredTermRestorer.fitHeardCase("\uD801\uDC28abc", "\uD801\uDC00abc"))
+        assertEquals("\uD801\uDC00bc", StructuredTermRestorer.fitHeardCase("\uD801\uDC00xc", "\uD801\uDC28bc"))
+    }
+
+    @Test fun eachHeardWordKeepsItsCapitalWhenTheWordsPairUp() {
+        assertEquals(
+            "Hi Parvati Devi",
+            restore("Hi Parvathi Devi", listOf(CustomTerm("parvati devi", aliases = listOf("parvathi devi")))),
+        )
+        assertEquals("O'Brien", StructuredTermRestorer.fitHeardCase("O’Brien", "o'brien"))
+        assertEquals("Obrien", StructuredTermRestorer.fitHeardCase("O'Brien", "obrien"))
+    }
+
+    @Test fun theMatchersOwnFoldDecidesACaseOnlyMatch() {
+        assertEquals("ΟΔΥΣΣΕΑΣ", restore("ΟΔΥΣΣΕΑΣ", listOf(CustomTerm("οδυσσεας"))))
+        assertEquals("İpek ΟΔΥΣΣΕΑΣ", StructuredTermRestorer.fitHeardCase("İpek ΟΔΥΣΣΕΑΣ", "ipek οδυσσεας"))
+        assertEquals("Ame\u0301lia Devi", StructuredTermRestorer.fitHeardCase("Ame\u0301liah Devi", "ame\u0301lia devi"))
+        assertEquals("3D Printer", StructuredTermRestorer.fitHeardCase("3D Printr", "3d printer"))
+        assertEquals("Jean-Luc Oneill", StructuredTermRestorer.fitHeardCase("Jean-Luc Oneil", "jean-luc oneill"))
+        assertEquals("Anand", restore("2 Anand", listOf(CustomTerm("anand", aliases = listOf("2 anand")))))
+        assertEquals("Parvati\u00A0Devi", StructuredTermRestorer.fitHeardCase("Parvathi Devi", "parvati\u00A0devi"))
+        assertEquals("Barnes & Noble", StructuredTermRestorer.fitHeardCase("Barnes Noble", "barnes & noble"))
+    }
+
+    @Test fun theHeardAndEntryWordsLineUpInOrder() {
+        val fit = { heard: String, entry: String -> StructuredTermRestorer.fitHeardCase(heard, entry) }
+        assertEquals("New York", fit("New York City", "new york"))
+        assertEquals("Example.docs.com", fit("Wiki.Example.com", "example.docs.com"))
+        assertEquals("www.Example.COM", fit("Example.COM", "www.example.com"))
+        assertEquals("iPhone Pro", fit("iPhone Proo", "iphone pro"))
+        assertEquals("Anand Parvati", fit("Anand Parvathi", "anand parvati"))
+        assertEquals("Jean-luc Oneill", fit("Jeanluc O’Neil", "jean-luc oneill"))
+        assertEquals("Maryjane", fit("Mary Jane", "maryjane"))
+        assertEquals("John Maryjane", fit("John Mary Jane", "john maryjane"))
+        assertEquals("San francisco", fit("Sanfrancisco", "san francisco"))
+        assertEquals("da Vinci", fit("Vincy", "da vinci"))
+        assertEquals("Sara sahara", fit("Saria sarah", "sara sahara"))
+        assertEquals("Lake Saint Louis", fit("Lake St Louis", "lake saint louis"))
+        assertEquals("2Pac", fit("2 Pac", "2pac"))
+        assertEquals("Hello", StructuredTermRestorer.fitHeardCase("Good morning", "hello"))
+    }
+
+    @Test fun aSentenceOpeningCapitalStaysOnTheWordThatNowOpensIt() {
+        val words = listOf(CustomTerm("good morning", aliases = listOf("morning")), CustomTerm("da vinci", aliases = listOf("vincy")))
+        assertEquals("Good Morning! I read about da Vinci.", restore("Morning! I read about Vincy.", words))
+        assertEquals("\"Da Vinci\" again", restore("\"Vincy\" again", words))
+        assertEquals("He yelled “Stop!” Da Vinci kept walking.", restore("He yelled “Stop!” Vincy kept walking.", words))
+        assertEquals("“Stop!” said da Vinci.", restore("“Stop!” said Vincy.", words))
+        assertEquals("Dr. da Vinci will see you. Da Vinci is late.", restore("Dr. Vincy will see you. Vincy is late.", words))
+        assertEquals("I met Prof. da Vinci.", restore("I met prof. Vincy.", words + CustomTerm("Prof", aliases = listOf("prof"))))
+        assertEquals("Bring cups, etc. Da Vinci can help.", restore("Bring cups, etc. Vincy can help.", words))
+        assertEquals("I met L. da Vinci yesterday.", restore("I met L. Vincy yesterday.", words))
+    }
+
     private fun restore(text: String, terms: List<CustomTerm>): String =
         StructuredTermRestorer.restore(text, terms)
 }

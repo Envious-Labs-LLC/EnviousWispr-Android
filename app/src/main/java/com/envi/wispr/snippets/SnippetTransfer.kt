@@ -10,10 +10,15 @@ internal data class SnippetImport(
     val skippedLines: Int,
     val ambiguousInput: String? = null,
     val readAs: SnippetFormat = SnippetFormat.AUTO,
+    /** Candidates that take the place of an untouched built-in example with the same trigger. */
+    val replacesExample: Set<String> = emptySet(),
 ) {
     fun commit(current: SnippetLibrary, selected: Set<String>): SnippetLibrary {
         require(current.snippets == before) { "Your snippets changed. Review the import again." }
-        return current.copy(snippets = candidates.filter { it.id in selected } + current.snippets).also(SnippetTransfer::validateLibrary)
+        val chosen = candidates.filter { it.id in selected }
+        val words = chosen.mapTo(mutableSetOf()) { it.words }
+        val kept = current.snippets.filterNot { it.isUneditedExample() && it.words in words }
+        return current.copy(snippets = chosen + kept).also(SnippetTransfer::validateLibrary)
     }
 }
 
@@ -45,7 +50,8 @@ internal object SnippetTransfer {
         return Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString().removePrefix("\uFEFF")
     }
 
-    fun preview(text: String, format: SnippetFormat, current: SnippetLibrary): SnippetImport {
+    fun preview(input: String, format: SnippetFormat, current: SnippetLibrary): SnippetImport {
+        val text = input.removePrefix("\uFEFF")
         val detected = if (format == SnippetFormat.AUTO) detect(text) else format
         val ambiguous = detected == SnippetFormat.AUTO
         val chosen = if (ambiguous) SnippetFormat.LIST else detected
@@ -53,7 +59,9 @@ internal object SnippetTransfer {
         require(text.length <= limit && text.toByteArray().size <= limit) { "This file is too large." }
         val candidates = mutableListOf<Snippet>()
         val existing = mutableListOf<Snippet>()
-        val keys = current.snippets.mapTo(mutableSetOf()) { it.words }
+        // An untouched built-in example never blocks the user's own snippet with the same trigger.
+        val examples = current.snippets.filter { it.isUneditedExample() }.associate { it.words to it.expansion }
+        val keys = current.snippets.filterNot { it.isUneditedExample() }.mapTo(mutableSetOf()) { it.words }
         var skipped = 0
         var scalars = 0
         fun row(trigger: String, expansion: String) {
@@ -62,17 +70,31 @@ internal object SnippetTransfer {
             scalars += entrySize(item)
             require(scalars <= 4_000_000) { "This snippet import is too large." }
             require(candidates.size + existing.size < CANDIDATE_LIMIT) { "Import up to 5,000 snippets at once." }
-            if (keys.add(item.words)) candidates += item else existing += item
+            // Text identical to an untouched example is already included; the example keeps its badge.
+            if (examples[item.words] == item.expansion) existing += item
+            else if (keys.add(item.words)) candidates += item else existing += item
         }
         when (chosen) {
-            SnippetFormat.JSON -> SnippetSerializer.decode(text).snippets.forEach { row(it.trigger, it.expansion) }
+            SnippetFormat.JSON -> backup(text).snippets.forEach { row(it.trigger, it.expansion) }
             SnippetFormat.CSV -> {
                 var first = true
+                var named: CsvHeader? = null
                 scanCsv(text) { fields ->
-                    val left = fields.getOrNull(0).orEmpty()
-                    val right = fields.getOrNull(1).orEmpty()
-                    if (!(first && header(left, right))) row(left, right)
-                    first = false
+                    if (first) {
+                        first = false
+                        named = csvHeader(fields)
+                        if (named != null) return@scanCsv
+                    }
+                    val columns = named
+                    val triggerAt = columns?.trigger ?: 0
+                    val textAt = columns?.text ?: 1
+                    val width = columns?.width ?: 2
+                    when {
+                        fields.size <= width -> row(fields.getOrNull(triggerAt).orEmpty(), fields.getOrNull(textAt).orEmpty())
+                        // An unquoted comma in the last column belongs to the text, not to a new column.
+                        textAt == width - 1 -> row(fields[triggerAt], fields.subList(textAt, fields.size).joinToString(","))
+                        else -> skipped++
+                    }
                 }
             }
             SnippetFormat.LIST -> {
@@ -87,13 +109,43 @@ internal object SnippetTransfer {
             SnippetFormat.AUTO -> error("Format must be resolved before import")
         }
         require(candidates.isNotEmpty() || existing.isNotEmpty()) { "No snippets found. Use a trigger and text on each row." }
-        return SnippetImport(current.snippets, candidates, existing, skipped, if (ambiguous) text else null, chosen)
+        val replaces = candidates.filter { it.words in examples.keys }.mapTo(mutableSetOf()) { it.id }
+        return SnippetImport(current.snippets, candidates, existing, skipped, if (ambiguous) text else null, chosen, replaces)
     }
 
+    private val triggerNames = setOf("trigger", "name", "snippet")
+    private val textNames = setOf("text", "expansion")
+
     private fun header(left: String, right: String): Boolean =
-        left.trim().lowercase() in setOf("trigger", "name", "snippet") && right.trim().lowercase() in setOf("text", "expansion")
+        left.trim().lowercase() in triggerNames && right.trim().lowercase() in textNames
+
+    private const val DAMAGED_BACKUP = "This looks like a snippet backup, but it is damaged or incomplete."
+    private val backupKey = Regex("^\\s*\\{\\s*\"(version|keyword|snippets)\"\\s*:")
+
+    private fun backup(text: String): SnippetLibrary =
+        try { SnippetSerializer.decode(text) } catch (e: org.json.JSONException) { throw IllegalArgumentException(DAMAGED_BACKUP, e) }
+
+    private class CsvHeader(val trigger: Int, val text: Int, val width: Int)
+
+    /**
+     * A first row naming a trigger column and a text column, in either order. Away from the first two
+     * columns only the unmistakable names count, so a row such as "form fields,Name,Text" stays a snippet.
+     */
+    private fun csvHeader(fields: List<String>): CsvHeader? {
+        val names = fields.map { it.trim().lowercase() }
+        val trigger = names.indexOfFirst { it in triggerNames }
+        val text = names.indexOfFirst { it in textNames }
+        if (trigger < 0 || text < 0) return null
+        val plain = setOf(trigger, text) == setOf(0, 1)
+        val unmistakable = names[trigger] == "trigger" || names[text] == "expansion"
+        return if (plain || unmistakable) CsvHeader(trigger, text, fields.size) else null
+    }
 
     private fun detect(text: String): SnippetFormat {
+        if (backupKey.containsMatchIn(text)) {
+            require(runCatching { org.json.JSONObject(text) }.isSuccess) { DAMAGED_BACKUP }
+            return SnippetFormat.JSON
+        }
         if (text.trimStart().startsWith("{") && runCatching { org.json.JSONObject(text) }.isSuccess) return SnippetFormat.JSON
         val lines = text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }
         val firstLine = lines.firstOrNull().orEmpty()
@@ -111,7 +163,7 @@ internal object SnippetTransfer {
         var csvHeader = false
         try {
             scanCsv(firstLine) { record ->
-                csvHeader = record.size >= 2 && header(record[0], record[1])
+                csvHeader = csvHeader(record) != null
             }
         } catch (_: IllegalArgumentException) {
             // An incomplete first line does not establish a CSV header.
@@ -148,9 +200,39 @@ internal object SnippetTransfer {
         return if (s.length >= 2 && quotes[s.first()] == s.last()) s.substring(1, s.lastIndex) else s
     }
 
+    /**
+     * Each web address runs from its scheme to the next space. One pass over the line, so a long pasted
+     * snippet costs nothing extra.
+     */
+    private fun webAddresses(line: String): List<IntRange> {
+        val found = mutableListOf<IntRange>()
+        var at = line.indexOf("://")
+        while (at >= 0) {
+            var start = at
+            while (start > 0 && line[start - 1].let { it.isLetterOrDigit() || it in "+.-" }) start--
+            var end = at + 3
+            while (end < line.length && !line[end].isWhitespace()) end++
+            // A trigger that is itself a web address ends at its separator ("https://a.b: home"); an address
+            // after the trigger keeps every character, such as the = in "search: https://a.b/?q=".
+            val trigger = start == 0 && end > at + 3 && line[end - 1] in ":,=" && line.substring(end).isNotBlank()
+            val last = if (trigger) end - 2 else end - 1
+            if (start < at) found += start..last
+            at = line.indexOf("://", end)
+        }
+        return found
+    }
+
     private fun splitLine(line: String): Pair<String, String>? {
         quotedJoin(line)?.let { return unquote(line.substring(0, it.triggerEnd)) to unquote(line.substring(it.expansionStart)) }
-        val sep = separators.find(line) ?: Regex(",").find(line) ?: Regex(":(?!//)").find(line) ?: return null
+        // A web address keeps its own =, : and , characters: a separator inside one never splits the line.
+        val urls = webAddresses(line)
+        // A trigger that is a web address splits at the separator right after it; the rest is all text.
+        urls.firstOrNull()?.takeIf { it.first == 0 && line.getOrNull(it.last + 1)?.let { c -> c in ":,=" } == true }?.let {
+            return line.substring(0, it.last + 1) to unquote(line.substring(it.last + 2))
+        }
+        fun first(pattern: Regex) = pattern.findAll(line).firstOrNull { sep -> urls.none { sep.range.first in it } }
+        // Between a comma and a colon the earlier one splits, so "signature: Best, Sam" keeps "Best, Sam".
+        val sep = first(separators) ?: listOfNotNull(first(Regex(",")), first(Regex(":(?!//)"))).minByOrNull { it.range.first } ?: return null
         return unquote(line.substring(0, sep.range.first)) to unquote(line.substring(sep.range.last + 1))
     }
 

@@ -57,6 +57,53 @@ class SnippetParityTest {
         assertEquals("5\" screen", SnippetTransfer.preview("screen,5\" screen", SnippetFormat.CSV, empty).candidates.single().expansion)
     }
 
+    @Test fun importKeepsTheWholeTextAndReadsColumnsByTheirNames() {
+        val empty = SnippetLibrary()
+        fun pairs(text: String, format: SnippetFormat = SnippetFormat.AUTO) =
+            SnippetTransfer.preview(text, format, empty).candidates.map { it.trigger to it.expansion }
+        assertEquals(listOf("sig" to "Thanks, Sam"), pairs("trigger,text\nsig,Thanks, Sam", SnippetFormat.CSV))
+        assertEquals(listOf("sig" to "Thanks"), pairs("text,trigger\nThanks,sig"))
+        assertEquals(listOf("sig" to "Thanks, Sam"), pairs("sig,Thanks, Sam", SnippetFormat.CSV))
+        val skipped = SnippetTransfer.preview("text,trigger\nThanks,sig\nHi, there,hello", SnippetFormat.CSV, empty)
+        assertEquals(listOf("sig" to "Thanks"), skipped.candidates.map { it.trigger to it.expansion })
+        assertEquals(1, skipped.skippedLines)
+        assertEquals(listOf("booking link" to "https://example.com/book?ref=mobile"), pairs("booking link: https://example.com/book?ref=mobile"))
+        assertEquals(listOf("site" to "https://a.b/c?x=1,2"), pairs("site = https://a.b/c?x=1,2", SnippetFormat.LIST))
+        val torn = """{"version":1,"keyword":"snippet","snippets":[{"trigger":"sig","expansion":"Hi"}]"""
+        val error = assertThrows(IllegalArgumentException::class.java) { SnippetTransfer.preview(torn, SnippetFormat.AUTO, empty) }
+        assertTrue(error.message!!.contains("damaged or incomplete"))
+        val fileError = assertThrows(IllegalArgumentException::class.java) { SnippetTransfer.preview(torn, SnippetFormat.JSON, empty) }
+        assertTrue(fileError.message!!.contains("damaged or incomplete"))
+        assertEquals(listOf("form fields" to "Name,Text", "sig" to "Best,Sam"), pairs("form fields,Name,Text\nsig,Best,Sam", SnippetFormat.CSV))
+        assertEquals(listOf("https://example.com" to "homepage"), pairs("https://example.com: homepage", SnippetFormat.LIST))
+        assertEquals(listOf("{date}" to "September 16"), pairs("{date} = September 16"))
+        assertEquals(listOf("sig" to "Thanks"), pairs("text,name\nThanks,sig"))
+        assertEquals(listOf("search link" to "https://example.com/search?q="), pairs("search link: https://example.com/search?q="))
+        assertEquals(listOf("https://example.com" to "homepage"), pairs("https://example.com, homepage", SnippetFormat.LIST))
+        assertEquals(listOf("https://example.com" to "homepage"), pairs("https://example.com= homepage", SnippetFormat.LIST))
+        assertEquals(listOf("search" to "https://a.b/?q= more"), pairs("search: https://a.b/?q= more", SnippetFormat.LIST))
+        assertEquals(listOf("https://example.com" to "Set MODE=demo"), pairs("https://example.com: Set MODE=demo", SnippetFormat.LIST))
+        assertEquals(listOf("signature" to "Best, Sam"), pairs("signature: Best, Sam"))
+        assertEquals(listOf("hi" to "there: friend"), pairs("hi, there: friend", SnippetFormat.LIST))
+        val fresh = SnippetLibrary(snippets = starterSnippets())
+        val own = SnippetTransfer.preview("my signature = Best, Sam", SnippetFormat.LIST, fresh)
+        assertTrue(own.alreadySaved.isEmpty())
+        assertEquals(setOf(own.candidates.single().id), own.replacesExample)
+        val saved = own.commit(fresh, own.replacesExample).snippets.filter { it.trigger == "my signature" }
+        assertEquals(listOf("Best, Sam"), saved.map { it.expansion })
+        val same = SnippetTransfer.preview(SnippetSerializer.encode(fresh), SnippetFormat.JSON, fresh)
+        assertTrue(same.candidates.isEmpty())
+        assertEquals(fresh.snippets.size, same.alreadySaved.size)
+        val edited = SnippetLibrary(snippets = starterSnippets().map { if (it.trigger == "my signature") it.copy(expansion = "Mine") else it })
+        assertEquals(1, SnippetTransfer.preview("my signature = Best, Sam", SnippetFormat.LIST, edited).alreadySaved.size)
+        val long = "a".repeat(19_000)
+        assertEquals(listOf("long" to long), pairs("long = $long", SnippetFormat.LIST))
+        val library = SnippetLibrary(snippets = listOf(newSnippet("sig", "Hi")))
+        val marked = "﻿" + SnippetSerializer.encode(library)
+        assertEquals(listOf("sig" to "Hi"), pairs(marked))
+        assertEquals(SnippetFormat.JSON, SnippetTransfer.preview(marked, SnippetFormat.AUTO, empty).readAs)
+    }
+
     @Test fun oversizedManualSnippetIsRefusedBeforeItCanMakeAnUnrestorableBackup() {
         assertThrows(IllegalArgumentException::class.java) {
             SnippetLibrary().save(null, newSnippet("reply", "a".repeat(20_001)))

@@ -588,6 +588,7 @@ internal class DictionaryEditWatch(
         var rejected = "unknown"
         val previous = current.candidate
         current.candidate = FinishedEditCandidate.from(current.insertion, current.text, current.region.start, current.region.end) { rejected = it }
+            ?: previous?.let { keptBeside(it, read.first, read.second, range, rejected) }
         current.candidate.let { note(current, if (it == null) "Edit seen: candidate=none check=$rejected" else "Edit seen: candidate originalChars=${it.original.length} replacementChars=${it.replacement.length}") }
         // Typing on elsewhere (the next sentence) leaves the fix as it was: its quiet window and caret evidence keep
         // running, so a fix followed by long typing still finishes (Antigravity bbc49b23 7C).
@@ -599,6 +600,23 @@ internal class DictionaryEditWatch(
         current.composingOverFix = false
         current.lastSelectionCheck = "none"
         scheduleSettle(current)
+    }
+
+    /**
+     * A fix stays the fix when words typed beside it (not onto it) make the changed run too long to be a term: "WisprEyes"
+     * then " on my old laptop" typed after it is still Visprize to WisprEyes (Codex review p5 #1). Only for that
+     * rejection; two separate changed words still refuse. Main only.
+     */
+    private fun keptBeside(previous: FinishedEditCandidate, before: String, after: String, range: Triple<Int, Int, Int>?, rejected: String): FinishedEditCandidate? {
+        if (rejected != "correction_not_a_term") return null
+        val change = range?.let { (from, added, removed) -> TextChange.fromEvent(before, after, from, added, removed) }
+            ?.takeUnless { it.emptied } ?: TextChange.between(before, after)
+        if (change.touches(previous.start, previous.end)) return null
+        val shift = if (change.end <= previous.start) change.delta else 0
+        val start = previous.start + shift
+        val end = previous.end + shift
+        if (start < 0 || end > after.length || after.substring(start, end) != previous.replacement) return null
+        return FinishedEditCandidate(previous.original, previous.replacement, previous.context, start, end)
     }
 
     /**
@@ -966,7 +984,9 @@ internal class DictionaryEditWatch(
         // fix another pair (a second word typed after it, a letter changed, the old word back) withdraws the claim.
         val region = trackRegion(before, change.after, change.range(), current.region)
         val claimed = current.candidate ?: return "fix_unknown_after_confirm"
-        val now = FinishedEditCandidate.from(current.insertion, change.after, region.start, region.end)
+        var rejected = "unknown"
+        val now = FinishedEditCandidate.from(current.insertion, change.after, region.start, region.end) { rejected = it }
+            ?: keptBeside(claimed, before, change.after, change.range(), rejected)
         if (now == null || now.original != claimed.original || now.replacement != claimed.replacement) {
             return if (nextTake) "fix_edited_after_next_take" else "fix_edited_after_confirm"
         }

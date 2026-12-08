@@ -135,4 +135,15 @@ class PhoneFinishSignalsTest {
         assertTrue(body(watch, "fun cancel(").contains("current.strongEnd.complete(false)"))
         assertTrue(body(watch, "private fun withdraw(").contains("current.strongEnd.complete(false)"))
     }
+
+    @Test
+    fun `words typed beside a fix keep it, for the too-long rejection only`() {
+        // Codex review p5 #1: "WisprEyes" then " on my old laptop" typed after it is still the fix.
+        val kept = body(watch, "private fun keptBeside(")
+        assertTrue(kept.indexOf("if (rejected != \"correction_not_a_term\") return null") in 0 until kept.indexOf("FinishedEditCandidate(previous.original"))
+        assertTrue(kept.contains("if (change.touches(previous.start, previous.end)) return null"))
+        assertTrue(kept.contains("after.substring(start, end) != previous.replacement"))
+        assertTrue(body(watch, "private fun accept(").contains("?: previous?.let { keptBeside(it, read.first, read.second, range, rejected) }"))
+        assertTrue(body(watch, "private fun guardFix(").contains("?: keptBeside(claimed, before, change.after, change.range(), rejected)"))
+    }
 }

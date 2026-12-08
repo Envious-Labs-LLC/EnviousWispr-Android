@@ -34,6 +34,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -49,6 +50,7 @@ class PasteAccessibilityService : AccessibilityService() {
     companion object {
         /** Part of the 2 s edit budget for detecting the field's language (#574 D11). */
         private const val EDIT_LANGUAGE_BUDGET_MS = 300L
+        private const val JUDGE_TURN_POLL_MS = 100L
         private const val TAG = "PasteService"
 
         /** This take pinned its editor late, when focus returned (#589); reset at each take's pin and at its delivery. */
@@ -342,6 +344,8 @@ class PasteAccessibilityService : AccessibilityService() {
     private var learningEpoch = 0
     // The edit judge in flight, if any; a new take or learning turning off cancels it, which unbinds `:dictionary`.
     @Volatile private var dictionaryJudge: kotlinx.coroutines.Job? = null
+    // One fix is judged at a time, in turn (see learnDictionaryEdit).
+    private val dictionaryJudgeTurn = kotlinx.coroutines.sync.Mutex()
     private var insertionContentEvents = false
     private var dictionaryEditEvents = false
     private val dictionaryWatch = if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) {
@@ -400,8 +404,6 @@ class PasteAccessibilityService : AccessibilityService() {
             // #589: the fix is confirmed in the editor first, then judged. The judge can take seconds on a cold model, and a
             // chat user sends right after fixing a word; the watch keeps only an undo guard from here (see DictionaryEditWatch).
             if (!claim.confirm()) { outcome("Not learned: check=claim_refused"); return@launch }
-            // One absolute edit deadline covers detection and judging (review r2 #8).
-            val editDeadline = android.os.SystemClock.elapsedRealtime() + com.envi.wispr.dictionary.DICTIONARY_EDIT_BUDGET_MS
             // D11: learn only from confident English context, detected off main inside the edit budget.
             // Timed inside the worker, around the timed block only, so dispatcher waits are not counted as detector time.
             var languageMs = 0L
@@ -425,17 +427,25 @@ class PasteAccessibilityService : AccessibilityService() {
             }
             outcome("Language check passed $languageTiming")
             if (!canSend()) { outcome("Not learned: check=cannot_send_before_judge"); return@launch }
-            val judgeStart = android.os.SystemClock.elapsedRealtime()
-            val judge = async { scoreDictionaryEdit(this@PasteAccessibilityService, candidate, canSend, editDeadline) }
-            dictionaryJudge = judge
-            val score = try {
-                judge.await()
-            } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                // Only the judge was cancelled (a new take, or learning off): this job goes on to log it.
-                if (!isActive) throw cancelled
-                null
-            } finally {
-                if (dictionaryJudge === judge) dictionaryJudge = null
+            // The judge takes one fix at a time and answers a second with no decision: the fixes of one message, and of
+            // the next, take turns, each waiting for the last one's judge process to end (Codex review r20).
+            val (score, judgeStart, judge) = dictionaryJudgeTurn.withLock {
+                while (com.envi.wispr.dictionary.EditJudgeLiveness.busy && canSend()) kotlinx.coroutines.delay(JUDGE_TURN_POLL_MS)
+                // One absolute deadline for the judging, from the fix's turn (review r2 #8).
+                val editDeadline = android.os.SystemClock.elapsedRealtime() + com.envi.wispr.dictionary.DICTIONARY_EDIT_BUDGET_MS
+                val start = android.os.SystemClock.elapsedRealtime()
+                val judge = async { scoreDictionaryEdit(this@PasteAccessibilityService, candidate, canSend, editDeadline) }
+                dictionaryJudge = judge
+                val scored = try {
+                    judge.await()
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    // Only the judge was cancelled (a new take, or learning off): this job goes on to log it.
+                    if (!isActive) throw cancelled
+                    null
+                } finally {
+                    if (dictionaryJudge === judge) dictionaryJudge = null
+                }
+                Triple(scored, start, judge)
             }
             // Counts only: how long the judge took, so cold loads on each phone are measured against the budget.
             val judgeTiming = "judgeMs=${android.os.SystemClock.elapsedRealtime() - judgeStart}"

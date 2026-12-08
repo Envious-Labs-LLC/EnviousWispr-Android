@@ -68,11 +68,23 @@ internal object SnippetTransfer {
             SnippetFormat.JSON -> SnippetSerializer.decode(text).snippets.forEach { row(it.trigger, it.expansion) }
             SnippetFormat.CSV -> {
                 var first = true
+                var named: CsvHeader? = null
                 scanCsv(text) { fields ->
-                    val left = fields.getOrNull(0).orEmpty()
-                    val right = fields.getOrNull(1).orEmpty()
-                    if (!(first && header(left, right))) row(left, right)
-                    first = false
+                    if (first) {
+                        first = false
+                        named = csvHeader(fields)
+                        if (named != null) return@scanCsv
+                    }
+                    val columns = named
+                    val triggerAt = columns?.trigger ?: 0
+                    val textAt = columns?.text ?: 1
+                    val width = columns?.width ?: 2
+                    when {
+                        fields.size <= width -> row(fields.getOrNull(triggerAt).orEmpty(), fields.getOrNull(textAt).orEmpty())
+                        // An unquoted comma in the last column belongs to the text, not to a new column.
+                        textAt == width - 1 -> row(fields[triggerAt], fields.subList(textAt, fields.size).joinToString(","))
+                        else -> skipped++
+                    }
                 }
             }
             SnippetFormat.LIST -> {
@@ -90,11 +102,27 @@ internal object SnippetTransfer {
         return SnippetImport(current.snippets, candidates, existing, skipped, if (ambiguous) text else null, chosen)
     }
 
+    private val triggerNames = setOf("trigger", "name", "snippet")
+    private val textNames = setOf("text", "expansion")
+
     private fun header(left: String, right: String): Boolean =
-        left.trim().lowercase() in setOf("trigger", "name", "snippet") && right.trim().lowercase() in setOf("text", "expansion")
+        left.trim().lowercase() in triggerNames && right.trim().lowercase() in textNames
+
+    private class CsvHeader(val trigger: Int, val text: Int, val width: Int)
+
+    /** A first row naming a trigger column and a text column, in either order. */
+    private fun csvHeader(fields: List<String>): CsvHeader? {
+        val names = fields.map { it.trim().lowercase() }
+        val trigger = names.indexOfFirst { it in triggerNames }
+        val text = names.indexOfFirst { it in textNames }
+        return if (trigger >= 0 && text >= 0) CsvHeader(trigger, text, fields.size) else null
+    }
 
     private fun detect(text: String): SnippetFormat {
-        if (text.trimStart().startsWith("{") && runCatching { org.json.JSONObject(text) }.isSuccess) return SnippetFormat.JSON
+        if (text.trimStart().startsWith("{")) {
+            require(runCatching { org.json.JSONObject(text) }.isSuccess) { "This looks like a snippet backup, but it is damaged or incomplete." }
+            return SnippetFormat.JSON
+        }
         val lines = text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }
         val firstLine = lines.firstOrNull().orEmpty()
         val firstJoin = quotedJoin(firstLine)
@@ -111,7 +139,7 @@ internal object SnippetTransfer {
         var csvHeader = false
         try {
             scanCsv(firstLine) { record ->
-                csvHeader = record.size >= 2 && header(record[0], record[1])
+                csvHeader = csvHeader(record) != null
             }
         } catch (_: IllegalArgumentException) {
             // An incomplete first line does not establish a CSV header.
@@ -150,7 +178,10 @@ internal object SnippetTransfer {
 
     private fun splitLine(line: String): Pair<String, String>? {
         quotedJoin(line)?.let { return unquote(line.substring(0, it.triggerEnd)) to unquote(line.substring(it.expansionStart)) }
-        val sep = separators.find(line) ?: Regex(",").find(line) ?: Regex(":(?!//)").find(line) ?: return null
+        // A web address in the text keeps its own = and , characters: only a separator before it splits.
+        val url = line.indexOf("://").let { if (it < 0) line.length else it }
+        fun first(pattern: Regex) = pattern.find(line)?.takeIf { it.range.first < url }
+        val sep = first(separators) ?: first(Regex(",")) ?: first(Regex(":(?!//)")) ?: return null
         return unquote(line.substring(0, sep.range.first)) to unquote(line.substring(sep.range.last + 1))
     }
 

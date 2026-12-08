@@ -57,6 +57,23 @@ class SnippetParityTest {
         assertEquals("5\" screen", SnippetTransfer.preview("screen,5\" screen", SnippetFormat.CSV, empty).candidates.single().expansion)
     }
 
+    @Test fun importKeepsTheWholeTextAndReadsColumnsByTheirNames() {
+        val empty = SnippetLibrary()
+        fun pairs(text: String, format: SnippetFormat = SnippetFormat.AUTO) =
+            SnippetTransfer.preview(text, format, empty).candidates.map { it.trigger to it.expansion }
+        assertEquals(listOf("sig" to "Thanks, Sam"), pairs("trigger,text\nsig,Thanks, Sam", SnippetFormat.CSV))
+        assertEquals(listOf("sig" to "Thanks"), pairs("text,trigger\nThanks,sig"))
+        assertEquals(listOf("sig" to "Thanks, Sam"), pairs("sig,Thanks, Sam", SnippetFormat.CSV))
+        val skipped = SnippetTransfer.preview("text,trigger\nThanks,sig\nHi, there,hello", SnippetFormat.CSV, empty)
+        assertEquals(listOf("sig" to "Thanks"), skipped.candidates.map { it.trigger to it.expansion })
+        assertEquals(1, skipped.skippedLines)
+        assertEquals(listOf("booking link" to "https://example.com/book?ref=mobile"), pairs("booking link: https://example.com/book?ref=mobile"))
+        assertEquals(listOf("site" to "https://a.b/c?x=1,2"), pairs("site = https://a.b/c?x=1,2", SnippetFormat.LIST))
+        val torn = """{"version":1,"keyword":"snippet","snippets":[{"trigger":"sig","expansion":"Hi"}]"""
+        val error = assertThrows(IllegalArgumentException::class.java) { SnippetTransfer.preview(torn, SnippetFormat.AUTO, empty) }
+        assertTrue(error.message!!.contains("damaged or incomplete"))
+    }
+
     @Test fun oversizedManualSnippetIsRefusedBeforeItCanMakeAnUnrestorableBackup() {
         assertThrows(IllegalArgumentException::class.java) {
             SnippetLibrary().save(null, newSnippet("reply", "a".repeat(20_001)))

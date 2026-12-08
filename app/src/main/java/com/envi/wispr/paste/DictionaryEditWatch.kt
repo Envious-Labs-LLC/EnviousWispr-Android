@@ -71,7 +71,7 @@ internal class DictionaryEditWatch(
         var candidate: FinishedEditCandidate? = null
         // The fix as the user last made it by editing the dictated word itself; text typed beside it later does not move
         // it, so it is the fallback when that text makes the changed run too long (Codex review p5 #1, p6 #1).
-        var anchor: FinishedEditCandidate? = null
+        var anchor: FixAnchor? = null
         // Where the dictated words stand in [text] now, moved through each text change: text typed before or after the
         // dictation never makes the candidate (phone users fix a word, then keep typing).
         var region = DictatedRegion(insertion.start, insertion.end)
@@ -593,8 +593,8 @@ internal class DictionaryEditWatch(
         val change = changeOf(read.first, read.second, range)
         val anchor = current.anchor?.let { anchorThrough(it, change) }
         current.candidate = FinishedEditCandidate.from(current.insertion, current.text, current.region.start, current.region.end) { rejected = it }
-            ?: anchor?.takeIf { rejected == "correction_not_a_term" }
-        current.anchor = anchor ?: current.candidate
+            ?: anchor?.takeIf { rejected == "correction_not_a_term" }?.candidate()
+        current.anchor = anchor ?: current.candidate?.let(::FixAnchor)
         current.candidate.let { note(current, if (it == null) "Edit seen: candidate=none check=$rejected" else "Edit seen: candidate originalChars=${it.original.length} replacementChars=${it.replacement.length}") }
         // Typing on elsewhere (the next sentence) leaves the fix as it was: its quiet window and caret evidence keep
         // running, so a fix followed by long typing still finishes (Antigravity bbc49b23 7C).
@@ -614,25 +614,24 @@ internal class DictionaryEditWatch(
             ?.takeUnless { it.emptied } ?: TextChange.between(before, after)
 
     /**
-     * [anchor] moved through [change] when the change is beside it, not onto it (no overlap, no word characters against
-     * it, no join), and the text there is still exactly its replacement; otherwise null (the user edited the fix itself).
-     * Words typed after a fix ("WisprEyes", then " on my old laptop" word by word) keep it as the fallback when they make
-     * the changed run too long to be a term (Codex review p5 #1, p6 #1). Main only.
+     * [anchor] carried through [change]. Beside it (no overlap, no word characters against it, no join: a phrase typed or
+     * pasted after the fixed word) it moves, and its text must still be there exactly. Onto it and inside it (a letter
+     * fixed, the word deleted and retyped) its text becomes what the word now reads, possibly empty for a moment. Reaching
+     * past it is a change to other text: null. Words typed after a fix keep it as the fallback when they make the changed
+     * run too long to be a term (Codex review p5 #1, p6 #1, p7 #1, p8). Main only.
      */
-    private fun anchorThrough(anchor: FinishedEditCandidate, change: TextChange): FinishedEditCandidate? {
-        // An edit inside the fixed word ("WisprEyez" to "WisprEyes" after a phrase was added beside it) remakes the fix
-        // from that word alone; one reaching past it is a change to other text (Codex review p7 #1).
-        if (change.start >= anchor.start && change.end <= anchor.end) {
-            val end = anchor.end + change.delta
-            if (end <= anchor.start || end > change.after.length) return null
-            return FinishedEditCandidate.withReplacement(anchor, change.after.substring(anchor.start, end), anchor.start)
+    private fun anchorThrough(anchor: FixAnchor, change: TextChange): FixAnchor? {
+        if (!change.touches(anchor.start, anchor.end)) {
+            val shift = if (change.end <= anchor.start) change.delta else 0
+            val start = anchor.start + shift
+            val end = anchor.end + shift
+            if (start < 0 || end > change.after.length || change.after.substring(start, end) != anchor.text) return null
+            return anchor.copy(start = start, end = end)
         }
-        if (change.touches(anchor.start, anchor.end)) return null
-        val shift = if (change.end <= anchor.start) change.delta else 0
-        val start = anchor.start + shift
-        val end = anchor.end + shift
-        if (start < 0 || end > change.after.length || change.after.substring(start, end) != anchor.replacement) return null
-        return FinishedEditCandidate(anchor.original, anchor.replacement, anchor.context, start, end)
+        if (change.start < anchor.start || change.end > anchor.end) return null
+        val end = anchor.end + change.delta
+        if (end < anchor.start || end > change.after.length) return null
+        return anchor.copy(end = end, text = change.after.substring(anchor.start, end))
     }
 
     /**
@@ -1003,13 +1002,13 @@ internal class DictionaryEditWatch(
         var rejected = "unknown"
         val anchor = current.anchor?.let { anchorThrough(it, change) }
         val now = FinishedEditCandidate.from(current.insertion, change.after, region.start, region.end) { rejected = it }
-            ?: anchor?.takeIf { rejected == "correction_not_a_term" }
+            ?: anchor?.takeIf { rejected == "correction_not_a_term" }?.candidate()
         if (now == null || now.original != claimed.original || now.replacement != claimed.replacement) {
             return if (nextTake) "fix_edited_after_next_take" else "fix_edited_after_confirm"
         }
         current.region = region
         current.candidate = now
-        current.anchor = anchor ?: now
+        current.anchor = anchor ?: now?.let(::FixAnchor)
         current.text = change.after
         return null
     }
@@ -1230,6 +1229,17 @@ internal class TextChange private constructor(val start: Int, val end: Int, val 
  * Where the dictated words stand in the field: [start, end), and where the last change to them ended ([editStart],
  * [editEnd], -1 before any), so typing that continues an edit at the region's edge joins it.
  */
+/**
+ * The dictated word a fix replaced, and what its span [start, end) of the field reads now ([text], possibly empty while
+ * the word is retyped). A candidate only when [text] passes the candidate checks.
+ */
+internal data class FixAnchor(val original: String, val context: String, val start: Int, val end: Int, val text: String) {
+    constructor(candidate: FinishedEditCandidate) :
+        this(candidate.original, candidate.context, candidate.start, candidate.end, candidate.replacement)
+
+    fun candidate(): FinishedEditCandidate? = FinishedEditCandidate.withReplacement(original, context, text, start)
+}
+
 internal data class DictatedRegion(val start: Int, val end: Int, val editStart: Int = -1, val editEnd: Int = -1)
 
 /** A region that lost track of the text: every candidate from it is refused. */

@@ -444,7 +444,7 @@ internal object StructuredTermRestorer {
             out.append(String(wanted, cursor, range.first - cursor))
             when (val source = alignment[entry]) {
                 is Aligned.Copy -> out.append(heardTexts[source.heard])
-                is Aligned.Capital -> if (startsWithCapital(spoken, heardWords[source.heard])) {
+                is Aligned.Capital -> if (startsWithCapital(spoken, heardWords.subList(source.heard, source.heard + source.count))) {
                     val word = wanted.copyOfRange(range.first, range.last + 1)
                     val letter = word.indexOfFirst(Character::isLetter)
                     if (letter >= 0) word[letter] = Character.toTitleCase(word[letter])
@@ -463,8 +463,8 @@ internal object StructuredTermRestorer {
     private sealed interface Aligned {
         /** The heard word has the entry word's letters: use it as heard. */
         data class Copy(val heard: Int) : Aligned
-        /** The entry word stands for this heard word: take its capital first letter, if any. */
-        data class Capital(val heard: Int) : Aligned
+        /** The entry word stands for [count] heard words from [heard]: take their capital first letter, if any. */
+        data class Capital(val heard: Int, val count: Int = 1) : Aligned
     }
 
     /**
@@ -483,19 +483,21 @@ internal object StructuredTermRestorer {
         }
         for (i in n downTo 0) for (j in m downTo 0) {
             if (i == n || j == m) continue
-            // Moves are (heard words used, entry words used); (1, 0) and (0, 1) leave a word unaligned.
-            var bestWeight = best[i + 1][j]
+            // Moves are (heard words used, entry words used); (1, 0) and (0, 1) leave a word unaligned. On a tie the
+            // first move considered wins, so a pair beats skipping, and the earlier heard word is the one paired.
+            var bestWeight = Double.NEGATIVE_INFINITY
             var bestMove = intArrayOf(1, 0)
             fun consider(weight: Double, usedHeard: Int, usedEntry: Int) {
                 val total = weight + best[i + usedHeard][j + usedEntry]
                 if (total > bestWeight) { bestWeight = total; bestMove = intArrayOf(usedHeard, usedEntry) }
             }
-            consider(0.0, 0, 1)
             consider(pairWeight(i, j), 1, 1)
             for (k in 2..MAX_JOIN) {
                 if (i + k <= n && hasSameLetters(heard.subList(i, i + k).joinToString(""), entry[j])) consider(3.0, k, 1)
                 if (j + k <= m && hasSameLetters(heard[i], entry.subList(j, j + k).joinToString(""))) consider(3.0, 1, k)
             }
+            consider(0.0, 0, 1)
+            consider(0.0, 1, 0)
             best[i][j] = bestWeight
             move[i][j] = bestMove
         }
@@ -507,7 +509,7 @@ internal object StructuredTermRestorer {
             when {
                 usedHeard == 1 && usedEntry == 1 ->
                     sources[j] = if (hasSameLetters(heard[i], entry[j])) Aligned.Copy(i) else Aligned.Capital(i)
-                usedHeard > 1 && usedEntry == 1 -> sources[j] = Aligned.Capital(i)
+                usedHeard > 1 && usedEntry == 1 -> sources[j] = Aligned.Capital(i, usedHeard)
                 usedHeard == 1 && usedEntry > 1 -> sources[j] = Aligned.Capital(i)
             }
             i += usedHeard
@@ -520,8 +522,10 @@ internal object StructuredTermRestorer {
 
     private fun text(codePoints: IntArray, range: IntRange) = String(codePoints, range.first, range.last - range.first + 1)
 
-    private fun startsWithCapital(codePoints: IntArray, word: IntRange): Boolean =
-        word.firstOrNull { Character.isLetter(codePoints[it]) }?.let { isCapital(codePoints[it]) } == true
+    /** Whether the first letter across [words] is a capital. */
+    private fun startsWithCapital(codePoints: IntArray, words: List<IntRange>): Boolean =
+        words.asSequence().flatMap { it.asSequence() }.firstOrNull { Character.isLetter(codePoints[it]) }
+            ?.let { isCapital(codePoints[it]) } == true
 
     /**
      * The same letters up to case: by the matcher's own fold ([String.lowercase], so a final "Σ" is "ς") or letter

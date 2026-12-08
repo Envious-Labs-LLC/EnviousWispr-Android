@@ -345,6 +345,8 @@ class StructuredTermRestorerTest {
         assertEquals("da Vinci", fit("Vincy", "da vinci"))
         assertEquals("Sara sahara", fit("Saria sarah", "sara sahara"))
         assertEquals("Lake Saint Louis", fit("Lake St Louis", "lake saint louis"))
+        assertEquals("2Pac", fit("2 Pac", "2pac"))
+        assertEquals("Hello", fit("Good morning", "hello"))
     }
 
     private fun restore(text: String, terms: List<CustomTerm>): String =

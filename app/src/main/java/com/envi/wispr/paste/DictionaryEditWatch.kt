@@ -620,7 +620,19 @@ internal class DictionaryEditWatch(
     private fun oneOfSeveral(candidates: List<FinishedEditCandidate>, change: TextChange, previous: FinishedEditCandidate?): FinishedEditCandidate? {
         val changedEnd = change.end + change.delta
         return candidates.firstOrNull { it.start <= changedEnd && change.start <= it.end }
-            ?: previous?.let { held -> candidates.firstOrNull { sameFix(it, held, change) } }
+            ?: previous?.let { held -> candidates.firstOrNull { sameFix(it, held, change) } ?: sameFixReplaced(candidates, held, change) }
+    }
+
+    /**
+     * When [change] replaced text over [held] (a paste of the word with quotes round it), the one candidate with [held]'s
+     * pair inside the replaced text, if there is exactly one (Codex review r12).
+     */
+    private fun sameFixReplaced(candidates: List<FinishedEditCandidate>, held: FinishedEditCandidate, change: TextChange): FinishedEditCandidate? {
+        if (change.start >= held.end || change.end <= held.start) return null
+        val newEnd = change.end + change.delta
+        return candidates.filter {
+            it.original == held.original && it.replacement == held.replacement && it.start >= change.start && it.end <= newEnd
+        }.singleOrNull()
     }
 
     /**
@@ -1031,7 +1043,7 @@ internal class DictionaryEditWatch(
         val scan = FinishedEditCandidate.scan(current.insertion, change.after, region.start, region.end) { rejected = it }
         // The claimed fix stands while it is still one of the fixed words: fixing another word of the message next
         // (S26 build 361, "Ulex" after "Wisprized") is no edit to it.
-        val now = scan.candidates.firstOrNull { sameFix(it, claimed, change) }
+        val now = scan.candidates.firstOrNull { sameFix(it, claimed, change) } ?: sameFixReplaced(scan.candidates, claimed, change)
             ?: anchor?.takeIf { scan.changes <= 1 && rejected == "correction_not_a_term" }?.candidate()
         if (now == null || now.original != claimed.original || now.replacement != claimed.replacement) {
             return if (nextTake) "fix_edited_after_next_take" else "fix_edited_after_confirm"

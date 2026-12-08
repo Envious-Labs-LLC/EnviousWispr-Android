@@ -613,7 +613,16 @@ internal class DictionaryEditWatch(
         if (current.deciding) return
         // During a source read the caret cannot be tied to the text it was made on (r17 #2, r18, r19): ignored, and the
         // quiet timer from the last edit keeps running.
-        if (sourceReadInFlight) { once(current, "Ignored selection: check=source_read_in_flight"); return }
+        if (sourceReadInFlight) {
+            once(current, "Ignored selection: check=source_read_in_flight")
+            // Where the caret went is unknown: it no longer counts as outside the fix until a later report says so (Codex
+            // review p4 #3).
+            if (current.caretOutside) {
+                current.caretOutside = false
+                scheduleSettle(current)
+            }
+            return
+        }
         val candidate = current.candidate ?: return
         val validSelection = start in 0..current.text.length && end in start..current.text.length
         if (!validSelection) { once(current, "Ignored selection: check=selection_out_of_bounds"); return }
@@ -744,6 +753,14 @@ internal class DictionaryEditWatch(
         val candidate = current.candidate ?: return
         if (!DictionaryConsent.allowed) return
         if (sourceReadInFlight || current.queuedEvents.isNotEmpty()) { whenDrained(current) { finish(current, signal) }; return }
+        // Leaving or the deadline right after an edit is a half-typed word, judged against the latest edit once every read
+        // is done (Codex review p4 #2).
+        if ((signal.trigger == LEFT_FIELD || signal.trigger == DEADLINE) &&
+            SystemClock.uptimeMillis() - current.editTime < MIN_QUIET_BEFORE_LEAVE_MS
+        ) {
+            cancel("left_mid_edit trigger=${signal.trigger}")
+            return
+        }
         // Pauses and caret moves make at most [MAX_CLAIMS] claims (an autocorrect fight can use them up); Send and the
         // next dictation, the ends a chat user gives, always get one more (Antigravity bbc49b23 3b).
         if (current.claims >= MAX_CLAIMS + if (signal.trigger == NEXT_TAKE) 1 else 0) {
@@ -843,9 +860,13 @@ internal class DictionaryEditWatch(
                     if (watch === current) keepConfirmedForSend(current)
                 }
                 // A keyboard restart on the emptied field during the read is checked as Send now (Codex review p3 #2).
-                if (current.heldEmptyRestart != null) {
+                current.heldEmptyRestart?.let { restart ->
                     current.heldEmptyRestart = null
-                    if (watch === current && current.claims == claim) confirmSendOnRestart(current)
+                    if (watch !== current) return@let
+                    if (current.confirmed && current.claims == claim) confirmSendOnRestart(current)
+                    // A held edit withdrew the claim: the restart is checked as Send for the fix as it now stands
+                    // (Codex review p4 #1).
+                    else whenDrained(current) { if (watch === current && !current.deciding) checkSendOnRestart(current, restart, "held_restart") }
                 }
                 // The next take started during the read: the confirmed fix ends strongly once the editor still shows it.
                 if (current.nextTakeStarted && current.claims == claim) endForNextTake(current)

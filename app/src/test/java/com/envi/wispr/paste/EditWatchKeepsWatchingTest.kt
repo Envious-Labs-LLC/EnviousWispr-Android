@@ -273,7 +273,11 @@ class EditWatchKeepsWatchingTest {
         assertTrue(body(watch, "fun arm(").contains("if (sourceSlot.get()) {"))
         // r17-r19: a selection update during a read cannot be tied to the text it was made on, so it is dropped, and
         // every applied answer resets the caret evidence and restarts the quiet window.
-        assertTrue(body(watch, "fun onSelection(").contains("if (sourceReadInFlight) { once(current, \"Ignored selection: check=source_read_in_flight\"); return }"))
+        val selection = body(watch, "fun onSelection(")
+        val ignored = selection.substringAfter("if (sourceReadInFlight) {").substringBefore("\n        }\n")
+        assertTrue(ignored.contains("once(current, \"Ignored selection: check=source_read_in_flight\")"))
+        // Codex review p4 #3: the dropped report also drops the strong caret evidence.
+        assertTrue(ignored.indexOf("current.caretOutside = false") in 0 until ignored.indexOf("return"))
         assertFalse(watch.contains("heldSelections"))
         val accepted = body(watch, "private fun accept(").substringAfter("current.text = read.second")
         assertTrue(accepted.contains("current.caretOutside = false"))

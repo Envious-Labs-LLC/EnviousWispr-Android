@@ -43,7 +43,9 @@ class PhoneFinishSignalsTest {
         assertTrue(started.contains("current.heldEmptyRestart = generation"))
         val claim = body(watch, "private fun finish(")
         assertTrue(claim.contains("checkSendOnRestart(current, emptyRestart, \"held_restart\")"))
-        assertTrue(claim.contains("if (watch === current && current.claims == claim) confirmSendOnRestart(current)"))
+        assertTrue(claim.contains("if (current.confirmed && current.claims == claim) confirmSendOnRestart(current)"))
+        // Codex review p4 #1: a claim withdrawn by a held edit has the restart checked for the fix as it now stands.
+        assertTrue(claim.contains("else whenDrained(current) { if (watch === current && !current.deciding) checkSendOnRestart(current, restart, \"held_restart\") }"))
         val check = body(watch, "private fun checkSendOnRestart(")
         assertTrue(check.indexOf("whenDrained(current) {") in 0 until check.indexOf("sourceScope.launch {"))
         assertTrue(check.indexOf("if (current.candidate == null) { cancel(") in 0 until check.indexOf("sourceScope.launch {"))

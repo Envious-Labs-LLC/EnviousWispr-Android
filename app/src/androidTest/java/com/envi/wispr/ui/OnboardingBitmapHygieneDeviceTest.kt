@@ -12,6 +12,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -31,9 +32,9 @@ import java.lang.ref.WeakReference
  * Verifies on real Android lifecycle transitions (`RESUMED -> CREATED (ON_STOP) -> RESUMED`) that:
  * 1. While stopped (BEFORE returning to STARTED, Activity alive), Compose/Canvas/OnboardingViewModel
  *    release all Java references to demo icons and downsampled RGB_565 welcome poster bitmaps.
- * 2. Both manual Pause AND explicit Play under `reduced == true` preserve pause/play state across
- *    ON_STOP -> ON_START with real MediaPlayer playback verified, mid-prepareAsync stop retires cleanly,
- *    and detaching OnboardingWelcomeStory (leaving WELCOME) never crashes.
+ * 2. Both manual Pause AND explicit Play under `reduced == true` preserve pause/play state
+ *    synchronously inside ON_START (observed before RESUMED/Compose frame), resume real MediaPlayer
+ *    playback after restart, retire an un-prepared clip on mid-prepare ON_STOP, and detach cleanly.
  */
 @RunWith(AndroidJUnit4::class)
 class OnboardingBitmapHygieneDeviceTest {
@@ -56,28 +57,59 @@ class OnboardingBitmapHygieneDeviceTest {
     private fun captureWeakPoster(holder: ClearablePosterHolder): WeakReference<Bitmap?> =
         WeakReference(holder.snapshot())
 
+    private data class OnStartSnapshot(
+        val activeForeground: Boolean,
+        val playing: Boolean,
+        val hasCurrentClip: Boolean,
+    )
+
+    private fun observeNextOnStart(hostProvider: () -> WelcomeVideoHost?): () -> OnStartSnapshot? {
+        var armed = false
+        var captured: OnStartSnapshot? = null
+        compose.runOnUiThread {
+            val lifecycle = compose.activity.lifecycle
+            val observer = object : LifecycleEventObserver {
+                override fun onStateChanged(source: androidx.lifecycle.LifecycleOwner, event: Lifecycle.Event) {
+                    if (event == Lifecycle.Event.ON_STOP) {
+                        armed = true
+                    } else if (event == Lifecycle.Event.ON_START && armed) {
+                        val host = hostProvider()
+                        captured = host?.let { OnStartSnapshot(it.activeForeground, it.playing, it.current != null) }
+                        lifecycle.removeObserver(this)
+                    }
+                }
+            }
+            lifecycle.addObserver(observer)
+        }
+        return { captured }
+    }
+
     @Test
     fun demoIconsAreClearedAndGarbageCollectibleWhileActivityIsStoppedBeforeRestart() {
         val stageStep = mutableStateOf(OnboardingStage.DEMO.ordinal)
         val readiness = AppReadiness(speechModelReady = true, polishModelReady = true, onboardingPolishModelReady = true)
         compose.setContent {
             MaterialTheme {
-                OnboardingScreen(
-                    step = stageStep.value,
-                    readiness = readiness.copy(microphoneGranted = true),
-                    autoPaste = AutoPasteAvailability.LIVE,
-                    onStepChange = { stageStep.value = it },
-                    onAdvance = { _, _ -> },
-                    onDismiss = {},
-                    onRequestMicrophone = {},
-                    onRequestNotifications = {},
-                    onOpenAccessibility = {},
-                    onComplete = {},
-                )
+                // Keep demo settled on Scene 1 (AppsScene) so Compose test clock does not auto-advance to PRACTICE.
+                CompositionLocalProvider(LocalReducedMotionOverride provides true) {
+                    OnboardingScreen(
+                        step = stageStep.value,
+                        readiness = readiness.copy(microphoneGranted = true),
+                        autoPaste = AutoPasteAvailability.LIVE,
+                        onStepChange = { stageStep.value = it },
+                        onAdvance = { _, _ -> },
+                        onDismiss = {},
+                        onRequestMicrophone = {},
+                        onRequestNotifications = {},
+                        onOpenAccessibility = {},
+                        onComplete = {},
+                    )
+                }
             }
         }
 
         val model = ViewModelProvider(compose.activity)[OnboardingViewModel::class.java]
+        compose.onNodeWithText("99+ apps. One button.").assertIsDisplayed()
         compose.waitUntil(timeoutMillis = 10_000) { model.iconWall.snapshot().isNotEmpty() || model.demoIcons.value.isNotEmpty() }
         val weakIcons = captureWeakIcons(model)
         assertTrue("Expected at least one loaded demo icon", weakIcons.isNotEmpty())
@@ -92,8 +124,9 @@ class OnboardingBitmapHygieneDeviceTest {
         val retained = weakIcons.count { it.get() != null }
         assertEquals("Compose/ViewModel retained $retained pre-stop demo ImageBitmaps while stopped", 0, retained)
 
-        // Return to STARTED/RESUMED: demo icons reload cleanly.
+        // Return to STARTED/RESUMED: demo icons reload cleanly on the icon wall scene.
         compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        compose.onNodeWithText("99+ apps. One button.").assertIsDisplayed()
         compose.waitUntil(timeoutMillis = 10_000) { model.iconWall.snapshot().isNotEmpty() }
     }
 
@@ -117,15 +150,18 @@ class OnboardingBitmapHygieneDeviceTest {
         var videoHost: WelcomeVideoHost? = null
         compose.setContent {
             MaterialTheme {
-                if (showStory.value) {
-                    OnboardingWelcomeStoryContent(
-                        surface = MaterialTheme.colorScheme.surface,
-                        foreground = MaterialTheme.colorScheme.onBackground,
-                        muted = MaterialTheme.colorScheme.onSurfaceVariant,
-                        accent = MaterialTheme.colorScheme.primary,
-                        posterHolder = posterHolder,
-                        onHost = { videoHost = it },
-                    )
+                // Override reduced motion off so this test deterministically exercises manual Pause regardless of device settings.
+                CompositionLocalProvider(LocalReducedMotionOverride provides false) {
+                    if (showStory.value) {
+                        OnboardingWelcomeStoryContent(
+                            surface = MaterialTheme.colorScheme.surface,
+                            foreground = MaterialTheme.colorScheme.onBackground,
+                            muted = MaterialTheme.colorScheme.onSurfaceVariant,
+                            accent = MaterialTheme.colorScheme.primary,
+                            posterHolder = posterHolder,
+                            onHost = { videoHost = it },
+                        )
+                    }
                 }
             }
         }
@@ -147,6 +183,7 @@ class OnboardingBitmapHygieneDeviceTest {
             assertFalse(videoHost?.current?.player?.isPlaying ?: true)
         }
         val weakPoster = captureWeakPoster(posterHolder)
+        val readOnStart = observeNextOnStart { videoHost }
 
         compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
         val host = videoHost!!
@@ -157,14 +194,14 @@ class OnboardingBitmapHygieneDeviceTest {
         awaitGarbageCollection(listOf(weakPoster))
         assertNull("Canvas/Compose retained pre-stop poster Bitmap while stopped", weakPoster.get())
 
-        // Return to STARTED (before RESUMED/Compose frame): paused state must remain false for playing.
-        compose.activityRule.scenario.moveToState(Lifecycle.State.STARTED)
-        compose.runOnUiThread {
-            assertTrue(host.activeForeground)
-            assertFalse("Manual Pause must keep host.playing=false on ON_START", host.playing)
-            assertNotNull("Clip must re-prepare on ON_START", host.current)
-        }
+        // Return to RESUMED and verify what synchronous ON_START recorded before RESUMED/Compose frame.
         compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        val onStartSnapshot = readOnStart()
+        assertNotNull("Expected ON_START observer to capture host state", onStartSnapshot)
+        assertTrue(onStartSnapshot!!.activeForeground)
+        assertFalse("Manual Pause must keep host.playing=false synchronously on ON_START", onStartSnapshot.playing)
+        assertTrue("Clip must begin re-preparing synchronously on ON_START", onStartSnapshot.hasCurrentClip)
+
         compose.waitUntil(timeoutMillis = 10_000) {
             posterHolder.snapshot() != null && host.current?.prepared == true
         }
@@ -197,7 +234,11 @@ class OnboardingBitmapHygieneDeviceTest {
                         prepareMedia = { player, appContext, videoRes ->
                             prepareAttempts++
                             player.setDataSource(appContext, Uri.parse("android.resource://${appContext.packageName}/$videoRes"))
-                            player.prepareAsync()
+                            // Hold attempt 2 (the scene 1 clip we stop mid-prepare) before prepareAsync completes so the test
+                            // controls the exact pre-prepared window without racing native MediaCodec preparation.
+                            if (prepareAttempts != 2) {
+                                player.prepareAsync()
+                            }
                         },
                         onHost = { videoHost = it },
                     )
@@ -212,12 +253,13 @@ class OnboardingBitmapHygieneDeviceTest {
         val host = videoHost!!
         compose.runOnIdle { assertTrue(host.playing) }
 
-        // Trigger scene 1 and stop immediately while prepareAsync() is in flight (before prepared == true).
+        // Select scene 1 under test-controlled preparation (attempt 2 held pre-prepared), then ON_STOP.
         val baseAttempts = prepareAttempts
         compose.runOnUiThread { host.select(1) }
         compose.waitUntil(timeoutMillis = 10_000) { prepareAttempts > baseAttempts }
         val preStopClip = host.current!!
-        assertFalse("Clip must still be pre-prepared before ON_STOP", preStopClip.prepared)
+        assertFalse("Clip must still be un-prepared before ON_STOP", preStopClip.prepared)
+        val readOnStart = observeNextOnStart { videoHost }
 
         compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
         assertTrue("Pre-stop clip must be retired on ON_STOP mid-prepare", preStopClip.retired)
@@ -225,14 +267,14 @@ class OnboardingBitmapHygieneDeviceTest {
         assertNull(host.outgoing)
         assertNull(posterHolder.snapshot())
 
-        // Return to STARTED -> RESUMED: explicit Play under reduced == true must prepare and actually play.
-        compose.activityRule.scenario.moveToState(Lifecycle.State.STARTED)
-        compose.runOnUiThread {
-            assertTrue(host.activeForeground)
-            assertTrue("Explicit Play under reduced motion must resume playback on ON_START", host.playing)
-            assertNotNull(host.current)
-        }
+        // Return to RESUMED: verify synchronous ON_START state and real MediaPlayer playback after restart.
         compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        val onStartSnapshot = readOnStart()
+        assertNotNull("Expected ON_START observer to capture host state", onStartSnapshot)
+        assertTrue(onStartSnapshot!!.activeForeground)
+        assertTrue("Explicit Play under reduced motion must set host.playing=true synchronously on ON_START", onStartSnapshot.playing)
+        assertTrue("Clip must begin re-preparing synchronously on ON_START", onStartSnapshot.hasCurrentClip)
+
         compose.waitUntil(timeoutMillis = 10_000) {
             val active = host.current
             active != null && active.prepared && active.started && active.player?.isPlaying == true

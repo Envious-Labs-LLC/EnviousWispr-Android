@@ -127,6 +127,10 @@ internal fun OnboardingWelcomeStoryContent(
     muted: Color,
     accent: Color,
     posterHolder: ClearablePosterHolder,
+    prepareMedia: (MediaPlayer, Context, Int) -> Unit = { player, appContext, videoRes ->
+        player.setDataSource(appContext, Uri.parse("android.resource://${appContext.packageName}/$videoRes"))
+        player.prepareAsync()
+    },
     onHost: (WelcomeVideoHost) -> Unit,
 ) {
     val context = LocalContext.current
@@ -138,12 +142,13 @@ internal fun OnboardingWelcomeStoryContent(
     val latestPaused by rememberUpdatedState(paused)
     var host by remember { mutableStateOf<WelcomeVideoHost?>(null) }
     var foregrounded by remember { mutableStateOf(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
+    var foregroundGeneration by remember { mutableIntStateOf(0) }
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
     val posterJobRef = remember { AtomicReference<Job?>(null) }
     LaunchedEffect(reduced) {
         if (reduced && manualPause == false) manualPause = null
     }
-    LaunchedEffect(index, foregrounded, containerSize) {
+    LaunchedEffect(index, foregrounded, foregroundGeneration, containerSize) {
         posterJobRef.getAndSet(null)?.cancel()
         if (!foregrounded || containerSize.width <= 0 || containerSize.height <= 0) {
             posterHolder.clear()
@@ -172,6 +177,7 @@ internal fun OnboardingWelcomeStoryContent(
             when (event) {
                 Lifecycle.Event.ON_START -> {
                     foregrounded = true
+                    foregroundGeneration++
                     host?.updatePlayback(foregrounded = true, paused = latestPaused)
                 }
                 Lifecycle.Event.ON_STOP -> {
@@ -226,7 +232,7 @@ internal fun OnboardingWelcomeStoryContent(
             }
             AndroidView(
                 factory = {
-                    WelcomeVideoHost(it, !reduced) { scene -> index = scene }.also { created ->
+                    WelcomeVideoHost(it, !reduced, prepareMedia = prepareMedia) { scene -> index = scene }.also { created ->
                         host = created
                         onHost(created)
                         created.updatePlayback(foregrounded = foregrounded, paused = paused)
@@ -267,6 +273,8 @@ internal class WelcomeVideoHost(
         var player: MediaPlayer? = null,
         var surface: Surface? = null,
         var prepared: Boolean = false,
+        var started: Boolean = false,
+        var firstFrameRendered: Boolean = false,
         var retired: Boolean = false,
         var surfaceListener: TextureView.SurfaceTextureListener? = null,
     )
@@ -302,7 +310,7 @@ internal class WelcomeVideoHost(
         if (!playing) {
             if (active == null || ended) {
                 select(index)
-            } else {
+            } else if (active.started) {
                 runCatching { active.player?.pause() }
             }
             return
@@ -310,7 +318,10 @@ internal class WelcomeVideoHost(
         if (active == null || ended) {
             select(if (ended) (index + 1) % welcomeScenes.size else index)
         } else if (active.prepared) {
-            runCatching { active.player?.start() }
+            runCatching {
+                active.player?.start()
+                active.started = true
+            }
         }
     }
 
@@ -369,7 +380,10 @@ internal class WelcomeVideoHost(
         if (released || clip.retired || !activeForeground || current !== clip || clip.player !== expectedPlayer) return
         clip.prepared = true
         if (playing) {
-            runCatching { expectedPlayer.start() }
+            runCatching {
+                expectedPlayer.start()
+                clip.started = true
+            }
         } else {
             runCatching { expectedPlayer.seekTo(1) }
         }
@@ -378,6 +392,7 @@ internal class WelcomeVideoHost(
     internal fun onClipInfo(clip: Clip, expectedPlayer: MediaPlayer, what: Int) {
         if (released || clip.retired || !activeForeground || current !== clip || clip.player !== expectedPlayer) return
         if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
+            clip.firstFrameRendered = true
             val animator = clip.view.animate()
             if (animator != null) {
                 animator.alpha(1f).setDuration(if (animate) 650 else 0).withEndAction {
@@ -398,6 +413,7 @@ internal class WelcomeVideoHost(
 
     internal fun onClipCompletion(clip: Clip, expectedPlayer: MediaPlayer) {
         if (released || clip.retired || !activeForeground || current !== clip || clip.player !== expectedPlayer) return
+        clip.started = false
         ended = true
         if (playing) {
             select((index + 1) % welcomeScenes.size)
@@ -413,7 +429,8 @@ internal class WelcomeVideoHost(
     internal fun onClipSurfaceDestroyed(clip: Clip): Boolean {
         if (current === clip) current = null
         if (outgoing === clip) outgoing = null
-        releaseClip(clip)
+        // Android calls onSurfaceTextureDestroyed while detaching the TextureView; never call removeView here.
+        releaseClip(clip, detachView = false)
         return true
     }
 
@@ -436,22 +453,25 @@ internal class WelcomeVideoHost(
         releaseClip(out)
     }
 
-    private fun releaseClip(clip: Clip?) {
+    private fun releaseClip(clip: Clip?, detachView: Boolean = true) {
         if (clip == null || clip.retired) return
         clip.retired = true
-        val wasPrepared = clip.prepared
+        val wasStarted = clip.started
         clip.prepared = false
+        clip.started = false
         clip.view.animate()?.cancel()
         clip.view.surfaceTextureListener = null
         clip.surfaceListener = null
         clip.player?.let { player ->
-            if (wasPrepared) runCatching { player.stop() }
+            if (wasStarted) runCatching { player.stop() }
             runCatching { player.release() }
         }
         clip.player = null
         clip.surface?.let { runCatching { it.release() } }
         clip.surface = null
-        removeView(clip.view)
+        if (detachView) {
+            removeView(clip.view)
+        }
     }
 
     fun release() {

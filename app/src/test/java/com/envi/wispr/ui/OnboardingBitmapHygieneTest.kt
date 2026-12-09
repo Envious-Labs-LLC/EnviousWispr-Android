@@ -233,8 +233,14 @@ class OnboardingBitmapHygieneTest {
         // Mismatched player identity must not mark clip prepared.
         host.onClipPrepared(clip0, MediaPlayer())
         assertFalse(clip0.prepared)
+        // Pausing a clip that has not started yet must not fail or enter invalid MediaPlayer state.
+        host.updatePlayback(foregrounded = true, paused = true)
+        assertFalse(host.failed)
+        assertFalse(clip0.started)
+        host.updatePlayback(foregrounded = true, paused = false)
         host.onClipPrepared(clip0, player0!!)
         assertTrue(clip0.prepared)
+        assertTrue(clip0.started)
 
         // Selecting scene 1 retains clip 0 as outgoing and creates clip 1 as current.
         host.select(1)
@@ -277,7 +283,7 @@ class OnboardingBitmapHygieneTest {
         assertNotNull(clip2)
         assertFalse(clip2!!.retired)
 
-        // Surface destruction on clip2 retires it idempotently and clears host.current.
+        // Surface destruction on clip2 retires it idempotently and clears host.current WITHOUT calling removeView during detach.
         assertTrue(clip2.surfaceListener!!.onSurfaceTextureDestroyed(SurfaceTexture(0)))
         assertTrue(clip2.retired)
         assertNull(host.current)
@@ -324,6 +330,8 @@ class OnboardingBitmapHygieneTest {
         assertTrue(story.contains("posterHolder.clear()"))
         assertTrue(story.contains("host?.updatePlayback(foregrounded = false, paused = latestPaused)"))
         assertTrue(story.contains("host?.updatePlayback(foregrounded = true, paused = latestPaused)"))
+        assertTrue(story.contains("foregroundGeneration"))
+        assertTrue(story.contains("releaseClip(clip, detachView = false)"))
         assertTrue(story.contains("if (foregrounded && isActive && posterJobRef.get() === currentJob)"))
     }
 }

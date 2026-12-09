@@ -1,11 +1,104 @@
-"""Fail closed on missing or failed test results; report actual executed counts."""
+"""Fail closed on missing or failed test results; report actual executed counts and verify AAB metadata parity."""
+import hashlib
 from pathlib import Path
+import sys
+import tempfile
+import types
+import unittest
 import xml.etree.ElementTree as ET
-files = sorted(Path('app/build/test-results/testReleaseUnitTest').glob('TEST-*.xml'))
-if not files:
-    raise SystemExit('Missing release test reports')
-rows = [ET.parse(path).getroot() for path in files]
-counts = {key: sum(int(row.get(key, '0')) for row in rows) for key in ('tests', 'failures', 'errors', 'skipped')}
-print(f'suites={len(rows)} ' + ' '.join(f'{key}={value}' for key, value in counts.items()))
-if counts['tests'] == 0 or any(counts[key] for key in ('failures', 'errors', 'skipped')):
-    raise SystemExit('Release test gate failed')
+import zipfile
+
+
+def verify_release_test_results():
+    """Verify release unit-test XML outputs exist and have zero failures, errors, or skips."""
+    files = sorted(Path('app/build/test-results/testReleaseUnitTest').glob('TEST-*.xml'))
+    if not files:
+        raise SystemExit('Missing release test reports')
+    rows = [ET.parse(path).getroot() for path in files]
+    counts = {key: sum(int(row.get(key, '0')) for row in rows) for key in ('tests', 'failures', 'errors', 'skipped')}
+    print(f'suites={len(rows)} ' + ' '.join(f'{key}={value}' for key, value in counts.items()))
+    if counts['tests'] == 0 or any(counts[key] for key in ('failures', 'errors', 'skipped')):
+        raise SystemExit('Release test gate failed')
+
+
+def _load_publish_module():
+    for name in ('google', 'google.auth', 'google.auth.transport', 'google.auth.transport.requests'):
+        sys.modules.setdefault(name, types.ModuleType(name))
+    sys.modules['google.auth.transport.requests'].AuthorizedSession = object
+    release_dir = str(Path(__file__).resolve().parent)
+    if release_dir not in sys.path:
+        sys.path.insert(0, release_dir)
+    import publish
+    return publish
+
+
+class ReleaseBundleParityTests(unittest.TestCase):
+    """Unit tests for fail-closed AAB Sentry UUID, mapping SHA-256, and DEX size helpers."""
+
+    UUID = '11111111-2222-4333-8444-555555555555'
+    MAP_BYTES = b'com.example.App -> a:\n    void onCreate() -> a\n'
+
+    def _write_aab(self, path, entries):
+        with zipfile.ZipFile(path, 'w') as zf:
+            for name, payload in entries.items():
+                zf.writestr(name, payload)
+
+    def test_valid_aab_metadata_and_dex_sum(self):
+        publish = _load_publish_module()
+        expected_sha = hashlib.sha256(self.MAP_BYTES).hexdigest()
+        with tempfile.TemporaryDirectory() as tmp:
+            aab = Path(tmp) / 'sample.aab'
+            self._write_aab(aab, {
+                'base/assets/sentry-debug-meta.properties': f'io.sentry.ProguardUuids={self.UUID}\n'.encode('utf-8'),
+                'BUNDLE-METADATA/com.android.tools.build.obfuscation/proguard.map': self.MAP_BYTES,
+                'base/dex/classes.dex': b'dex\n039\x00' + b'x' * 100,
+                'base/dex/classes2.dex': b'dex\n039\x00' + b'y' * 50,
+            })
+            uuid_val, map_sha, map_bytes = publish.read_aab_sentry_metadata(aab, self.UUID, expected_sha)
+            self.assertEqual(uuid_val, self.UUID)
+            self.assertEqual(map_sha, expected_sha)
+            self.assertEqual(map_bytes, self.MAP_BYTES)
+            self.assertEqual(publish.sum_aab_uncompressed_dex_bytes(aab), 166)
+
+    def test_rejects_wrong_assets_path_outside_base(self):
+        publish = _load_publish_module()
+        expected_sha = hashlib.sha256(self.MAP_BYTES).hexdigest()
+        with tempfile.TemporaryDirectory() as tmp:
+            aab = Path(tmp) / 'wrong-path.aab'
+            self._write_aab(aab, {
+                'assets/sentry-debug-meta.properties': f'io.sentry.ProguardUuids={self.UUID}\n'.encode('utf-8'),
+                'BUNDLE-METADATA/com.android.tools.build.obfuscation/proguard.map': self.MAP_BYTES,
+            })
+            with self.assertRaises(RuntimeError):
+                publish.read_aab_sentry_metadata(aab, self.UUID, expected_sha)
+
+    def test_rejects_uuid_mismatch(self):
+        publish = _load_publish_module()
+        expected_sha = hashlib.sha256(self.MAP_BYTES).hexdigest()
+        with tempfile.TemporaryDirectory() as tmp:
+            aab = Path(tmp) / 'bad-uuid.aab'
+            self._write_aab(aab, {
+                'base/assets/sentry-debug-meta.properties': b'io.sentry.ProguardUuids=aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee\n',
+                'BUNDLE-METADATA/com.android.tools.build.obfuscation/proguard.map': self.MAP_BYTES,
+            })
+            with self.assertRaises(RuntimeError):
+                publish.read_aab_sentry_metadata(aab, self.UUID, expected_sha)
+
+    def test_rejects_mapping_sha_mismatch(self):
+        publish = _load_publish_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            aab = Path(tmp) / 'bad-map.aab'
+            self._write_aab(aab, {
+                'base/assets/sentry-debug-meta.properties': f'io.sentry.ProguardUuids={self.UUID}\n'.encode('utf-8'),
+                'BUNDLE-METADATA/com.android.tools.build.obfuscation/proguard.map': self.MAP_BYTES,
+            })
+            with self.assertRaises(RuntimeError):
+                publish.read_aab_sentry_metadata(aab, self.UUID, '0' * 64)
+
+
+if __name__ == '__main__':
+    if '--unit-test' in sys.argv:
+        sys.argv.remove('--unit-test')
+        unittest.main()
+    else:
+        verify_release_test_results()

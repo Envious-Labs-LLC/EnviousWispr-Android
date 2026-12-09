@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import struct
 import subprocess
 import tempfile
@@ -129,6 +130,38 @@ DICTIONARY_EXPORTS = tuple(f'Java_com_envi_wispr_dictionary_DictionaryTokenizer_
 # The later-use checker (:dictionary) and the edit judge (:dictionaryEdit, #589).
 DICTIONARY_SERVICES = ('com.envi.wispr.dictionary.DictionaryEngineService', 'com.envi.wispr.dictionary.DictionaryEditService')
 RUST_NOTICES = 'base/assets/THIRD_PARTY_NOTICES_RUST.txt'
+SENTRY_DEBUG_META = 'base/assets/sentry-debug-meta.properties'
+AAB_PROGUARD_MAP = 'BUNDLE-METADATA/com.android.tools.build.obfuscation/proguard.map'
+SENTRY_UUID_RE = re.compile(
+    r'^io\.sentry\.ProguardUuids=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$',
+    re.MULTILINE,
+)
+PLAY_UNCOMPRESSED_DEX_LIMIT_BYTES = 10_000_000
+
+
+def sum_aab_uncompressed_dex_bytes(source):
+    """Return total uncompressed byte size across all *.dex entries in an AAB."""
+    with zipfile.ZipFile(source) as bundle:
+        return sum(info.file_size for info in bundle.infolist() if info.filename.endswith('.dex'))
+
+
+def read_aab_sentry_metadata(source, expected_uuid, expected_map_sha256):
+    """Verify AAB carries exact base/assets/sentry-debug-meta.properties UUID and proguard.map SHA-256."""
+    with zipfile.ZipFile(source) as bundle:
+        names = set(bundle.namelist())
+        if SENTRY_DEBUG_META not in names:
+            raise RuntimeError(f'Missing {SENTRY_DEBUG_META} in {source}')
+        if AAB_PROGUARD_MAP not in names:
+            raise RuntimeError(f'Missing {AAB_PROGUARD_MAP} in {source}')
+        meta_text = bundle.read(SENTRY_DEBUG_META).decode('utf-8')
+        matches = SENTRY_UUID_RE.findall(meta_text)
+        if len(matches) != 1 or matches[0] != expected_uuid:
+            raise RuntimeError(f'{SENTRY_DEBUG_META} UUID mismatch: expected {expected_uuid!r}, found {matches!r}')
+        map_bytes = bundle.read(AAB_PROGUARD_MAP)
+        map_sha256 = hashlib.sha256(map_bytes).hexdigest()
+        if map_sha256 != expected_map_sha256:
+            raise RuntimeError(f'{AAB_PROGUARD_MAP} SHA-256 mismatch: expected {expected_map_sha256}, got {map_sha256}')
+        return matches[0], map_sha256, map_bytes
 
 
 def require_dictionary_library(source):
@@ -228,6 +261,17 @@ def main():
         raise RuntimeError('Unsigned artifact changed')
     if not isinstance(receipt.get('dictionary_learning'), bool):
         raise RuntimeError('The build receipt must record dictionaryLearning')
+    expected_uuid = receipt.get('sentry_proguard_uuid')
+    mapping_path = DIST / 'proguard-mapping.txt'
+    if not expected_uuid or not mapping_path.is_file():
+        raise RuntimeError('Build receipt or dist/proguard-mapping.txt is missing Sentry ProGuard metadata')
+    expected_map_sha256 = hashlib.sha256(mapping_path.read_bytes()).hexdigest()
+    if receipt.get('proguard_mapping_sha256') and receipt['proguard_mapping_sha256'] != expected_map_sha256:
+        raise RuntimeError('Build receipt proguard_mapping_sha256 does not match dist/proguard-mapping.txt')
+    read_aab_sentry_metadata(source, expected_uuid, expected_map_sha256)
+    uncompressed_dex_bytes = sum_aab_uncompressed_dex_bytes(source)
+    if uncompressed_dex_bytes <= 0 or uncompressed_dex_bytes >= PLAY_UNCOMPRESSED_DEX_LIMIT_BYTES:
+        raise RuntimeError(f'AAB uncompressed DEX {uncompressed_dex_bytes} violates >0 and <{PLAY_UNCOMPRESSED_DEX_LIMIT_BYTES} limit')
     version_name = require_bundle(source, version, receipt['dictionary_learning'])
     notes = compiled_release_notes(version_name, receipt)
     credentials, _ = google.auth.default(scopes=['https://www.googleapis.com/auth/cloud-platform', 'https://www.googleapis.com/auth/androidpublisher'])
@@ -251,6 +295,7 @@ def main():
         material = json.loads(base64.b64decode(secret['payload']['data'], validate=True))
         sign(source, signed, material)
         del material, secret
+        read_aab_sentry_metadata(signed, expected_uuid, expected_map_sha256)
         signed_hash = hashlib.sha256(signed.read_bytes()).hexdigest()
         upload = f'https://androidpublisher.googleapis.com/upload/androidpublisher/v3/applications/{PACKAGE}/edits/{edit}/bundles?uploadType=media'
         with signed.open('rb') as stream:

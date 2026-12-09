@@ -1,0 +1,120 @@
+package com.envi.wispr.telemetry
+
+import java.io.File
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Drift guard for [R8ProguardContractTest] covering R8 DEX optimization, native JNI keep rules,
+ * and Sentry stack-frame / exception-name contracts (issue #9). Reads raw build and ProGuard
+ * files on disk so accidental removal of a keep rule or Sentry mapping flag fails JVM unit tests.
+ */
+class R8ProguardContractTest {
+
+    private fun resolveRepoFile(repoRelativePath: String): File {
+        val fromApp = File(repoRelativePath.removePrefix("app/"))
+        val fromRoot = File(repoRelativePath)
+        val fromParent = File("..", repoRelativePath)
+        return listOf(fromRoot, fromApp, fromParent).firstOrNull { it.isFile }
+            ?: error("Unable to locate $repoRelativePath from ${File(".").absolutePath}")
+    }
+
+    private fun activeProguardLines(file: File): List<String> =
+        file.readLines()
+            .map { it.substringBefore('#').trim() }
+            .filter { it.isNotEmpty() }
+
+    @Test
+    fun releaseBuildEnablesR8MinificationAndResourceShrinking() {
+        val gradle = resolveRepoFile("app/build.gradle.kts").readText()
+        assertTrue("Expected isMinifyEnabled = true", gradle.contains("isMinifyEnabled = true"))
+        assertTrue("Expected isShrinkResources = true", gradle.contains("isShrinkResources = true"))
+        assertTrue(
+            "Expected proguard-android-optimize.txt",
+            gradle.contains("""getDefaultProguardFile("proguard-android-optimize.txt")"""),
+        )
+        assertTrue(
+            "Expected proguard-rules.pro",
+            gradle.contains(""""proguard-rules.pro""""),
+        )
+        assertTrue(
+            "Expected recoveryQualification testProguardFiles",
+            gradle.contains("""testProguardFiles("test-proguard-rules.pro")"""),
+        )
+    }
+
+    @Test
+    fun releaseBuildWiresStrictSentryProguardUuidAssetGenerator() {
+        val gradle = resolveRepoFile("app/build.gradle.kts").readText()
+        assertTrue(
+            "Expected canonical lowercase UUID validation",
+            gradle.contains("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"),
+        )
+        assertTrue(
+            "Expected GenerateSentryDebugMetaTask emitting sentry-debug-meta.properties",
+            gradle.contains("GenerateSentryDebugMetaTask") &&
+                gradle.contains("sentry-debug-meta.properties") &&
+                gradle.contains("io.sentry.ProguardUuids="),
+        )
+        assertTrue(
+            "Expected release-only variant filter for Sentry debug meta",
+            gradle.contains("""selector().withBuildType("release")"""),
+        )
+    }
+
+    @Test
+    fun proguardRulesRetainAllJniAndThirdPartyNativeBoundariesWithoutOverKeeping() {
+        val rulesText = activeProguardLines(resolveRepoFile("app/proguard-rules.pro")).joinToString("\n")
+        assertTrue("Missing ONNX Runtime keep rule", rulesText.contains("-keep class ai.onnxruntime.** { *; }"))
+        assertTrue("Missing GenieX SDK keep rule", rulesText.contains("-keep class com.geniex.sdk.** { *; }"))
+
+        val requiredFirstPartyJniHolders = listOf(
+            "com.envi.wispr.dictionary.DictionaryTokenizer",
+            "com.envi.wispr.polish.S1NativeLog",
+            "com.envi.wispr.polish.CpuFeatures\$Companion",
+            "com.envi.wispr.polish.OpenClProbe",
+            "com.envi.wispr.llama.S1Native",
+            "com.envi.wispr.mnn.MnnNative",
+        )
+        for (holder in requiredFirstPartyJniHolders) {
+            val pattern = Regex("""-keep\s+class\s+${Regex.escape(holder)}\s*\{\s*native\s+<methods>;\s*\}""")
+            assertTrue("Missing native <methods> keep rule for $holder", pattern.containsMatchIn(rulesText))
+        }
+
+        assertFalse("Must not over-keep entire app package", rulesText.contains("-keep class com.envi.wispr.**"))
+        assertFalse("Must not add -dontwarn suppressions", rulesText.contains("-dontwarn"))
+    }
+
+    @Test
+    fun proguardRulesSatisfySentrySchemaFileAndThrowableContracts() {
+        val rulesText = activeProguardLines(resolveRepoFile("app/proguard-rules.pro")).joinToString("\n")
+        assertTrue(
+            "Must keep SourceFile and LineNumberTable attributes",
+            rulesText.contains("-keepattributes SourceFile,LineNumberTable"),
+        )
+        assertFalse(
+            "Must NOT use -renamesourcefileattribute (breaks SentrySchema.FILE_NAME extension checks)",
+            rulesText.contains("-renamesourcefileattribute"),
+        )
+        assertTrue(
+            "Must keep Throwable class names for SentrySchema.THROWABLE_NAME",
+            rulesText.contains("-keepnames class * extends java.lang.Throwable"),
+        )
+
+        val throwableRegex = Regex("\\A${SentrySchema.THROWABLE_NAME}\\z")
+        assertTrue(throwableRegex.matches("IllegalStateException"))
+        assertTrue(throwableRegex.matches("OutOfMemoryError"))
+        assertFalse("Obfuscated single-letter Throwable name fails SentrySchema", throwableRegex.matches("a"))
+    }
+
+    @Test
+    fun gradleJvmHeapSupportsReleaseR8AndRustToolchain() {
+        val props = resolveRepoFile("gradle.properties").readText()
+        assertTrue("Expected -Xmx4096m in gradle.properties for R8 release builds", props.contains("-Xmx4096m"))
+        assertTrue(
+            "Expected app/test-proguard-rules.pro to exist for recoveryQualification",
+            resolveRepoFile("app/test-proguard-rules.pro").readText().isNotBlank(),
+        )
+    }
+}

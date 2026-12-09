@@ -79,6 +79,17 @@ internal data class DemoPalette(
     val border: Color,
 )
 
+@Composable
+internal fun OnboardingDemo(
+    icons: List<ImageBitmap>,
+    look: BubbleLook,
+    palette: DemoPalette,
+    onFinished: () -> Unit,
+) {
+    val wall = remember(icons) { ClearableIconWall().apply { set(icons) } }
+    OnboardingDemo(wall, wall.wallVersion.value, look, palette, onFinished)
+}
+
 /**
  * The setup demo, drawn live: five scenes ([DemoScene]) that teach that the bubble is how a
  * recording starts, then hand over to the real practice screen. Drawn rather than played from a
@@ -89,7 +100,8 @@ internal data class DemoPalette(
  */
 @Composable
 internal fun OnboardingDemo(
-    icons: List<ImageBitmap>,
+    iconWall: ClearableIconWall,
+    wallVersion: Int,
     look: BubbleLook,
     palette: DemoPalette,
     onFinished: () -> Unit,
@@ -121,7 +133,7 @@ internal fun OnboardingDemo(
         DemoCaption(moment, palette)
         Box(Modifier.weight(1f).fillMaxWidth().padding(top = 8.dp)) {
             when (moment.scene) {
-                DemoScene.APPS -> AppsScene(moment.t, icons, look, palette)
+                DemoScene.APPS -> AppsScene(moment.t, iconWall, wallVersion, look, palette)
                 DemoScene.BUBBLE -> BubbleScene(moment.t, palette)
                 DemoScene.TAP -> GmailScene(moment.t, held = false, look, palette)
                 DemoScene.HOLD -> GmailScene(moment.t, held = true, look, palette)
@@ -367,7 +379,7 @@ private fun DemoHand(modifier: Modifier, pressed: Boolean) {
 // ---- scene 1: the wall of the phone's apps ----
 
 @Composable
-private fun AppsScene(t: Float, icons: List<ImageBitmap>, look: BubbleLook, palette: DemoPalette) {
+private fun AppsScene(t: Float, iconWall: ClearableIconWall, wallVersion: Int, look: BubbleLook, palette: DemoPalette) {
     BoxWithConstraints(Modifier.fillMaxSize().clip(RoundedCornerShape(8.dp))) {
         val tile = 56.dp
         val gap = 10.dp
@@ -376,6 +388,9 @@ private fun AppsScene(t: Float, icons: List<ImageBitmap>, look: BubbleLook, pale
         val rows = (maxHeight / pitch).toInt() + 3
         val bg = palette.background
         Canvas(Modifier.fillMaxSize()) {
+            // Read scalar version inside draw scope so updates to ClearableIconWall invalidate Canvas without retaining ImageBitmaps in Compose slots.
+            if (wallVersion < 0) return@Canvas
+            val icons = iconWall.snapshot()
             if (icons.isEmpty()) return@Canvas
             val tilePx = tile.toPx()
             val pitchPx = pitch.toPx()

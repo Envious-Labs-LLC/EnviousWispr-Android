@@ -8,21 +8,25 @@ import android.media.MediaPlayer
 import android.net.Uri
 import android.view.Surface
 import android.view.TextureView
-import android.view.View
 import android.widget.FrameLayout
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -31,7 +35,12 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.envi.wispr.R
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import java.io.InputStream
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.roundToInt
 
 private data class WelcomeScene(val video: Int, val poster: String, val title: String, val copy: String)
 private val welcomeScenes = listOf(
@@ -41,32 +50,194 @@ private val welcomeScenes = listOf(
     WelcomeScene(R.raw.onboarding_free, "free.png", "Free. Private. Yours.", "No account. No subscription."),
 )
 
+/** Computes the largest power-of-two [BitmapFactory.Options.inSampleSize] that covers [reqWidth] × [reqHeight]. */
+internal fun calculatePosterInSampleSize(
+    srcWidth: Int,
+    srcHeight: Int,
+    reqWidth: Int,
+    reqHeight: Int,
+): Int {
+    if (srcWidth <= 0 || srcHeight <= 0 || reqWidth <= 0 || reqHeight <= 0) return 1
+    var inSampleSize = 1
+    if (srcHeight > reqHeight || srcWidth > reqWidth) {
+        val halfHeight = srcHeight / 2
+        val halfWidth = srcWidth / 2
+        while ((halfHeight / inSampleSize) >= reqHeight && (halfWidth / inSampleSize) >= reqWidth) {
+            inSampleSize *= 2
+        }
+    }
+    return inSampleSize
+}
+
+/**
+ * Decodes an opaque welcome poster in [Bitmap.Config.RGB_565] downsampled to [reqWidth] × [reqHeight]
+ * using two passes so oversized PNGs never allocate full ARGB_8888 buffers.
+ */
+internal fun decodeWelcomePoster(
+    openStream: () -> InputStream,
+    reqWidth: Int,
+    reqHeight: Int,
+): Bitmap? {
+    if (reqWidth <= 0 || reqHeight <= 0) return null
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    openStream().use { BitmapFactory.decodeStream(it, null, bounds) }
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    val sampleSize = calculatePosterInSampleSize(bounds.outWidth, bounds.outHeight, reqWidth, reqHeight)
+    val options = BitmapFactory.Options().apply {
+        inSampleSize = sampleSize
+        inPreferredConfig = Bitmap.Config.RGB_565
+    }
+    return openStream().use { BitmapFactory.decodeStream(it, null, options) }
+}
+
+/**
+ * Holds the active welcome poster [Bitmap] outside Compose snapshot state and [androidx.compose.ui.graphics.painter.BitmapPainter]
+ * slots so [clear] drops the sole Java reference synchronously on `ON_STOP`.
+ */
+internal class ClearablePosterHolder {
+    private val bitmapRef = AtomicReference<Bitmap?>(null)
+    var posterVersion by mutableIntStateOf(0)
+        private set
+
+    fun snapshot(): Bitmap? = bitmapRef.get()
+
+    fun set(bitmap: Bitmap?) {
+        bitmapRef.set(bitmap)
+        posterVersion++
+    }
+
+    fun clear() {
+        val prev = bitmapRef.getAndSet(null)
+        if (prev != null) {
+            posterVersion++
+        }
+    }
+}
+
 @Composable
 internal fun OnboardingWelcomeStory(surface: Color, foreground: Color, muted: Color, accent: Color) {
+    val posterHolder = remember { ClearablePosterHolder() }
+    OnboardingWelcomeStoryContent(surface, foreground, muted, accent, posterHolder, onHost = {})
+}
+
+@Composable
+internal fun OnboardingWelcomeStoryContent(
+    surface: Color,
+    foreground: Color,
+    muted: Color,
+    accent: Color,
+    posterHolder: ClearablePosterHolder,
+    onHost: (WelcomeVideoHost) -> Unit,
+) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
     val reduced = onboardingReducedMotion()
     var index by remember { mutableIntStateOf(0) }
     var manualPause by remember { mutableStateOf<Boolean?>(null) }
     val paused = manualPause ?: reduced
+    val latestPaused by rememberUpdatedState(paused)
     var host by remember { mutableStateOf<WelcomeVideoHost?>(null) }
     var foregrounded by remember { mutableStateOf(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
+    var containerSize by remember { mutableStateOf(IntSize.Zero) }
+    val posterJobRef = remember { AtomicReference<Job?>(null) }
     LaunchedEffect(reduced) {
         if (reduced && manualPause == false) manualPause = null
     }
-    val bitmap by produceState<Bitmap?>(null, index) {
-        value = withContext(Dispatchers.IO) { runCatching { context.assets.open("onboarding/${welcomeScenes[index].poster}").use(BitmapFactory::decodeStream) }.getOrNull() }
+    LaunchedEffect(index, foregrounded, containerSize) {
+        posterJobRef.getAndSet(null)?.cancel()
+        if (!foregrounded || containerSize.width <= 0 || containerSize.height <= 0) {
+            posterHolder.clear()
+            return@LaunchedEffect
+        }
+        val currentJob = coroutineContext[Job]
+        posterJobRef.set(currentJob)
+        val posterPath = "onboarding/${welcomeScenes[index].poster}"
+        val decoded = withContext(Dispatchers.IO) {
+            runCatching {
+                decodeWelcomePoster(
+                    openStream = { context.assets.open(posterPath) },
+                    reqWidth = containerSize.width,
+                    reqHeight = containerSize.height,
+                )
+            }.getOrNull()
+        }
+        withContext(Dispatchers.Main.immediate) {
+            if (foregrounded && isActive && posterJobRef.get() === currentJob) {
+                posterHolder.set(decoded)
+            }
+        }
     }
     DisposableEffect(owner) {
-        val observer = LifecycleEventObserver { _, _ -> foregrounded = owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) }
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> {
+                    foregrounded = true
+                    host?.updatePlayback(foregrounded = true, paused = latestPaused)
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    foregrounded = false
+                    posterJobRef.getAndSet(null)?.cancel()
+                    posterHolder.clear()
+                    host?.updatePlayback(foregrounded = false, paused = latestPaused)
+                }
+                Lifecycle.Event.ON_CREATE,
+                Lifecycle.Event.ON_RESUME,
+                Lifecycle.Event.ON_PAUSE,
+                Lifecycle.Event.ON_DESTROY,
+                Lifecycle.Event.ON_ANY -> Unit
+            }
+        }
         owner.lifecycle.addObserver(observer)
-        onDispose { owner.lifecycle.removeObserver(observer); host?.release() }
+        onDispose {
+            owner.lifecycle.removeObserver(observer)
+            posterJobRef.getAndSet(null)?.cancel()
+            posterHolder.clear()
+            host?.release()
+        }
     }
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
-            bitmap?.let { Image(it.asImageBitmap(), welcomeScenes[index].title, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
-            AndroidView(factory = { WelcomeVideoHost(it, !reduced) { scene -> index = scene }.also { host = it } },
-                update = { it.animate = !reduced; it.setPlaying(foregrounded && !paused) }, modifier = Modifier.fillMaxSize())
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 9f)
+                .onSizeChanged { containerSize = it },
+        ) {
+            Canvas(
+                Modifier
+                    .fillMaxSize()
+                    .clipToBounds()
+                    .semantics { contentDescription = welcomeScenes[index].title },
+            ) {
+                if (posterHolder.posterVersion < 0) return@Canvas
+                val poster = posterHolder.snapshot() ?: return@Canvas
+                val cw = size.width
+                val ch = size.height
+                if (cw <= 0f || ch <= 0f || poster.width <= 0 || poster.height <= 0) return@Canvas
+                val scale = maxOf(cw / poster.width, ch / poster.height)
+                val dstW = (poster.width * scale).roundToInt().coerceAtLeast(1)
+                val dstH = (poster.height * scale).roundToInt().coerceAtLeast(1)
+                val dx = ((cw - dstW) / 2f).roundToInt()
+                val dy = ((ch - dstH) / 2f).roundToInt()
+                drawImage(
+                    image = poster.asImageBitmap(),
+                    dstOffset = IntOffset(dx, dy),
+                    dstSize = IntSize(dstW, dstH),
+                )
+            }
+            AndroidView(
+                factory = {
+                    WelcomeVideoHost(it, !reduced) { scene -> index = scene }.also { created ->
+                        host = created
+                        onHost(created)
+                        created.updatePlayback(foregrounded = foregrounded, paused = paused)
+                    }
+                },
+                update = {
+                    it.animate = !reduced
+                    it.updatePlayback(foregrounded = foregrounded, paused = paused)
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
         }
         Text(welcomeScenes[index].title, color = foreground, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 18.dp), fontSize = 16.sp)
         Text(welcomeScenes[index].copy, color = muted, textAlign = TextAlign.Center, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
@@ -82,81 +253,212 @@ internal fun OnboardingWelcomeStory(surface: Color, foreground: Color, muted: Co
 }
 
 /** Two textures retain the outgoing frame until the next clip has actually rendered. */
-private class WelcomeVideoHost(context: Context, var animate: Boolean, private val onScene: (Int) -> Unit) : FrameLayout(context) {
-    private data class Clip(val view: TextureView, var player: MediaPlayer? = null, var surface: Surface? = null, var prepared: Boolean = false)
-    private var current: Clip? = null
-    private var outgoing: Clip? = null
-    private var index = 0
-    private var playing = false
-    private var ended = false
-    private var released = false
-    private var failed = false
+internal class WelcomeVideoHost(
+    private val hostContext: Context,
+    var animate: Boolean,
+    private val prepareMedia: (MediaPlayer, Context, Int) -> Unit = { player, appContext, videoRes ->
+        player.setDataSource(appContext, Uri.parse("android.resource://${appContext.packageName}/$videoRes"))
+        player.prepareAsync()
+    },
+    private val onScene: (Int) -> Unit,
+) : FrameLayout(hostContext) {
+    internal data class Clip(
+        val view: TextureView,
+        var player: MediaPlayer? = null,
+        var surface: Surface? = null,
+        var prepared: Boolean = false,
+        var retired: Boolean = false,
+        var surfaceListener: TextureView.SurfaceTextureListener? = null,
+    )
 
-    fun setPlaying(value: Boolean) {
+    internal var current: Clip? = null
+        private set
+    internal var outgoing: Clip? = null
+        private set
+    internal var index = 0
+        private set
+    internal var activeForeground = false
+        private set
+    internal var playing = false
+        private set
+    internal var ended = false
+        private set
+    internal var released = false
+        private set
+    internal var failed = false
+        private set
+
+    fun updatePlayback(foregrounded: Boolean, paused: Boolean) {
+        if (released) return
+        activeForeground = foregrounded
+        if (!foregrounded) {
+            playing = false
+            releaseClips()
+            return
+        }
+        playing = !paused
         if (failed) return
-        playing = value
-        if (!value) { current?.player?.let { runCatching { it.pause() } }; return }
-        if (current == null || ended) select(if (ended) (index + 1) % welcomeScenes.size else index)
-        else if (current?.prepared == true) runCatching { current?.player?.start() }
+        val active = current
+        if (!playing) {
+            if (active == null || ended) {
+                select(index)
+            } else {
+                runCatching { active.player?.pause() }
+            }
+            return
+        }
+        if (active == null || ended) {
+            select(if (ended) (index + 1) % welcomeScenes.size else index)
+        } else if (active.prepared) {
+            runCatching { active.player?.start() }
+        }
     }
 
     fun select(scene: Int) {
-        if (released) return
+        if (released || !activeForeground) return
         failed = false
         index = scene
         onScene(scene)
         ended = false
-        releaseClip(outgoing)
+        val previousOutgoing = outgoing
         outgoing = current
+        current = null
+        releaseClip(previousOutgoing)
         outgoing?.player?.let { runCatching { it.pause() } }
-        val clip = Clip(TextureView(context).apply { alpha = 0f })
+        val clip = Clip(TextureView(hostContext).apply { alpha = 0f })
         current = clip
-        addView(clip.view, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        clip.view.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+        val listener = object : TextureView.SurfaceTextureListener {
             override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
-                if (released || current !== clip) return
-                clip.prepared = false
-                clip.surface = Surface(texture)
-                val player = MediaPlayer()
-                clip.player = player
-                player.setSurface(clip.surface)
-                player.setVolume(0f, 0f)
-                player.setOnPreparedListener {
-                    clip.prepared = true
-                    if (playing && current === clip && !released) it.start()
-                    else it.seekTo(1)
-                }
-                player.setOnInfoListener { _, what, _ ->
-                    if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START && current === clip && !released) {
-                        clip.view.animate().alpha(1f).setDuration(if (animate) 650 else 0).withEndAction {
-                            if (current === clip) { releaseClip(outgoing); outgoing = null }
-                        }.start()
-                    }
-                    false
-                }
-                player.setOnCompletionListener { if (current === clip && !released) { ended = true; if (playing) select((index + 1) % welcomeScenes.size) } }
-                player.setOnErrorListener { _, _, _ ->
-                    if (current === clip) { releaseClip(clip); releaseClip(outgoing); outgoing = null; current = null; playing = false; failed = true }
-                    true
-                }
-                runCatching { player.setDataSource(context, Uri.parse("android.resource://${context.packageName}/${welcomeScenes[scene].video}")); player.prepareAsync() }
-                    .onFailure { releaseClip(clip); releaseClip(outgoing); outgoing = null; current = null; playing = false; failed = true }
+                onClipSurfaceAvailable(clip, scene, texture)
             }
+
             override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) = Unit
             override fun onSurfaceTextureUpdated(texture: SurfaceTexture) = Unit
-            override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean { clip.prepared = false; clip.player?.let { runCatching { it.release() } }; clip.player = null; clip.surface?.release(); clip.surface = null; return true }
+            override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean = onClipSurfaceDestroyed(clip)
+        }
+        clip.surfaceListener = listener
+        clip.view.surfaceTextureListener = listener
+        addView(clip.view, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+    }
+
+    internal fun onClipSurfaceAvailable(clip: Clip, scene: Int, texture: SurfaceTexture) {
+        if (released || clip.retired || !activeForeground || (current !== clip && outgoing !== clip)) return
+        if (current !== clip) return
+        clip.prepared = false
+        val surface = Surface(texture)
+        clip.surface = surface
+        val player = MediaPlayer()
+        clip.player = player
+        player.setSurface(surface)
+        player.setVolume(0f, 0f)
+        player.setOnPreparedListener { onClipPrepared(clip, player) }
+        player.setOnInfoListener { _, what, _ ->
+            onClipInfo(clip, player, what)
+            false
+        }
+        player.setOnCompletionListener { onClipCompletion(clip, player) }
+        player.setOnErrorListener { _, _, _ -> onClipError(clip, player) }
+        runCatching {
+            prepareMedia(player, hostContext, welcomeScenes[scene].video)
+        }.onFailure {
+            failCurrentClip(clip)
         }
     }
 
+    internal fun onClipPrepared(clip: Clip, expectedPlayer: MediaPlayer) {
+        if (released || clip.retired || !activeForeground || current !== clip || clip.player !== expectedPlayer) return
+        clip.prepared = true
+        if (playing) {
+            runCatching { expectedPlayer.start() }
+        } else {
+            runCatching { expectedPlayer.seekTo(1) }
+        }
+    }
+
+    internal fun onClipInfo(clip: Clip, expectedPlayer: MediaPlayer, what: Int) {
+        if (released || clip.retired || !activeForeground || current !== clip || clip.player !== expectedPlayer) return
+        if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
+            val animator = clip.view.animate()
+            if (animator != null) {
+                animator.alpha(1f).setDuration(if (animate) 650 else 0).withEndAction {
+                    if (!released && !clip.retired && current === clip && clip.player === expectedPlayer) {
+                        val oldOutgoing = outgoing
+                        outgoing = null
+                        releaseClip(oldOutgoing)
+                    }
+                }.start()
+            } else {
+                clip.view.alpha = 1f
+                val oldOutgoing = outgoing
+                outgoing = null
+                releaseClip(oldOutgoing)
+            }
+        }
+    }
+
+    internal fun onClipCompletion(clip: Clip, expectedPlayer: MediaPlayer) {
+        if (released || clip.retired || !activeForeground || current !== clip || clip.player !== expectedPlayer) return
+        ended = true
+        if (playing) {
+            select((index + 1) % welcomeScenes.size)
+        }
+    }
+
+    internal fun onClipError(clip: Clip, expectedPlayer: MediaPlayer): Boolean {
+        if (released || clip.retired || current !== clip || clip.player !== expectedPlayer) return true
+        failCurrentClip(clip)
+        return true
+    }
+
+    internal fun onClipSurfaceDestroyed(clip: Clip): Boolean {
+        if (current === clip) current = null
+        if (outgoing === clip) outgoing = null
+        releaseClip(clip)
+        return true
+    }
+
+    private fun failCurrentClip(clip: Clip) {
+        val out = outgoing
+        if (current === clip) current = null
+        outgoing = null
+        playing = false
+        failed = true
+        releaseClip(clip)
+        releaseClip(out)
+    }
+
+    private fun releaseClips() {
+        val cur = current
+        val out = outgoing
+        current = null
+        outgoing = null
+        releaseClip(cur)
+        releaseClip(out)
+    }
+
     private fun releaseClip(clip: Clip?) {
-        if (clip == null) return
+        if (clip == null || clip.retired) return
+        clip.retired = true
+        val wasPrepared = clip.prepared
         clip.prepared = false
-        clip.view.animate().cancel()
-        clip.player?.let { runCatching { it.release() } }
+        clip.view.animate()?.cancel()
+        clip.view.surfaceTextureListener = null
+        clip.surfaceListener = null
+        clip.player?.let { player ->
+            if (wasPrepared) runCatching { player.stop() }
+            runCatching { player.release() }
+        }
         clip.player = null
-        clip.surface?.release(); clip.surface = null
+        clip.surface?.let { runCatching { it.release() } }
+        clip.surface = null
         removeView(clip.view)
     }
 
-    fun release() { released = true; releaseClip(current); releaseClip(outgoing); current = null; outgoing = null }
+    fun release() {
+        if (released) return
+        released = true
+        activeForeground = false
+        playing = false
+        releaseClips()
+    }
 }

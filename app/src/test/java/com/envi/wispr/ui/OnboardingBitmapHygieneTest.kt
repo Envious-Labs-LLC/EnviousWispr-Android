@@ -1,0 +1,329 @@
+package com.envi.wispr.ui
+
+import android.content.ContextWrapper
+import android.graphics.Bitmap
+import android.graphics.SurfaceTexture
+import android.media.MediaPlayer
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.ImageBitmapConfig
+import androidx.compose.ui.graphics.colorspace.ColorSpace
+import androidx.compose.ui.graphics.colorspace.ColorSpaces
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.io.File
+
+/**
+ * Product Outcome & Drift Guard (testing-philosophy.md):
+ * - Product Outcome: when icon cancellation, poster downsampling/RGB_565, or WelcomeVideoHost
+ *   background release/re-prepare fails, the user keeps ~18 MB of launcher bitmaps pinned after
+ *   leaving DEMO or sees black/frozen welcome video after switching apps.
+ * - Drift Guard: OnboardingScreen, OnboardingDemo, OnboardingViewModel, and OnboardingWelcomeStory
+ *   wire LifecycleStartEffect(needsDemoIcons), ClearableIconWall, ClearablePosterHolder (Canvas),
+ *   rememberUpdatedState(paused), and synchronous ON_STOP cleanup without Compose bitmap retention.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class OnboardingBitmapHygieneTest {
+
+    private fun stubImageBitmap(size: Int = 4): ImageBitmap = object : ImageBitmap {
+        override val width: Int = size
+        override val height: Int = size
+        override val colorSpace: ColorSpace = ColorSpaces.Srgb
+        override val config: ImageBitmapConfig = ImageBitmapConfig.Argb8888
+        override val hasAlpha: Boolean = true
+        override fun readPixels(
+            buffer: IntArray,
+            startX: Int,
+            startY: Int,
+            width: Int,
+            height: Int,
+            bufferOffset: Int,
+            stride: Int,
+        ) = Unit
+        override fun prepareToDraw() = Unit
+    }
+
+    @Test
+    fun clearDemoIconsCancelsInFlightLoadPreventsRepopulationAndAllowsCleanReload() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val wall = ClearableIconWall()
+        val flow = MutableStateFlow<List<ImageBitmap>>(emptyList())
+        val firstGate = CompletableDeferred<Unit>()
+        val secondBatch = listOf(stubImageBitmap(4), stubImageBitmap(4))
+        var calls = 0
+
+        val loader = DemoIconLoader(
+            scope = scope,
+            iconWall = wall,
+            iconsFlow = flow,
+            ioDispatcher = dispatcher,
+            mainDispatcher = dispatcher,
+        ) {
+            calls++
+            if (calls == 1) {
+                firstGate.await()
+                listOf(stubImageBitmap(8))
+            } else {
+                secondBatch
+            }
+        }
+
+        loader.load()
+        // Single-flight guard: a second load while active must not start another fetch.
+        loader.load()
+        scope.testScheduler.runCurrent()
+        assertEquals(1, calls)
+
+        // Clearing while IO is mid-flight cancels it and prevents late completion from repopulating.
+        loader.clear()
+        firstGate.complete(Unit)
+        scope.advanceUntilIdle()
+        assertTrue(wall.snapshot().isEmpty())
+        assertTrue(flow.value.isEmpty())
+
+        // Re-entering PERMISSIONS/DEMO after clear() loads cleanly (no stuck loading flag).
+        loader.load()
+        scope.advanceUntilIdle()
+        assertEquals(2, calls)
+        assertEquals(secondBatch, wall.snapshot())
+        assertEquals(secondBatch, flow.value)
+        val versionAfterLoad = wall.wallVersion.value
+
+        loader.clear()
+        assertTrue(wall.snapshot().isEmpty())
+        assertTrue(flow.value.isEmpty())
+        assertTrue(wall.wallVersion.value > versionAfterLoad)
+    }
+
+    @Test
+    fun demoIconLoaderIgnoresLateCommitEvenIfFetchIgnoredCancellationAndRecoversAfterError() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val wall = ClearableIconWall()
+        val flow = MutableStateFlow<List<ImageBitmap>>(emptyList())
+        var attempt = 0
+        val staleList = listOf(stubImageBitmap(2))
+        val goodList = listOf(stubImageBitmap(6))
+
+        lateinit var loader: DemoIconLoader
+        loader = DemoIconLoader(
+            scope = scope,
+            iconWall = wall,
+            iconsFlow = flow,
+            ioDispatcher = dispatcher,
+            mainDispatcher = dispatcher,
+        ) {
+            attempt++
+            when (attempt) {
+                1 -> {
+                    // Simulate clear() racing right before IO returns without throwing CancellationException.
+                    loader.clear()
+                    staleList
+                }
+                2 -> error("transient pm failure")
+                else -> goodList
+            }
+        }
+
+        loader.load()
+        scope.advanceUntilIdle()
+        assertTrue("late completion after clear must never repopulate wall", wall.snapshot().isEmpty())
+        assertTrue(flow.value.isEmpty())
+
+        loader.load()
+        scope.advanceUntilIdle()
+        assertTrue(wall.snapshot().isEmpty())
+
+        // Error must clear active job so a retry succeeds.
+        loader.load()
+        scope.advanceUntilIdle()
+        assertEquals(goodList, wall.snapshot())
+    }
+
+    @Test
+    fun clearablePosterHolderClearsSynchronouslyAndTracksVersion() {
+        val holder = ClearablePosterHolder()
+        assertNull(holder.snapshot())
+        val initialVersion = holder.posterVersion
+
+        val fakeBitmap = Bitmap::class.java.getDeclaredConstructor().also { it.isAccessible = true }.newInstance()
+        holder.set(fakeBitmap)
+        assertSame(fakeBitmap, holder.snapshot())
+        val loadedVersion = holder.posterVersion
+        assertTrue(loadedVersion > initialVersion)
+
+        holder.clear()
+        assertNull(holder.snapshot())
+        assertTrue(holder.posterVersion > loadedVersion)
+
+        val clearedVersion = holder.posterVersion
+        holder.clear()
+        assertEquals(clearedVersion, holder.posterVersion)
+    }
+
+    @Test
+    fun calculatePosterInSampleSizeDownsamplesLargePostersForPhoneContainers() {
+        // 1280x720 welcome posters on typical phone containers:
+        assertEquals(1, calculatePosterInSampleSize(1280, 720, 1080, 608))
+        assertEquals(2, calculatePosterInSampleSize(1280, 720, 640, 360))
+        assertEquals(4, calculatePosterInSampleSize(1280, 720, 300, 169))
+        assertEquals(8, calculatePosterInSampleSize(1280, 720, 160, 90))
+        // Invalid dimensions fall back safely to 1.
+        assertEquals(1, calculatePosterInSampleSize(0, 720, 300, 169))
+        assertEquals(1, calculatePosterInSampleSize(1280, 720, 0, 169))
+        assertEquals(1, calculatePosterInSampleSize(1280, 720, 300, -1))
+    }
+
+    @Test
+    fun decodeWelcomePosterRejectsZeroContainerBoundsWithoutOpeningStream() {
+        var opened = false
+        val result = decodeWelcomePoster(
+            openStream = {
+                opened = true
+                ByteArrayInputStream(ByteArray(0))
+            },
+            reqWidth = 0,
+            reqHeight = 180,
+        )
+        assertNull(result)
+        assertFalse(opened)
+    }
+
+    @Test
+    fun welcomeVideoHostEnforcesStoppedGuardIdempotentReleaseAndCallbackInvalidation() {
+        val scenes = mutableListOf<Int>()
+        val testContext = object : ContextWrapper(null) {
+            override fun getPackageName(): String = "com.envi.wispr"
+        }
+        val host = WelcomeVideoHost(testContext, animate = true, prepareMedia = { _, _, _ -> }) { scenes += it }
+
+        // Stopped select() guard: must not allocate a clip while !activeForeground.
+        host.select(2)
+        assertNull(host.current)
+        assertTrue(scenes.isEmpty())
+
+        // Foreground start creates clip 0.
+        host.updatePlayback(foregrounded = true, paused = false)
+        assertTrue(host.activeForeground)
+        assertTrue(host.playing)
+        val clip0 = host.current
+        assertNotNull(clip0)
+        assertFalse(clip0!!.retired)
+
+        // Prepare surface for clip 0.
+        clip0.surfaceListener!!.onSurfaceTextureAvailable(SurfaceTexture(0), 640, 360)
+        val player0 = clip0.player
+        assertNotNull(player0)
+        assertNotNull(clip0.surface)
+
+        // Mismatched player identity must not mark clip prepared.
+        host.onClipPrepared(clip0, MediaPlayer())
+        assertFalse(clip0.prepared)
+        host.onClipPrepared(clip0, player0!!)
+        assertTrue(clip0.prepared)
+
+        // Selecting scene 1 retains clip 0 as outgoing and creates clip 1 as current.
+        host.select(1)
+        val clip1 = host.current
+        assertNotNull(clip1)
+        assertSame(clip0, host.outgoing)
+        assertEquals(1, host.index)
+
+        // Stale clip0 callbacks are ignored while clip1 is current.
+        host.onClipCompletion(clip0, player0)
+        assertFalse(host.ended)
+
+        // ON_STOP (foregrounded = false) retires BOTH current and outgoing, clears refs, preserves index, keeps released=false.
+        host.updatePlayback(foregrounded = false, paused = false)
+        assertFalse(host.activeForeground)
+        assertFalse(host.playing)
+        assertFalse(host.released)
+        assertEquals(1, host.index)
+        assertNull(host.current)
+        assertNull(host.outgoing)
+        assertTrue(clip0.retired)
+        assertTrue(clip1!!.retired)
+        assertNull(clip0.player)
+        assertNull(clip0.surface)
+        assertNull(clip1.player)
+        assertNull(clip1.surface)
+
+        // Retired clip callbacks (error / info / completion / surface available) are ignored.
+        host.onClipError(clip1, MediaPlayer())
+        assertFalse(host.failed)
+        host.onClipSurfaceAvailable(clip1, 1, SurfaceTexture(0))
+        assertNull(clip1.player)
+
+        // ON_START while paused re-prepares scene 1 in paused state without releasing=true.
+        host.updatePlayback(foregrounded = true, paused = true)
+        assertTrue(host.activeForeground)
+        assertFalse(host.playing)
+        assertEquals(1, host.index)
+        val clip2 = host.current
+        assertNotNull(clip2)
+        assertFalse(clip2!!.retired)
+
+        // Surface destruction on clip2 retires it idempotently and clears host.current.
+        assertTrue(clip2.surfaceListener!!.onSurfaceTextureDestroyed(SurfaceTexture(0)))
+        assertTrue(clip2.retired)
+        assertNull(host.current)
+        assertTrue(host.onClipSurfaceDestroyed(clip2))
+
+        // Terminal release() permanently prevents further select/updatePlayback.
+        host.release()
+        assertTrue(host.released)
+        assertFalse(host.activeForeground)
+        host.updatePlayback(foregrounded = true, paused = false)
+        host.select(0)
+        assertNull(host.current)
+    }
+
+    @Test
+    fun screenDemoAndWelcomeStoryWiringPreventsSnapshotAndPainterRetention() {
+        val screen = File("src/main/java/com/envi/wispr/ui/OnboardingScreen.kt").readText()
+        val viewModel = File("src/main/java/com/envi/wispr/ui/OnboardingViewModel.kt").readText()
+        val demo = File("src/main/java/com/envi/wispr/ui/OnboardingDemo.kt").readText()
+        val story = File("src/main/java/com/envi/wispr/ui/OnboardingWelcomeStory.kt").readText()
+
+        // OnboardingScreen gates demo icons on started + {PERMISSIONS, DEMO} and clears synchronously on stop/dispose.
+        assertTrue(screen.contains("val needsDemoIcons = stage == OnboardingStage.PERMISSIONS || stage == OnboardingStage.DEMO"))
+        assertTrue(screen.contains("LifecycleStartEffect(needsDemoIcons)"))
+        assertTrue(screen.contains("onStopOrDispose { model.clearDemoIcons() }"))
+        assertFalse(screen.contains("model.demoIcons.collectAsStateWithLifecycle"))
+        assertTrue(screen.contains("OnboardingDemo(model.iconWall, wallVersion"))
+
+        // OnboardingViewModel clears icons onCleared() and checks ensureActive() per icon.
+        assertTrue(viewModel.contains("clearDemoIcons()"))
+        assertTrue(viewModel.contains("ensureActive()"))
+        assertTrue(viewModel.substringAfter("override fun onCleared()").contains("clearDemoIcons()"))
+
+        // OnboardingDemo draws from ClearableIconWall inside Canvas.
+        assertTrue(demo.contains("iconWall.snapshot()"))
+
+        // OnboardingWelcomeStory uses Canvas + ClearablePosterHolder (no Image BitmapPainter), RGB_565 + inSampleSize,
+        // rememberUpdatedState(paused), and synchronous ON_STOP cleanup.
+        assertFalse(Regex("""\bImage\s*\(""").containsMatchIn(story))
+        assertTrue(story.contains("ClearablePosterHolder"))
+        assertTrue(story.contains("Bitmap.Config.RGB_565"))
+        assertTrue(story.contains("calculatePosterInSampleSize"))
+        assertTrue(story.contains("rememberUpdatedState(paused)"))
+        assertTrue(story.contains("posterHolder.clear()"))
+        assertTrue(story.contains("host?.updatePlayback(foregrounded = false, paused = latestPaused)"))
+        assertTrue(story.contains("host?.updatePlayback(foregrounded = true, paused = latestPaused)"))
+        assertTrue(story.contains("if (foregrounded && isActive && posterJobRef.get() === currentJob)"))
+    }
+}

@@ -1,6 +1,7 @@
 package com.envi.wispr.ui
 
 import android.app.Application
+import android.content.Context
 import android.content.Intent
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -26,18 +27,27 @@ import com.envi.wispr.paste.OwnFieldAdmission
 import com.envi.wispr.paste.PasteAccessibilityService
 import com.envi.wispr.settings.AppPreferences
 import com.envi.wispr.shortcuts.RecordingOverlayState
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import com.envi.wispr.telemetry.AnalyticsEvent
 import com.envi.wispr.telemetry.Telemetry
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Owns only onboarding interaction state; engines and delivery remain in their existing owners.
@@ -82,10 +92,17 @@ internal class OnboardingViewModel(application: Application, private val saved: 
     private var trackerState: PracticeTrackerState = PracticeTrackerState()
     private var watching: Job? = null
     private val engines = EngineWarmUp(context, viewModelScope)
+    /** Clearable launcher-icon holder read at draw time without retaining [ImageBitmap]s in Compose snapshot state. */
+    internal val iconWall = ClearableIconWall()
+    val wallVersion: StateFlow<Int> get() = iconWall.wallVersion
     /** The phone's own launcher icons for the demo's first scene; empty until [loadDemoIcons] has run. */
     val demoIcons: StateFlow<List<ImageBitmap>> get() = icons
     private val icons = MutableStateFlow<List<ImageBitmap>>(emptyList())
-    private var iconsLoading = false
+    private val iconLoader = DemoIconLoader(
+        scope = viewModelScope,
+        iconWall = iconWall,
+        iconsFlow = icons,
+    ) { loadLauncherIcons(context) }
     val practicing: Boolean get() = practicePhase != RecordingOverlayState.Phase.IDLE || practiceOutcome == PracticeOutcome.WORKING
 
     private fun modelFlow(model: com.envi.wispr.models.ModelDescriptor): kotlinx.coroutines.flow.Flow<ModelUiState> {
@@ -159,19 +176,26 @@ internal class OnboardingViewModel(application: Application, private val saved: 
      * Load up to [DEMO_ICON_LIMIT] launcher icons, once, off the main thread. Only apps a launcher
      * would list (the manifest declares that query); a phone with few of them repeats the wall.
      */
-    fun loadDemoIcons() {
-        if (iconsLoading) return
-        iconsLoading = true
-        viewModelScope.launch(Dispatchers.IO) {
-            val pm = context.packageManager
-            val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-            val size = (DEMO_ICON_PX * context.resources.displayMetrics.density).toInt().coerceAtLeast(48)
-            val loaded = pm.queryIntentActivities(launcher, 0)
-                .filter { it.activityInfo.packageName != context.packageName }
-                .take(DEMO_ICON_LIMIT)
-                .mapNotNull { info -> runCatching { info.loadIcon(pm).toBitmap(size, size).asImageBitmap() }.getOrNull() }
-            icons.value = loaded
+    fun loadDemoIcons() = iconLoader.load()
+
+    /** Cancel any in-flight icon decode and immediately release all retained demo icon bitmaps. */
+    fun clearDemoIcons() = iconLoader.clear()
+
+    private suspend fun loadLauncherIcons(appContext: Context): List<ImageBitmap> {
+        val pm = appContext.packageManager
+        val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val size = (DEMO_ICON_PX * appContext.resources.displayMetrics.density).toInt().coerceAtLeast(48)
+        val activities = pm.queryIntentActivities(launcher, 0)
+            .filter { it.activityInfo.packageName != appContext.packageName }
+            .take(DEMO_ICON_LIMIT)
+        val loaded = ArrayList<ImageBitmap>(activities.size)
+        for (info in activities) {
+            currentCoroutineContext().ensureActive()
+            runCatching { info.loadIcon(pm).toBitmap(size, size).asImageBitmap() }
+                .getOrNull()
+                ?.let(loaded::add)
         }
+        return loaded
     }
 
     fun coolEngines() = engines.stop()
@@ -272,6 +296,7 @@ internal class OnboardingViewModel(application: Application, private val saved: 
     }
 
     override fun onCleared() {
+        clearDemoIcons()
         leavePractice()
         engines.stop()
         super.onCleared()
@@ -283,5 +308,78 @@ internal class OnboardingViewModel(application: Application, private val saved: 
         const val DEMO_ICON_LIMIT = 120
         /** Icons draw at 56 dp; 64 dp of pixels keeps them crisp at that size. */
         const val DEMO_ICON_PX = 64
+    }
+}
+
+/**
+ * Holds decoded demo launcher icons outside Compose snapshot state so [clear] drops the sole strong
+ * reference synchronously on `ON_STOP` without waiting for a Compose recomposition frame.
+ */
+internal class ClearableIconWall {
+    private val iconsRef = AtomicReference<List<ImageBitmap>>(emptyList())
+    private val _wallVersion = MutableStateFlow(0)
+    val wallVersion: StateFlow<Int> get() = _wallVersion
+
+    fun snapshot(): List<ImageBitmap> = iconsRef.get()
+
+    internal fun set(icons: List<ImageBitmap>) {
+        iconsRef.set(icons)
+        _wallVersion.update { it + 1 }
+    }
+
+    fun clear() {
+        val hadIcons = iconsRef.getAndSet(emptyList()).isNotEmpty()
+        if (hadIcons) {
+            _wallVersion.update { it + 1 }
+        }
+    }
+}
+
+/**
+ * Coordinates single-flight IO loading and cooperative cancellation for [ClearableIconWall] so a
+ * late IO completion after [clear] can never repopulate icons.
+ */
+internal class DemoIconLoader(
+    private val scope: CoroutineScope,
+    private val iconWall: ClearableIconWall,
+    private val iconsFlow: MutableStateFlow<List<ImageBitmap>>,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
+    private val fetchIcons: suspend () -> List<ImageBitmap>,
+) {
+    private var iconsJob: Job? = null
+
+    fun load() {
+        if (iconWall.snapshot().isNotEmpty() || iconsJob?.isActive == true) return
+        lateinit var job: Job
+        job = scope.launch(ioDispatcher, start = CoroutineStart.LAZY) {
+            try {
+                val loaded = fetchIcons()
+                withContext(mainDispatcher) {
+                    if (isActive && iconsJob === job) {
+                        iconWall.set(loaded)
+                        iconsFlow.value = loaded
+                        iconsJob = null
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                withContext(mainDispatcher) {
+                    if (iconsJob === job) {
+                        iconsJob = null
+                    }
+                }
+            }
+        }
+        iconsJob = job
+        job.start()
+    }
+
+    fun clear() {
+        iconsJob?.cancel()
+        iconsJob = null
+        iconWall.clear()
+        iconsFlow.value = emptyList()
     }
 }

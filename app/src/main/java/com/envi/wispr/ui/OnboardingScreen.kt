@@ -23,6 +23,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -94,9 +95,15 @@ internal fun OnboardingScreen(
         if (stage == OnboardingStage.PRACTICE) model.enterPractice()
         onPauseOrDispose { if (stage == OnboardingStage.PRACTICE) model.leavePractice() }
     }
-    // The demo's first scene is a wall of the phone's own app icons; they load while the permissions show.
-    LaunchedEffect(stage) { if (stage == OnboardingStage.PERMISSIONS || stage == OnboardingStage.DEMO) model.loadDemoIcons() }
-    val demoIcons by model.demoIcons.collectAsStateWithLifecycle()
+    // The demo's first scene is a wall of the phone's own app icons; they load while the permissions
+    // or demo show while started, and release synchronously on ON_STOP, stage exit, or disposal.
+    val needsDemoIcons = stage == OnboardingStage.PERMISSIONS || stage == OnboardingStage.DEMO
+    val wallVersion by model.wallVersion.collectAsStateWithLifecycle(minActiveState = Lifecycle.State.CREATED)
+    LifecycleStartEffect(needsDemoIcons) {
+        if (needsDemoIcons) model.loadDemoIcons()
+        else model.clearDemoIcons()
+        onStopOrDispose { model.clearDemoIcons() }
+    }
     val practiceBox = remember { FocusRequester() }
     // Test tags are exported as accessibility view ids so the service can name the practice box.
     Surface(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }, color = background, contentColor = foreground) {
@@ -114,7 +121,7 @@ internal fun OnboardingScreen(
                         energetic = stage == OnboardingStage.DOWNLOADS || model.practicePhase == RecordingOverlayState.Phase.RECORDING)
                     if (stage == OnboardingStage.DEMO) {
                         Box(Modifier.weight(1f).widthIn(max = 480.dp).fillMaxWidth().padding(top = 8.dp)) {
-                            OnboardingDemo(demoIcons, look, DemoPalette(background, surface, foreground, muted, accent, border)) {
+                            OnboardingDemo(model.iconWall, wallVersion, look, DemoPalette(background, surface, foreground, muted, accent, border)) {
                                 onStepChange(OnboardingStage.PRACTICE.ordinal)
                             }
                         }

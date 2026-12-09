@@ -75,6 +75,15 @@ android {
         }
     }
 
+    buildTypes.getByName("release") {
+        isMinifyEnabled = true
+        isShrinkResources = true
+        proguardFiles(
+            getDefaultProguardFile("proguard-android-optimize.txt"),
+            "proguard-rules.pro",
+        )
+    }
+
     androidResources {
         // The model must be STORED, not deflated. Measured on this app's own APK: our text asset is
         // Defl:N while ML Kit's model asset is Stored, and the only reason theirs is stored is that they
@@ -149,7 +158,10 @@ android {
     if (recoveryQualification) {
         testBuildType = "release"
         // Both lab APKs use the existing development certificate, never production signing secrets.
-        buildTypes.getByName("release").signingConfig = signingConfigs.getByName("debug")
+        buildTypes.getByName("release").apply {
+            signingConfig = signingConfigs.getByName("debug")
+            testProguardFiles("test-proguard-rules.pro")
+        }
     }
 }
 

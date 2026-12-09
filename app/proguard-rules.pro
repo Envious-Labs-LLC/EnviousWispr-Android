@@ -27,8 +27,9 @@
     native <methods>;
 }
 
-# Preserve source file names (with .kt/.java extensions) and line numbers for Sentry.
-# Do NOT set -renamesourcefileattribute: SentrySchema.FILE_NAME requires original extensions.
+# Preserve LineNumberTable in DEX and original source file metadata in mapping.txt for Sentry retracing.
+# R8 emits "SourceFile" in obfuscated DEX; do NOT set -renamesourcefileattribute so mapping.txt keeps
+# each class's real .kt/.java filename (# {"id":"sourceFile","fileName":"..."}).
 -keepattributes SourceFile,LineNumberTable
 
 # Preserve retained Throwable class names: SentrySchema.THROWABLE_NAME requires

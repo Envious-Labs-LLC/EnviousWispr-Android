@@ -223,7 +223,12 @@ internal object SentrySchema {
     fun module(text: String): String = if (JVM_CLASS.matches(text)) text else PayloadSanitizer.REDACTED
     fun function(text: String): String =
         if (JVM_METHOD.matches(text) || NATIVE_SYMBOL.matches(text)) text else PayloadSanitizer.REDACTED
-    fun fileName(text: String): String = if (FILE_NAME.matches(text)) text else PayloadSanitizer.REDACTED
+    /**
+     * Admit a declared code/library filename or R8's literal `"SourceFile"` placeholder (emitted in
+     * obfuscated DEX while `proguard.map` holds `# {"id":"sourceFile","fileName":"..."}` for retracing).
+     */
+    fun fileName(text: String): String =
+        if (text == "SourceFile" || FILE_NAME.matches(text)) text else PayloadSanitizer.REDACTED
     fun path(text: String): String {
         val scrubbed = PayloadSanitizer.redactPatterns(text)
         return when {

@@ -47,62 +47,6 @@ jobs:
           path: dist/
           if-no-files-found: error
           retention-days: 14
-  upload-sentry-symbols:
-    needs: [build, publish]
-    if: github.repository == 'Envious-Labs-LLC/EnviousWispr-Android' && github.ref == 'refs/heads/internal-testing'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    environment: play-internal
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: unsigned-play-bundle
-          path: dist
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: published-play-bundle
-          path: dist
-      - name: Install pinned sentry-cli
-        run: |
-          curl --fail --location --silent --show-error --retry 3 https://downloads.sentry-cdn.com/sentry-cli/3.5.1/sentry-cli-Linux-x86_64 -o "$RUNNER_TEMP/sentry-cli"
-          printf '%s  %s\n' 50a1618336cdbb908e5559d6b941f3aa0ef5f341abeca08de40ed8c0070450b4 "$RUNNER_TEMP/sentry-cli" | sha256sum --check
-          chmod +x "$RUNNER_TEMP/sentry-cli"
-      - name: Verify signed bundle mapping parity and upload to Sentry
-        env:
-          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
-          SENTRY_ORG: ${{ secrets.SENTRY_ORG || vars.SENTRY_ORG }}
-          SENTRY_PROJECT: ${{ secrets.SENTRY_PROJECT || vars.SENTRY_PROJECT }}
-        run: |
-          : "${SENTRY_AUTH_TOKEN:?SENTRY_AUTH_TOKEN secret required for Sentry symbol upload}"
-          : "${SENTRY_ORG:?SENTRY_ORG secret or variable required for Sentry symbol upload}"
-          : "${SENTRY_PROJECT:?SENTRY_PROJECT secret or variable required for Sentry symbol upload}"
-          eval "$(python3 - <<'PY'
-          import hashlib, json, shlex, sys, types
-          from pathlib import Path
-          for name in ('google', 'google.auth', 'google.auth.transport', 'google.auth.transport.requests'):
-              sys.modules.setdefault(name, types.ModuleType(name))
-          sys.modules['google.auth.transport.requests'].AuthorizedSession = object
-          sys.path.insert(0, 'scripts/release')
-          import publish
-          published = json.loads(Path('dist/published.json').read_text(encoding='utf-8'))
-          uuid_val = published['sentry_proguard_uuid']
-          mapping_sha = hashlib.sha256(Path('dist/proguard-mapping.txt').read_bytes()).hexdigest()
-          publish.read_aab_sentry_metadata(Path('dist/signed.aab'), uuid_val, mapping_sha)
-          print(f'SENTRY_PROGUARD_UUID={shlex.quote(uuid_val)}')
-          print(f'VERSION_NAME={shlex.quote(published["version_name"])}')
-          print(f'VERSION_CODE={shlex.quote(str(published["version_code"]))}')
-          PY
-          )"
-          SENTRY_RELEASE="com.envi.wispr@${VERSION_NAME}+${VERSION_CODE}"
-          "$RUNNER_TEMP/sentry-cli" upload-proguard --uuid "$SENTRY_PROGUARD_UUID" dist/proguard-mapping.txt
-          "$RUNNER_TEMP/sentry-cli" releases new "$SENTRY_RELEASE"
-          "$RUNNER_TEMP/sentry-cli" releases set-commits "$SENTRY_RELEASE" --auto --ignore-missing || true
-          "$RUNNER_TEMP/sentry-cli" releases finalize "$SENTRY_RELEASE"
       - name: Save test reports
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -187,7 +131,7 @@ jobs:
           : "${SENTRY_AUTH_TOKEN:?SENTRY_AUTH_TOKEN secret required for Sentry symbol upload}"
           : "${SENTRY_ORG:?SENTRY_ORG secret or variable required for Sentry symbol upload}"
           : "${SENTRY_PROJECT:?SENTRY_PROJECT secret or variable required for Sentry symbol upload}"
-          eval "$(python3 - <<'PY'
+          sentry_env="$(python3 - <<'PY'
           import hashlib, json, shlex, sys, types
           from pathlib import Path
           for name in ('google', 'google.auth', 'google.auth.transport', 'google.auth.transport.requests'):
@@ -204,6 +148,7 @@ jobs:
           print(f'VERSION_CODE={shlex.quote(str(published["version_code"]))}')
           PY
           )"
+          eval "$sentry_env"
           SENTRY_RELEASE="com.envi.wispr@${VERSION_NAME}+${VERSION_CODE}"
           "$RUNNER_TEMP/sentry-cli" upload-proguard --uuid "$SENTRY_PROGUARD_UUID" dist/proguard-mapping.txt
           "$RUNNER_TEMP/sentry-cli" releases new "$SENTRY_RELEASE"

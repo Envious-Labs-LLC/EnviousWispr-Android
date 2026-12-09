@@ -1,6 +1,11 @@
 package com.envi.wispr.telemetry
 
+import io.sentry.SentryEvent
+import io.sentry.protocol.SentryException
+import io.sentry.protocol.SentryStackFrame
+import io.sentry.protocol.SentryStackTrace
 import java.io.File
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -94,7 +99,7 @@ class R8ProguardContractTest {
             rulesText.contains("-keepattributes SourceFile,LineNumberTable"),
         )
         assertFalse(
-            "Must NOT use -renamesourcefileattribute (breaks SentrySchema.FILE_NAME extension checks)",
+            "Must NOT use -renamesourcefileattribute (overwrites sourceFile metadata in mapping.txt)",
             rulesText.contains("-renamesourcefileattribute"),
         )
         assertTrue(
@@ -106,6 +111,33 @@ class R8ProguardContractTest {
         assertTrue(throwableRegex.matches("IllegalStateException"))
         assertTrue(throwableRegex.matches("OutOfMemoryError"))
         assertFalse("Obfuscated single-letter Throwable name fails SentrySchema", throwableRegex.matches("a"))
+
+        // Minified release DEX frames emit literal "SourceFile" and rely on proguard.map retracing.
+        // SentryBootstrap.sanitize must keep "SourceFile" instead of overwriting it with [REDACTED].
+        val r8Frame = SentryStackFrame().apply {
+            module = "com.envi.wispr.paste.PasteAccessibilityService"
+            function = "a"
+            filename = "SourceFile"
+            lineno = 1750
+        }
+        val event = SentryEvent().apply {
+            exceptions = listOf(
+                SentryException().apply {
+                    type = "IllegalStateException"
+                    module = "java.lang"
+                    stacktrace = SentryStackTrace(listOf(r8Frame))
+                },
+            )
+        }
+        val sanitized = SentryBootstrap.sanitize(event)
+        val sanitizedEx = sanitized.exceptions!!.single()
+        val sanitizedFrame = sanitizedEx.stacktrace!!.frames!!.single()
+        assertEquals("IllegalStateException", sanitizedEx.type)
+        assertEquals("SourceFile", sanitizedFrame.filename)
+        assertEquals("a", sanitizedFrame.function)
+        assertEquals(1750, sanitizedFrame.lineno)
+        assertEquals("[REDACTED]", SentrySchema.fileName("SecretNote"))
+        assertEquals("[REDACTED]", SentrySchema.fileName("Meet me.kt"))
     }
 
     @Test

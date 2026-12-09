@@ -22,6 +22,7 @@ export SENTRY_PROGUARD_UUID="${SENTRY_PROGUARD_UUID:-$(python3 -c 'import uuid; 
   -PdictionaryLearning="$DICTIONARY_LEARNING" \
   -PsentryProguardUuid="$SENTRY_PROGUARD_UUID"
 python3 scripts/release/test_receipt.py
+python3 -m unittest scripts/release/test_receipt.py
 mkdir -p dist
 cp app/build/outputs/bundle/release/app-release.aab dist/unsigned.aab
 cp app/build/release-notes/release-notes.json dist/release-notes.json

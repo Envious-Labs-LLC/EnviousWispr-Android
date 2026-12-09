@@ -2,6 +2,7 @@ package com.envi.wispr.ui
 
 import android.graphics.Bitmap
 import android.net.Uri
+import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
@@ -26,15 +27,18 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.lang.ref.WeakReference
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Product Outcome (Device, testing-philosophy.md):
  * Verifies on real Android lifecycle transitions (`RESUMED -> CREATED (ON_STOP) -> RESUMED`) that:
  * 1. While stopped (BEFORE returning to STARTED, Activity alive), Compose/Canvas/OnboardingViewModel
  *    release all Java references to demo icons and downsampled RGB_565 welcome poster bitmaps.
- * 2. Both manual Pause AND explicit Play under `reduced == true` preserve pause/play state
- *    synchronously inside ON_START (observed before RESUMED/Compose frame), resume real MediaPlayer
- *    playback after restart, retire an un-prepared clip on mid-prepare ON_STOP, and detach cleanly.
+ * 2. Reduced motion keeps the initial welcome poster static (no MediaPlayer clip until Play is tapped),
+ *    manual Pause preserves pause synchronously on ON_START, stopping mid-prepareAsync retires the targeted
+ *    clip cleanly, and resumed explicit Play renders a visible frame (`alpha == 1f`, `isPlaying == true`).
  */
 @RunWith(AndroidJUnit4::class)
 class OnboardingBitmapHygieneDeviceTest {
@@ -217,10 +221,12 @@ class OnboardingBitmapHygieneDeviceTest {
     }
 
     @Test
-    fun explicitPlayUnderReducedMotionResumesRealPlaybackAndHandlesMidPrepareStop() {
-        var prepareAttempts = 0
+    fun explicitPlayUnderReducedMotionResumesVisiblePlaybackAndHandlesMidPrepareStop() {
         val posterHolder = ClearablePosterHolder()
         var videoHost: WelcomeVideoHost? = null
+        val targetedClipRef = AtomicReference<WelcomeVideoHost.Clip?>(null)
+        val deferredPreparedCallbackRef = AtomicReference<(() -> Unit)?>(null)
+        val targetPreparedByNative = CountDownLatch(1)
 
         compose.setContent {
             MaterialTheme {
@@ -231,14 +237,21 @@ class OnboardingBitmapHygieneDeviceTest {
                         muted = MaterialTheme.colorScheme.onSurfaceVariant,
                         accent = MaterialTheme.colorScheme.primary,
                         posterHolder = posterHolder,
-                        prepareMedia = { player, appContext, videoRes ->
-                            prepareAttempts++
-                            player.setDataSource(appContext, Uri.parse("android.resource://${appContext.packageName}/$videoRes"))
-                            // Hold attempt 2 (the scene 1 clip we stop mid-prepare) before prepareAsync completes so the test
-                            // controls the exact pre-prepared window without racing native MediaCodec preparation.
-                            if (prepareAttempts != 2) {
-                                player.prepareAsync()
+                        prepareMedia = { player, appContext, videoRes, onPrepared ->
+                            val currentClip = videoHost?.current
+                            val targeted = targetedClipRef.get()
+                            val isTarget = targeted != null && currentClip === targeted
+                            player.setOnPreparedListener {
+                                if (isTarget) {
+                                    // Real prepareAsync completed natively; hold host callback delivery until after ON_STOP.
+                                    deferredPreparedCallbackRef.set(onPrepared)
+                                    targetPreparedByNative.countDown()
+                                } else {
+                                    onPrepared()
+                                }
                             }
+                            player.setDataSource(appContext, Uri.parse("android.resource://${appContext.packageName}/$videoRes"))
+                            player.prepareAsync()
                         },
                         onHost = { videoHost = it },
                     )
@@ -246,28 +259,41 @@ class OnboardingBitmapHygieneDeviceTest {
             }
         }
 
-        compose.waitUntil(timeoutMillis = 10_000) { videoHost?.current != null && prepareAttempts >= 1 }
-        // Under reduced == true, initial state is paused ("Play" shown); tap Play to override.
+        // Reduced motion keeps the initial welcome card static (poster only, zero MediaPlayer clip).
+        compose.waitUntil(timeoutMillis = 10_000) { posterHolder.snapshot() != null && videoHost != null }
+        val host = videoHost!!
+        compose.runOnIdle {
+            assertNull("Reduced motion must not allocate a video clip before Play is tapped", host.current)
+        }
+
+        // Tap Play under reduced == true and verify real playback becomes visible.
         compose.onNodeWithText("Play").assertIsDisplayed().performClick()
         compose.onNodeWithText("Pause").assertIsDisplayed()
-        val host = videoHost!!
-        compose.runOnIdle { assertTrue(host.playing) }
+        compose.waitUntil(timeoutMillis = 10_000) {
+            val active = host.current
+            active != null && active.prepared && active.started && active.firstFrameRendered
+        }
 
-        // Select scene 1 under test-controlled preparation (attempt 2 held pre-prepared), then ON_STOP.
-        val baseAttempts = prepareAttempts
-        compose.runOnUiThread { host.select(1) }
-        compose.waitUntil(timeoutMillis = 10_000) { prepareAttempts > baseAttempts }
-        val preStopClip = host.current!!
-        assertFalse("Clip must still be un-prepared before ON_STOP", preStopClip.prepared)
+        // Select scene 1, identify the targeted clip, run real prepareAsync(), and ON_STOP before onPrepared delivers.
+        compose.runOnUiThread {
+            host.select(1)
+            targetedClipRef.set(host.current)
+        }
+        val preStopClip = targetedClipRef.get()!!
+        assertTrue("Expected native prepareAsync to complete before holding callback", targetPreparedByNative.await(10, TimeUnit.SECONDS))
+        assertFalse("Clip must still be un-prepared in host before ON_STOP", preStopClip.prepared)
         val readOnStart = observeNextOnStart { videoHost }
 
         compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        // Deliver the held prepared callback after ON_STOP to prove the retired clip ignores it safely.
+        compose.runOnUiThread { deferredPreparedCallbackRef.get()?.invoke() }
         assertTrue("Pre-stop clip must be retired on ON_STOP mid-prepare", preStopClip.retired)
+        assertFalse("Retired clip must ignore late prepared delivery", preStopClip.prepared)
         assertNull(host.current)
         assertNull(host.outgoing)
         assertNull(posterHolder.snapshot())
 
-        // Return to RESUMED: verify synchronous ON_START state and real MediaPlayer playback after restart.
+        // Return to RESUMED: verify synchronous ON_START state and visible resumed playback (alpha == 1f, isPlaying == true).
         compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
         val onStartSnapshot = readOnStart()
         assertNotNull("Expected ON_START observer to capture host state", onStartSnapshot)
@@ -277,7 +303,13 @@ class OnboardingBitmapHygieneDeviceTest {
 
         compose.waitUntil(timeoutMillis = 10_000) {
             val active = host.current
-            active != null && active.prepared && active.started && active.player?.isPlaying == true
+            active != null && active.prepared && active.started && active.firstFrameRendered && active.view.alpha >= 0.99f && active.player?.isPlaying == true
+        }
+        compose.runOnUiThread {
+            val active = host.current!!
+            assertEquals("Resumed TextureView must be visible (alpha 1f)", 1f, active.view.alpha, 0.01f)
+            assertEquals(View.VISIBLE, active.view.visibility)
+            assertTrue(active.view.parent === host)
         }
         compose.onNodeWithText("Pause").assertIsDisplayed()
     }

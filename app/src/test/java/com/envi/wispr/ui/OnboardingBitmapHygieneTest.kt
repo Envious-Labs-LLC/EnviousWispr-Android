@@ -209,12 +209,20 @@ class OnboardingBitmapHygieneTest {
         val testContext = object : ContextWrapper(null) {
             override fun getPackageName(): String = "com.envi.wispr"
         }
-        val host = WelcomeVideoHost(testContext, animate = true, prepareMedia = { _, _, _ -> }) { scenes += it }
+        val host = WelcomeVideoHost(testContext, animate = true, prepareMedia = { _, _, _, _ -> }) { scenes += it }
 
         // Stopped select() guard: must not allocate a clip while !activeForeground.
         host.select(2)
         assertNull(host.current)
         assertTrue(scenes.isEmpty())
+
+        // Initial paused/reduce-motion entry keeps the poster static (zero clip allocation until playback or scene selection).
+        host.updatePlayback(foregrounded = true, paused = true)
+        assertTrue(host.activeForeground)
+        assertFalse(host.playing)
+        assertNull(host.current)
+
+        // Foreground start creates clip 0.
 
         // Foreground start creates clip 0.
         host.updatePlayback(foregrounded = true, paused = false)

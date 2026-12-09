@@ -127,7 +127,8 @@ internal fun OnboardingWelcomeStoryContent(
     muted: Color,
     accent: Color,
     posterHolder: ClearablePosterHolder,
-    prepareMedia: (MediaPlayer, Context, Int) -> Unit = { player, appContext, videoRes ->
+    prepareMedia: (MediaPlayer, Context, Int, () -> Unit) -> Unit = { player, appContext, videoRes, onPrepared ->
+        player.setOnPreparedListener { onPrepared() }
         player.setDataSource(appContext, Uri.parse("android.resource://${appContext.packageName}/$videoRes"))
         player.prepareAsync()
     },
@@ -262,7 +263,8 @@ internal fun OnboardingWelcomeStoryContent(
 internal class WelcomeVideoHost(
     private val hostContext: Context,
     var animate: Boolean,
-    private val prepareMedia: (MediaPlayer, Context, Int) -> Unit = { player, appContext, videoRes ->
+    private val prepareMedia: (MediaPlayer, Context, Int, () -> Unit) -> Unit = { player, appContext, videoRes, onPrepared ->
+        player.setOnPreparedListener { onPrepared() }
         player.setDataSource(appContext, Uri.parse("android.resource://${appContext.packageName}/$videoRes"))
         player.prepareAsync()
     },
@@ -295,11 +297,13 @@ internal class WelcomeVideoHost(
         private set
     internal var failed = false
         private set
+    private var restorePausedClipOnForeground = false
 
     fun updatePlayback(foregrounded: Boolean, paused: Boolean) {
         if (released) return
         activeForeground = foregrounded
         if (!foregrounded) {
+            restorePausedClipOnForeground = current != null || restorePausedClipOnForeground
             playing = false
             releaseClips()
             return
@@ -308,13 +312,18 @@ internal class WelcomeVideoHost(
         if (failed) return
         val active = current
         if (!playing) {
-            if (active == null || ended) {
+            if (active == null) {
+                if (restorePausedClipOnForeground) {
+                    select(index)
+                }
+            } else if (ended) {
                 select(index)
             } else if (active.started) {
                 runCatching { active.player?.pause() }
             }
             return
         }
+        restorePausedClipOnForeground = false
         if (active == null || ended) {
             select(if (ended) (index + 1) % welcomeScenes.size else index)
         } else if (active.prepared) {
@@ -327,6 +336,7 @@ internal class WelcomeVideoHost(
 
     fun select(scene: Int) {
         if (released || !activeForeground) return
+        restorePausedClipOnForeground = false
         failed = false
         index = scene
         onScene(scene)
@@ -362,7 +372,6 @@ internal class WelcomeVideoHost(
         clip.player = player
         player.setSurface(surface)
         player.setVolume(0f, 0f)
-        player.setOnPreparedListener { onClipPrepared(clip, player) }
         player.setOnInfoListener { _, what, _ ->
             onClipInfo(clip, player, what)
             false
@@ -370,7 +379,9 @@ internal class WelcomeVideoHost(
         player.setOnCompletionListener { onClipCompletion(clip, player) }
         player.setOnErrorListener { _, _, _ -> onClipError(clip, player) }
         runCatching {
-            prepareMedia(player, hostContext, welcomeScenes[scene].video)
+            prepareMedia(player, hostContext, welcomeScenes[scene].video) {
+                onClipPrepared(clip, player)
+            }
         }.onFailure {
             failCurrentClip(clip)
         }
@@ -477,6 +488,7 @@ internal class WelcomeVideoHost(
     fun release() {
         if (released) return
         released = true
+        restorePausedClipOnForeground = false
         activeForeground = false
         playing = false
         releaseClips()

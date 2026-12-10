@@ -83,17 +83,22 @@ class OnboardingBitmapHygieneDeviceTest {
     private fun assertIconWallRenderedNonUniformPixels() {
         val wallImage = compose.onNodeWithTag("onboarding_demo_icon_wall").captureToImage()
         val pixels = wallImage.toPixelMap()
-        assertTrue("Expected positive icon wall bounds", pixels.width > 16 && pixels.height > 16)
-        val baseline = pixels[0, 0]
-        var distinct = 0
-        val stepX = (pixels.width / 16).coerceAtLeast(1)
-        val stepY = (pixels.height / 16).coerceAtLeast(1)
-        for (y in 0 until pixels.height step stepY) {
-            for (x in 0 until pixels.width step stepX) {
-                if (pixels[x, y] != baseline) distinct++
+        assertTrue("Expected positive icon wall bounds", pixels.width > 32 && pixels.height > 32)
+        // Sample strictly inside the lower icon-only band (y in 68%..82%, below the center "ANY TEXT BOX" card and
+        // above the 87%..100% bottom fade) so overlaid text/cards cannot satisfy this check without drawn icons.
+        val minX = (pixels.width * 0.15f).toInt()
+        val maxX = (pixels.width * 0.85f).toInt()
+        val minY = (pixels.height * 0.68f).toInt()
+        val maxY = (pixels.height * 0.82f).toInt()
+        val colors = HashSet<ULong>()
+        val stepX = ((maxX - minX) / 24).coerceAtLeast(1)
+        val stepY = ((maxY - minY) / 8).coerceAtLeast(1)
+        for (y in minY..maxY step stepY) {
+            for (x in minX..maxX step stepX) {
+                colors.add(pixels[x, y].value)
             }
         }
-        assertTrue("Expected rendered icon pixels inside demo Canvas, found only $distinct distinct samples", distinct > 5)
+        assertTrue("Expected multi-color launcher icon pixels in unobstructed Canvas band, found only ${colors.size} color(s)", colors.size > 10)
     }
 
     private data class OnStartSnapshot(
@@ -248,7 +253,8 @@ class OnboardingBitmapHygieneDeviceTest {
         assertTrue("Clip must begin re-preparing synchronously on ON_START", onStartSnapshot.hasCurrentClip)
 
         compose.waitUntil(timeoutMillis = 10_000) {
-            posterHolder.snapshot() != null && host.current?.prepared == true
+            val clip = host.current
+            posterHolder.snapshot() != null && clip?.prepared == true && clip.seekCompleted
         }
         compose.runOnIdle {
             val resumedPlayer = host.current?.player

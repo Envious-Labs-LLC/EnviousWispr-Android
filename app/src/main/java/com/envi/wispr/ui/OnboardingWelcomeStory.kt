@@ -276,6 +276,7 @@ internal class WelcomeVideoHost(
         var surface: Surface? = null,
         var prepared: Boolean = false,
         var started: Boolean = false,
+        var seekCompleted: Boolean = false,
         var firstFrameRendered: Boolean = false,
         var retired: Boolean = false,
         var surfaceListener: TextureView.SurfaceTextureListener? = null,
@@ -409,16 +410,22 @@ internal class WelcomeVideoHost(
         clip.prepared = true
         val resumeAtMs = savedPositionMs
         savedPositionMs = 0
-        if (playing) {
-            if (resumeAtMs > 0) {
-                runCatching { expectedPlayer.seekTo(resumeAtMs) }
+        clip.seekCompleted = resumeAtMs <= 0
+        if (resumeAtMs > 0) {
+            expectedPlayer.setOnSeekCompleteListener {
+                if (!released && !clip.retired && current === clip && clip.player === expectedPlayer) {
+                    clip.seekCompleted = true
+                }
             }
+            runCatching { expectedPlayer.seekTo(resumeAtMs.toLong(), MediaPlayer.SEEK_CLOSEST) }
+        }
+        if (playing) {
             runCatching {
                 expectedPlayer.start()
                 clip.started = true
             }
-        } else {
-            runCatching { expectedPlayer.seekTo(if (resumeAtMs > 0) resumeAtMs else 1) }
+        } else if (resumeAtMs <= 0) {
+            runCatching { expectedPlayer.seekTo(1) }
         }
     }
 

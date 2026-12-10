@@ -94,8 +94,12 @@ class R8ProguardContractTest {
             rulesText.contains("-keeppackagenames com.envi.wispr.**"),
         )
         assertTrue(
-            "Must keep AIDL IInterface Binder signatures for installed test APKs",
-            rulesText.contains("-keep class * implements android.os.IInterface { *; }"),
+            "Must keep app AIDL IInterface definitions for installed test APKs",
+            rulesText.contains("-keep interface com.envi.wispr.** extends android.os.IInterface { *; }"),
+        )
+        assertTrue(
+            "Must keep app AIDL Binder Stubs and Proxies for installed test APKs",
+            rulesText.contains("-keep class com.envi.wispr.** implements android.os.IInterface { *; }"),
         )
         assertTrue(
             "Must keep app Parcelable AIDL types",

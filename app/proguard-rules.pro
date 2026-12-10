@@ -36,9 +36,10 @@
 # instead of falling back to Android framework frames (class and method names remain obfuscated).
 -keeppackagenames com.envi.wispr.**
 
-# Keep AIDL Binder interfaces, Stubs, Proxies, and Parcelables so separately installed
-# instrumentation/test APKs can bind across R8-minified app updates without NoSuchMethodError.
--keep class * implements android.os.IInterface { *; }
+# Keep AIDL Binder interfaces, Stubs, Proxies, and Parcelables within com.envi.wispr so separately
+# installed instrumentation/test APKs can bind across R8-minified updates without NoSuchMethodError.
+-keep interface com.envi.wispr.** extends android.os.IInterface { *; }
+-keep class com.envi.wispr.** implements android.os.IInterface { *; }
 -keep class com.envi.wispr.** implements android.os.Parcelable { *; }
 
 # Preserve retained Throwable class names: SentrySchema.THROWABLE_NAME requires

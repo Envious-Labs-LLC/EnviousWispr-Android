@@ -313,21 +313,29 @@ class OnboardingBitmapHygieneTest {
         assertFalse(clip2!!.retired)
         clip2.surfaceListener!!.onSurfaceTextureAvailable(SurfaceTexture(0), 640, 360)
         host.onClipPrepared(clip2, clip2.player!!)
-        // Case 1: Seek completion arrives BEFORE first frame update -> must NOT reveal yet (keeps fallback visible).
+        // Case 1: Seek completion arrives BEFORE a nonzero changed frame arrives -> must NOT reveal yet (including 0L or unchanged preSeekTimestampNs).
+        val preSeekField = WelcomeVideoHost.Clip::class.java.getDeclaredField("preSeekTimestampNs").apply { isAccessible = true }
+        preSeekField.setLong(clip2, 500_000L)
         host.onClipSeekComplete(clip2, clip2.player!!)
         assertTrue(clip2.seekCompleted)
         assertFalse(clip2.firstFrameRendered)
-        // Once the TextureView receives its frame update after seek completion, clip reveals.
-        host.onClipSurfaceUpdated(clip2)
+        host.onClipSurfaceUpdated(clip2, 0L)
+        assertFalse(clip2.firstFrameRendered)
+        host.onClipSurfaceUpdated(clip2, 500_000L)
+        assertFalse(clip2.firstFrameRendered)
+        // Once a nonzero changed video frame arrives after seek completion, clip reveals.
+        host.onClipSurfaceUpdated(clip2, 2_000_000L)
         assertTrue(clip2.firstFrameRendered)
 
-        // Case 2: Surface update arrives BEFORE seek completion -> must NOT reveal until seek completion confirms.
+        // Case 2: Surface update OR MEDIA_INFO_VIDEO_RENDERING_START arrives BEFORE seek completion -> must NOT reveal until seek completion confirms.
         host.select(2)
         assertEquals(0, host.savedPositionMs)
         val clip3 = host.current!!
         clip3.surfaceListener!!.onSurfaceTextureAvailable(SurfaceTexture(0), 640, 360)
         host.onClipPrepared(clip3, clip3.player!!)
-        host.onClipSurfaceUpdated(clip3)
+        host.onClipInfo(clip3, clip3.player!!, MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START)
+        assertFalse(clip3.firstFrameRendered)
+        host.onClipSurfaceUpdated(clip3, 3_000_000L)
         assertFalse(clip3.firstFrameRendered)
         host.onClipSeekComplete(clip3, clip3.player!!)
         assertTrue(clip3.firstFrameRendered)
@@ -375,10 +383,11 @@ class OnboardingBitmapHygieneTest {
         assertTrue(story.contains("ClearablePosterHolder"))
         assertTrue(story.contains("Bitmap.Config.RGB_565"))
         assertTrue(story.contains("calculatePosterInSampleSize"))
-        assertTrue(story.contains("rememberUpdatedState(paused)"))
+        assertFalse(story.contains("rememberUpdatedState(paused)"))
+        assertTrue(story.contains("manualPauseRef"))
         assertTrue(story.contains("posterHolder.clear()"))
-        assertTrue(story.contains("host?.updatePlayback(foregrounded = false, paused = latestPaused)"))
-        assertTrue(story.contains("host?.updatePlayback(foregrounded = true, paused = latestPaused)"))
+        assertTrue(story.contains("host?.updatePlayback(foregrounded = false, paused = currentPaused)"))
+        assertTrue(story.contains("host?.updatePlayback(foregrounded = true, paused = currentPaused)"))
         assertTrue(story.contains("foregroundGeneration"))
         assertTrue(story.contains("releaseClip(clip, detachView = false)"))
         assertTrue(story.contains("if (foregrounded && isActive && posterJobRef.get() === currentJob)"))

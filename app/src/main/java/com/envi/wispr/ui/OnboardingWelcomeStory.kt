@@ -139,15 +139,20 @@ internal fun OnboardingWelcomeStoryContent(
     val reduced = onboardingReducedMotion()
     var index by remember { mutableIntStateOf(0) }
     var manualPause by remember { mutableStateOf<Boolean?>(null) }
+    val manualPauseRef = remember { AtomicReference<Boolean?>(null) }
+    val reducedRef = remember { AtomicReference(reduced) }
+    reducedRef.set(reduced)
     val paused = manualPause ?: reduced
-    val latestPaused by rememberUpdatedState(paused)
     var host by remember { mutableStateOf<WelcomeVideoHost?>(null) }
     var foregrounded by remember { mutableStateOf(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
     var foregroundGeneration by remember { mutableIntStateOf(0) }
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
     val posterJobRef = remember { AtomicReference<Job?>(null) }
     LaunchedEffect(reduced) {
-        if (reduced && manualPause == false) manualPause = null
+        if (reduced && manualPause == false) {
+            manualPauseRef.set(null)
+            manualPause = null
+        }
     }
     LaunchedEffect(index, foregrounded, foregroundGeneration, containerSize) {
         posterJobRef.getAndSet(null)?.cancel()
@@ -179,13 +184,15 @@ internal fun OnboardingWelcomeStoryContent(
                 Lifecycle.Event.ON_START -> {
                     foregrounded = true
                     foregroundGeneration++
-                    host?.updatePlayback(foregrounded = true, paused = latestPaused)
+                    val currentPaused = manualPauseRef.get() ?: reducedRef.get()
+                    host?.updatePlayback(foregrounded = true, paused = currentPaused)
                 }
                 Lifecycle.Event.ON_STOP -> {
                     foregrounded = false
                     posterJobRef.getAndSet(null)?.cancel()
                     posterHolder.clear()
-                    host?.updatePlayback(foregrounded = false, paused = latestPaused)
+                    val currentPaused = manualPauseRef.get() ?: reducedRef.get()
+                    host?.updatePlayback(foregrounded = false, paused = currentPaused)
                 }
                 Lifecycle.Event.ON_CREATE,
                 Lifecycle.Event.ON_RESUME,
@@ -254,7 +261,12 @@ internal fun OnboardingWelcomeStoryContent(
                     Text(if (index == scene) "●" else "○", color = accent)
                 }
             }
-            TextButton(onClick = { manualPause = !paused }) { Text(if (paused) "Play" else "Pause", color = accent, fontSize = 12.sp) }
+            TextButton(onClick = {
+                val nextManual = !(manualPauseRef.get() ?: reducedRef.get())
+                manualPauseRef.set(nextManual)
+                manualPause = nextManual
+                host?.updatePlayback(foregrounded = foregrounded, paused = nextManual)
+            }) { Text(if (paused) "Play" else "Pause", color = accent, fontSize = 12.sp) }
         }
     }
 }
@@ -277,7 +289,9 @@ internal class WelcomeVideoHost(
         var prepared: Boolean = false,
         var started: Boolean = false,
         var seekCompleted: Boolean = false,
-        var surfaceUpdatedAfterPrepare: Boolean = false,
+        var preSeekTimestampNs: Long = 0L,
+        var decodedFrameReady: Boolean = false,
+        var postFrameCheckScheduled: Boolean = false,
         var firstFrameRendered: Boolean = false,
         var retired: Boolean = false,
         var surfaceListener: TextureView.SurfaceTextureListener? = null,
@@ -365,7 +379,7 @@ internal class WelcomeVideoHost(
         current = null
         releaseClip(previousOutgoing)
         outgoing?.player?.let { runCatching { it.pause() } }
-        val clip = Clip(TextureView(hostContext).apply { alpha = 0f })
+        val clip = Clip(TextureView(hostContext).apply { alpha = HIDDEN_TEXTURE_ALPHA })
         current = clip
         val listener = object : TextureView.SurfaceTextureListener {
             override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
@@ -374,7 +388,7 @@ internal class WelcomeVideoHost(
 
             override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) = Unit
             override fun onSurfaceTextureUpdated(texture: SurfaceTexture) {
-                onClipSurfaceUpdated(clip)
+                onClipSurfaceUpdated(clip, texture.timestamp)
             }
             override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean = onClipSurfaceDestroyed(clip)
         }
@@ -414,9 +428,15 @@ internal class WelcomeVideoHost(
         val resumeAtMs = savedPositionMs
         savedPositionMs = 0
         val seekTargetMs = if (resumeAtMs > 0) resumeAtMs else if (!playing) 1 else 0
+        clip.preSeekTimestampNs = clip.view.surfaceTexture?.timestamp ?: 0L
+        clip.decodedFrameReady = false
+        clip.postFrameCheckScheduled = false
         clip.seekCompleted = seekTargetMs <= 0
         if (seekTargetMs > 0) {
-            clip.surfaceUpdatedAfterPrepare = false
+            if (!playing) {
+                // Keep alpha strictly > 0f (< 0.5/255) so HWUI runs TextureView.draw()/updateTexImage() while remaining invisible over the poster.
+                clip.view.alpha = HIDDEN_TEXTURE_ALPHA
+            }
             expectedPlayer.setOnSeekCompleteListener {
                 onClipSeekComplete(clip, expectedPlayer)
             }
@@ -434,31 +454,56 @@ internal class WelcomeVideoHost(
     internal fun onClipSeekComplete(clip: Clip, expectedPlayer: MediaPlayer) {
         if (released || clip.retired || !activeForeground || current !== clip || clip.player !== expectedPlayer) return
         clip.seekCompleted = true
-        if (!playing && clip.surfaceUpdatedAfterPrepare) {
-            revealClip(clip, expectedPlayer)
-        }
+        tryRevealClip(clip, expectedPlayer)
     }
 
-    internal fun onClipSurfaceUpdated(clip: Clip) {
+    internal fun onClipSurfaceUpdated(clip: Clip, frameTimestampNs: Long) {
         if (released || clip.retired || !activeForeground || current !== clip || !clip.prepared) return
-        clip.surfaceUpdatedAfterPrepare = true
         val player = clip.player ?: return
-        if (clip.seekCompleted) {
-            revealClip(clip, player)
+        if (isChangedVideoTimestamp(clip, frameTimestampNs)) {
+            clip.decodedFrameReady = true
+            tryRevealClip(clip, player)
+        } else if (!clip.postFrameCheckScheduled) {
+            schedulePostFrameCheck(clip, player)
         }
     }
 
     internal fun onClipInfo(clip: Clip, expectedPlayer: MediaPlayer, what: Int) {
         if (released || clip.retired || !activeForeground || current !== clip || clip.player !== expectedPlayer) return
         if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
-            revealClip(clip, expectedPlayer)
+            val ts = clip.view.surfaceTexture?.timestamp ?: 0L
+            if (isChangedVideoTimestamp(clip, ts)) {
+                clip.decodedFrameReady = true
+                tryRevealClip(clip, expectedPlayer)
+            } else if (!clip.postFrameCheckScheduled) {
+                schedulePostFrameCheck(clip, expectedPlayer)
+            }
         }
     }
 
-    private fun revealClip(clip: Clip, expectedPlayer: MediaPlayer) {
+    private fun isChangedVideoTimestamp(clip: Clip, timestampNs: Long): Boolean =
+        timestampNs > 0L && timestampNs != clip.preSeekTimestampNs
+
+    private fun schedulePostFrameCheck(clip: Clip, expectedPlayer: MediaPlayer) {
+        clip.postFrameCheckScheduled = true
+        clip.view.postOnAnimation {
+            clip.postFrameCheckScheduled = false
+            if (released || clip.retired || !activeForeground || current !== clip || !clip.prepared || clip.player !== expectedPlayer) {
+                return@postOnAnimation
+            }
+            val postTs = clip.view.surfaceTexture?.timestamp ?: 0L
+            if (isChangedVideoTimestamp(clip, postTs)) {
+                clip.decodedFrameReady = true
+                tryRevealClip(clip, expectedPlayer)
+            }
+        }
+    }
+
+    private fun tryRevealClip(clip: Clip, expectedPlayer: MediaPlayer) {
         if (released || clip.retired || !activeForeground || current !== clip || clip.player !== expectedPlayer || clip.firstFrameRendered) {
             return
         }
+        if (!clip.seekCompleted || !clip.decodedFrameReady) return
         clip.firstFrameRendered = true
         val animator = clip.view.animate()
         if (animator != null) {
@@ -548,5 +593,9 @@ internal class WelcomeVideoHost(
         activeForeground = false
         playing = false
         releaseClips()
+    }
+
+    private companion object {
+        const val HIDDEN_TEXTURE_ALPHA = 0.002f
     }
 }

@@ -253,18 +253,15 @@ class OnboardingBitmapHygieneDeviceTest {
             assertTrue(videoHost?.current?.player?.isPlaying == true)
         }
 
-        // Manual Pause -> ON_STOP -> verify synchronous release while stopped -> ON_START preserves pause and position.
-        compose.onNodeWithText("Pause").assertIsDisplayed().performClick()
-        compose.onNodeWithText("Play").assertIsDisplayed()
+        // Manual Pause -> immediate ON_STOP (without waiting for Compose recomposition) -> verify synchronous release -> ON_START preserves pause and position.
         var pausedPositionMs = 0
         compose.runOnIdle {
-            val player = videoHost?.current?.player
-            assertFalse(player?.isPlaying ?: true)
-            pausedPositionMs = player?.currentPosition ?: 0
-            assertTrue("Expected playback position > 0 before ON_STOP", pausedPositionMs > 0)
+            pausedPositionMs = videoHost?.current?.player?.currentPosition ?: 0
+            assertTrue("Expected playback position > 0 before Pause", pausedPositionMs > 0)
         }
         val weakPoster = captureWeakPoster(posterHolder)
         val readOnStart = observeNextOnStart { videoHost }
+        compose.onNodeWithText("Pause").assertIsDisplayed().performClick()
 
         compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
         val host = videoHost!!

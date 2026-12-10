@@ -297,13 +297,23 @@ internal class WelcomeVideoHost(
         private set
     internal var failed = false
         private set
+    internal var savedPositionMs = 0
+        private set
     private var restorePausedClipOnForeground = false
 
     fun updatePlayback(foregrounded: Boolean, paused: Boolean) {
         if (released) return
         activeForeground = foregrounded
         if (!foregrounded) {
-            restorePausedClipOnForeground = current != null || restorePausedClipOnForeground
+            val active = current
+            if (active != null) {
+                restorePausedClipOnForeground = true
+                if (active.prepared) {
+                    savedPositionMs = runCatching { active.player?.currentPosition ?: 0 }
+                        .getOrDefault(0)
+                        .coerceAtLeast(0)
+                }
+            }
             playing = false
             releaseClips()
             return
@@ -314,10 +324,10 @@ internal class WelcomeVideoHost(
         if (!playing) {
             if (active == null) {
                 if (restorePausedClipOnForeground) {
-                    select(index)
+                    selectInternal(index, resetPosition = false)
                 }
             } else if (ended) {
-                select(index)
+                selectInternal(index, resetPosition = true)
             } else if (active.started) {
                 runCatching { active.player?.pause() }
             }
@@ -325,7 +335,7 @@ internal class WelcomeVideoHost(
         }
         restorePausedClipOnForeground = false
         if (active == null || ended) {
-            select(if (ended) (index + 1) % welcomeScenes.size else index)
+            selectInternal(if (ended) (index + 1) % welcomeScenes.size else index, resetPosition = !ended)
         } else if (active.prepared) {
             runCatching {
                 active.player?.start()
@@ -335,8 +345,15 @@ internal class WelcomeVideoHost(
     }
 
     fun select(scene: Int) {
+        selectInternal(scene, resetPosition = true)
+    }
+
+    private fun selectInternal(scene: Int, resetPosition: Boolean) {
         if (released || !activeForeground) return
         restorePausedClipOnForeground = false
+        if (resetPosition) {
+            savedPositionMs = 0
+        }
         failed = false
         index = scene
         onScene(scene)
@@ -390,13 +407,18 @@ internal class WelcomeVideoHost(
     internal fun onClipPrepared(clip: Clip, expectedPlayer: MediaPlayer) {
         if (released || clip.retired || !activeForeground || current !== clip || clip.player !== expectedPlayer) return
         clip.prepared = true
+        val resumeAtMs = savedPositionMs
+        savedPositionMs = 0
         if (playing) {
+            if (resumeAtMs > 0) {
+                runCatching { expectedPlayer.seekTo(resumeAtMs) }
+            }
             runCatching {
                 expectedPlayer.start()
                 clip.started = true
             }
         } else {
-            runCatching { expectedPlayer.seekTo(1) }
+            runCatching { expectedPlayer.seekTo(if (resumeAtMs > 0) resumeAtMs else 1) }
         }
     }
 
@@ -489,6 +511,7 @@ internal class WelcomeVideoHost(
         if (released) return
         released = true
         restorePausedClipOnForeground = false
+        savedPositionMs = 0
         activeForeground = false
         playing = false
         releaseClips()

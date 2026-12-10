@@ -291,11 +291,17 @@ class OnboardingBitmapHygieneTest {
         assertNotNull(clip2)
         assertFalse(clip2!!.retired)
 
-        // Surface destruction on clip2 retires it idempotently and clears host.current WITHOUT calling removeView during detach.
-        assertTrue(clip2.surfaceListener!!.onSurfaceTextureDestroyed(SurfaceTexture(0)))
-        assertTrue(clip2.retired)
+        // Explicit select(2) resets any saved resume position instead of carrying scene 1's position to scene 2.
+        host.select(2)
+        assertEquals(0, host.savedPositionMs)
+        val clip3 = host.current
+        assertNotNull(clip3)
+
+        // Surface destruction on clip3 retires it idempotently and clears host.current WITHOUT calling removeView during detach.
+        assertTrue(clip3!!.surfaceListener!!.onSurfaceTextureDestroyed(SurfaceTexture(0)))
+        assertTrue(clip3.retired)
         assertNull(host.current)
-        assertTrue(host.onClipSurfaceDestroyed(clip2))
+        assertTrue(host.onClipSurfaceDestroyed(clip3))
 
         // Terminal release() permanently prevents further select/updatePlayback.
         host.release()

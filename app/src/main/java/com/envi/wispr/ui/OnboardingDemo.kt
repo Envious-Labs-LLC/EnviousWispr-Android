@@ -51,6 +51,7 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -387,7 +388,7 @@ private fun AppsScene(t: Float, iconWall: ClearableIconWall, wallVersion: Int, l
         val columns = (maxWidth / pitch).toInt() + 2
         val rows = (maxHeight / pitch).toInt() + 3
         val bg = palette.background
-        Canvas(Modifier.fillMaxSize()) {
+        Canvas(Modifier.fillMaxSize().testTag("onboarding_demo_icon_wall")) {
             // Read scalar version inside draw scope so updates to ClearableIconWall invalidate Canvas without retaining ImageBitmaps in Compose slots.
             if (wallVersion < 0) return@Canvas
             val icons = iconWall.snapshot()

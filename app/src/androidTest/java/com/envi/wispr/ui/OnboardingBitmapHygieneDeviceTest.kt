@@ -8,8 +8,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.lifecycle.Lifecycle
@@ -26,6 +29,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.lang.ref.ReferenceQueue
 import java.lang.ref.WeakReference
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -35,24 +39,40 @@ import java.util.concurrent.atomic.AtomicReference
  * Product Outcome (Device, testing-philosophy.md):
  * Verifies on real Android lifecycle transitions (`RESUMED -> CREATED (ON_STOP) -> RESUMED`) that:
  * 1. While stopped (BEFORE returning to STARTED, Activity alive), Compose/Canvas/OnboardingViewModel
- *    release all Java references to demo icons and downsampled RGB_565 welcome poster bitmaps.
+ *    release all Java references to demo icons and downsampled RGB_565 welcome poster bitmaps, and
+ *    icon wall Canvas actually renders non-background pixels before ON_STOP and after RESUMED.
  * 2. Reduced motion keeps the initial welcome poster static (no MediaPlayer clip until Play is tapped),
- *    manual Pause preserves pause synchronously on ON_START, stopping mid-prepareAsync retires the targeted
- *    clip cleanly, and resumed explicit Play renders a visible frame (`alpha == 1f`, `isPlaying == true`).
+ *    manual Pause preserves pause synchronously on ON_START and clip position across stop/start,
+ *    stopping mid-prepareAsync retires the targeted clip cleanly, and resumed explicit Play renders
+ *    a visible frame (`alpha == 1f`, `isPlaying == true`).
  */
 @RunWith(AndroidJUnit4::class)
 class OnboardingBitmapHygieneDeviceTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
-    private fun awaitGarbageCollection(refs: List<WeakReference<*>>) {
-        repeat(10) {
-            if (refs.all { it.get() == null }) return
+    /**
+     * Runs GC and verifies a freshly unreferenced canary was collected before judging target
+     * [WeakReference]s, distinguishing delayed GC from a genuine retention leak.
+     */
+    private fun awaitCollectionWithCanary(refs: List<WeakReference<*>>) {
+        val queue = ReferenceQueue<ByteArray>()
+        var canary: ByteArray? = ByteArray(64 * 1024)
+        val canaryRef = WeakReference(canary, queue)
+        canary = null
+        var gcCompleted = false
+        repeat(15) {
             Runtime.getRuntime().gc()
             System.runFinalization()
             Runtime.getRuntime().gc()
-            if (refs.all { it.get() == null }) return
+            if (queue.poll() != null || canaryRef.get() == null) {
+                gcCompleted = true
+                if (refs.all { it.get() == null }) return
+            }
             Thread.sleep(50)
         }
+        assertTrue("ART GC did not sweep the unreferenced canary within budget", gcCompleted)
+        val retained = refs.count { it.get() != null }
+        assertEquals("Retained $retained pre-stop bitmap reference(s) across a completed GC cycle", 0, retained)
     }
 
     private fun captureWeakIcons(model: OnboardingViewModel): List<WeakReference<ImageBitmap>> =
@@ -60,6 +80,22 @@ class OnboardingBitmapHygieneDeviceTest {
 
     private fun captureWeakPoster(holder: ClearablePosterHolder): WeakReference<Bitmap?> =
         WeakReference(holder.snapshot())
+
+    private fun assertIconWallRenderedNonUniformPixels() {
+        val wallImage = compose.onNodeWithTag("onboarding_demo_icon_wall").captureToImage()
+        val pixels = wallImage.toPixelMap()
+        assertTrue("Expected positive icon wall bounds", pixels.width > 16 && pixels.height > 16)
+        val baseline = pixels[0, 0]
+        var distinct = 0
+        val stepX = (pixels.width / 16).coerceAtLeast(1)
+        val stepY = (pixels.height / 16).coerceAtLeast(1)
+        for (y in 0 until pixels.height step stepY) {
+            for (x in 0 until pixels.width step stepX) {
+                if (pixels[x, y] != baseline) distinct++
+            }
+        }
+        assertTrue("Expected rendered icon pixels inside demo Canvas, found only $distinct distinct samples", distinct > 5)
+    }
 
     private data class OnStartSnapshot(
         val activeForeground: Boolean,
@@ -115,6 +151,8 @@ class OnboardingBitmapHygieneDeviceTest {
         val model = ViewModelProvider(compose.activity)[OnboardingViewModel::class.java]
         compose.onNodeWithText("99+ apps. One button.").assertIsDisplayed()
         compose.waitUntil(timeoutMillis = 10_000) { model.iconWall.snapshot().isNotEmpty() || model.demoIcons.value.isNotEmpty() }
+        compose.waitForIdle()
+        assertIconWallRenderedNonUniformPixels()
         val weakIcons = captureWeakIcons(model)
         assertTrue("Expected at least one loaded demo icon", weakIcons.isNotEmpty())
 
@@ -124,14 +162,14 @@ class OnboardingBitmapHygieneDeviceTest {
             assertTrue("iconWall must be empty while ON_STOP", model.iconWall.snapshot().isEmpty())
             assertTrue("demoIcons flow must be empty while ON_STOP", model.demoIcons.value.isEmpty())
         }
-        awaitGarbageCollection(weakIcons)
-        val retained = weakIcons.count { it.get() != null }
-        assertEquals("Compose/ViewModel retained $retained pre-stop demo ImageBitmaps while stopped", 0, retained)
+        awaitCollectionWithCanary(weakIcons)
 
-        // Return to STARTED/RESUMED: demo icons reload cleanly on the icon wall scene.
+        // Return to STARTED/RESUMED: demo icons reload and render onto the Canvas again.
         compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
         compose.onNodeWithText("99+ apps. One button.").assertIsDisplayed()
         compose.waitUntil(timeoutMillis = 10_000) { model.iconWall.snapshot().isNotEmpty() }
+        compose.waitForIdle()
+        assertIconWallRenderedNonUniformPixels()
     }
 
     @Test
@@ -172,7 +210,7 @@ class OnboardingBitmapHygieneDeviceTest {
 
         compose.waitUntil(timeoutMillis = 10_000) {
             val clip = videoHost?.current
-            posterHolder.snapshot() != null && clip?.prepared == true && clip.started
+            posterHolder.snapshot() != null && clip?.prepared == true && clip.started && (clip.player?.currentPosition ?: 0) > 250
         }
         compose.runOnIdle {
             val decoded = posterHolder.snapshot()!!
@@ -180,11 +218,15 @@ class OnboardingBitmapHygieneDeviceTest {
             assertTrue(videoHost?.current?.player?.isPlaying == true)
         }
 
-        // Manual Pause -> ON_STOP -> verify synchronous release while stopped -> ON_START preserves pause.
+        // Manual Pause -> ON_STOP -> verify synchronous release while stopped -> ON_START preserves pause and position.
         compose.onNodeWithText("Pause").assertIsDisplayed().performClick()
         compose.onNodeWithText("Play").assertIsDisplayed()
+        var pausedPositionMs = 0
         compose.runOnIdle {
-            assertFalse(videoHost?.current?.player?.isPlaying ?: true)
+            val player = videoHost?.current?.player
+            assertFalse(player?.isPlaying ?: true)
+            pausedPositionMs = player?.currentPosition ?: 0
+            assertTrue("Expected playback position > 0 before ON_STOP", pausedPositionMs > 0)
         }
         val weakPoster = captureWeakPoster(posterHolder)
         val readOnStart = observeNextOnStart { videoHost }
@@ -195,8 +237,8 @@ class OnboardingBitmapHygieneDeviceTest {
         assertNull("Current clip must be null on ON_STOP", host.current)
         assertNull("Outgoing clip must be null on ON_STOP", host.outgoing)
         assertFalse("Host must remain recoverable on ON_STOP", host.released)
-        awaitGarbageCollection(listOf(weakPoster))
-        assertNull("Canvas/Compose retained pre-stop poster Bitmap while stopped", weakPoster.get())
+        assertTrue("Clip position should be saved across backgrounding", host.savedPositionMs >= pausedPositionMs - 100)
+        awaitCollectionWithCanary(listOf(weakPoster))
 
         // Return to RESUMED and verify what synchronous ON_START recorded before RESUMED/Compose frame.
         compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
@@ -210,7 +252,12 @@ class OnboardingBitmapHygieneDeviceTest {
             posterHolder.snapshot() != null && host.current?.prepared == true
         }
         compose.runOnIdle {
-            assertFalse("Resumed clip under manual Pause must stay paused", host.current?.player?.isPlaying ?: true)
+            val resumedPlayer = host.current?.player
+            assertFalse("Resumed clip under manual Pause must stay paused", resumedPlayer?.isPlaying ?: true)
+            assertTrue(
+                "Expected resumed clip position near $pausedPositionMs ms, got ${resumedPlayer?.currentPosition}",
+                (resumedPlayer?.currentPosition ?: 0) >= (pausedPositionMs - 250).coerceAtLeast(1),
+            )
         }
         compose.onNodeWithText("Play").assertIsDisplayed()
 

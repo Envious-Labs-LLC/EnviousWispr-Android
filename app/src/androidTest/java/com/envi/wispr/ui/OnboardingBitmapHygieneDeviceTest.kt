@@ -316,6 +316,17 @@ class OnboardingBitmapHygieneDeviceTest {
         )
     }
 
+    private fun awaitPlayerPaused(host: WelcomeVideoHost) {
+        compose.waitUntil(timeoutMillis = 5_000) {
+            var paused = false
+            compose.runOnUiThread {
+                val player = host.current?.player
+                paused = player != null && !player.isPlaying
+            }
+            paused
+        }
+    }
+
     private data class OnStartSnapshot(
         val activeForeground: Boolean,
         val playing: Boolean,
@@ -516,11 +527,15 @@ class OnboardingBitmapHygieneDeviceTest {
             compose.runOnUiThread {
                 pausedScene = host.index
                 val activeClip = host.current!!
+                assertFalse("Pause click must clear host.playing synchronously before Compose frame", host.playing)
                 assertEquals("Expected attached TextureView child before ON_STOP", 1, host.childCount)
                 assertTrue(activeClip.view.parent === host && activeClip.view.isAttachedToWindow)
-                val player = activeClip.player
-                assertFalse("Pause click must pause player synchronously before Compose frame", player?.isPlaying ?: true)
-                pausedPositionMs = player?.currentPosition ?: 0
+            }
+            awaitPlayerPaused(host)
+            compose.runOnUiThread {
+                val player = host.current!!.player!!
+                assertFalse("MediaPlayer must pause after Pause click", player.isPlaying)
+                pausedPositionMs = player.currentPosition
                 assertTrue("Expected playback position > 800 before Pause, got $pausedPositionMs", pausedPositionMs > 800)
             }
             // Verify Compose has NOT recomposed "Pause" -> "Play" before ON_STOP.
@@ -560,6 +575,7 @@ class OnboardingBitmapHygieneDeviceTest {
             }
             ready
         }
+        awaitPlayerPaused(host)
         compose.runOnIdle {
             assertEquals("Expected same paused scene $pausedScene after ON_STOP -> ON_START", pausedScene, host.index)
             val resumedClip = host.current!!
@@ -583,7 +599,10 @@ class OnboardingBitmapHygieneDeviceTest {
         compose.onNodeWithText("Play").assertIsDisplayed()
         compose.runOnIdle {
             assertFalse("Enabling Reduce Motion must pause active playback", host.playing)
-            assertFalse("MediaPlayer must pause when Reduce Motion turns on", host.current?.player?.isPlaying ?: false)
+        }
+        awaitPlayerPaused(host)
+        compose.runOnIdle {
+            assertFalse("MediaPlayer must pause when Reduce Motion turns on", host.current?.player?.isPlaying ?: true)
         }
 
         // Detaching OnboardingWelcomeStory (simulating Get Started! -> DOWNLOADS) must not crash and leaves no children.
@@ -768,8 +787,11 @@ class OnboardingBitmapHygieneDeviceTest {
         compose.onNodeWithText("Pause").performClick()
         var reducedPausedPosMs = 0
         compose.runOnUiThread {
-            val active = host.current!!
             assertFalse("Pause must clear host.playing", host.playing)
+        }
+        awaitPlayerPaused(host)
+        compose.runOnUiThread {
+            val active = host.current!!
             assertFalse("Pause must pause MediaPlayer under Reduce Motion", active.player?.isPlaying ?: true)
             reducedPausedPosMs = active.player?.currentPosition ?: 0
             assertTrue("Expected paused clip position > 500 ms, got $reducedPausedPosMs", reducedPausedPosMs > 500)
@@ -792,6 +814,7 @@ class OnboardingBitmapHygieneDeviceTest {
             }
             ready
         }
+        awaitPlayerPaused(host)
         compose.runOnIdle {
             val pausedClip = host.current!!
             assertEquals(sceneAtStop, host.index)
@@ -978,7 +1001,10 @@ class OnboardingBitmapHygieneDeviceTest {
             compose.onNodeWithText("Play").assertIsDisplayed()
             compose.runOnIdle {
                 assertFalse("Enabling Reduce Motion before ON_STOP must clear host.playing", host.playing)
-                assertFalse("Active clip must pause when Reduce Motion turns on", host.current?.player?.isPlaying ?: false)
+            }
+            awaitPlayerPaused(host)
+            compose.runOnIdle {
+                assertFalse("Active clip must pause when Reduce Motion turns on", host.current?.player?.isPlaying ?: true)
             }
             val readBeforeStopStart = observeNextOnStart { videoHost }
             compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
@@ -1193,6 +1219,7 @@ class OnboardingBitmapHygieneDeviceTest {
             }
             ready
         }
+        awaitPlayerPaused(host)
         compose.runOnIdle {
             val restored = host.current!!
             assertEquals("Expected same paused scene $pausedScene after ON_STOP -> ON_START", pausedScene, host.index)

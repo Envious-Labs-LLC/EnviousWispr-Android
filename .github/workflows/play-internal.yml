@@ -18,6 +18,11 @@ on:
         required: false
         type: string
         default: ''
+      artifact_id:
+        description: 'Optional GitHub Actions unsigned-play-bundle artifact ID for multi-attempt runs'
+        required: false
+        type: string
+        default: ''
 permissions:
   contents: read
 concurrency:
@@ -141,13 +146,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SOURCE_RUN_ID: ${{ inputs.source_run_id }}
           CONFIRMED_UUID: ${{ inputs.confirmed_proguard_uuid }}
+          ARTIFACT_ID: ${{ inputs.artifact_id }}
         run: |
           python3 - <<'PY'
           import os, sys
           sys.path.insert(0, 'scripts/release')
           import retry_sentry
+          artifact_id = os.environ.get('ARTIFACT_ID', '').strip()
           plan, commit, version_code, released_at = retry_sentry.verify_source_run(
-              os.environ['GITHUB_REPOSITORY'], os.environ['SOURCE_RUN_ID'], os.environ['GH_TOKEN']
+              os.environ['GITHUB_REPOSITORY'], os.environ['SOURCE_RUN_ID'], os.environ['GH_TOKEN'], artifact_id
           )
           if plan == 'unsigned_with_confirmed_uuid' and not os.environ.get('CONFIRMED_UUID', '').strip():
               raise SystemExit(
@@ -156,6 +163,7 @@ jobs:
               )
           with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out_file:
               out_file.write(f"plan={plan}\n")
+              out_file.write(f"artifact_id={artifact_id}\n")
           with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as env_file:
               env_file.write(f"EXPECTED_COMMIT={commit}\n")
               env_file.write(f"EXPECTED_VERSION_CODE={version_code}\n")
@@ -175,13 +183,28 @@ jobs:
           path: dist
           run-id: ${{ inputs.source_run_id }}
           github-token: ${{ github.token }}
-      - if: github.event_name == 'workflow_dispatch' && (steps.source_run.outputs.plan == 'published_receipt' || steps.source_run.outputs.plan == 'unsigned_with_confirmed_uuid')
+      - if: github.event_name == 'workflow_dispatch' && (steps.source_run.outputs.plan == 'published_receipt' || steps.source_run.outputs.plan == 'unsigned_with_confirmed_uuid') && steps.source_run.outputs.artifact_id == ''
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: unsigned-play-bundle
           path: dist
           run-id: ${{ inputs.source_run_id }}
           github-token: ${{ github.token }}
+      - if: github.event_name == 'workflow_dispatch' && (steps.source_run.outputs.plan == 'published_receipt' || steps.source_run.outputs.plan == 'unsigned_with_confirmed_uuid') && steps.source_run.outputs.artifact_id != ''
+        name: Download exact unsigned-play-bundle artifact by ID
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ steps.source_run.outputs.artifact_id }}
+        run: |
+          python3 - <<'PY'
+          import os, sys
+          sys.path.insert(0, 'scripts/release')
+          import retry_sentry
+          retry_sentry.download_artifact_by_id(
+              os.environ['GITHUB_REPOSITORY'], os.environ['ARTIFACT_ID'], os.environ['GH_TOKEN'], 'dist'
+          )
+          PY
       - name: Verify bundle mapping parity and upload to Sentry before publish
         id: sentry_upload
         continue-on-error: ${{ github.event_name == 'push' }}

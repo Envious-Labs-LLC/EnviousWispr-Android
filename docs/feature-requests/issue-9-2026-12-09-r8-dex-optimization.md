@@ -265,7 +265,7 @@ Live Play release `364 (0.4.0)` ships unminified with **35.7 MB** uncompressed D
 
 - **Modules touched:** `app` (`build.gradle.kts`, `proguard-rules.pro`, `test-proguard-rules.pro`, new test), root `gradle.properties`, `scripts/release/build.sh`, `.github/workflows/play-internal.yml`.
 - **Modules NOT touched:** `:llama-android`, `:mnn-android`, `native/dictionary-tokenizer`, `accelerator-benchmark`, `app/src/main/java/**` runtime Kotlin code.
-- **Exact revert steps:** Set `isMinifyEnabled = false` / `isShrinkResources = false` in `app/build.gradle.kts` (or `git revert` the single PR commit); no database schema, preference key, or AIDL signature changes exist to migrate backward.
+- **Exact revert steps:** `git revert` the PR commit in full (turning off `isMinifyEnabled` alone is insufficient because `scripts/release/build.sh` and `scripts/release/publish.py` require R8 `proguard.map` parity and `< 10 MB` DEX); no database schema, preference key, or AIDL signature changes exist to migrate backward.
 
 ---
 

@@ -63,8 +63,10 @@ class R8ProguardContractTest {
                 gradle.contains("io.sentry.ProguardUuids="),
         )
         assertTrue(
-            "Expected release-only variant filter for Sentry debug meta",
-            gradle.contains("""selector().withBuildType("release")"""),
+            "Expected release-only variant filter and asset directory wiring for Sentry debug meta",
+            gradle.contains("""selector().withBuildType("release")""") &&
+                gradle.contains("addGeneratedSourceDirectory") &&
+                gradle.contains("GenerateSentryDebugMetaTask::outputDir"),
         )
     }
 
@@ -87,6 +89,10 @@ class R8ProguardContractTest {
             assertTrue("Missing native <methods> keep rule for $holder", pattern.containsMatchIn(rulesText))
         }
 
+        assertTrue(
+            "Must keep com.envi.wispr.** package prefix for DebugLogger.location()",
+            rulesText.contains("-keeppackagenames com.envi.wispr.**"),
+        )
         assertFalse("Must not over-keep entire app package", rulesText.contains("-keep class com.envi.wispr.**"))
         assertFalse("Must not add -dontwarn suppressions", rulesText.contains("-dontwarn"))
     }

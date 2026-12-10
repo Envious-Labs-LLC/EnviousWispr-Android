@@ -32,6 +32,10 @@
 # each class's real .kt/.java filename (# {"id":"sourceFile","fileName":"..."}).
 -keepattributes SourceFile,LineNumberTable
 
+# Keep com.envi.wispr.* package names so DebugLogger.location() identifies our own call sites
+# instead of falling back to Android framework frames (class and method names remain obfuscated).
+-keeppackagenames com.envi.wispr.**
+
 # Preserve retained Throwable class names: SentrySchema.THROWABLE_NAME requires
 # Throwable.javaClass.simpleName to end with Exception, Error, or Throwable.
 -keepnames class * extends java.lang.Throwable

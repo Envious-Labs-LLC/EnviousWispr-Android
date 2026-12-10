@@ -64,7 +64,7 @@ jobs:
           retention-days: 14
   upload-sentry-symbols:
     needs: build
-    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && needs.build.result == 'success')) && github.repository == 'Envious-Labs-LLC/EnviousWispr-Android' && github.ref == 'refs/heads/internal-testing' }}
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && needs.build.result == 'success')) && github.repository == 'Envious-Labs-LLC/EnviousWispr-Android' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     environment: play-internal
@@ -72,21 +72,56 @@ jobs:
       contents: read
       actions: read
     steps:
+      - name: Enforce internal-testing branch restriction
+        run: |
+          if [[ "$GITHUB_REF" != "refs/heads/internal-testing" ]]; then
+            echo "::error::Sentry symbol upload is restricted to refs/heads/internal-testing (got $GITHUB_REF); re-dispatch from branch internal-testing"
+            exit 1
+          fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
           persist-credentials: false
+      - if: github.event_name == 'push'
+        name: Record push provenance expectations
+        run: |
+          {
+            echo "EXPECTED_COMMIT=$GITHUB_SHA"
+            echo "EXPECTED_VERSION_CODE=$((GITHUB_RUN_NUMBER + 100))"
+            echo "RELEASE_TIMESTAMP="
+          } >> "$GITHUB_ENV"
       - if: github.event_name == 'push'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: unsigned-play-bundle
           path: dist
       - if: github.event_name == 'workflow_dispatch'
-        name: Validate source run id for symbol retry
+        name: Verify source run provenance for symbol retry
         env:
+          GH_TOKEN: ${{ github.token }}
           SOURCE_RUN_ID: ${{ inputs.source_run_id }}
         run: |
           [[ "$SOURCE_RUN_ID" =~ ^[0-9]+$ ]] || { echo "source_run_id must be a numeric workflow run ID"; exit 1; }
+          python3 - <<'PY'
+          import json, os, urllib.request
+          repo = os.environ['GITHUB_REPOSITORY']
+          run_id = os.environ['SOURCE_RUN_ID']
+          headers = {'Authorization': 'Bearer ' + os.environ['GH_TOKEN'], 'Accept': 'application/vnd.github+json'}
+          def get_json(url):
+              req = urllib.request.Request(url, headers=headers)
+              with urllib.request.urlopen(req, timeout=30) as resp:
+                  return json.loads(resp.read().decode('utf-8'))
+          run = get_json(f'https://api.github.com/repos/{repo}/actions/runs/{run_id}')
+          if run.get('path') != '.github/workflows/play-internal.yml' or run.get('event') != 'push' or run.get('head_branch') != 'internal-testing':
+              raise SystemExit(f"Invalid source run {run_id}: path={run.get('path')} event={run.get('event')} branch={run.get('head_branch')}")
+          jobs = get_json(f'https://api.github.com/repos/{repo}/actions/runs/{run_id}/jobs').get('jobs', [])
+          if not any(j.get('name') == 'build' and j.get('conclusion') == 'success' for j in jobs):
+              raise SystemExit(f"Source run {run_id} lacks a successful build job")
+          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as env_file:
+              env_file.write(f"EXPECTED_COMMIT={run['head_sha']}\n")
+              env_file.write(f"EXPECTED_VERSION_CODE={int(run['run_number']) + 100}\n")
+              env_file.write(f"RELEASE_TIMESTAMP={run['created_at']}\n")
+          PY
       - if: github.event_name == 'workflow_dispatch'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -106,7 +141,7 @@ jobs:
           SENTRY_PROJECT: ${{ secrets.SENTRY_PROJECT || vars.SENTRY_PROJECT }}
         run: |
           sentry_env="$(python3 - <<'PY'
-          import hashlib, json, shlex, sys, types
+          import hashlib, json, os, shlex, sys, types
           from pathlib import Path
           for name in ('google', 'google.auth', 'google.auth.transport', 'google.auth.transport.requests'):
               sys.modules.setdefault(name, types.ModuleType(name))
@@ -114,6 +149,8 @@ jobs:
           sys.path.insert(0, 'scripts/release')
           import publish
           receipt = json.loads(Path('dist/build.json').read_text(encoding='utf-8'))
+          if receipt.get('commit') != os.environ['EXPECTED_COMMIT'] or int(receipt['version_code']) != int(os.environ['EXPECTED_VERSION_CODE']):
+              raise SystemExit('Artifact provenance does not match verified source run')
           uuid_val = receipt['sentry_proguard_uuid']
           mapping_sha = hashlib.sha256(Path('dist/proguard-mapping.txt').read_bytes()).hexdigest()
           publish.read_aab_sentry_metadata(Path('dist/unsigned.aab'), uuid_val, mapping_sha)
@@ -129,6 +166,10 @@ jobs:
             exit 1
           fi
           SENTRY_RELEASE="com.envi.wispr@${VERSION_NAME}+${VERSION_CODE}"
+          finalize_args=(releases finalize "$SENTRY_RELEASE")
+          if [[ -n "${RELEASE_TIMESTAMP:-}" ]]; then
+            finalize_args+=(--released "$RELEASE_TIMESTAMP")
+          fi
           if ! (
             timeout 120 "$RUNNER_TEMP/sentry-cli" upload-proguard --uuid "$SENTRY_PROGUARD_UUID" dist/proguard-mapping.txt &&
             timeout 60 "$RUNNER_TEMP/sentry-cli" releases new "$SENTRY_RELEASE" &&
@@ -138,7 +179,7 @@ jobs:
              else
                echo "::warning::Build commit $BUILD_COMMIT unavailable; skipping commit association"
              fi || true) &&
-            timeout 60 "$RUNNER_TEMP/sentry-cli" releases finalize "$SENTRY_RELEASE"
+            timeout 60 "$RUNNER_TEMP/sentry-cli" "${finalize_args[@]}"
           ); then
             echo '::warning::Sentry symbol upload failed or timed out; Play publication continues'
             exit 1

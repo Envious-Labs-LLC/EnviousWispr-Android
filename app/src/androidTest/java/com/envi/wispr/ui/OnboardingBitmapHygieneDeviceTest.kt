@@ -173,8 +173,9 @@ class OnboardingBitmapHygieneDeviceTest {
 
     private fun assertIconWallRenderedLoadedIcons(icons: List<ImageBitmap>, fallbackThemeColors: List<Color>) {
         assertTrue("Expected non-empty loaded launcher icons", icons.isNotEmpty())
+        val seenArgb = HashSet<Int>()
         val realIconColors = ArrayList<Color>()
-        for (icon in icons.take(16)) {
+        for (icon in icons) {
             val bmp = icon.asAndroidBitmap()
             val minX = (bmp.width * 0.25f).toInt()
             val maxX = (bmp.width * 0.75f).toInt().coerceAtLeast(minX + 1)
@@ -183,7 +184,7 @@ class OnboardingBitmapHygieneDeviceTest {
             for (y in minY until maxY step ((maxY - minY) / 4).coerceAtLeast(1)) {
                 for (x in minX until maxX step ((maxX - minX) / 4).coerceAtLeast(1)) {
                     val argb = bmp.getPixel(x, y)
-                    if ((argb ushr 24) == 0xFF) {
+                    if ((argb ushr 24) == 0xFF && seenArgb.add(argb)) {
                         val c = Color(argb)
                         if (fallbackThemeColors.none { theme -> colorsClose(c, theme, maxChannelDiff = 0.14f) }) {
                             realIconColors.add(c)

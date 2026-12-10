@@ -161,6 +161,7 @@ internal object DebugLogger {
         val frames = throwable.stackTrace
         if (frames.isEmpty()) return "no frame"
         val frame = frames.firstOrNull { it.className.startsWith(APP_PACKAGE_PREFIX) } ?: frames[0]
-        return "${frame.className.substringAfterLast('.')}.${frame.methodName}:${frame.lineNumber}"
+        // Emit the full class name so obfuscated classes in different com.envi.wispr.* packages stay retraceable.
+        return "${frame.className}.${frame.methodName}:${frame.lineNumber}"
     }
 }

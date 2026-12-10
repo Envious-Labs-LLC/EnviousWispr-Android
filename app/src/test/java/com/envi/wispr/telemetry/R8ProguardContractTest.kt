@@ -93,6 +93,14 @@ class R8ProguardContractTest {
             "Must keep com.envi.wispr.** package prefix for DebugLogger.location()",
             rulesText.contains("-keeppackagenames com.envi.wispr.**"),
         )
+        assertTrue(
+            "Must keep AIDL IInterface Binder signatures for installed test APKs",
+            rulesText.contains("-keep class * implements android.os.IInterface { *; }"),
+        )
+        assertTrue(
+            "Must keep app Parcelable AIDL types",
+            rulesText.contains("-keep class com.envi.wispr.** implements android.os.Parcelable { *; }"),
+        )
         assertFalse("Must not over-keep entire app package", rulesText.contains("-keep class com.envi.wispr.**"))
         assertFalse("Must not add -dontwarn suppressions", rulesText.contains("-dontwarn"))
     }

@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
+import android.graphics.drawable.Drawable
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.graphics.drawable.toBitmap
@@ -194,14 +195,11 @@ internal class OnboardingViewModel(application: Application, private val saved: 
         val activities = queryLauncherActivities(pm, launcher)
             .filter { it.activityInfo.packageName != appContext.packageName }
             .take(DEMO_ICON_LIMIT)
-        val loaded = ArrayList<ImageBitmap>(activities.size)
-        for (info in activities) {
-            currentCoroutineContext().ensureActive()
-            runCatching { info.loadIcon(pm).toBitmap(size, size).asImageBitmap() }
-                .getOrNull()
-                ?.let(loaded::add)
-        }
-        return loaded
+        return decodeLauncherIconBitmaps(
+            entries = activities,
+            loadDrawable = { it.loadIcon(pm) },
+            rasterize = { it.toBitmap(size, size).asImageBitmap() },
+        )
     }
 
     fun coolEngines() = engines.stop()
@@ -391,4 +389,25 @@ internal class DemoIconLoader(
         iconWall.clear()
         iconsFlow.value = emptyList()
     }
+}
+
+/**
+ * Loads launcher drawables and rasterizes each icon sequentially while rechecking coroutine
+ * cancellation between lookup and bitmap allocation so stopped screens skip offscreen rendering.
+ */
+internal suspend fun <T> decodeLauncherIconBitmaps(
+    entries: List<T>,
+    loadDrawable: (T) -> Drawable?,
+    rasterize: (Drawable) -> ImageBitmap,
+): List<ImageBitmap> {
+    val loaded = ArrayList<ImageBitmap>(entries.size)
+    for (entry in entries) {
+        currentCoroutineContext().ensureActive()
+        val drawable = runCatching { loadDrawable(entry) }.getOrNull() ?: continue
+        currentCoroutineContext().ensureActive()
+        runCatching { rasterize(drawable) }
+            .getOrNull()
+            ?.let(loaded::add)
+    }
+    return loaded
 }

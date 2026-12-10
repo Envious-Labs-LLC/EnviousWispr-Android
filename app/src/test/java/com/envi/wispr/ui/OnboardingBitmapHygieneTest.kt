@@ -12,7 +12,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -160,6 +162,35 @@ class OnboardingBitmapHygieneTest {
         loader.load()
         scope.advanceUntilIdle()
         assertEquals(goodList, wall.snapshot())
+    }
+
+    @Test
+    fun decodeLauncherIconBitmapsSkipsRasterizationWhenCancelledDuringIconLookup() = runTest {
+        var rasterizeCalls = 0
+        val dummyDrawable = object : android.graphics.drawable.Drawable() {
+            override fun draw(canvas: android.graphics.Canvas) = Unit
+            override fun setAlpha(alpha: Int) = Unit
+            override fun setColorFilter(colorFilter: android.graphics.ColorFilter?) = Unit
+            @Deprecated("Deprecated in Java")
+            override fun getOpacity(): Int = android.graphics.PixelFormat.OPAQUE
+        }
+        lateinit var job: Job
+        job = launch {
+            decodeLauncherIconBitmaps(
+                entries = listOf("a"),
+                loadDrawable = {
+                    job.cancel()
+                    dummyDrawable
+                },
+                rasterize = {
+                    rasterizeCalls++
+                    stubImageBitmap()
+                },
+            )
+        }
+        job.join()
+        assertTrue(job.isCancelled)
+        assertEquals(0, rasterizeCalls)
     }
 
     @Test

@@ -77,7 +77,9 @@ jobs:
     if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && needs.build.result == 'success')) && github.repository == 'Envious-Labs-LLC/EnviousWispr-Android' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 18
-    environment: play-internal
+    environment:
+      name: play-internal
+      deployment: false
     permissions:
       contents: read
       actions: read
@@ -394,7 +396,9 @@ jobs:
     if: ${{ !cancelled() && github.repository == 'Envious-Labs-LLC/EnviousWispr-Android' && github.ref == 'refs/heads/internal-testing' && ((github.event_name == 'push' && needs.publish.outputs.play_confirmed == 'true') || (github.event_name == 'workflow_dispatch' && needs.upload-sentry-symbols.result == 'success' && needs.upload-sentry-symbols.outputs.can_finalize == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    environment: play-internal
+    environment:
+      name: play-internal
+      deployment: false
     permissions:
       contents: read
     steps:

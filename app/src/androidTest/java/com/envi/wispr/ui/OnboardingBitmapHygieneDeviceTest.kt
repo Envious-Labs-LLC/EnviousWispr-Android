@@ -236,13 +236,17 @@ class OnboardingBitmapHygieneDeviceTest {
             }
         }
 
+        // Wait on longer scene 1 (4.0s) so playback does not auto-advance across Pause -> ON_STOP.
+        compose.runOnUiThread { videoHost?.select(1) }
         compose.waitUntil(timeoutMillis = 10_000) {
             var ready = false
             compose.runOnUiThread {
                 val clip = videoHost?.current
                 val player = clip?.player
-                if (posterHolder.snapshot() != null && clip != null && clip.prepared && clip.started && player != null) {
-                    ready = player.currentPosition > 250
+                if (videoHost?.index == 1 && posterHolder.snapshot() != null && clip != null && clip.prepared && clip.started && player != null) {
+                    val pos = player.currentPosition
+                    val dur = player.duration
+                    ready = pos > 1_000 && dur > pos + 1_200
                 }
             }
             ready
@@ -253,46 +257,65 @@ class OnboardingBitmapHygieneDeviceTest {
             assertTrue(videoHost?.current?.player?.isPlaying == true)
         }
 
-        // Manual Pause -> immediate ON_STOP (without waiting for Compose recomposition) -> verify synchronous release -> ON_START preserves pause and position.
-        var pausedPositionMs = 0
-        compose.runOnIdle {
-            pausedPositionMs = videoHost?.current?.player?.currentPosition ?: 0
-            assertTrue("Expected playback position > 0 before Pause", pausedPositionMs > 0)
-        }
+        // Manual Pause with Compose frame clock paused -> immediate ON_STOP -> ON_START without an intervening Compose frame.
+        val host = videoHost!!
         val weakPoster = captureWeakPoster(posterHolder)
         val readOnStart = observeNextOnStart { videoHost }
-        compose.onNodeWithText("Pause").assertIsDisplayed().performClick()
+        var pausedScene = -1
+        var pausedPositionMs = 0
+        var onStartSnapshot: OnStartSnapshot? = null
+        try {
+            compose.mainClock.autoAdvance = false
+            compose.onNodeWithText("Pause").performClick()
+            compose.runOnUiThread {
+                pausedScene = host.index
+                val player = host.current?.player
+                assertFalse("Pause click must pause player synchronously before Compose frame", player?.isPlaying ?: true)
+                pausedPositionMs = player?.currentPosition ?: 0
+                assertTrue("Expected playback position > 1000 before Pause, got $pausedPositionMs", pausedPositionMs > 1_000)
+            }
+            // Verify Compose has NOT recomposed "Pause" -> "Play" before ON_STOP.
+            compose.onNodeWithText("Pause").assertExists()
 
-        compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
-        val host = videoHost!!
-        assertNull("Poster must be cleared synchronously on ON_STOP", posterHolder.snapshot())
-        assertNull("Current clip must be null on ON_STOP", host.current)
-        assertNull("Outgoing clip must be null on ON_STOP", host.outgoing)
-        assertFalse("Host must remain recoverable on ON_STOP", host.released)
-        assertTrue("Clip position should be saved across backgrounding", host.savedPositionMs >= pausedPositionMs - 100)
-        awaitCollectionWithCanary(listOf(weakPoster))
+            compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+            assertNull("Poster must be cleared synchronously on ON_STOP", posterHolder.snapshot())
+            assertNull("Current clip must be null on ON_STOP", host.current)
+            assertNull("Outgoing clip must be null on ON_STOP", host.outgoing)
+            assertFalse("Host must remain recoverable on ON_STOP", host.released)
+            assertTrue("Clip position should be saved across backgrounding", host.savedPositionMs >= pausedPositionMs - 100)
+            awaitCollectionWithCanary(listOf(weakPoster))
 
-        // Return to RESUMED and verify what synchronous ON_START recorded before RESUMED/Compose frame.
-        compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
-        val onStartSnapshot = readOnStart()
+            compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+            onStartSnapshot = readOnStart()
+            // Verify ON_START saw Pause BEFORE any Compose recomposition ran.
+            compose.onNodeWithText("Pause").assertExists()
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
         assertNotNull("Expected ON_START observer to capture host state", onStartSnapshot)
         assertTrue(onStartSnapshot!!.activeForeground)
         assertFalse("Manual Pause must keep host.playing=false synchronously on ON_START", onStartSnapshot.playing)
         assertTrue("Clip must begin re-preparing synchronously on ON_START", onStartSnapshot.hasCurrentClip)
 
         compose.waitUntil(timeoutMillis = 10_000) {
-            val clip = host.current
-            posterHolder.snapshot() != null && clip?.prepared == true && clip.seekCompleted && clip.firstFrameRendered && clip.view.alpha >= 0.99f
+            var ready = false
+            compose.runOnUiThread {
+                val clip = host.current
+                ready = posterHolder.snapshot() != null && clip != null && clip.prepared && clip.seekCompleted && clip.firstFrameRendered && clip.view.alpha >= 0.99f
+            }
+            ready
         }
         compose.runOnIdle {
+            assertEquals("Expected same paused scene $pausedScene after ON_STOP -> ON_START", pausedScene, host.index)
             val resumedClip = host.current!!
             val resumedPlayer = resumedClip.player
             assertFalse("Resumed clip under manual Pause must stay paused", resumedPlayer?.isPlaying ?: true)
             assertEquals("Restored paused frame must be visible (alpha 1f)", 1f, resumedClip.view.alpha, 0.01f)
             assertTextureViewHasRenderedNonSolidFrame(resumedClip.view)
+            val resumedPos = resumedPlayer?.currentPosition ?: 0
             assertTrue(
-                "Expected resumed clip position near $pausedPositionMs ms, got ${resumedPlayer?.currentPosition}",
-                (resumedPlayer?.currentPosition ?: 0) >= (pausedPositionMs - 250).coerceAtLeast(1),
+                "Expected resumed clip position in [${pausedPositionMs - 250}..${pausedPositionMs + 500}] ms, got $resumedPos",
+                resumedPos in (pausedPositionMs - 250)..(pausedPositionMs + 500),
             )
         }
         compose.onNodeWithText("Play").assertIsDisplayed()
@@ -428,8 +451,13 @@ class OnboardingBitmapHygieneDeviceTest {
         assertTrue("Clip must begin re-preparing synchronously on ON_START", onStartSnapshot.hasCurrentClip)
 
         compose.waitUntil(timeoutMillis = 10_000) {
-            val active = host.current
-            active != null && active.prepared && active.started && active.firstFrameRendered && active.view.alpha >= 0.99f && active.player?.isPlaying == true
+            var ready = false
+            compose.runOnUiThread {
+                val active = host.current
+                val player = active?.player
+                ready = active != null && active.prepared && active.started && active.firstFrameRendered && active.view.alpha >= 0.99f && player != null && player.isPlaying
+            }
+            ready
         }
         compose.runOnUiThread {
             val active = host.current!!

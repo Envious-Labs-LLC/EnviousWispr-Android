@@ -156,6 +156,59 @@ class ReleaseBundleParityTests(unittest.TestCase):
         self.assertFalse(publish.verify_track_release_confirmed(FakeSession({'releases': []}), 999, notes))
         self.assertEqual(len(calls), 3)
 
+    def test_verify_track_release_published_editless_never_opens_edit(self):
+        publish = _load_publish_module()
+        calls = []
+
+        class FakeResponse:
+            def __init__(self, payload):
+                self.status_code = 200
+                self.ok = True
+                self._payload = payload
+                self.content = b'{}'
+
+            def json(self):
+                return self._payload
+
+        class FakeSession:
+            def __init__(self, payload):
+                self._payload = payload
+
+            def request(self, method, url, timeout=None, **kwargs):
+                calls.append((method, url))
+                if method == 'GET' and url == publish.RELEASES.format(track=publish.TRACK):
+                    return FakeResponse(self._payload)
+                raise AssertionError(f'Unexpected API call (must not open edits): {method} {url}')
+
+        commit = 'a' * 40
+        matching = {
+            'releases': [{
+                'releaseName': f'Internal build 999 ({commit[:7]})',
+                'releaseLifecycleState': 'RELEASE_LIFECYCLE_STATE_PUBLISHED',
+                'activeArtifacts': [{'versionCode': '999'}],
+            }]
+        }
+        self.assertTrue(publish.verify_track_release_published_editless(FakeSession(matching), 999, commit))
+        self.assertEqual(calls, [('GET', publish.RELEASES.format(track=publish.TRACK))])
+
+        calls.clear()
+        wrong_commit = {
+            'releases': [{
+                'releaseName': 'Internal build 999 (bbbbbbb)',
+                'releaseLifecycleState': 'RELEASE_LIFECYCLE_STATE_PUBLISHED',
+                'activeArtifacts': [{'versionCode': '999'}],
+            }]
+        }
+        self.assertFalse(publish.verify_track_release_published_editless(FakeSession(wrong_commit), 999, commit))
+        draft_only = {
+            'releases': [{
+                'releaseName': f'Internal build 999 ({commit[:7]})',
+                'releaseLifecycleState': 'RELEASE_LIFECYCLE_STATE_DRAFT',
+                'activeArtifacts': [{'versionCode': '999'}],
+            }]
+        }
+        self.assertFalse(publish.verify_track_release_published_editless(FakeSession(draft_only), 999, commit))
+
 
 if __name__ == '__main__':
     if '--unit-test' in sys.argv:

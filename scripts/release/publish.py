@@ -275,6 +275,27 @@ def validate_unsigned_dist(expected_commit, expected_version_code):
     return receipt, source, version, version_name, notes, expected_uuid, expected_map_sha256
 
 
+def release_summary_confirmed(summaries, version, expected_commit):
+    """True when edit-less track release summaries confirm this commit's version is published."""
+    expected_name = f'Internal build {version} ({expected_commit[:7]})'
+    for summary in summaries:
+        if summary.get('releaseLifecycleState') != 'RELEASE_LIFECYCLE_STATE_PUBLISHED':
+            continue
+        name = summary.get('releaseName')
+        if name and name != expected_name:
+            continue
+        artifacts = summary.get('activeArtifacts', [])
+        if any(int(a['versionCode']) == int(version) for a in artifacts if a.get('versionCode') is not None):
+            return True
+    return False
+
+
+def verify_track_release_published_editless(session, version, expected_commit):
+    """Verify track publication via edit-less GET tracks/{track}/releases (never invalidates active edits)."""
+    summaries = read_api(session, 'GET', RELEASES.format(track=quote(TRACK, safe=''))).get('releases', [])
+    return release_summary_confirmed(summaries, version, expected_commit)
+
+
 def verify_track_release_confirmed(session, version, notes):
     """Read-only verification edit against Google Play internal track without mutating releases."""
     verification = read_api(session, 'POST', ROOT, json={})['id']
@@ -291,7 +312,7 @@ def verify_track_release_confirmed(session, version, notes):
 
 
 def verify_published_only(expected_commit, expected_version_code):
-    """Verify an already-published version exists as completed on Google Play without republishing."""
+    """Verify an already-published version exists on Google Play without opening edits or republishing."""
     if os.environ.get('GITHUB_REPOSITORY') != 'Envious-Labs-LLC/EnviousWispr-Android' or os.environ.get('GITHUB_REF') != 'refs/heads/internal-testing':
         raise RuntimeError('Play verification is restricted to the internal-testing branch')
     receipt, _, version, version_name, notes, expected_uuid, expected_map_sha256 = validate_unsigned_dist(
@@ -299,8 +320,8 @@ def verify_published_only(expected_commit, expected_version_code):
     )
     credentials, _ = google.auth.default(scopes=['https://www.googleapis.com/auth/androidpublisher'])
     session = AuthorizedSession(credentials)
-    if not verify_track_release_confirmed(session, version, notes):
-        raise RuntimeError(f'Version {version} is not confirmed as completed on Google Play internal track; refusing Sentry recovery')
+    if not verify_track_release_published_editless(session, version, expected_commit):
+        raise RuntimeError(f'Version {version} is not confirmed as published on Google Play internal track; refusing Sentry recovery')
     verified = dict(
         receipt,
         package=PACKAGE,
@@ -383,6 +404,7 @@ def main():
             version_name=version_name,
             release_notes=notes,
             signed_sha256=signed_hash,
+            published_at=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
             status='completed',
         )
         (DIST / 'published.json').write_text(json.dumps(published, indent=2) + '\n')

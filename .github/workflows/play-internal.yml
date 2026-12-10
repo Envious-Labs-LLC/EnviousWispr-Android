@@ -77,6 +77,7 @@ jobs:
       version_name: ${{ steps.sentry_upload.outputs.version_name }}
       version_code: ${{ steps.sentry_upload.outputs.version_code }}
       build_commit: ${{ steps.sentry_upload.outputs.build_commit }}
+      released_at: ${{ steps.sentry_upload.outputs.released_at }}
     steps:
       - name: Enforce internal-testing branch restriction
         run: |
@@ -149,11 +150,14 @@ jobs:
           has_published = publish_ok and any(a.get('name') == 'published-play-bundle' and not a.get('expired') for a in artifacts)
           if not has_published and not any(a.get('name') == 'unsigned-play-bundle' and not a.get('expired') for a in artifacts):
               raise SystemExit(f"Source run {run_id} has neither published-play-bundle nor unsigned-play-bundle")
+          publish_job = next((j for j in jobs if j.get('name') == 'publish'), {})
+          fallback_released_at = publish_job.get('completed_at') or run.get('updated_at') or ''
           with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out_file:
               out_file.write(f"has_published_bundle={'true' if has_published else 'false'}\n")
           with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as env_file:
               env_file.write(f"EXPECTED_COMMIT={run['head_sha']}\n")
               env_file.write(f"EXPECTED_VERSION_CODE={int(run['run_number']) + 100}\n")
+              env_file.write(f"ORIGINAL_RELEASED_AT={fallback_released_at}\n")
           PY
       - if: github.event_name == 'workflow_dispatch' && steps.source_run.outputs.has_published_bundle == 'true'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -183,7 +187,7 @@ jobs:
           service_account: ${{ vars.PLAY_SERVICE_ACCOUNT }}
           project_id: ageless-domain-493017-j8
       - if: github.event_name == 'workflow_dispatch' && steps.source_run.outputs.has_published_bundle == 'false'
-        name: Verify published version on Google Play (read-only)
+        name: Verify published version on Google Play (edit-less GET)
         timeout-minutes: 2
         run: python3 scripts/release/publish.py --verify-only
       - name: Verify bundle mapping parity and upload to Sentry before publish
@@ -245,6 +249,7 @@ jobs:
                   out_file.write(f"version_name={receipt['version_name']}\n")
                   out_file.write(f"version_code={receipt['version_code']}\n")
                   out_file.write(f"build_commit={receipt['commit']}\n")
+                  out_file.write(f"released_at={receipt.get('published_at') or os.environ.get('ORIGINAL_RELEASED_AT', '')}\n")
           else:
               receipt = json.loads(Path('dist/build.json').read_text(encoding='utf-8'))
               if receipt.get('commit') != os.environ['EXPECTED_COMMIT'] or int(receipt['version_code']) != int(os.environ['EXPECTED_VERSION_CODE']):
@@ -334,6 +339,7 @@ jobs:
           DISPATCH_VERSION_NAME: ${{ needs.upload-sentry-symbols.outputs.version_name }}
           DISPATCH_VERSION_CODE: ${{ needs.upload-sentry-symbols.outputs.version_code }}
           DISPATCH_BUILD_COMMIT: ${{ needs.upload-sentry-symbols.outputs.build_commit }}
+          DISPATCH_RELEASED_AT: ${{ needs.upload-sentry-symbols.outputs.released_at }}
         run: |
           sentry_env="$(python3 - <<'PY'
           import json, os, re, shlex
@@ -342,6 +348,7 @@ jobs:
               version_name = os.environ['DISPATCH_VERSION_NAME'].strip()
               version_code = os.environ['DISPATCH_VERSION_CODE'].strip()
               build_commit = os.environ['DISPATCH_BUILD_COMMIT'].strip()
+              released_at = os.environ['DISPATCH_RELEASED_AT'].strip()
               if not version_name or not re.fullmatch(r'[0-9]+', version_code) or not re.fullmatch(r'[0-9a-f]{40}', build_commit):
                   raise SystemExit('Verified Sentry recovery outputs missing or malformed')
           else:
@@ -351,9 +358,13 @@ jobs:
               version_name = published['version_name']
               version_code = str(published['version_code'])
               build_commit = published['commit']
+              released_at = str(published.get('published_at') or '').strip()
+          if released_at and not re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z', released_at):
+              raise SystemExit(f'Malformed release timestamp: {released_at}')
           print(f'VERSION_NAME={shlex.quote(version_name)}')
           print(f'VERSION_CODE={shlex.quote(version_code)}')
           print(f'BUILD_COMMIT={shlex.quote(build_commit)}')
+          print(f'ORIGINAL_RELEASED_AT={shlex.quote(released_at)}')
           PY
           )"
           eval "$sentry_env"
@@ -372,6 +383,34 @@ jobs:
             warn_finalize "Missing SENTRY_AUTH_TOKEN, SENTRY_ORG, or SENTRY_PROJECT; skipping Sentry release finalization."
           fi
           SENTRY_RELEASE="com.envi.wispr@${VERSION_NAME}+${VERSION_CODE}"
+          ALREADY_FINALIZED="$(SENTRY_RELEASE="$SENTRY_RELEASE" python3 - <<'PY'
+          import json, os, urllib.error, urllib.parse, urllib.request
+          base = (os.environ.get('SENTRY_URL') or 'https://sentry.io').rstrip('/')
+          org = urllib.parse.quote(os.environ['SENTRY_ORG'], safe='')
+          rel = urllib.parse.quote(os.environ['SENTRY_RELEASE'], safe='')
+          req = urllib.request.Request(
+              f'{base}/api/0/organizations/{org}/releases/{rel}/',
+              headers={'Authorization': f"Bearer {os.environ['SENTRY_AUTH_TOKEN']}", 'Accept': 'application/json'},
+          )
+          try:
+              with urllib.request.urlopen(req, timeout=15) as resp:
+                  payload = json.loads(resp.read().decode('utf-8'))
+                  print('true' if payload.get('dateReleased') else 'false')
+          except urllib.error.HTTPError as exc:
+              if exc.code == 404:
+                  print('false')
+              else:
+                  raise SystemExit(f'Sentry release lookup failed with HTTP {exc.code}')
+          PY
+          )" || warn_finalize "Failed to query existing Sentry release state for $SENTRY_RELEASE."
+          if [[ "$ALREADY_FINALIZED" == "true" ]]; then
+            echo "Sentry release $SENTRY_RELEASE already finalized; skipping finalization to preserve original release date."
+            exit 0
+          fi
+          FINALIZE_ARGS=()
+          if [[ -n "${ORIGINAL_RELEASED_AT:-}" ]]; then
+            FINALIZE_ARGS=(--released "$ORIGINAL_RELEASED_AT")
+          fi
           if ! (
             curl --fail --location --silent --show-error --connect-timeout 10 --max-time 35 --retry 2 --retry-delay 2 https://downloads.sentry-cdn.com/sentry-cli/3.5.1/sentry-cli-Linux-x86_64 -o "$RUNNER_TEMP/sentry-cli" &&
             printf '%s  %s\n' 50a1618336cdbb908e5559d6b941f3aa0ef5f341abeca08de40ed8c0070450b4 "$RUNNER_TEMP/sentry-cli" | sha256sum --check &&
@@ -383,7 +422,7 @@ jobs:
              else
                echo "::warning::Build commit $BUILD_COMMIT unavailable; skipping commit association"
              fi || true) &&
-            timeout 60 "$RUNNER_TEMP/sentry-cli" releases finalize "$SENTRY_RELEASE"
+            timeout 60 "$RUNNER_TEMP/sentry-cli" releases finalize "$SENTRY_RELEASE" "${FINALIZE_ARGS[@]}"
           ); then
             warn_finalize "Sentry release finalization failed or timed out for $SENTRY_RELEASE."
           fi

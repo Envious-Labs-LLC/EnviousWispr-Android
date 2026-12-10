@@ -602,6 +602,7 @@ class OnboardingBitmapHygieneDeviceTest {
         }
         seekPlayingClipToPosition(host, targetMs = 1_000)
         compose.runOnIdle {
+            assertEquals("Expected Offline scene (index 1) after staging clip", 1, host.index)
             val decoded = posterHolder.snapshot()!!
             assertEquals(Bitmap.Config.RGB_565, decoded.config)
             assertTrue(host.current?.player?.isPlaying == true)
@@ -682,14 +683,13 @@ class OnboardingBitmapHygieneDeviceTest {
         assertNotNull("Expected non-null scene 1 poster before ON_STOP", weakPoster.get())
 
         // Manual Pause with Compose frame clock paused -> immediate ON_STOP -> ON_START without an intervening Compose frame.
-        var pausedScene = -1
         var pausedPositionMs = 0
         var onStartSnapshot: OnStartSnapshot? = null
         try {
             compose.mainClock.autoAdvance = false
             compose.onNodeWithText("Pause").performClick()
             compose.runOnUiThread {
-                pausedScene = host.index
+                assertEquals("Expected Offline scene (index 1) when Pause is tapped", 1, host.index)
                 val activeClip = host.current!!
                 assertFalse("Pause click must clear host.playing synchronously before Compose frame", host.playing)
                 assertEquals("Expected attached TextureView child before ON_STOP", 1, host.childCount)
@@ -741,7 +741,7 @@ class OnboardingBitmapHygieneDeviceTest {
         }
         awaitPlayerPaused(host)
         compose.runOnIdle {
-            assertEquals("Expected same paused scene $pausedScene after ON_STOP -> ON_START", pausedScene, host.index)
+            assertEquals("Expected restored paused clip on Offline scene (index 1) after ON_STOP -> ON_START", 1, host.index)
             val resumedClip = host.current!!
             val resumedPlayer = resumedClip.player
             assertFalse("Resumed clip under manual Pause must stay paused", resumedPlayer?.isPlaying ?: true)
@@ -916,6 +916,7 @@ class OnboardingBitmapHygieneDeviceTest {
         seekPlayingClipToPosition(host, targetMs = 1_000)
         compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
         val sceneAtStop = host.index
+        assertEquals("Expected Offline scene (index 1) at ON_STOP", 1, sceneAtStop)
         val savedAtStop = host.savedPositionMs
         assertNull(host.current)
         assertTrue("Expected nonzero savedPositionMs > 800 at ON_STOP, got $savedAtStop", savedAtStop > 800)
@@ -938,7 +939,7 @@ class OnboardingBitmapHygieneDeviceTest {
             ready
         }
         compose.runOnIdle {
-            assertEquals("Expected same scene $sceneAtStop after ON_STOP -> ON_START", sceneAtStop, host.index)
+            assertEquals("Expected Offline scene (index 1) after ON_STOP -> ON_START", 1, host.index)
             assertTextureViewHasRenderedNonSolidFrame(host.current!!.view)
             assertTrue(
                 "Expected first resumed position in [${savedAtStop - 250}..${savedAtStop + 500}] ms (never 0 ms restart), got $firstResumedPosMs",

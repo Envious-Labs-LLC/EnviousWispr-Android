@@ -267,7 +267,7 @@ jobs:
     needs: [build, upload-sentry-symbols]
     if: ${{ github.event_name == 'push' && !cancelled() && needs.build.result == 'success' && needs.upload-sentry-symbols.outputs.secrets_configured == 'true' && github.repository == 'Envious-Labs-LLC/EnviousWispr-Android' && github.ref == 'refs/heads/internal-testing' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 35
     environment: play-internal
     permissions:
       contents: read
@@ -304,7 +304,7 @@ jobs:
           project_id: ageless-domain-493017-j8
       - name: Sign and publish to internal testing
         id: play_publish
-        timeout-minutes: 10
+        timeout-minutes: 20
         run: python3 scripts/release/publish.py
       - name: Record confirmed Play publication outputs
         id: play_meta

@@ -99,8 +99,8 @@ def command(args, **kwargs):
     return result.stdout
 
 
-def api(session, method, url, **kwargs):
-    result = session.request(method, url, timeout=240, **kwargs)
+def api(session, method, url, timeout=240, **kwargs):
+    result = session.request(method, url, timeout=timeout, **kwargs)
     if not result.ok:
         raise RuntimeError(f'Google API {method} failed with {api_error(result)}')
     return result.json() if result.content else {}
@@ -305,17 +305,20 @@ def record_pre_commit_identity(version, version_name, commit, sentry_proguard_uu
             summary.flush()
 
 
-def verify_track_release_confirmed(session, version, notes):
+def verify_track_release_confirmed(session, version, notes, on_confirmed=None):
     """Read-only verification edit against Google Play internal track without mutating releases."""
-    verification = read_api(session, 'POST', ROOT, json={})['id']
+    verification = read_api(session, 'POST', ROOT, timeout=30, json={})['id']
     try:
-        state = read_api(session, 'GET', f'{ROOT}/{verification}/tracks/{TRACK}')
-        return release_confirmed(state, version, notes)
+        state = read_api(session, 'GET', f'{ROOT}/{verification}/tracks/{TRACK}', timeout=30)
+        confirmed = release_confirmed(state, version, notes)
+        if confirmed and on_confirmed is not None:
+            on_confirmed()
+        return confirmed
     finally:
         # Best effort, like the main edit's cleanup below: the verification edit is read-only, and a 5xx on
         # its delete (run 137, 2026-09-30: HTTP 503) must not turn a confirmed publication into a failure (#390).
         try:
-            api(session, 'DELETE', f'{ROOT}/{verification}')
+            api(session, 'DELETE', f'{ROOT}/{verification}', timeout=15)
         except Exception:
             pass
 
@@ -382,21 +385,23 @@ def main():
             api(session, 'POST', f'{ROOT}/{edit}:commit?{COMMIT_QUERY}')
         except Exception as error:
             commit_error = str(error)
-        committed = verify_track_release_confirmed(session, version, notes)
+        def write_published_receipt():
+            published = dict(
+                receipt,
+                package=PACKAGE,
+                track=TRACK,
+                version_name=version_name,
+                release_notes=notes,
+                signed_sha256=signed_hash,
+                published_at=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
+                status='completed',
+            )
+            (DIST / 'published.json').write_text(json.dumps(published, indent=2) + '\n')
+
+        committed = verify_track_release_confirmed(session, version, notes, on_confirmed=write_published_receipt)
         if not committed:
             reason = f' (commit: {commit_error})' if commit_error else ''
             raise RuntimeError(f'Publication not confirmed{reason}; inspect Play before retrying')
-        published = dict(
-            receipt,
-            package=PACKAGE,
-            track=TRACK,
-            version_name=version_name,
-            release_notes=notes,
-            signed_sha256=signed_hash,
-            published_at=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
-            status='completed',
-        )
-        (DIST / 'published.json').write_text(json.dumps(published, indent=2) + '\n')
         print(f'Confirmed {PACKAGE} version {version} ({version_name}) on Google Play internal testing')
         with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
             summary.write(
@@ -408,7 +413,7 @@ def main():
         if not committed:
             # Deleting an uncommitted edit is cleanup. A committed edit no longer exists.
             try:
-                api(session, 'DELETE', f'{ROOT}/{edit}')
+                api(session, 'DELETE', f'{ROOT}/{edit}', timeout=15)
             except Exception:
                 pass
 

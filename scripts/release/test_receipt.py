@@ -129,7 +129,7 @@ class ReleaseBundleParityTests(unittest.TestCase):
                 self._state_payload = state_payload
 
             def request(self, method, url, timeout=None, **kwargs):
-                calls.append((method, url))
+                calls.append((method, url, timeout))
                 if method == 'POST' and url == publish.ROOT:
                     return FakeResponse(200, {'id': 'edit-123'})
                 if method == 'GET' and url == f'{publish.ROOT}/edit-123/tracks/{publish.TRACK}':
@@ -146,11 +146,17 @@ class ReleaseBundleParityTests(unittest.TestCase):
                 'releaseNotes': [{'language': 'en-US', 'text': notes}],
             }]
         }
-        self.assertTrue(publish.verify_track_release_confirmed(FakeSession(confirmed_state), 999, notes))
+        events = []
+        self.assertTrue(
+            publish.verify_track_release_confirmed(
+                FakeSession(confirmed_state), 999, notes, on_confirmed=lambda: events.append(('confirmed', len(calls)))
+            )
+        )
+        self.assertEqual(events, [('confirmed', 2)])
         self.assertEqual(calls, [
-            ('POST', publish.ROOT),
-            ('GET', f'{publish.ROOT}/edit-123/tracks/{publish.TRACK}'),
-            ('DELETE', f'{publish.ROOT}/edit-123'),
+            ('POST', publish.ROOT, 30),
+            ('GET', f'{publish.ROOT}/edit-123/tracks/{publish.TRACK}', 30),
+            ('DELETE', f'{publish.ROOT}/edit-123', 15),
         ])
         calls.clear()
         self.assertFalse(publish.verify_track_release_confirmed(FakeSession({'releases': []}), 999, notes))

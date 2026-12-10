@@ -525,6 +525,22 @@ class ReleaseBundleParityTests(unittest.TestCase):
             self.assertIn('published-play-receipt', dl_calls[0])
             self.assertEqual(dl_calls[1], ('id', '701'))
 
+    def test_prepare_attempt_dir_creates_isolated_subdirs_for_repeated_retries(self):
+        release_dir = str(Path(__file__).resolve().parent)
+        if release_dir not in sys.path:
+            sys.path.insert(0, release_dir)
+        import retry_sentry
+
+        with tempfile.TemporaryDirectory() as base:
+            first = retry_sentry.prepare_attempt_dir(base)
+            (first / 'published.json').write_text('{"status":"old"}', encoding='utf-8')
+            second = retry_sentry.prepare_attempt_dir(base)
+            self.assertNotEqual(first, second)
+            self.assertEqual(first.parent, Path(base).resolve())
+            self.assertEqual(second.parent, Path(base).resolve())
+            self.assertEqual(list(second.iterdir()), [])
+            self.assertTrue((first / 'published.json').is_file())
+
 
 if __name__ == '__main__':
     if '--unit-test' in sys.argv:

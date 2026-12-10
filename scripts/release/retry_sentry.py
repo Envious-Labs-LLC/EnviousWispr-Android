@@ -312,6 +312,13 @@ def run_set_commits_best_effort(sentry_cli, release_name, build_commit):
         print(f'Warning: sentry-cli releases set-commits timed out for {release_name}; continuing to finalize')
 
 
+def prepare_attempt_dir(base_dist_dir):
+    """Create a fresh empty attempt subdirectory inside base_dist_dir so repeated retries never collide."""
+    base = Path(base_dist_dir).resolve()
+    base.mkdir(parents=True, exist_ok=True)
+    return Path(tempfile.mkdtemp(prefix='attempt-', dir=base)).resolve()
+
+
 def main():
     parser = argparse.ArgumentParser(description='Retry Sentry symbol upload and release finalization without touching Play')
     parser.add_argument('--run-id', required=True, help='Source push workflow run ID on internal-testing')
@@ -350,7 +357,7 @@ def main():
         private_dir = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='retry-sentry-bin-')))
         sentry_cli = resolve_sentry_cli(private_dir, args.sentry_cli)
         dist_path = (
-            Path(args.dist_dir).resolve()
+            prepare_attempt_dir(args.dist_dir)
             if args.dist_dir
             else Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='retry-sentry-dist-'))).resolve()
         )

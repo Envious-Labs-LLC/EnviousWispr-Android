@@ -388,20 +388,44 @@ private fun AppsScene(t: Float, iconWall: ClearableIconWall, wallVersion: Int, l
         val columns = (maxWidth / pitch).toInt() + 2
         val rows = (maxHeight / pitch).toInt() + 3
         val bg = palette.background
+        val fallbackColors = remember(palette) {
+            listOf(
+                palette.surface,
+                palette.border.copy(alpha = 0.7f),
+                palette.accent.copy(alpha = 0.25f),
+            )
+        }
         Canvas(Modifier.fillMaxSize().testTag("onboarding_demo_icon_wall")) {
             // Read scalar version inside draw scope so updates to ClearableIconWall invalidate Canvas without retaining ImageBitmaps in Compose slots.
             if (wallVersion < 0) return@Canvas
             val icons = iconWall.snapshot()
-            if (icons.isEmpty()) return@Canvas
             val tilePx = tile.toPx()
             val pitchPx = pitch.toPx()
+            val cornerPx = 14.dp.toPx()
+            val strokePx = 1.dp.toPx()
             val scroll = t * 14.dp.toPx()
             for (row in 0 until rows) for (col in 0 until columns) {
                 val index = row * columns + col
-                val icon = icons[index % icons.size]
                 val x = col * pitchPx - pitchPx / 2
                 val y = row * pitchPx - scroll - pitchPx / 2
-                drawImage(icon, dstOffset = IntOffset(x.roundToInt(), y.roundToInt()), dstSize = IntSize(tilePx.roundToInt(), tilePx.roundToInt()))
+                if (icons.isNotEmpty()) {
+                    val icon = icons[index % icons.size]
+                    drawImage(icon, dstOffset = IntOffset(x.roundToInt(), y.roundToInt()), dstSize = IntSize(tilePx.roundToInt(), tilePx.roundToInt()))
+                } else {
+                    drawRoundRect(
+                        color = fallbackColors[index % fallbackColors.size],
+                        topLeft = Offset(x, y),
+                        size = Size(tilePx, tilePx),
+                        cornerRadius = CornerRadius(cornerPx, cornerPx),
+                    )
+                    drawRoundRect(
+                        color = palette.border.copy(alpha = 0.5f),
+                        topLeft = Offset(x, y),
+                        size = Size(tilePx, tilePx),
+                        cornerRadius = CornerRadius(cornerPx, cornerPx),
+                        style = Stroke(width = strokePx),
+                    )
+                }
             }
             // Fade the wall out at the top and bottom edges, as the mock did.
             drawRect(Brush.verticalGradient(0f to bg, .12f to bg.copy(alpha = 0f), .87f to bg.copy(alpha = 0f), 1f to bg))

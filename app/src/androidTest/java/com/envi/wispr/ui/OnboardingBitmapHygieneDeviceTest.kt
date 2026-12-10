@@ -26,6 +26,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.envi.wispr.paste.AutoPasteAvailability
+import com.envi.wispr.paste.BubbleLook
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -89,7 +90,7 @@ class OnboardingBitmapHygieneDeviceTest {
     private fun captureWeakPoster(holder: ClearablePosterHolder): WeakReference<Bitmap?> =
         WeakReference(holder.snapshot())
 
-    private fun assertIconWallRenderedNonUniformPixels(backgroundColor: Color? = null) {
+    private fun assertIconWallRenderedNonUniformPixels(backgroundColor: Color? = null, minDistinctColors: Int = 11) {
         val wallNode = compose.onNodeWithTag("onboarding_demo_icon_wall")
         val wallBounds = wallNode.fetchSemanticsNode().boundsInRoot
         val cardBounds = compose.onNodeWithTag("onboarding_demo_overlay_card").fetchSemanticsNode().boundsInRoot
@@ -143,10 +144,10 @@ class OnboardingBitmapHygieneDeviceTest {
         backgroundColor?.let { bg ->
             assertTrue("Expected launcher icon pixels distinct from background", colors.any { it != bg.value })
         }
-        assertTrue("Expected multi-color launcher icon pixels in overlay-free Canvas region, found only ${colors.size} color(s)", colors.size > 10)
+        assertTrue("Expected multi-color launcher icon pixels in overlay-free Canvas region, found only ${colors.size} color(s)", colors.size >= minDistinctColors)
     }
 
-    private fun assertPosterCanvasRenderedNonBackgroundPixels(surfaceColor: Color? = null) {
+    private fun assertPosterCanvasRenderedNonBackgroundPixels(surfaceColor: Color? = null, minDistinctColors: Int = 11) {
         val posterImage = compose.onNodeWithTag("onboarding_welcome_poster_canvas").captureToImage()
         val pixels = posterImage.toPixelMap()
         assertTrue("Expected positive poster bounds", pixels.width > 32 && pixels.height > 32)
@@ -165,7 +166,7 @@ class OnboardingBitmapHygieneDeviceTest {
         surfaceColor?.let { bg ->
             assertTrue("Expected poster Canvas pixels to differ from background surface", colors.any { it != bg.value })
         }
-        assertTrue("Expected multi-color poster pixels rendered in Canvas, found only ${colors.size} color(s)", colors.size > 10)
+        assertTrue("Expected multi-color poster pixels rendered in Canvas, found only ${colors.size} color(s)", colors.size >= minDistinctColors)
     }
 
     private fun runShell(command: String): String {
@@ -848,5 +849,131 @@ class OnboardingBitmapHygieneDeviceTest {
                 restoredPos in (nearEndPosMs - 350)..clipDurationMs,
             )
         }
+    }
+
+    @Test
+    fun animatedDemoFallbackWallDrawsWithoutIconsAndMotionEnabledStopStartReloadsIcons() {
+        var bgColor = Color.Unspecified
+        val showFallbackOnly = mutableStateOf(true)
+        val readiness = AppReadiness(speechModelReady = true, polishModelReady = true, onboardingPolishModelReady = true)
+        compose.mainClock.autoAdvance = false
+        try {
+            compose.setContent {
+                MaterialTheme {
+                    bgColor = MaterialTheme.colorScheme.background
+                    if (showFallbackOnly.value) {
+                        val palette = DemoPalette(
+                            background = MaterialTheme.colorScheme.background,
+                            surface = MaterialTheme.colorScheme.surface,
+                            foreground = MaterialTheme.colorScheme.onBackground,
+                            muted = MaterialTheme.colorScheme.onSurfaceVariant,
+                            accent = MaterialTheme.colorScheme.primary,
+                            border = MaterialTheme.colorScheme.outline,
+                        )
+                        OnboardingDemo(
+                            iconWall = ClearableIconWall(),
+                            wallVersion = 0,
+                            look = BubbleLook.DEFAULT,
+                            palette = palette,
+                            onFinished = {},
+                        )
+                    } else {
+                        CompositionLocalProvider(LocalReducedMotionOverride provides false) {
+                            OnboardingScreen(
+                                step = OnboardingStage.DEMO.ordinal,
+                                readiness = readiness.copy(microphoneGranted = true),
+                                autoPaste = AutoPasteAvailability.LIVE,
+                                onStepChange = {},
+                                onAdvance = { _, _ -> },
+                                onDismiss = {},
+                                onRequestMicrophone = {},
+                                onRequestNotifications = {},
+                                onOpenAccessibility = {},
+                                onComplete = {},
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Empty icon wall still renders lightweight fallback tiles rather than a blank canvas.
+            compose.mainClock.advanceTimeBy(200L)
+            compose.waitForIdle()
+            assertIconWallRenderedNonUniformPixels(bgColor, minDistinctColors = 2)
+
+            // Motion-enabled OnboardingScreen clears icons on ON_STOP and reloads before advancing past Apps.
+            compose.runOnIdle { showFallbackOnly.value = false }
+            compose.mainClock.advanceTimeBy(500L)
+            val model = ViewModelProvider(compose.activity)[OnboardingViewModel::class.java]
+            compose.waitUntil(timeoutMillis = 10_000) { model.iconWall.snapshot().isNotEmpty() }
+            compose.mainClock.advanceTimeByFrame()
+            compose.onNodeWithText("99+ apps. One button.").assertIsDisplayed()
+            assertIconWallRenderedNonUniformPixels(bgColor, minDistinctColors = 11)
+            val weakIcons = captureWeakIcons(model)
+
+            compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+            compose.runOnIdle {
+                assertTrue("Animated demo iconWall must clear on ON_STOP", model.iconWall.snapshot().isEmpty())
+            }
+            awaitCollectionWithCanary(weakIcons)
+
+            compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+            compose.mainClock.advanceTimeBy(500L)
+            compose.waitUntil(timeoutMillis = 10_000) { model.iconWall.snapshot().isNotEmpty() }
+            compose.mainClock.advanceTimeByFrame()
+            compose.onNodeWithText("99+ apps. One button.").assertIsDisplayed()
+            assertIconWallRenderedNonUniformPixels(bgColor, minDistinctColors = 11)
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+    }
+
+    @Test
+    fun welcomePosterFallbackDrawsWhileAsyncDecodeReloadsAfterStopStart() {
+        val posterHolder = ClearablePosterHolder()
+        var videoHost: WelcomeVideoHost? = null
+        var surfaceColor = Color.Unspecified
+        val reloadGateRef = AtomicReference<CountDownLatch?>(null)
+        compose.setContent {
+            MaterialTheme {
+                surfaceColor = MaterialTheme.colorScheme.surface
+                CompositionLocalProvider(LocalReducedMotionOverride provides true) {
+                    OnboardingWelcomeStoryContent(
+                        surface = MaterialTheme.colorScheme.surface,
+                        foreground = MaterialTheme.colorScheme.onBackground,
+                        muted = MaterialTheme.colorScheme.onSurfaceVariant,
+                        accent = MaterialTheme.colorScheme.primary,
+                        posterHolder = posterHolder,
+                        openPosterAsset = { ctx, path ->
+                            reloadGateRef.get()?.await(5, TimeUnit.SECONDS)
+                            ctx.assets.open(path)
+                        },
+                        onHost = { videoHost = it },
+                    )
+                }
+            }
+        }
+
+        compose.waitUntil(timeoutMillis = 10_000) { posterHolder.snapshot() != null && videoHost != null }
+        compose.waitForIdle()
+        assertPosterCanvasRenderedNonBackgroundPixels(surfaceColor, minDistinctColors = 11)
+
+        // Hold async decode across ON_START so Reduce Motion posterCanvas must draw its lightweight fallback.
+        val reloadGate = CountDownLatch(1)
+        reloadGateRef.set(reloadGate)
+        compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        assertNull(posterHolder.snapshot())
+
+        compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        compose.waitForIdle()
+        assertNull(videoHost!!.current)
+        assertNull(posterHolder.snapshot())
+        assertPosterCanvasRenderedNonBackgroundPixels(surfaceColor, minDistinctColors = 2)
+
+        // Unblock IO decode and confirm the full RGB_565 poster replaces the fallback.
+        reloadGate.countDown()
+        compose.waitUntil(timeoutMillis = 10_000) { posterHolder.snapshot() != null }
+        compose.waitForIdle()
+        assertPosterCanvasRenderedNonBackgroundPixels(surfaceColor, minDistinctColors = 11)
     }
 }

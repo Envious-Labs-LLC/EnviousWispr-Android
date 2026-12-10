@@ -366,6 +366,7 @@ internal class WelcomeVideoHost(
         var prepared: Boolean = false,
         var started: Boolean = false,
         var seekCompleted: Boolean = false,
+        var seekCompletedPositionMs: Int = -1,
         var pauseOnFirstFrame: Boolean = false,
         var preSeekTimestampNs: Long = 0L,
         var seekTargetMs: Int = 0,
@@ -565,6 +566,7 @@ internal class WelcomeVideoHost(
     internal fun onClipSeekComplete(clip: Clip, expectedPlayer: MediaPlayer) {
         if (released || clip.retired || !activeForeground || current !== clip || clip.player !== expectedPlayer) return
         clip.seekCompleted = true
+        clip.seekCompletedPositionMs = runCatching { expectedPlayer.currentPosition }.getOrDefault(-1)
         if (!playing && !clip.decodedFrameReady && clip.pauseOnFirstFrame && !clip.started) {
             // NuPlayer does not decode a frame on seekTo() before start() for video-only clips; prime until the first frame renders.
             runCatching {

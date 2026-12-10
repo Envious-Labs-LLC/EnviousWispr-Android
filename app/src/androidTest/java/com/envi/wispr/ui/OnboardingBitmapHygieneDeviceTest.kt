@@ -932,7 +932,7 @@ class OnboardingBitmapHygieneDeviceTest {
                 val active = host.current
                 val player = active?.player
                 if (active != null && active.prepared && active.started && active.seekCompleted && active.firstFrameRendered && active.view.alpha >= 0.99f && player != null && player.isPlaying) {
-                    firstResumedPosMs = player.currentPosition
+                    firstResumedPosMs = active.seekCompletedPositionMs
                     ready = true
                 }
             }

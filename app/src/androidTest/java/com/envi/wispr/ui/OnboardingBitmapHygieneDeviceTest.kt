@@ -589,8 +589,12 @@ class OnboardingBitmapHygieneDeviceTest {
         val inFlightClipRef = AtomicReference<WelcomeVideoHost.Clip?>(null)
         val inFlightReadingStarted = CountDownLatch(1)
         val inFlightHoldGate = CountDownLatch(1)
+        val inFlightReadExited = CountDownLatch(1)
         val inFlightAbortReads = AtomicBoolean(false)
         val inFlightNativePrepared = AtomicBoolean(false)
+        val inFlightReadBlocked = AtomicBoolean(false)
+        val inFlightRetiredWhileBlocked = AtomicBoolean(false)
+        val inFlightHoldExpiredBeforeStop = AtomicBoolean(false)
 
         var surfaceColor = Color.Unspecified
         compose.setContent {
@@ -620,10 +624,22 @@ class OnboardingBitmapHygieneDeviceTest {
                                     override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
                                         if (inFlightAbortReads.get()) return -1
                                         if (reads.incrementAndGet() == 2) {
+                                            inFlightReadBlocked.set(true)
                                             inFlightReadingStarted.countDown()
-                                            // Keep native prepareAsync mid-read across ON_STOP while bounding release wait.
-                                            val unblockedEarly = inFlightHoldGate.await(500, TimeUnit.MILLISECONDS)
-                                            if (!unblockedEarly || inFlightAbortReads.get()) return -1
+                                            try {
+                                                // Hold native prepareAsync mid-read across ON_STOP with bounded safety wait.
+                                                val unblockedEarly = inFlightHoldGate.await(1_500, TimeUnit.MILLISECONDS)
+                                                val retiredAtWake = inFlightTarget.retired
+                                                if (retiredAtWake) {
+                                                    inFlightRetiredWhileBlocked.set(true)
+                                                } else if (!unblockedEarly) {
+                                                    inFlightHoldExpiredBeforeStop.set(true)
+                                                }
+                                                if (!unblockedEarly || inFlightAbortReads.get()) return -1
+                                            } finally {
+                                                inFlightReadBlocked.set(false)
+                                                inFlightReadExited.countDown()
+                                            }
                                         }
                                         if (position >= videoBytes.size) return -1
                                         val avail = (videoBytes.size - position).toInt().coerceAtMost(size)
@@ -848,8 +864,16 @@ class OnboardingBitmapHygieneDeviceTest {
         assertNotNull(inFlightCurrentPlayer)
         assertNotNull(inFlightOutgoingPlayer)
 
+        compose.runOnUiThread {
+            assertTrue("Native MediaDataSource read must still be blocked before ON_STOP", inFlightReadBlocked.get())
+        }
         try {
             compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+            inFlightAbortReads.set(true)
+            inFlightHoldGate.countDown()
+            assertTrue("Expected blocked MediaDataSource read to exit after ON_STOP", inFlightReadExited.await(5, TimeUnit.SECONDS))
+            assertFalse("MediaDataSource hold expired before ON_STOP retired the clip", inFlightHoldExpiredBeforeStop.get())
+            assertTrue("ON_STOP must retire clip while MediaDataSource read was still blocked", inFlightRetiredWhileBlocked.get())
             assertTrue("Mid-prepare clip must be marked retired on ON_STOP", inFlightClip.retired)
             assertFalse("Native prepareAsync must not complete into retired clip", inFlightClip.prepared)
             assertNull(host.current)
@@ -998,13 +1022,23 @@ class OnboardingBitmapHygieneDeviceTest {
             }
             compose.onNodeWithText("Pause").performClick()
             compose.onNodeWithText("Play").assertIsDisplayed()
-            runShell("settings put global animator_duration_scale 0")
-            compose.waitUntil(timeoutMillis = 5_000) { isReducedMotionEnabled(appContext) }
-            compose.onNodeWithText("Play").performClick()
+            compose.mainClock.autoAdvance = false
+            try {
+                runShell("settings put global animator_duration_scale 0")
+                compose.waitUntil(timeoutMillis = 5_000) { isReducedMotionEnabled(appContext) }
+                compose.onNodeWithText("Play").performClick()
+                compose.runOnUiThread {
+                    assertTrue("Play tapped while Reduce Motion effect is pending must start host immediately", host.playing)
+                }
+                // Compose has not settled LaunchedEffect(reduced) yet while mainClock.autoAdvance is false.
+                compose.onNodeWithText("Play").assertExists()
+            } finally {
+                compose.mainClock.autoAdvance = true
+            }
             compose.waitForIdle()
             compose.onNodeWithText("Pause").assertIsDisplayed()
             compose.runOnIdle {
-                assertTrue("Fresh Play tapped during Reduce Motion transition must stay playing", host.playing)
+                assertTrue("Fresh Play tapped before LaunchedEffect(reduced) settled must stay playing", host.playing)
             }
         } finally {
             restoreAnimatorScale(previousScale)

@@ -1,6 +1,7 @@
 package com.envi.wispr.ui
 
 import android.graphics.Bitmap
+import android.media.MediaPlayer
 import android.net.Uri
 import android.view.View
 import androidx.activity.ComponentActivity
@@ -17,6 +18,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModelProvider
@@ -86,25 +88,61 @@ class OnboardingBitmapHygieneDeviceTest {
     private fun captureWeakPoster(holder: ClearablePosterHolder): WeakReference<Bitmap?> =
         WeakReference(holder.snapshot())
 
-    private fun assertIconWallRenderedNonUniformPixels() {
-        val wallImage = compose.onNodeWithTag("onboarding_demo_icon_wall").captureToImage()
+    private fun assertIconWallRenderedNonUniformPixels(backgroundColor: Color? = null) {
+        val wallNode = compose.onNodeWithTag("onboarding_demo_icon_wall")
+        val wallBounds = wallNode.fetchSemanticsNode().boundsInRoot
+        val cardBounds = compose.onNodeWithTag("onboarding_demo_overlay_card").fetchSemanticsNode().boundsInRoot
+        val badgeBounds = compose.onNodeWithTag("onboarding_demo_apps_badge").fetchSemanticsNode().boundsInRoot
+        val wallImage = wallNode.captureToImage()
         val pixels = wallImage.toPixelMap()
         assertTrue("Expected positive icon wall bounds", pixels.width > 32 && pixels.height > 32)
-        // Sample strictly inside the lower icon-only band (y in 68%..82%, below the center "ANY TEXT BOX" card and
-        // above the 87%..100% bottom fade) so overlaid text/cards cannot satisfy this check without drawn icons.
-        val minX = (pixels.width * 0.15f).toInt()
-        val maxX = (pixels.width * 0.85f).toInt()
-        val minY = (pixels.height * 0.68f).toInt()
-        val maxY = (pixels.height * 0.82f).toInt()
+
+        val shadowMarginPx = with(compose.density) { 16.dp.toPx() }
+        val topFadeEndY = (pixels.height * 0.14f).toInt()
+        val bottomFadeStartY = (pixels.height * 0.85f).toInt()
+        val cardTopInWall = (cardBounds.top - wallBounds.top - shadowMarginPx).toInt().coerceIn(0, pixels.height)
+        val cardBottomInWall = (cardBounds.bottom - wallBounds.top + shadowMarginPx).toInt().coerceIn(0, pixels.height)
+        val badgeBottomInWall = (badgeBounds.bottom - wallBounds.top + 4f).toInt().coerceIn(0, pixels.height)
+        val badgeRightInWall = (badgeBounds.right - wallBounds.left + 4f).toInt().coerceIn(0, pixels.width)
+
+        val belowMinY = maxOf(topFadeEndY, cardBottomInWall)
+        val belowMaxY = bottomFadeStartY
+        val belowHeight = (belowMaxY - belowMinY).coerceAtLeast(0)
+
+        val aboveFullMinY = maxOf(topFadeEndY, badgeBottomInWall)
+        val aboveFullMaxY = minOf(bottomFadeStartY, cardTopInWall)
+        val aboveFullHeight = (aboveFullMaxY - aboveFullMinY).coerceAtLeast(0)
+
+        val aboveRightMinY = topFadeEndY
+        val aboveRightMaxY = minOf(bottomFadeStartY, cardTopInWall)
+        val aboveRightWidth = (pixels.width - badgeRightInWall).coerceAtLeast(0)
+        val aboveRightHeight = (aboveRightMaxY - aboveRightMinY).coerceAtLeast(0)
+
+        val (minX, maxX, minY, maxY) = when {
+            belowHeight >= aboveFullHeight && belowHeight >= 8 ->
+                listOf((pixels.width * 0.10f).toInt(), (pixels.width * 0.90f).toInt(), belowMinY, belowMaxY)
+            aboveFullHeight >= 8 ->
+                listOf((pixels.width * 0.10f).toInt(), (pixels.width * 0.90f).toInt(), aboveFullMinY, aboveFullMaxY)
+            else ->
+                listOf(badgeRightInWall, (pixels.width * 0.95f).toInt().coerceAtLeast(badgeRightInWall), aboveRightMinY, aboveRightMaxY)
+        }
+        assertTrue(
+            "Expected unobstructed icon-wall region outside overlays (got ${maxX - minX}x${maxY - minY})",
+            maxX - minX >= 32 && maxY - minY >= 8,
+        )
+
         val colors = HashSet<ULong>()
         val stepX = ((maxX - minX) / 24).coerceAtLeast(1)
         val stepY = ((maxY - minY) / 8).coerceAtLeast(1)
-        for (y in minY..maxY step stepY) {
-            for (x in minX..maxX step stepX) {
+        for (y in minY until maxY step stepY) {
+            for (x in minX until maxX step stepX) {
                 colors.add(pixels[x, y].value)
             }
         }
-        assertTrue("Expected multi-color launcher icon pixels in unobstructed Canvas band, found only ${colors.size} color(s)", colors.size > 10)
+        backgroundColor?.let { bg ->
+            assertTrue("Expected launcher icon pixels distinct from background", colors.any { it != bg.value })
+        }
+        assertTrue("Expected multi-color launcher icon pixels in overlay-free Canvas region, found only ${colors.size} color(s)", colors.size > 10)
     }
 
     private fun assertPosterCanvasRenderedNonBackgroundPixels(surfaceColor: Color? = null) {
@@ -195,8 +233,10 @@ class OnboardingBitmapHygieneDeviceTest {
     fun demoIconsAreClearedAndGarbageCollectibleWhileActivityIsStoppedBeforeRestart() {
         val stageStep = mutableStateOf(OnboardingStage.DEMO.ordinal)
         val readiness = AppReadiness(speechModelReady = true, polishModelReady = true, onboardingPolishModelReady = true)
+        var backgroundColor = Color.Unspecified
         compose.setContent {
             MaterialTheme {
+                backgroundColor = MaterialTheme.colorScheme.background
                 // Keep demo settled on Scene 1 (AppsScene) so Compose test clock does not auto-advance to PRACTICE.
                 CompositionLocalProvider(LocalReducedMotionOverride provides true) {
                     OnboardingScreen(
@@ -219,7 +259,7 @@ class OnboardingBitmapHygieneDeviceTest {
         compose.onNodeWithText("99+ apps. One button.").assertIsDisplayed()
         compose.waitUntil(timeoutMillis = 10_000) { model.iconWall.snapshot().isNotEmpty() || model.demoIcons.value.isNotEmpty() }
         compose.waitForIdle()
-        assertIconWallRenderedNonUniformPixels()
+        assertIconWallRenderedNonUniformPixels(backgroundColor)
         val weakIcons = captureWeakIcons(model)
         assertTrue("Expected at least one loaded demo icon", weakIcons.isNotEmpty())
 
@@ -236,7 +276,7 @@ class OnboardingBitmapHygieneDeviceTest {
         compose.onNodeWithText("99+ apps. One button.").assertIsDisplayed()
         compose.waitUntil(timeoutMillis = 10_000) { model.iconWall.snapshot().isNotEmpty() }
         compose.waitForIdle()
-        assertIconWallRenderedNonUniformPixels()
+        assertIconWallRenderedNonUniformPixels(backgroundColor)
     }
 
     @Test
@@ -655,6 +695,81 @@ class OnboardingBitmapHygieneDeviceTest {
             }
         } finally {
             restoreAnimatorScale(previousScale)
+        }
+    }
+
+    @Test
+    fun welcomeClipPausedNearEndRestoresVisibleFrameAcrossStopStart() {
+        val posterHolder = ClearablePosterHolder()
+        var videoHost: WelcomeVideoHost? = null
+        compose.setContent {
+            MaterialTheme {
+                CompositionLocalProvider(LocalReducedMotionOverride provides false) {
+                    OnboardingWelcomeStoryContent(
+                        surface = MaterialTheme.colorScheme.surface,
+                        foreground = MaterialTheme.colorScheme.onBackground,
+                        muted = MaterialTheme.colorScheme.onSurfaceVariant,
+                        accent = MaterialTheme.colorScheme.primary,
+                        posterHolder = posterHolder,
+                        onHost = { videoHost = it },
+                    )
+                }
+            }
+        }
+
+        compose.waitUntil(timeoutMillis = 10_000) {
+            var ready = false
+            compose.runOnUiThread {
+                val active = videoHost?.current
+                val player = active?.player
+                ready = videoHost != null && active != null && active.prepared && active.firstFrameRendered && player != null && player.duration > 500
+            }
+            ready
+        }
+        val host = videoHost!!
+        compose.onNodeWithText("Pause").performClick()
+
+        val seekNearEndDone = CountDownLatch(1)
+        var nearEndPosMs = 0
+        compose.runOnUiThread {
+            val player = host.current!!.player!!
+            val dur = player.duration
+            val target = (dur - 1).coerceAtLeast(1)
+            player.setOnSeekCompleteListener { seekNearEndDone.countDown() }
+            player.seekTo(target.toLong(), MediaPlayer.SEEK_CLOSEST)
+        }
+        assertTrue("Expected near-end seek to complete", seekNearEndDone.await(5, TimeUnit.SECONDS))
+        compose.runOnUiThread {
+            val player = host.current!!.player!!
+            nearEndPosMs = player.currentPosition
+            assertTrue("Expected paused position near end (> dur - 300), got $nearEndPosMs / ${player.duration}", nearEndPosMs >= player.duration - 300)
+        }
+
+        val readOnStart = observeNextOnStart { videoHost }
+        compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        assertNull(host.current)
+        assertTrue("Expected near-end savedPositionMs >= ${nearEndPosMs - 100}", host.savedPositionMs >= nearEndPosMs - 100)
+
+        compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        val snap = readOnStart()
+        assertNotNull(snap)
+        assertFalse("Near-end paused clip must remain paused synchronously on ON_START", snap!!.playing)
+        assertTrue("Near-end paused clip must re-prepare on ON_START", snap.hasCurrentClip)
+
+        compose.waitUntil(timeoutMillis = 10_000) {
+            var ready = false
+            compose.runOnUiThread {
+                val clip = host.current
+                ready = clip != null && clip.prepared && clip.seekCompleted && clip.firstFrameRendered && clip.view.alpha >= 0.99f
+            }
+            ready
+        }
+        compose.runOnIdle {
+            val restored = host.current!!
+            assertFalse("Restored near-end paused clip must not be playing", host.playing)
+            assertFalse("Restored near-end MediaPlayer must stay paused", restored.player?.isPlaying ?: true)
+            assertEquals("Restored paused frame must be visible (alpha 1f)", 1f, restored.view.alpha, 0.01f)
+            assertTextureViewHasRenderedNonSolidFrame(restored.view)
         }
     }
 }

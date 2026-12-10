@@ -322,6 +322,8 @@ internal class WelcomeVideoHost(
         var seekCompleted: Boolean = false,
         var pauseOnFirstFrame: Boolean = false,
         var preSeekTimestampNs: Long = 0L,
+        var seekTargetMs: Int = 0,
+        var fallbackSeekRetried: Boolean = false,
         var decodedFrameReady: Boolean = false,
         var postFrameCheckScheduled: Boolean = false,
         var firstFrameRendered: Boolean = false,
@@ -466,6 +468,8 @@ internal class WelcomeVideoHost(
         savedPositionMs = 0
         val seekTargetMs = if (resumeAtMs > 0) resumeAtMs else if (!playing) 1 else 0
         clip.preSeekTimestampNs = clip.view.surfaceTexture?.timestamp ?: 0L
+        clip.seekTargetMs = seekTargetMs
+        clip.fallbackSeekRetried = false
         clip.decodedFrameReady = false
         clip.postFrameCheckScheduled = false
         clip.pauseOnFirstFrame = !playing
@@ -583,6 +587,24 @@ internal class WelcomeVideoHost(
     internal fun onClipCompletion(clip: Clip, expectedPlayer: MediaPlayer) {
         if (released || clip.retired || !activeForeground || current !== clip || clip.player !== expectedPlayer) return
         clip.started = false
+        if (!playing && !clip.firstFrameRendered && !clip.fallbackSeekRetried) {
+            // A pause saved near the clip's end can seek past the last video frame; step back to the previous sync frame.
+            clip.fallbackSeekRetried = true
+            val durationMs = runCatching { expectedPlayer.duration }.getOrDefault(0).coerceAtLeast(0)
+            val baseMs = if (clip.seekTargetMs > 0) clip.seekTargetMs else durationMs
+            val fallbackTargetMs = (baseMs - END_FRAME_RETRY_OFFSET_MS).coerceAtLeast(0)
+            clip.seekTargetMs = fallbackTargetMs
+            clip.seekCompleted = false
+            clip.decodedFrameReady = false
+            clip.pauseOnFirstFrame = true
+            clip.preSeekTimestampNs = clip.view.surfaceTexture?.timestamp ?: 0L
+            expectedPlayer.setOnSeekCompleteListener {
+                onClipSeekComplete(clip, expectedPlayer)
+            }
+            runCatching { expectedPlayer.seekTo(fallbackTargetMs.toLong(), MediaPlayer.SEEK_PREVIOUS_SYNC) }
+                .onFailure { ended = true }
+            return
+        }
         ended = true
         if (playing) {
             select((index + 1) % welcomeScenes.size)
@@ -661,5 +683,6 @@ internal class WelcomeVideoHost(
 
     private companion object {
         const val HIDDEN_TEXTURE_ALPHA = 0.002f
+        const val END_FRAME_RETRY_OFFSET_MS = 500
     }
 }

@@ -407,7 +407,7 @@ private fun AppsScene(t: Float, iconWall: ClearableIconWall, wallVersion: Int, l
             drawRect(Brush.verticalGradient(0f to bg, .12f to bg.copy(alpha = 0f), .87f to bg.copy(alpha = 0f), 1f to bg))
         }
         // "99+ apps. One button."
-        Box(Modifier.padding(start = 12.dp, top = 12.dp).background(palette.surface.copy(alpha = .92f), RoundedCornerShape(100.dp)).border(1.dp, palette.border, RoundedCornerShape(100.dp)).padding(horizontal = 14.dp, vertical = 7.dp)) {
+        Box(Modifier.testTag("onboarding_demo_apps_badge").padding(start = 12.dp, top = 12.dp).background(palette.surface.copy(alpha = .92f), RoundedCornerShape(100.dp)).border(1.dp, palette.border, RoundedCornerShape(100.dp)).padding(horizontal = 14.dp, vertical = 7.dp)) {
             Text("99+ apps. One button.", color = palette.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
         }
         // The text box slides in from the left, then the bubble pops in at its right end.
@@ -415,6 +415,7 @@ private fun AppsScene(t: Float, iconWall: ClearableIconWall, wallVersion: Int, l
         val pop = DemoScript.between(t, 1.55f, 1.95f)
         Box(
             Modifier.align(Alignment.Center).fillMaxWidth(.94f).height(94.dp)
+                .testTag("onboarding_demo_overlay_card")
                 .graphicsLayer { translationX = (1 - slide) * -1.2f * size.width; alpha = slide }
                 .shadow(12.dp, RoundedCornerShape(18.dp)).background(palette.surface, RoundedCornerShape(18.dp)).border(1.dp, palette.border, RoundedCornerShape(18.dp)),
         ) {

@@ -69,6 +69,12 @@ jobs:
           path: dist/
           if-no-files-found: error
           retention-days: 14
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: build-receipt
+          path: dist/build.json
+          if-no-files-found: error
+          retention-days: 90
       - name: Save test reports
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -92,8 +98,9 @@ jobs:
       secrets_configured: ${{ steps.sentry_config.outputs.secrets_configured }}
       config_valid: ${{ steps.sentry_upload.outputs.config_valid }}
       symbols_verified: ${{ steps.sentry_upload.outputs.symbols_verified }}
+      recovery_plan: ${{ steps.source_run.outputs.plan }}
+      resolved_artifact_id: ${{ steps.source_run.outputs.artifact_id }}
       sentry_proguard_uuid: ${{ steps.sentry_upload.outputs.sentry_proguard_uuid }}
-      sentry_dsn_project_id: ${{ steps.sentry_upload.outputs.sentry_dsn_project_id }}
       version_name: ${{ steps.sentry_upload.outputs.version_name }}
       version_code: ${{ steps.sentry_upload.outputs.version_code }}
       build_commit: ${{ steps.sentry_upload.outputs.build_commit }}
@@ -285,7 +292,6 @@ jobs:
                       raise retry_sentry.SentryConfigError('Missing Sentry DSN project ID in artifact receipt and TELEMETRY_SENTRY_DSN env')
                   with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out_file:
                       out_file.write(f"sentry_proguard_uuid={uuid_val}\n")
-                      out_file.write(f"sentry_dsn_project_id={dsn_project_id}\n")
                       out_file.write(f"version_name={meta['version_name']}\n")
                       out_file.write(f"version_code={meta['version_code']}\n")
                       out_file.write(f"build_commit={meta['build_commit']}\n")
@@ -302,7 +308,6 @@ jobs:
                       dsn_project_id = retry_sentry.parse_sentry_dsn_project_id(os.environ.get('TELEMETRY_SENTRY_DSN', ''))
                   with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out_file:
                       out_file.write(f"sentry_proguard_uuid={uuid_val}\n")
-                      out_file.write(f"sentry_dsn_project_id={dsn_project_id}\n")
                   mapping_sha = hashlib.sha256(Path('dist/proguard-mapping.txt').read_bytes()).hexdigest()
                   publish.read_aab_sentry_metadata(Path('dist/unsigned.aab'), uuid_val, mapping_sha)
               print(f'SENTRY_PROGUARD_UUID={shlex.quote(uuid_val)}')
@@ -394,7 +399,6 @@ jobs:
     outputs:
       play_confirmed: ${{ steps.play_meta.outputs.play_confirmed }}
       sentry_proguard_uuid: ${{ steps.play_meta.outputs.sentry_proguard_uuid }}
-      sentry_dsn_project_id: ${{ steps.play_meta.outputs.sentry_dsn_project_id }}
       version_name: ${{ steps.play_meta.outputs.version_name }}
       version_code: ${{ steps.play_meta.outputs.version_code }}
       build_commit: ${{ steps.play_meta.outputs.build_commit }}
@@ -458,7 +462,6 @@ jobs:
           with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out_file:
               out_file.write('play_confirmed=true\n')
               out_file.write(f"sentry_proguard_uuid={published.get('sentry_proguard_uuid', '')}\n")
-              out_file.write(f"sentry_dsn_project_id={published.get('sentry_dsn_project_id', '')}\n")
               out_file.write(f"version_name={published['version_name']}\n")
               out_file.write(f"version_code={published['version_code']}\n")
               out_file.write(f"build_commit={published['commit']}\n")
@@ -558,11 +561,66 @@ jobs:
       deployment: false
     permissions:
       contents: read
+      actions: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
           persist-credentials: false
+      - if: github.event_name == 'push'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        continue-on-error: true
+        timeout-minutes: 2
+        with:
+          name: build-receipt
+          path: dist
+      - if: github.event_name == 'push' && needs.publish.outputs.receipt_uploaded == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        continue-on-error: true
+        timeout-minutes: 2
+        with:
+          name: published-play-receipt
+          path: dist
+      - if: github.event_name == 'workflow_dispatch' && needs.upload-sentry-symbols.outputs.recovery_plan == 'published_bundle'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        timeout-minutes: 3
+        with:
+          name: published-play-bundle
+          path: dist
+          run-id: ${{ inputs.source_run_id }}
+          github-token: ${{ github.token }}
+      - if: github.event_name == 'workflow_dispatch' && needs.upload-sentry-symbols.outputs.recovery_plan == 'published_receipt'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        timeout-minutes: 2
+        with:
+          name: published-play-receipt
+          path: dist
+          run-id: ${{ inputs.source_run_id }}
+          github-token: ${{ github.token }}
+      - if: github.event_name == 'workflow_dispatch' && needs.upload-sentry-symbols.outputs.recovery_plan == 'unsigned_with_confirmed_uuid' && needs.upload-sentry-symbols.outputs.resolved_artifact_id == ''
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        continue-on-error: true
+        timeout-minutes: 2
+        with:
+          name: build-receipt
+          path: dist
+          run-id: ${{ inputs.source_run_id }}
+          github-token: ${{ github.token }}
+      - if: github.event_name == 'workflow_dispatch' && needs.upload-sentry-symbols.outputs.recovery_plan == 'unsigned_with_confirmed_uuid' && needs.upload-sentry-symbols.outputs.resolved_artifact_id != ''
+        name: Download exact source build receipt by artifact ID
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.upload-sentry-symbols.outputs.resolved_artifact_id }}
+        run: |
+          python3 - <<'PY'
+          import os, sys
+          sys.path.insert(0, 'scripts/release')
+          import retry_sentry
+          retry_sentry.download_artifact_by_id(
+              os.environ['GITHUB_REPOSITORY'], os.environ['ARTIFACT_ID'], os.environ['GH_TOKEN'], 'dist'
+          )
+          PY
       - name: Create and finalize Sentry release after confirmed Play publish
         timeout-minutes: 5
         env:
@@ -571,14 +629,16 @@ jobs:
           SENTRY_PROJECT: ${{ secrets.SENTRY_PROJECT || vars.SENTRY_PROJECT }}
           TELEMETRY_SENTRY_DSN: ${{ vars.TELEMETRY_SENTRY_DSN }}
           RETRY_RUN_ID: ${{ github.event_name == 'workflow_dispatch' && inputs.source_run_id || github.run_id }}
+          RECOVERY_PLAN: ${{ needs.upload-sentry-symbols.outputs.recovery_plan }}
+          ARTIFACT_ID: ${{ needs.upload-sentry-symbols.outputs.resolved_artifact_id }}
+          INPUT_CONFIRMED_UUID: ${{ inputs.confirmed_proguard_uuid }}
+          INPUT_PLAY_CONFIRMED_AT: ${{ inputs.play_confirmed_at }}
           DISPATCH_PROGUARD_UUID: ${{ needs.upload-sentry-symbols.outputs.sentry_proguard_uuid }}
-          DISPATCH_DSN_PROJECT_ID: ${{ needs.upload-sentry-symbols.outputs.sentry_dsn_project_id }}
           DISPATCH_VERSION_NAME: ${{ needs.upload-sentry-symbols.outputs.version_name }}
           DISPATCH_VERSION_CODE: ${{ needs.upload-sentry-symbols.outputs.version_code }}
           DISPATCH_BUILD_COMMIT: ${{ needs.upload-sentry-symbols.outputs.build_commit }}
           DISPATCH_RELEASED_AT: ${{ needs.upload-sentry-symbols.outputs.released_at }}
           PUSH_PROGUARD_UUID: ${{ needs.publish.outputs.sentry_proguard_uuid }}
-          PUSH_DSN_PROJECT_ID: ${{ needs.publish.outputs.sentry_dsn_project_id }}
           PUSH_VERSION_NAME: ${{ needs.publish.outputs.version_name }}
           PUSH_VERSION_CODE: ${{ needs.publish.outputs.version_code }}
           PUSH_BUILD_COMMIT: ${{ needs.publish.outputs.build_commit }}
@@ -587,12 +647,12 @@ jobs:
           PUSH_BUNDLE_UPLOADED: ${{ needs.publish.outputs.bundle_uploaded }}
         run: |
           sentry_env="$(python3 - <<'PY'
-          import os, re, shlex, sys
+          import json, os, re, shlex, sys
+          from pathlib import Path
           sys.path.insert(0, 'scripts/release')
           import retry_sentry
           if os.environ['GITHUB_EVENT_NAME'] == 'workflow_dispatch':
               proguard_uuid = os.environ['DISPATCH_PROGUARD_UUID'].strip()
-              dsn_project_id = os.environ['DISPATCH_DSN_PROJECT_ID'].strip()
               version_name = os.environ['DISPATCH_VERSION_NAME'].strip()
               version_code = os.environ['DISPATCH_VERSION_CODE'].strip()
               build_commit = os.environ['DISPATCH_BUILD_COMMIT'].strip()
@@ -601,13 +661,21 @@ jobs:
                   raise SystemExit('Verified Sentry recovery outputs missing or malformed')
           else:
               proguard_uuid = os.environ['PUSH_PROGUARD_UUID'].strip()
-              dsn_project_id = os.environ['PUSH_DSN_PROJECT_ID'].strip()
               version_name = os.environ['PUSH_VERSION_NAME'].strip()
               version_code = os.environ['PUSH_VERSION_CODE'].strip()
               build_commit = os.environ['PUSH_BUILD_COMMIT'].strip()
               released_at = os.environ['PUSH_RELEASED_AT'].strip()
               if not version_name or build_commit != os.environ['GITHUB_SHA'] or int(version_code) != int(os.environ['GITHUB_RUN_NUMBER']) + 100:
                   raise SystemExit('Confirmed Play publication outputs mismatch')
+          dsn_project_id = ''
+          for candidate in (Path('dist/published.json'), Path('dist/build.json')):
+              if candidate.is_file():
+                  rec = json.loads(candidate.read_text(encoding='utf-8'))
+                  if rec.get('commit') == build_commit and int(rec.get('version_code', -1)) == int(version_code):
+                      cand_id = str(rec.get('sentry_dsn_project_id') or '').strip()
+                      if cand_id:
+                          dsn_project_id = cand_id
+                          break
           if not dsn_project_id:
               dsn_project_id = retry_sentry.parse_sentry_dsn_project_id(os.environ.get('TELEMETRY_SENTRY_DSN', ''))
           if not re.fullmatch(r'[0-9]+', dsn_project_id):
@@ -625,16 +693,37 @@ jobs:
           eval "$sentry_env"
           warn_finalize() {
             echo "::error::$1"
+            local dispatch_inputs="source_run_id=${RETRY_RUN_ID}"
+            local cli_flags="--run-id ${RETRY_RUN_ID}"
+            if [[ -n "${ARTIFACT_ID:-}" ]]; then
+              dispatch_inputs+=", artifact_id=${ARTIFACT_ID}"
+              cli_flags+=" --artifact-id ${ARTIFACT_ID}"
+            fi
+            if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+              if [[ "${RECOVERY_PLAN:-}" == "unsigned_with_confirmed_uuid" || -n "${INPUT_CONFIRMED_UUID:-}" || -n "${INPUT_PLAY_CONFIRMED_AT:-}" ]]; then
+                local eff_uuid="${INPUT_CONFIRMED_UUID:-$SENTRY_PROGUARD_UUID}"
+                local eff_ts="${INPUT_PLAY_CONFIRMED_AT:-$ORIGINAL_RELEASED_AT}"
+                dispatch_inputs+=", confirmed_proguard_uuid=${eff_uuid}"
+                cli_flags+=" --confirmed-proguard-uuid ${eff_uuid}"
+                if [[ -n "$eff_ts" ]]; then
+                  dispatch_inputs+=", play_confirmed_at=${eff_ts}"
+                  cli_flags+=" --play-confirmed-at ${eff_ts}"
+                fi
+              fi
+            elif [[ "${PUSH_RECEIPT_UPLOADED:-}" != "true" && "${PUSH_BUNDLE_UPLOADED:-}" != "true" ]]; then
+              dispatch_inputs+=", confirmed_proguard_uuid=${SENTRY_PROGUARD_UUID}"
+              cli_flags+=" --confirmed-proguard-uuid ${SENTRY_PROGUARD_UUID}"
+              if [[ -n "${ORIGINAL_RELEASED_AT:-}" ]]; then
+                dispatch_inputs+=", play_confirmed_at=${ORIGINAL_RELEASED_AT}"
+                cli_flags+=" --play-confirmed-at ${ORIGINAL_RELEASED_AT}"
+              fi
+            fi
             {
               echo "### Sentry release finalization failed"
               echo
               echo "$1"
               echo
-              if [[ "${PUSH_RECEIPT_UPLOADED:-}" == "true" || "${PUSH_BUNDLE_UPLOADED:-}" == "true" || "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
-                echo "Re-run failed job \`finalize-sentry-release\`, run \`workflow_dispatch\` on \`internal-testing\` with \`source_run_id=${RETRY_RUN_ID}\` (post-merge), or run \`python3 scripts/release/retry_sentry.py --run-id ${RETRY_RUN_ID}\` locally (pre-merge). Never re-run \`publish\`."
-              else
-                echo "Re-run failed job \`finalize-sentry-release\`, run \`workflow_dispatch\` on \`internal-testing\` with \`source_run_id=${RETRY_RUN_ID}\`, \`confirmed_proguard_uuid=${SENTRY_PROGUARD_UUID}\`${ORIGINAL_RELEASED_AT:+, and \`play_confirmed_at=${ORIGINAL_RELEASED_AT}\`} (post-merge), or run \`python3 scripts/release/retry_sentry.py --run-id ${RETRY_RUN_ID} --confirmed-proguard-uuid ${SENTRY_PROGUARD_UUID}${ORIGINAL_RELEASED_AT:+ --play-confirmed-at ${ORIGINAL_RELEASED_AT}}\` locally (pre-merge). Never re-run \`publish\`."
-              fi
+              echo "Re-run failed job \`finalize-sentry-release\`, run \`workflow_dispatch\` on \`internal-testing\` with \`${dispatch_inputs}\` (post-merge), or run \`python3 scripts/release/retry_sentry.py ${cli_flags}\` locally (pre-merge). Never re-run \`publish\`."
             } >> "$GITHUB_STEP_SUMMARY"
             exit 1
           }

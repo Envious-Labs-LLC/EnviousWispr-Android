@@ -585,6 +585,83 @@ class ReleaseBundleParityTests(unittest.TestCase):
         build_sh = (Path(__file__).resolve().parent / 'build.sh').read_text(encoding='utf-8')
         self.assertIn('SENTRY_PROGUARD_UUID="$(python3 -c \'import uuid; print(uuid.uuid4())\')"', build_sh)
         self.assertNotIn('${SENTRY_PROGUARD_UUID:-', build_sh)
+        self.assertIn('sentry_dsn_project_id', build_sh)
+
+    def test_parse_sentry_dsn_project_id_and_verify_project_match(self):
+        import io
+        import json
+        import os
+        from unittest import mock
+        release_dir = str(Path(__file__).resolve().parent)
+        if release_dir not in sys.path:
+            sys.path.insert(0, release_dir)
+        import retry_sentry
+
+        self.assertEqual(
+            retry_sentry.parse_sentry_dsn_project_id('https://pub123@o123.ingest.us.sentry.io/4512117176795136'),
+            '4512117176795136',
+        )
+        for bad_dsn in ('', 'https://o123.ingest.sentry.io/', 'not-a-url', 'https://key@sentry.io/non-numeric'):
+            with self.assertRaises(RuntimeError):
+                retry_sentry.parse_sentry_dsn_project_id(bad_dsn)
+
+        def make_resp(payload):
+            resp = mock.MagicMock()
+            resp.__enter__.return_value.read.return_value = json.dumps(payload).encode('utf-8')
+            return resp
+
+        with mock.patch.object(retry_sentry.urllib.request, 'urlopen', return_value=make_resp({'id': '4512117176795136'})):
+            self.assertEqual(
+                retry_sentry.verify_sentry_project_matches_dsn(
+                    None, 'envious-labs-llc', 'enviouswispr-android', 'tok', '4512117176795136'
+                ),
+                '4512117176795136',
+            )
+
+        with mock.patch.object(retry_sentry.urllib.request, 'urlopen', return_value=make_resp({'id': '9999999'})):
+            with self.assertRaises(RuntimeError):
+                retry_sentry.verify_sentry_project_matches_dsn(
+                    None, 'envious-labs-llc', 'wrong-project', 'tok', '4512117176795136'
+                )
+
+        err_404 = retry_sentry.urllib.error.HTTPError('u', 404, 'Not Found', {}, io.BytesIO(b''))
+        with mock.patch.object(retry_sentry.urllib.request, 'urlopen', side_effect=err_404):
+            with self.assertRaises(RuntimeError):
+                retry_sentry.verify_sentry_project_matches_dsn(
+                    None, 'envious-labs-llc', 'missing-proj', 'tok', '4512117176795136'
+                )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dist = Path(tmp)
+            aab = dist / 'unsigned.aab'
+            map_bytes = b'com.envi.wispr.A -> a:\n'
+            map_sha = hashlib.sha256(map_bytes).hexdigest()
+            (dist / 'proguard-mapping.txt').write_bytes(map_bytes)
+            with zipfile.ZipFile(aab, 'w') as zf:
+                zf.writestr('base/assets/sentry-debug-meta.properties', f'io.sentry.ProguardUuids={self.UUID}\n')
+                zf.writestr('BUNDLE-METADATA/com.android.tools.build.obfuscation/proguard.map', map_bytes)
+            receipt = {
+                'commit': 'deadbeef',
+                'version_code': 42,
+                'version_name': '1.0.42',
+                'sha256': hashlib.sha256(aab.read_bytes()).hexdigest(),
+                'sentry_proguard_uuid': self.UUID,
+                'sentry_dsn_project_id': '4512117176795136',
+                'proguard_mapping_sha256': map_sha,
+            }
+            (dist / 'build.json').write_text(json.dumps(receipt))
+            meta = retry_sentry.validate_and_extract_mapping(
+                dist, 'unsigned_with_confirmed_uuid', 'deadbeef', 42, confirmed_proguard_uuid=self.UUID
+            )
+            self.assertEqual(meta['sentry_dsn_project_id'], '4512117176795136')
+
+            del receipt['sentry_dsn_project_id']
+            (dist / 'build.json').write_text(json.dumps(receipt))
+            with mock.patch.dict(os.environ, {'TELEMETRY_SENTRY_DSN': 'https://abc@o0.ingest.sentry.io/4512117176795136'}):
+                meta_env = retry_sentry.validate_and_extract_mapping(
+                    dist, 'unsigned_with_confirmed_uuid', 'deadbeef', 42, confirmed_proguard_uuid=self.UUID
+                )
+            self.assertEqual(meta_env['sentry_dsn_project_id'], '4512117176795136')
 
 
 if __name__ == '__main__':

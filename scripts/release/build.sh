@@ -37,11 +37,13 @@ for name in ('google', 'google.auth', 'google.auth.transport', 'google.auth.tran
 sys.modules['google.auth.transport.requests'].AuthorizedSession = object
 sys.path.insert(0, 'scripts/release')
 import publish
+import retry_sentry
 p = Path('dist/unsigned.aab')
 rendered_path = Path('dist/release-notes.json')
 rendered = json.loads(rendered_path.read_text(encoding='utf-8'))
 mapping_sha256 = hashlib.sha256(Path('dist/proguard-mapping.txt').read_bytes()).hexdigest()
 sentry_uuid = os.environ['SENTRY_PROGUARD_UUID']
+sentry_dsn_project_id = retry_sentry.parse_sentry_dsn_project_id(os.environ['TELEMETRY_SENTRY_DSN'])
 publish.read_aab_sentry_metadata(p, sentry_uuid, mapping_sha256)
 uncompressed_dex_bytes = publish.sum_aab_uncompressed_dex_bytes(p)
 if uncompressed_dex_bytes <= 0 or uncompressed_dex_bytes >= publish.PLAY_UNCOMPRESSED_DEX_LIMIT_BYTES:
@@ -54,6 +56,7 @@ receipt = {
     'sha256': hashlib.sha256(p.read_bytes()).hexdigest(),
     'dictionary_learning': os.environ['DICTIONARY_LEARNING'] == 'true',
     'sentry_proguard_uuid': sentry_uuid,
+    'sentry_dsn_project_id': sentry_dsn_project_id,
     'proguard_mapping_sha256': mapping_sha256,
     'uncompressed_dex_bytes': uncompressed_dex_bytes,
 }

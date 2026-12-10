@@ -214,6 +214,7 @@ jobs:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
           SENTRY_ORG: ${{ secrets.SENTRY_ORG || vars.SENTRY_ORG }}
           SENTRY_PROJECT: ${{ secrets.SENTRY_PROJECT || vars.SENTRY_PROJECT }}
+          TELEMETRY_SENTRY_DSN: ${{ vars.TELEMETRY_SENTRY_DSN }}
           RETRY_RUN_ID: ${{ github.event_name == 'workflow_dispatch' && inputs.source_run_id || github.run_id }}
           RECOVERY_PLAN: ${{ steps.source_run.outputs.plan }}
           CONFIRMED_UUID: ${{ inputs.confirmed_proguard_uuid }}
@@ -244,12 +245,12 @@ jobs:
           elif [[ ! -f dist/build.json || ! -f dist/unsigned.aab || ! -f dist/proguard-mapping.txt || ! -f scripts/release/publish.py ]]; then
             fail_or_warn_push "Checkout or unsigned-play-bundle download missing; Play publication continues without Sentry symbols."
           fi
-          sentry_env="$(python3 - <<'PY'
+          if ! sentry_env="$(python3 - <<'PY'
           import hashlib, json, os, shlex, sys
           from pathlib import Path
           sys.path.insert(0, 'scripts/release')
+          import retry_sentry
           if os.environ['GITHUB_EVENT_NAME'] == 'workflow_dispatch':
-              import retry_sentry
               meta = retry_sentry.validate_and_extract_mapping(
                   'dist',
                   os.environ['RECOVERY_PLAN'],
@@ -260,6 +261,9 @@ jobs:
                   os.environ.get('PLAY_CONFIRMED_AT', ''),
               )
               uuid_val = meta['sentry_proguard_uuid']
+              dsn_project_id = meta['sentry_dsn_project_id']
+              if not dsn_project_id:
+                  raise SystemExit('Missing Sentry DSN project ID in artifact receipt and TELEMETRY_SENTRY_DSN env')
               with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out_file:
                   out_file.write(f"version_name={meta['version_name']}\n")
                   out_file.write(f"version_code={meta['version_code']}\n")
@@ -272,13 +276,31 @@ jobs:
               if receipt.get('commit') != os.environ['EXPECTED_COMMIT'] or int(receipt['version_code']) != int(os.environ['EXPECTED_VERSION_CODE']):
                   raise SystemExit('Artifact provenance does not match verified source run')
               uuid_val = receipt['sentry_proguard_uuid']
+              dsn_project_id = str(receipt.get('sentry_dsn_project_id') or '').strip()
+              if not dsn_project_id:
+                  dsn_project_id = retry_sentry.parse_sentry_dsn_project_id(os.environ.get('TELEMETRY_SENTRY_DSN', ''))
               mapping_sha = hashlib.sha256(Path('dist/proguard-mapping.txt').read_bytes()).hexdigest()
               publish.read_aab_sentry_metadata(Path('dist/unsigned.aab'), uuid_val, mapping_sha)
           print(f'SENTRY_PROGUARD_UUID={shlex.quote(uuid_val)}')
+          print(f'SENTRY_DSN_PROJECT_ID={shlex.quote(dsn_project_id)}')
           PY
-          )"
+          )"; then
+            fail_or_warn_push "Bundle mapping parity or Sentry DSN project validation failed; Play publication continues without Sentry symbols."
+          fi
           eval "$sentry_env"
           if ! (
+            SENTRY_DSN_PROJECT_ID="$SENTRY_DSN_PROJECT_ID" python3 - <<'PY' &&
+          import os, sys
+          sys.path.insert(0, 'scripts/release')
+          import retry_sentry
+          retry_sentry.verify_sentry_project_matches_dsn(
+              os.environ.get('SENTRY_URL'),
+              os.environ['SENTRY_ORG'],
+              os.environ['SENTRY_PROJECT'],
+              os.environ['SENTRY_AUTH_TOKEN'],
+              os.environ['SENTRY_DSN_PROJECT_ID'],
+          )
+          PY
             curl --fail --location --silent --show-error --connect-timeout 10 --max-time 35 --retry 2 --retry-delay 2 https://downloads.sentry-cdn.com/sentry-cli/3.5.1/sentry-cli-Linux-x86_64 -o "$RUNNER_TEMP/sentry-cli" &&
             printf '%s  %s\n' 50a1618336cdbb908e5559d6b941f3aa0ef5f341abeca08de40ed8c0070450b4 "$RUNNER_TEMP/sentry-cli" | sha256sum --check &&
             chmod +x "$RUNNER_TEMP/sentry-cli" &&
@@ -466,6 +488,7 @@ jobs:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
           SENTRY_ORG: ${{ secrets.SENTRY_ORG || vars.SENTRY_ORG }}
           SENTRY_PROJECT: ${{ secrets.SENTRY_PROJECT || vars.SENTRY_PROJECT }}
+          TELEMETRY_SENTRY_DSN: ${{ vars.TELEMETRY_SENTRY_DSN }}
           RETRY_RUN_ID: ${{ github.event_name == 'workflow_dispatch' && inputs.source_run_id || github.run_id }}
           DISPATCH_VERSION_NAME: ${{ needs.upload-sentry-symbols.outputs.version_name }}
           DISPATCH_VERSION_CODE: ${{ needs.upload-sentry-symbols.outputs.version_code }}

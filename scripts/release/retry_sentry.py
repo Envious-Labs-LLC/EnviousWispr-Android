@@ -165,14 +165,56 @@ def validate_and_extract_mapping(
         version_name = str(json.loads((dist / 'release-notes.json').read_text(encoding='utf-8')).get('version_name') or '').strip()
     if not version_name:
         raise RuntimeError(f'{receipt_path.name} missing version_name')
+    expected_project_id = str(receipt.get('sentry_dsn_project_id') or '').strip()
+    if not expected_project_id and os.environ.get('TELEMETRY_SENTRY_DSN'):
+        expected_project_id = parse_sentry_dsn_project_id(os.environ['TELEMETRY_SENTRY_DSN'])
     return {
         'sentry_proguard_uuid': uuid_val,
+        'sentry_dsn_project_id': expected_project_id,
         'version_name': version_name,
         'version_code': str(receipt['version_code']),
         'build_commit': receipt['commit'],
         'released_at': released_at,
         'can_finalize': can_finalize,
     }
+
+
+def parse_sentry_dsn_project_id(dsn):
+    """Extract the trailing numeric Sentry project ID from TELEMETRY_SENTRY_DSN."""
+    value = (dsn or '').strip()
+    if not value:
+        raise RuntimeError('TELEMETRY_SENTRY_DSN is empty; cannot verify Sentry project ID')
+    parsed = urllib.parse.urlparse(value)
+    project_id = parsed.path.strip('/').rsplit('/', 1)[-1]
+    if not parsed.scheme or not parsed.netloc or not re.fullmatch(r'[0-9]+', project_id):
+        raise RuntimeError('Malformed Sentry DSN (expected https://<key>@<host>/<numeric_project_id>)')
+    return project_id
+
+
+def verify_sentry_project_matches_dsn(sentry_url, org, project, token, expected_project_id):
+    """Verify SENTRY_ORG/SENTRY_PROJECT resolves to the same numeric project ID as TELEMETRY_SENTRY_DSN."""
+    expected = str(expected_project_id or '').strip()
+    if not re.fullmatch(r'[0-9]+', expected):
+        raise RuntimeError(f'Invalid expected Sentry project ID: {expected!r}')
+    base = (sentry_url or 'https://sentry.io').rstrip('/')
+    quoted_org = urllib.parse.quote(org, safe='')
+    quoted_proj = urllib.parse.quote(project, safe='')
+    req = urllib.request.Request(
+        f'{base}/api/0/projects/{quoted_org}/{quoted_proj}/',
+        headers={'Authorization': f'Bearer {token}', 'Accept': 'application/json'},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            payload = json.loads(resp.read().decode('utf-8'))
+    except urllib.error.HTTPError as exc:
+        raise RuntimeError(f'Sentry project lookup failed for {org}/{project} with HTTP {exc.code}') from exc
+    actual = str(payload.get('id') or '').strip() if isinstance(payload, dict) else ''
+    if actual != expected:
+        raise RuntimeError(
+            f'Sentry project mismatch: {org}/{project} has project id {actual or "<missing>"}, '
+            f'but app TELEMETRY_SENTRY_DSN targets project id {expected}'
+        )
+    return actual
 
 
 def is_sentry_release_finalized(sentry_url, org, token, release):
@@ -421,6 +463,19 @@ def main():
             fallback_released_at,
             args.confirmed_proguard_uuid,
             args.play_confirmed_at,
+        )
+        expected_project_id = meta['sentry_dsn_project_id']
+        if not expected_project_id:
+            raise SystemExit(
+                'Missing Sentry DSN project ID in artifact receipt and TELEMETRY_SENTRY_DSN env; '
+                'refusing upload without verifying Sentry project matches app DSN.'
+            )
+        verify_sentry_project_matches_dsn(
+            os.environ.get('SENTRY_URL'),
+            os.environ['SENTRY_ORG'],
+            os.environ['SENTRY_PROJECT'],
+            os.environ['SENTRY_AUTH_TOKEN'],
+            expected_project_id,
         )
         mapping_file = str(dist_path / 'proguard-mapping.txt')
         run_cli([sentry_cli, 'upload-proguard', '--uuid', meta['sentry_proguard_uuid'], mapping_file])

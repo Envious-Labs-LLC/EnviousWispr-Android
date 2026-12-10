@@ -273,6 +273,90 @@ class ReleaseBundleParityTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 retry_sentry.validate_and_extract_mapping(dist, 'published_receipt', commit, 1099)
 
+    def test_resolve_sentry_cli_downloads_into_private_dir_and_verifies_sha256(self):
+        import os
+        from unittest import mock
+        release_dir = str(Path(__file__).resolve().parent)
+        if release_dir not in sys.path:
+            sys.path.insert(0, release_dir)
+        import retry_sentry
+
+        fake_bin = b'#!/bin/sh\necho ok\n'
+        fake_sha = hashlib.sha256(fake_bin).hexdigest()
+        with tempfile.TemporaryDirectory() as priv, mock.patch.dict(os.environ, {}, clear=True):
+            with mock.patch.object(sys, 'platform', 'linux'), \
+                 mock.patch.object(retry_sentry.shutil, 'which', return_value=None), \
+                 mock.patch.object(retry_sentry, 'SENTRY_CLI_LINUX_SHA256', fake_sha), \
+                 mock.patch.object(retry_sentry.urllib.request, 'urlopen') as m_open:
+                m_open.return_value.__enter__.return_value.read.return_value = fake_bin
+                path = retry_sentry.resolve_sentry_cli(priv)
+                self.assertEqual(Path(path).parent.resolve(), Path(priv).resolve())
+                self.assertEqual(Path(path).read_bytes(), fake_bin)
+                self.assertTrue(os.access(path, os.X_OK))
+
+            with mock.patch.object(sys, 'platform', 'linux'), \
+                 mock.patch.object(retry_sentry.shutil, 'which', return_value=None), \
+                 mock.patch.object(retry_sentry.urllib.request, 'urlopen') as m_open:
+                m_open.return_value.__enter__.return_value.read.return_value = b'tampered'
+                with self.assertRaises(RuntimeError):
+                    retry_sentry.resolve_sentry_cli(priv)
+
+    def test_local_bundletool_and_relative_dist_dir_work_without_runner_temp(self):
+        import os
+        from unittest import mock
+        release_dir = str(Path(__file__).resolve().parent)
+        if release_dir not in sys.path:
+            sys.path.insert(0, release_dir)
+        import retry_sentry
+        publish = _load_publish_module()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            fake_jar = tmp_path / 'local-bundletool.jar'
+            fake_jar.write_bytes(b'jar-bytes')
+            rel_dist_parent = tmp_path / 'work'
+            rel_dist_parent.mkdir()
+            (rel_dist_parent / 'artifacts').mkdir()
+
+            with mock.patch.dict(os.environ, {}, clear=True):
+                resolved = retry_sentry.resolve_bundletool_jar(tmp_path, str(fake_jar))
+                self.assertEqual(resolved, str(fake_jar.resolve()))
+                with mock.patch.dict(os.environ, {'BUNDLETOOL_JAR': resolved}):
+                    self.assertEqual(publish.resolve_bundletool_jar(), resolved)
+
+                real_import = __import__
+
+                def block_google_auth(name, *args, **kwargs):
+                    if name == 'google.auth' or name.startswith('google.auth.'):
+                        raise ImportError('no google-auth')
+                    return real_import(name, *args, **kwargs)
+
+                with mock.patch('builtins.__import__', side_effect=block_google_auth):
+                    with self.assertRaises(RuntimeError) as ctx:
+                        retry_sentry.check_unsigned_only_prerequisites(tmp_path, str(fake_jar))
+                    self.assertIn('google-auth', str(ctx.exception))
+
+            observed = {}
+
+            def fake_verify(commit, code):
+                observed['cwd'] = os.getcwd()
+                observed['dist'] = publish.DIST
+                observed['jar'] = os.environ.get('BUNDLETOOL_JAR')
+
+            orig_cwd = os.getcwd()
+            os.chdir(rel_dist_parent)
+            try:
+                with mock.patch.object(retry_sentry, 'load_publish_module', return_value=publish), \
+                     mock.patch.object(publish, 'verify_published_only', side_effect=fake_verify):
+                    retry_sentry.verify_unsigned_only_on_play('artifacts', 'owner/repo', 'c' * 40, 123, str(fake_jar))
+                self.assertEqual(os.getcwd(), str(rel_dist_parent.resolve()))
+                self.assertEqual(observed['cwd'], str(rel_dist_parent.resolve()))
+                self.assertTrue(observed['dist'].is_absolute())
+                self.assertEqual(observed['dist'], (rel_dist_parent / 'artifacts').resolve())
+                self.assertEqual(observed['jar'], str(fake_jar.resolve()))
+            finally:
+                os.chdir(orig_cwd)
+
 
 if __name__ == '__main__':
     if '--unit-test' in sys.argv:

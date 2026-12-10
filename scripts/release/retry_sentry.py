@@ -1,5 +1,6 @@
 """Retry Sentry ProGuard mapping upload and release finalization for a Play internal build without re-publishing."""
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -20,6 +21,9 @@ PLAY_BRANCH = 'internal-testing'
 SENTRY_CLI_VERSION = '3.5.1'
 SENTRY_CLI_LINUX_URL = f'https://downloads.sentry-cdn.com/sentry-cli/{SENTRY_CLI_VERSION}/sentry-cli-Linux-x86_64'
 SENTRY_CLI_LINUX_SHA256 = '50a1618336cdbb908e5559d6b941f3aa0ef5f341abeca08de40ed8c0070450b4'
+BUNDLETOOL_VERSION = '1.18.3'
+BUNDLETOOL_URL = f'https://github.com/google/bundletool/releases/download/{BUNDLETOOL_VERSION}/bundletool-all-{BUNDLETOOL_VERSION}.jar'
+BUNDLETOOL_SHA256 = 'a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29'
 
 
 def load_publish_module(require_google_auth=False):
@@ -81,7 +85,7 @@ def verify_source_run(repo, run_id, token):
 def validate_and_extract_mapping(dist_dir, plan, expected_commit, expected_version_code, fallback_released_at=''):
     """Validate receipt provenance and AAB mapping parity, then write dist/proguard-mapping.txt."""
     publish = load_publish_module(require_google_auth=False)
-    dist = Path(dist_dir)
+    dist = Path(dist_dir).resolve()
     if plan == 'published_bundle':
         receipt_path = dist / 'published.json'
         aab_path = dist / 'signed.aab'
@@ -150,26 +154,74 @@ def resolve_gh_token():
     raise RuntimeError('Set GH_TOKEN/GITHUB_TOKEN or sign in with gh auth login')
 
 
-def resolve_sentry_cli(explicit=None):
-    """Locate local sentry-cli or download the pinned Linux x86_64 binary with SHA-256 verification."""
+def _download_verified(url, dest, expected_sha256):
+    """Download url into private dest path and verify SHA-256 before returning."""
+    req = urllib.request.Request(url, headers={'User-Agent': 'enviouswispr-retry-sentry'})
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        payload = resp.read()
+    actual = hashlib.sha256(payload).hexdigest()
+    if actual != expected_sha256:
+        raise RuntimeError(f'Downloaded {Path(url).name} SHA-256 mismatch: {actual}')
+    dest.write_bytes(payload)
+    return str(dest)
+
+
+def resolve_sentry_cli(private_dir, explicit=None):
+    """Locate local sentry-cli or download the pinned Linux x86_64 binary into private_dir."""
     candidate = explicit or os.environ.get('SENTRY_CLI_BIN') or shutil.which('sentry-cli')
     if candidate:
         return candidate
     if sys.platform.startswith('linux'):
-        dest = Path(os.environ.get('RUNNER_TEMP') or tempfile.gettempdir()) / 'sentry-cli'
-        urllib.request.urlretrieve(SENTRY_CLI_LINUX_URL, dest)
-        actual = hashlib.sha256(dest.read_bytes()).hexdigest()
-        if actual != SENTRY_CLI_LINUX_SHA256:
-            dest.unlink(missing_ok=True)
-            raise RuntimeError(f'sentry-cli SHA-256 mismatch: {actual}')
+        dest = Path(private_dir) / 'sentry-cli'
+        _download_verified(SENTRY_CLI_LINUX_URL, dest, SENTRY_CLI_LINUX_SHA256)
         dest.chmod(0o755)
         return str(dest)
     raise RuntimeError('sentry-cli not found in PATH; install sentry-cli or pass --sentry-cli')
 
 
+def resolve_bundletool_jar(private_dir, explicit=None):
+    """Locate local bundletool.jar or download the pinned jar into private_dir with SHA-256 check."""
+    candidates = [explicit, os.environ.get('BUNDLETOOL_JAR')]
+    if os.environ.get('RUNNER_TEMP'):
+        candidates.append(str(Path(os.environ['RUNNER_TEMP']) / 'bundletool.jar'))
+    for candidate in candidates:
+        if candidate:
+            path = Path(candidate).expanduser().resolve()
+            if path.is_file():
+                return str(path)
+            raise RuntimeError(f'Specified bundletool.jar not found: {path}')
+    dest = Path(private_dir) / 'bundletool.jar'
+    return _download_verified(BUNDLETOOL_URL, dest, BUNDLETOOL_SHA256)
+
+
+def check_unsigned_only_prerequisites(private_dir, explicit_bundletool=None):
+    """Fail early with actionable errors before downloading artifacts when unsigned_only Play check runs."""
+    try:
+        import google.auth  # noqa: F401
+        import google.auth.transport.requests  # noqa: F401
+    except ImportError as exc:
+        raise RuntimeError(
+            'unsigned_only recovery requires google-auth and requests (pip install google-auth==2.40.3 requests==2.32.4)'
+        ) from exc
+    if not shutil.which('java'):
+        raise RuntimeError('unsigned_only recovery requires Java on PATH to run bundletool.jar')
+    return resolve_bundletool_jar(private_dir, explicit_bundletool)
+
+
+def verify_unsigned_only_on_play(dist_dir, repo, expected_commit, expected_version_code, bundletool_jar):
+    """Run edit-less Play track verification using an already-resolved absolute dist_dir."""
+    resolved_dist = Path(dist_dir).resolve()
+    os.environ['GITHUB_REPOSITORY'] = repo
+    os.environ['GITHUB_REF'] = f'refs/heads/{PLAY_BRANCH}'
+    os.environ['BUNDLETOOL_JAR'] = str(Path(bundletool_jar).resolve())
+    publish = load_publish_module(require_google_auth=True)
+    publish.DIST = resolved_dist
+    publish.verify_published_only(expected_commit, expected_version_code)
+
+
 def download_artifacts(repo, run_id, plan, dist_dir):
     """Download the artifacts required by plan using gh run download."""
-    dist = Path(dist_dir)
+    dist = Path(dist_dir).resolve()
     dist.mkdir(parents=True, exist_ok=True)
     if plan == 'published_bundle':
         names = ['published-play-bundle']
@@ -192,6 +244,7 @@ def main():
     parser.add_argument('--repo', default=os.environ.get('GITHUB_REPOSITORY', DEFAULT_REPO), help='GitHub owner/repo')
     parser.add_argument('--dist-dir', default='', help='Directory to download/verify artifacts (defaults to temporary directory)')
     parser.add_argument('--sentry-cli', default='', help='Path to sentry-cli binary')
+    parser.add_argument('--bundletool-jar', default='', help='Path to bundletool-all jar for unsigned_only Play verification')
     args = parser.parse_args()
 
     for var in ('SENTRY_AUTH_TOKEN', 'SENTRY_ORG', 'SENTRY_PROJECT'):
@@ -202,23 +255,24 @@ def main():
     plan, expected_commit, expected_version_code, fallback_released_at = verify_source_run(args.repo, args.run_id, token)
     print(f'Verified source run {args.run_id} ({expected_commit[:7]}, versionCode={expected_version_code}, plan={plan})')
 
-    def execute(dist_path):
+    with contextlib.ExitStack() as stack:
+        private_dir = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='retry-sentry-bin-')))
+        sentry_cli = resolve_sentry_cli(private_dir, args.sentry_cli)
+        bundletool_jar = (
+            check_unsigned_only_prerequisites(private_dir, args.bundletool_jar) if plan == 'unsigned_only' else None
+        )
+        dist_path = (
+            Path(args.dist_dir).resolve()
+            if args.dist_dir
+            else Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='retry-sentry-dist-'))).resolve()
+        )
+
         download_artifacts(args.repo, args.run_id, plan, dist_path)
         if plan == 'unsigned_only':
-            orig_cwd = os.getcwd()
-            os.environ['GITHUB_REPOSITORY'] = args.repo
-            os.environ['GITHUB_REF'] = f'refs/heads/{PLAY_BRANCH}'
-            os.chdir(dist_path.parent if dist_path.name == 'dist' else dist_path)
-            try:
-                publish = load_publish_module(require_google_auth=True)
-                publish.DIST = Path(dist_path)
-                publish.verify_published_only(expected_commit, expected_version_code)
-            finally:
-                os.chdir(orig_cwd)
+            verify_unsigned_only_on_play(dist_path, args.repo, expected_commit, expected_version_code, bundletool_jar)
 
         meta = validate_and_extract_mapping(dist_path, plan, expected_commit, expected_version_code, fallback_released_at)
-        sentry_cli = resolve_sentry_cli(args.sentry_cli)
-        mapping_file = str(Path(dist_path) / 'proguard-mapping.txt')
+        mapping_file = str(dist_path / 'proguard-mapping.txt')
         run_cli([sentry_cli, 'upload-proguard', '--uuid', meta['sentry_proguard_uuid'], mapping_file])
 
         release_name = f"com.envi.wispr@{meta['version_name']}+{meta['version_code']}"
@@ -237,12 +291,6 @@ def main():
             finalize_cmd.extend(['--released', meta['released_at']])
         run_cli(finalize_cmd)
         print(f'Uploaded symbols and finalized Sentry release {release_name}')
-
-    if args.dist_dir:
-        execute(Path(args.dist_dir))
-    else:
-        with tempfile.TemporaryDirectory() as tmp:
-            execute(Path(tmp))
 
 
 if __name__ == '__main__':

@@ -188,8 +188,19 @@ def require_dictionary_service(root, learning):
             raise RuntimeError('A dictionary service state does not match the build receipt')
 
 
+def resolve_bundletool_jar():
+    """Return local bundletool.jar path from BUNDLETOOL_JAR or CI RUNNER_TEMP."""
+    explicit = os.environ.get('BUNDLETOOL_JAR')
+    if explicit:
+        return explicit
+    runner_temp = os.environ.get('RUNNER_TEMP')
+    if runner_temp:
+        return str(Path(runner_temp) / 'bundletool.jar')
+    raise RuntimeError('Set BUNDLETOOL_JAR or RUNNER_TEMP pointing to bundletool.jar')
+
+
 def require_bundle(source, version, dictionary_learning):
-    tool = str(Path(os.environ['RUNNER_TEMP']) / 'bundletool.jar')
+    tool = resolve_bundletool_jar()
     command(['java', '-jar', tool, 'validate', '--bundle=' + str(source)])
     root = ET.fromstring(command(['java', '-jar', tool, 'dump', 'manifest', '--bundle=' + str(source), '--module=base']))
     android = '{http://schemas.android.com/apk/res/android}'

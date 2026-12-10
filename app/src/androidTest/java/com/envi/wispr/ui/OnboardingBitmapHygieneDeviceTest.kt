@@ -491,6 +491,30 @@ class OnboardingBitmapHygieneDeviceTest {
         return captureWeakIcons(model)
     }
 
+    private fun seekPlayingClipToPosition(host: WelcomeVideoHost, targetMs: Int = 1_000) {
+        val seekDone = CountDownLatch(1)
+        var targetPlayer: MediaPlayer? = null
+        compose.runOnUiThread {
+            val active = host.current
+            val player = active?.player
+            assertNotNull("Expected active MediaPlayer before staging position", player)
+            targetPlayer = player
+            player!!.setOnSeekCompleteListener {
+                player.setOnSeekCompleteListener(null)
+                seekDone.countDown()
+            }
+            player.seekTo(targetMs.toLong(), MediaPlayer.SEEK_CLOSEST)
+        }
+        assertTrue("Timed out staging MediaPlayer at ${targetMs}ms", seekDone.await(5, TimeUnit.SECONDS))
+        compose.runOnUiThread {
+            val player = targetPlayer!!
+            val pos = player.currentPosition
+            val dur = player.duration
+            assertTrue("Expected staged playback position > 800ms, got $pos", pos > 800)
+            assertTrue("Expected >= 2,000ms remaining after staging at $pos / $dur", dur - pos >= 2_000)
+        }
+    }
+
     private fun verifyScene1PosterAndCaptureWeak(
         host: WelcomeVideoHost,
         posterHolder: ClearablePosterHolder,
@@ -500,7 +524,7 @@ class OnboardingBitmapHygieneDeviceTest {
         val scene0Poster = posterHolder.snapshot()
         assertNotNull("Expected initial scene 0 poster before selecting scene 1", scene0Poster)
 
-        // Wait on longer scene 1 (4.0s) for > 800 ms with > 2,200 ms remaining so playback never auto-advances before Pause.
+        // Wait for scene 1 replacement + crossfade cleanup without gating on a narrow playback-position window, then stage ~1,000 ms.
         compose.runOnUiThread { host.select(1) }
         compose.waitUntil(timeoutMillis = 10_000) {
             var ready = false
@@ -508,14 +532,21 @@ class OnboardingBitmapHygieneDeviceTest {
                 val clip = host.current
                 val player = clip?.player
                 val currentPoster = posterHolder.snapshot()
-                if (host.index == 1 && currentPoster != null && currentPoster !== scene0Poster && clip != null && clip.prepared && clip.started && clip.firstFrameRendered && host.outgoing == null && host.childCount == 1 && player != null) {
-                    val pos = player.currentPosition
-                    val dur = player.duration
-                    ready = pos > 800 && dur > pos + 2_200
-                }
+                ready = host.index == 1 &&
+                    currentPoster != null &&
+                    currentPoster !== scene0Poster &&
+                    clip != null &&
+                    clip.prepared &&
+                    clip.started &&
+                    clip.firstFrameRendered &&
+                    host.outgoing == null &&
+                    host.childCount == 1 &&
+                    player != null &&
+                    player.isPlaying
             }
             ready
         }
+        seekPlayingClipToPosition(host, targetMs = 1_000)
         compose.runOnIdle {
             val decoded = posterHolder.snapshot()!!
             assertEquals(Bitmap.Config.RGB_565, decoded.config)
@@ -812,7 +843,7 @@ class OnboardingBitmapHygieneDeviceTest {
         assertPosterCanvasMatchesAsset(expectedAsset = "offline.png", unexpectedAsset = "on_device.png")
 
         // Tap Play under reduced == true, register ON_START observer before waiting, move to scene 1 (4.0s clip),
-        // wait past 800 ms with > 2,200 ms remaining so scene cannot auto-advance before ON_STOP, then verify resume.
+        // stage cleanly at ~1,000 ms once rendered so scene cannot auto-advance before ON_STOP, then verify resume.
         val readOnPlayingStart = observeNextOnStart { videoHost }
         compose.onNodeWithText("Play").assertIsDisplayed().performClick()
         compose.onNodeWithText("Pause").assertIsDisplayed()
@@ -822,14 +853,11 @@ class OnboardingBitmapHygieneDeviceTest {
             compose.runOnUiThread {
                 val active = host.current
                 val player = active?.player
-                if (host.index == 1 && active != null && active.prepared && active.started && active.firstFrameRendered && player != null) {
-                    val pos = player.currentPosition
-                    val dur = player.duration
-                    ready = pos > 800 && dur > pos + 2_200
-                }
+                ready = host.index == 1 && active != null && active.prepared && active.started && active.firstFrameRendered && player != null && player.isPlaying
             }
             ready
         }
+        seekPlayingClipToPosition(host, targetMs = 1_000)
         compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
         val sceneAtStop = host.index
         val savedAtStop = host.savedPositionMs

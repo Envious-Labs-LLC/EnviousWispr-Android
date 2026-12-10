@@ -51,6 +51,16 @@ class R8ProguardContractTest {
             "Expected qualification-only ProGuard rules gated on recoveryQualification",
             Regex("""if\s*\(\s*recoveryQualification\s*\)\s*\{\s*proguardFile\("recovery-qualification-proguard-rules\.pro"\)""").containsMatchIn(gradle),
         )
+        val recoveryRulesText = activeProguardLines(resolveRepoFile("app/recovery-qualification-proguard-rules.pro")).joinToString("\n")
+        assertFalse(
+            "Qualification ProGuard rules must not blanket-keep com.envi.wispr.**",
+            Regex("""-keep\s+(?:class|interface|enum)\s+com\.envi\.wispr\.\*\*""").containsMatchIn(recoveryRulesText),
+        )
+        assertFalse("Qualification ProGuard rules must not add -dontwarn", recoveryRulesText.contains("-dontwarn"))
+        assertTrue(
+            "Qualification ProGuard rules must keep com.envi.wispr.recovery.**",
+            recoveryRulesText.contains("-keep class com.envi.wispr.recovery.** { *; }"),
+        )
     }
 
     @Test

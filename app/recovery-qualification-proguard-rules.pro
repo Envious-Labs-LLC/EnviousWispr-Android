@@ -1,5 +1,37 @@
 # Qualification-only rules (loaded ONLY when -PrecoveryQualification=true; never shipped to Play):
-# Keep app internals called across APK boundaries by recoveryQualification and Room/model tests.
--keep class com.envi.wispr.** { *; }
--keep interface com.envi.wispr.** { *; }
--keep enum com.envi.wispr.** { *; }
+# Keep only the packages and cross-APK types invoked by recoveryQualification, history, and models
+# androidTest suites so the rest of the app (ui, polish, audio, paste, telemetry, dictionary) stays minified.
+-keep class com.envi.wispr.recovery.** { *; }
+-keep interface com.envi.wispr.recovery.** { *; }
+-keep enum com.envi.wispr.recovery.** { *; }
+-keep class com.envi.wispr.history.** { *; }
+-keep interface com.envi.wispr.history.** { *; }
+-keep enum com.envi.wispr.history.** { *; }
+-keep class com.envi.wispr.models.** { *; }
+-keep interface com.envi.wispr.models.** { *; }
+-keep enum com.envi.wispr.models.** { *; }
+-keep class com.envi.wispr.asr.AsrBounds { *; }
+-keep class com.envi.wispr.asr.AsrFailureReason { *; }
+-keep class com.envi.wispr.asr.ParakeetEngine { *; }
+-keep class com.envi.wispr.asr.ParakeetEngine$* { *; }
+-keep class com.envi.wispr.audio.RecordingLimits { *; }
+-keep class com.envi.wispr.debug.DebugLogger { *; }
+-keep class com.envi.wispr.debug.DeveloperLogs { *; }
+-keep class com.envi.wispr.debug.DeveloperLogs$* { *; }
+-keep class com.envi.wispr.debug.DeveloperSwitches { *; }
+-keep class com.envi.wispr.debug.DeveloperSwitches$* { *; }
+-keep class com.envi.wispr.debug.LogExport { *; }
+-keep class com.envi.wispr.debug.LogExport$* { *; }
+-keep class com.envi.wispr.feedback.FeedbackContext { *; }
+-keep class com.envi.wispr.feedback.FeedbackDiagnostics { *; }
+-keep class com.envi.wispr.insertion.InsertionResults { *; }
+-keep class com.envi.wispr.polish.PolishEngineLabels { *; }
+-keep class com.envi.wispr.ui.RecoverySpeechClient { *; }
+-keep class com.envi.wispr.ui.RecoverySpeechClient$* { *; }
+-keep class com.envi.wispr.ui.RescueOutcome { *; }
+-keep class com.envi.wispr.ui.RescueOutcome$* { *; }
+-keep class com.envi.wispr.ui.RescuedWords { *; }
+-keep class com.envi.wispr.ui.RescuedWords$* { *; }
+-keep class com.envi.wispr.ui.SettingsActivity { *; }
+-keep class com.envi.wispr.vocabulary.BuiltinVocabulary { *; }
+-keep class com.envi.wispr.vocabulary.CustomTerm { *; }

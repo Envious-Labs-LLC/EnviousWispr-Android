@@ -277,6 +277,7 @@ internal class WelcomeVideoHost(
         var prepared: Boolean = false,
         var started: Boolean = false,
         var seekCompleted: Boolean = false,
+        var preSeekTimestampNs: Long = 0L,
         var surfaceUpdatedAfterPrepare: Boolean = false,
         var firstFrameRendered: Boolean = false,
         var retired: Boolean = false,
@@ -374,7 +375,7 @@ internal class WelcomeVideoHost(
 
             override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) = Unit
             override fun onSurfaceTextureUpdated(texture: SurfaceTexture) {
-                onClipSurfaceUpdated(clip)
+                onClipSurfaceUpdated(clip, texture.timestamp)
             }
             override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean = onClipSurfaceDestroyed(clip)
         }
@@ -416,6 +417,8 @@ internal class WelcomeVideoHost(
         val seekTargetMs = if (resumeAtMs > 0) resumeAtMs else if (!playing) 1 else 0
         clip.seekCompleted = seekTargetMs <= 0
         if (seekTargetMs > 0) {
+            clip.preSeekTimestampNs = clip.view.surfaceTexture?.timestamp ?: 0L
+            clip.surfaceUpdatedAfterPrepare = false
             expectedPlayer.setOnSeekCompleteListener {
                 if (!released && !clip.retired && activeForeground && current === clip && clip.player === expectedPlayer) {
                     clip.seekCompleted = true
@@ -435,8 +438,10 @@ internal class WelcomeVideoHost(
         }
     }
 
-    internal fun onClipSurfaceUpdated(clip: Clip) {
+    internal fun onClipSurfaceUpdated(clip: Clip, frameTimestampNs: Long) {
         if (released || clip.retired || !activeForeground || current !== clip || !clip.prepared) return
+        // Require a real decoded frame timestamp (> 0 and changed since seek) so view resize/visibility updates never reveal a blank surface.
+        if (frameTimestampNs <= 0L || frameTimestampNs == clip.preSeekTimestampNs) return
         clip.surfaceUpdatedAfterPrepare = true
         val player = clip.player ?: return
         if (clip.seekCompleted) {

@@ -314,12 +314,14 @@ class OnboardingBitmapHygieneTest {
         clip2.surfaceListener!!.onSurfaceTextureAvailable(SurfaceTexture(0), 640, 360)
         host.onClipPrepared(clip2, clip2.player!!)
         // Simulate NuPlayer surface frame update completing seek while paused (without MEDIA_INFO_VIDEO_RENDERING_START).
-        // Calling onClipSurfaceUpdated BEFORE seekCompleted must keep firstFrameRendered false.
-        clip2.surfaceListener!!.onSurfaceTextureUpdated(SurfaceTexture(0))
+        // Calling onClipSurfaceUpdated BEFORE seekCompleted, or with a 0L timestamp (no video buffer), must keep firstFrameRendered false.
+        host.onClipSurfaceUpdated(clip2, 1_000_000L)
         assertFalse(clip2.firstFrameRendered)
         val seekDone = WelcomeVideoHost.Clip::class.java.getDeclaredField("seekCompleted").apply { isAccessible = true }
         seekDone.setBoolean(clip2, true)
-        clip2.surfaceListener!!.onSurfaceTextureUpdated(SurfaceTexture(0))
+        host.onClipSurfaceUpdated(clip2, 0L)
+        assertFalse(clip2.firstFrameRendered)
+        host.onClipSurfaceUpdated(clip2, 2_000_000L)
         assertTrue(clip2.firstFrameRendered)
 
         // Explicit select(2) resets any saved resume position instead of carrying scene 1's position to scene 2.

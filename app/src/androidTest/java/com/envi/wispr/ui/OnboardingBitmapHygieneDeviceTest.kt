@@ -235,8 +235,15 @@ class OnboardingBitmapHygieneDeviceTest {
         }
 
         compose.waitUntil(timeoutMillis = 10_000) {
-            val clip = videoHost?.current
-            posterHolder.snapshot() != null && clip?.prepared == true && clip.started && (clip.player?.currentPosition ?: 0) > 250
+            var ready = false
+            compose.runOnUiThread {
+                val clip = videoHost?.current
+                val player = clip?.player
+                if (posterHolder.snapshot() != null && clip != null && clip.prepared && clip.started && player != null) {
+                    ready = player.currentPosition > 250
+                }
+            }
+            ready
         }
         compose.runOnIdle {
             val decoded = posterHolder.snapshot()!!
@@ -349,10 +356,17 @@ class OnboardingBitmapHygieneDeviceTest {
         compose.onNodeWithText("Pause").assertIsDisplayed()
         compose.runOnUiThread { host.select(1) }
         compose.waitUntil(timeoutMillis = 10_000) {
-            val active = host.current
-            val pos = active?.player?.currentPosition ?: 0
-            val dur = active?.player?.duration ?: 0
-            host.index == 1 && active != null && active.prepared && active.started && active.firstFrameRendered && pos > 250 && dur > pos + 1_000
+            var ready = false
+            compose.runOnUiThread {
+                val active = host.current
+                val player = active?.player
+                if (host.index == 1 && active != null && active.prepared && active.started && active.firstFrameRendered && player != null) {
+                    val pos = player.currentPosition
+                    val dur = player.duration
+                    ready = pos > 250 && dur > pos + 1_000
+                }
+            }
+            ready
         }
         val readOnPlayingStart = observeNextOnStart { videoHost }
         compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)

@@ -72,7 +72,7 @@ jobs:
       contents: read
       actions: read
     outputs:
-      secrets_configured: ${{ steps.sentry_upload.outputs.secrets_configured }}
+      secrets_configured: ${{ steps.sentry_config.outputs.secrets_configured }}
     steps:
       - name: Enforce internal-testing branch restriction
         run: |
@@ -80,6 +80,24 @@ jobs:
             echo "::error::Sentry symbol upload is restricted to refs/heads/internal-testing (got $GITHUB_REF); re-dispatch from branch internal-testing"
             exit 1
           fi
+      - name: Check Sentry configuration
+        id: sentry_config
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_ORG: ${{ secrets.SENTRY_ORG || vars.SENTRY_ORG }}
+          SENTRY_PROJECT: ${{ secrets.SENTRY_PROJECT || vars.SENTRY_PROJECT }}
+        run: |
+          if [[ -z "${SENTRY_AUTH_TOKEN:-}" || -z "${SENTRY_ORG:-}" || -z "${SENTRY_PROJECT:-}" ]]; then
+            echo "secrets_configured=false" >> "$GITHUB_OUTPUT"
+            echo "::error::Missing SENTRY_AUTH_TOKEN, SENTRY_ORG, or SENTRY_PROJECT secret/variable; refusing to publish unreadable R8 build without Sentry configuration."
+            {
+              echo "### Sentry configuration missing"
+              echo
+              echo "Configure \`SENTRY_AUTH_TOKEN\`, \`SENTRY_ORG\`, and \`SENTRY_PROJECT\` in GitHub \`environment: play-internal\` before publishing minified builds."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          echo "secrets_configured=true" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         continue-on-error: ${{ github.event_name == 'push' }}
         timeout-minutes: 4
@@ -193,17 +211,6 @@ jobs:
           PY
           )"
           eval "$sentry_env"
-          if [[ -z "${SENTRY_AUTH_TOKEN:-}" || -z "${SENTRY_ORG:-}" || -z "${SENTRY_PROJECT:-}" ]]; then
-            echo "secrets_configured=false" >> "$GITHUB_OUTPUT"
-            echo "::error::Missing SENTRY_AUTH_TOKEN, SENTRY_ORG, or SENTRY_PROJECT secret/variable; refusing to publish unreadable R8 build without Sentry configuration."
-            {
-              echo "### Sentry configuration missing"
-              echo
-              echo "Configure \`SENTRY_AUTH_TOKEN\`, \`SENTRY_ORG\`, and \`SENTRY_PROJECT\` in GitHub \`environment: play-internal\` before publishing minified builds."
-            } >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
-          echo "secrets_configured=true" >> "$GITHUB_OUTPUT"
           if ! (
             curl --fail --location --silent --show-error --retry 3 https://downloads.sentry-cdn.com/sentry-cli/3.5.1/sentry-cli-Linux-x86_64 -o "$RUNNER_TEMP/sentry-cli" &&
             printf '%s  %s\n' 50a1618336cdbb908e5559d6b941f3aa0ef5f341abeca08de40ed8c0070450b4 "$RUNNER_TEMP/sentry-cli" | sha256sum --check &&

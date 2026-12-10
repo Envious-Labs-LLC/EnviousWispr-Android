@@ -33,6 +33,7 @@ import java.lang.ref.ReferenceQueue
 import java.lang.ref.WeakReference
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -311,6 +312,9 @@ class OnboardingBitmapHygieneDeviceTest {
         val targetedClipRef = AtomicReference<WelcomeVideoHost.Clip?>(null)
         val deferredPreparedCallbackRef = AtomicReference<(() -> Unit)?>(null)
         val targetPreparedByNative = CountDownLatch(1)
+        val pendingClipRef = AtomicReference<WelcomeVideoHost.Clip?>(null)
+        val nativePrepareStarted = CountDownLatch(1)
+        val nativePreparedFired = AtomicBoolean(false)
 
         compose.setContent {
             MaterialTheme {
@@ -324,18 +328,26 @@ class OnboardingBitmapHygieneDeviceTest {
                         prepareMedia = { player, appContext, videoRes, onPrepared ->
                             val currentClip = videoHost?.current
                             val targeted = targetedClipRef.get()
+                            val pending = pendingClipRef.get()
                             val isTarget = targeted != null && currentClip === targeted
+                            val isPending = pending != null && currentClip === pending
                             player.setOnPreparedListener {
                                 if (isTarget) {
                                     // Real prepareAsync completed natively; hold host callback delivery until after ON_STOP.
                                     deferredPreparedCallbackRef.set(onPrepared)
                                     targetPreparedByNative.countDown()
                                 } else {
+                                    if (isPending) {
+                                        nativePreparedFired.set(true)
+                                    }
                                     onPrepared()
                                 }
                             }
                             player.setDataSource(appContext, Uri.parse("android.resource://${appContext.packageName}/$videoRes"))
                             player.prepareAsync()
+                            if (isPending) {
+                                nativePrepareStarted.countDown()
+                            }
                         },
                         onHost = { videoHost = it },
                     )
@@ -350,8 +362,8 @@ class OnboardingBitmapHygieneDeviceTest {
             assertNull("Reduced motion must not allocate a video clip before Play is tapped", host.current)
         }
 
-        // Tap Play under reduced == true, move to scene 1 (longer clip) with ample headroom before auto-advance,
-        // wait until playback passes 250 ms, then background and verify same-scene nonzero position resumption.
+        // Tap Play under reduced == true, move to scene 1 (4.0s clip), wait past 1,200 ms with > 1,200 ms remaining,
+        // then background and verify same-scene nonzero position resumption within bounded range.
         compose.onNodeWithText("Play").assertIsDisplayed().performClick()
         compose.onNodeWithText("Pause").assertIsDisplayed()
         compose.runOnUiThread { host.select(1) }
@@ -363,7 +375,7 @@ class OnboardingBitmapHygieneDeviceTest {
                 if (host.index == 1 && active != null && active.prepared && active.started && active.firstFrameRendered && player != null) {
                     val pos = player.currentPosition
                     val dur = player.duration
-                    ready = pos > 250 && dur > pos + 1_000
+                    ready = pos > 1_200 && dur > pos + 1_200
                 }
             }
             ready
@@ -373,7 +385,7 @@ class OnboardingBitmapHygieneDeviceTest {
         val sceneAtStop = host.index
         val savedAtStop = host.savedPositionMs
         assertNull(host.current)
-        assertTrue("Expected nonzero savedPositionMs at ON_STOP, got $savedAtStop", savedAtStop > 250)
+        assertTrue("Expected nonzero savedPositionMs > 1200 at ON_STOP, got $savedAtStop", savedAtStop > 1_200)
 
         compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
         val playingStartSnap = readOnPlayingStart()
@@ -388,10 +400,30 @@ class OnboardingBitmapHygieneDeviceTest {
             val active = host.current!!
             assertTextureViewHasRenderedNonSolidFrame(active.view)
             val resumedPos = active.player?.currentPosition ?: 0
-            assertTrue("Expected playing clip to resume near $savedAtStop ms, got $resumedPos", resumedPos >= (savedAtStop - 250).coerceAtLeast(1))
+            assertTrue(
+                "Expected playing clip to resume in [${savedAtStop - 250}..${savedAtStop + 600}] ms, got $resumedPos",
+                resumedPos in (savedAtStop - 250)..(savedAtStop + 600),
+            )
         }
 
-        // Select scene 2, identify the targeted clip, run real prepareAsync(), and ON_STOP before onPrepared delivers.
+        // Case A: Stop while native prepareAsync() is actively pending (before native onPrepared fires).
+        compose.runOnUiThread {
+            host.select(3)
+            pendingClipRef.set(host.current)
+        }
+        val pendingClip = pendingClipRef.get()!!
+        assertTrue("Expected native prepareAsync to start", nativePrepareStarted.await(10, TimeUnit.SECONDS))
+        assertFalse("Expected native preparation to still be pending before ON_STOP", nativePreparedFired.get())
+        assertFalse("Clip must not be marked prepared while native prepare is pending", pendingClip.prepared)
+        compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        assertTrue("Pending clip must be retired on ON_STOP mid-prepareAsync", pendingClip.retired)
+        assertNull(pendingClip.player)
+        assertNull(host.current)
+
+        compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        compose.waitUntil(timeoutMillis = 10_000) { host.current?.prepared == true }
+
+        // Case B: Select scene 2, let native prepareAsync complete, and ON_STOP before delivering onPrepared to host.
         compose.runOnUiThread {
             host.select(2)
             targetedClipRef.set(host.current)

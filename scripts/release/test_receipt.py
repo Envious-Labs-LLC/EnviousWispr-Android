@@ -755,15 +755,47 @@ class ReleaseBundleParityTests(unittest.TestCase):
                 '4512117176795136',
             )
 
+        seen_urls = []
+
+        def record_and_return(side_effects):
+            it = iter(side_effects)
+
+            def _open(req, timeout=15):
+                seen_urls.append(req.full_url)
+                val = next(it)
+                if isinstance(val, Exception):
+                    raise val
+                return val
+
+            return _open
+
         with mock.patch.object(
             retry_sentry.urllib.request,
             'urlopen',
-            side_effect=[make_resp([]), dsym_hit],
-        ):
-            with self.assertRaises(RuntimeError):
+            side_effect=record_and_return([make_resp([]), dsym_hit]),
+        ), mock.patch.object(retry_sentry.time, 'sleep'):
+            self.assertTrue(
                 retry_sentry.verify_proguard_mapping_available(
-                    None, 'envious-labs-llc', 'wrong-proj', 'tok', self.UUID,
+                    None, 'envious-labs-llc', 'enviouswispr-android', 'tok', self.UUID,
                     timeout_seconds=10, poll_interval=1, expected_project_id='4512117176795136',
+                )
+            )
+        self.assertEqual(len(seen_urls), 2)
+        self.assertTrue(all('/projects/envious-labs-llc/4512117176795136/files/dsyms/' in u for u in seen_urls))
+
+        err_503 = retry_sentry.urllib.error.HTTPError('u', 503, 'Unavailable', {}, io.BytesIO(b''))
+        with mock.patch.object(retry_sentry.urllib.request, 'urlopen', side_effect=err_503):
+            with self.assertRaises(RuntimeError) as ctx:
+                retry_sentry.verify_sentry_project_matches_dsn(
+                    None, 'envious-labs-llc', 'enviouswispr-android', 'tok', '4512117176795136',
+                )
+            self.assertNotIsInstance(ctx.exception, retry_sentry.SentryConfigError)
+
+        with mock.patch.object(retry_sentry.urllib.request, 'urlopen', side_effect=err_403):
+            with self.assertRaises(retry_sentry.SentryConfigError):
+                retry_sentry.verify_proguard_mapping_available(
+                    None, 'envious-labs-llc', 'enviouswispr-android', 'tok', self.UUID,
+                    expected_project_id='4512117176795136',
                 )
 
 

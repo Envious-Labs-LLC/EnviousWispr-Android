@@ -90,6 +90,7 @@ jobs:
       actions: read
     outputs:
       secrets_configured: ${{ steps.sentry_config.outputs.secrets_configured }}
+      config_valid: ${{ steps.sentry_upload.outputs.config_valid }}
       symbols_verified: ${{ steps.sentry_upload.outputs.symbols_verified }}
       sentry_proguard_uuid: ${{ steps.sentry_upload.outputs.sentry_proguard_uuid }}
       sentry_dsn_project_id: ${{ steps.sentry_upload.outputs.sentry_dsn_project_id }}
@@ -210,7 +211,6 @@ jobs:
           PY
       - name: Verify bundle mapping parity and upload to Sentry before publish
         id: sentry_upload
-        continue-on-error: ${{ github.event_name == 'push' }}
         timeout-minutes: 6
         env:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
@@ -222,8 +222,23 @@ jobs:
           CONFIRMED_UUID: ${{ inputs.confirmed_proguard_uuid }}
           PLAY_CONFIRMED_AT: ${{ inputs.play_confirmed_at }}
         run: |
+          hard_fail_config() {
+            local msg="$1"
+            echo "config_valid=false" >> "$GITHUB_OUTPUT"
+            echo "symbols_verified=false" >> "$GITHUB_OUTPUT"
+            echo "::error::$msg"
+            {
+              echo "### Sentry configuration error blocked Play publication"
+              echo
+              echo "$msg"
+              echo
+              echo "Fix \`SENTRY_AUTH_TOKEN\`, \`SENTRY_ORG\`, \`SENTRY_PROJECT\`, or \`TELEMETRY_SENTRY_DSN\` in GitHub \`environment: play-internal\` before publishing."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          }
           fail_or_warn_push() {
             local msg="$1"
+            echo "config_valid=true" >> "$GITHUB_OUTPUT"
             echo "symbols_verified=false" >> "$GITHUB_OUTPUT"
             echo "::error::$msg"
             {
@@ -247,91 +262,126 @@ jobs:
           elif [[ ! -f dist/build.json || ! -f dist/unsigned.aab || ! -f dist/proguard-mapping.txt || ! -f scripts/release/publish.py ]]; then
             fail_or_warn_push "Checkout or unsigned-play-bundle download missing; Play publication continues without Sentry symbols."
           fi
-          if ! sentry_env="$(python3 - <<'PY'
+          sentry_env_rc=0
+          sentry_env="$(python3 - <<'PY'
           import hashlib, json, os, shlex, sys
           from pathlib import Path
           sys.path.insert(0, 'scripts/release')
           import retry_sentry
-          if os.environ['GITHUB_EVENT_NAME'] == 'workflow_dispatch':
-              meta = retry_sentry.validate_and_extract_mapping(
-                  'dist',
-                  os.environ['RECOVERY_PLAN'],
-                  os.environ['EXPECTED_COMMIT'],
-                  int(os.environ['EXPECTED_VERSION_CODE']),
-                  os.environ.get('ORIGINAL_RELEASED_AT', ''),
-                  os.environ.get('CONFIRMED_UUID', ''),
-                  os.environ.get('PLAY_CONFIRMED_AT', ''),
-              )
-              uuid_val = meta['sentry_proguard_uuid']
-              dsn_project_id = meta['sentry_dsn_project_id']
-              if not dsn_project_id:
-                  raise SystemExit('Missing Sentry DSN project ID in artifact receipt and TELEMETRY_SENTRY_DSN env')
-              with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out_file:
-                  out_file.write(f"sentry_proguard_uuid={uuid_val}\n")
-                  out_file.write(f"sentry_dsn_project_id={dsn_project_id}\n")
-                  out_file.write(f"version_name={meta['version_name']}\n")
-                  out_file.write(f"version_code={meta['version_code']}\n")
-                  out_file.write(f"build_commit={meta['build_commit']}\n")
-                  out_file.write(f"released_at={meta['released_at']}\n")
-                  out_file.write(f"can_finalize={'true' if meta['can_finalize'] else 'false'}\n")
-          else:
-              import publish
-              receipt = json.loads(Path('dist/build.json').read_text(encoding='utf-8'))
-              if receipt.get('commit') != os.environ['EXPECTED_COMMIT'] or int(receipt['version_code']) != int(os.environ['EXPECTED_VERSION_CODE']):
-                  raise SystemExit('Artifact provenance does not match verified source run')
-              uuid_val = receipt['sentry_proguard_uuid']
-              dsn_project_id = str(receipt.get('sentry_dsn_project_id') or '').strip()
-              if not dsn_project_id:
-                  dsn_project_id = retry_sentry.parse_sentry_dsn_project_id(os.environ.get('TELEMETRY_SENTRY_DSN', ''))
-              with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out_file:
-                  out_file.write(f"sentry_proguard_uuid={uuid_val}\n")
-                  out_file.write(f"sentry_dsn_project_id={dsn_project_id}\n")
-              mapping_sha = hashlib.sha256(Path('dist/proguard-mapping.txt').read_bytes()).hexdigest()
-              publish.read_aab_sentry_metadata(Path('dist/unsigned.aab'), uuid_val, mapping_sha)
-          print(f'SENTRY_PROGUARD_UUID={shlex.quote(uuid_val)}')
-          print(f'SENTRY_DSN_PROJECT_ID={shlex.quote(dsn_project_id)}')
+          try:
+              if os.environ['GITHUB_EVENT_NAME'] == 'workflow_dispatch':
+                  meta = retry_sentry.validate_and_extract_mapping(
+                      'dist',
+                      os.environ['RECOVERY_PLAN'],
+                      os.environ['EXPECTED_COMMIT'],
+                      int(os.environ['EXPECTED_VERSION_CODE']),
+                      os.environ.get('ORIGINAL_RELEASED_AT', ''),
+                      os.environ.get('CONFIRMED_UUID', ''),
+                      os.environ.get('PLAY_CONFIRMED_AT', ''),
+                  )
+                  uuid_val = meta['sentry_proguard_uuid']
+                  dsn_project_id = meta['sentry_dsn_project_id']
+                  if not dsn_project_id:
+                      raise retry_sentry.SentryConfigError('Missing Sentry DSN project ID in artifact receipt and TELEMETRY_SENTRY_DSN env')
+                  with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out_file:
+                      out_file.write(f"sentry_proguard_uuid={uuid_val}\n")
+                      out_file.write(f"sentry_dsn_project_id={dsn_project_id}\n")
+                      out_file.write(f"version_name={meta['version_name']}\n")
+                      out_file.write(f"version_code={meta['version_code']}\n")
+                      out_file.write(f"build_commit={meta['build_commit']}\n")
+                      out_file.write(f"released_at={meta['released_at']}\n")
+                      out_file.write(f"can_finalize={'true' if meta['can_finalize'] else 'false'}\n")
+              else:
+                  import publish
+                  receipt = json.loads(Path('dist/build.json').read_text(encoding='utf-8'))
+                  if receipt.get('commit') != os.environ['EXPECTED_COMMIT'] or int(receipt['version_code']) != int(os.environ['EXPECTED_VERSION_CODE']):
+                      raise SystemExit('Artifact provenance does not match verified source run')
+                  uuid_val = receipt['sentry_proguard_uuid']
+                  dsn_project_id = str(receipt.get('sentry_dsn_project_id') or '').strip()
+                  if not dsn_project_id:
+                      dsn_project_id = retry_sentry.parse_sentry_dsn_project_id(os.environ.get('TELEMETRY_SENTRY_DSN', ''))
+                  with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out_file:
+                      out_file.write(f"sentry_proguard_uuid={uuid_val}\n")
+                      out_file.write(f"sentry_dsn_project_id={dsn_project_id}\n")
+                  mapping_sha = hashlib.sha256(Path('dist/proguard-mapping.txt').read_bytes()).hexdigest()
+                  publish.read_aab_sentry_metadata(Path('dist/unsigned.aab'), uuid_val, mapping_sha)
+              print(f'SENTRY_PROGUARD_UUID={shlex.quote(uuid_val)}')
+              print(f'SENTRY_DSN_PROJECT_ID={shlex.quote(dsn_project_id)}')
+          except retry_sentry.SentryConfigError as exc:
+              print(str(exc), file=sys.stderr)
+              sys.exit(2)
           PY
-          )"; then
-            fail_or_warn_push "Bundle mapping parity or Sentry DSN project validation failed; Play publication continues without Sentry symbols."
+          )" || sentry_env_rc=$?
+          if [[ "$sentry_env_rc" -eq 2 ]]; then
+            hard_fail_config "Sentry DSN project configuration is invalid or missing; Play publication blocked."
+          elif [[ "$sentry_env_rc" -ne 0 ]]; then
+            fail_or_warn_push "Bundle mapping parity validation failed; Play publication continues without Sentry symbols."
           fi
           eval "$sentry_env"
-          if ! (
-            SENTRY_DSN_PROJECT_ID="$SENTRY_DSN_PROJECT_ID" python3 - <<'PY' &&
+          config_rc=0
+          SENTRY_DSN_PROJECT_ID="$SENTRY_DSN_PROJECT_ID" python3 - <<'PY' || config_rc=$?
           import os, sys
           sys.path.insert(0, 'scripts/release')
           import retry_sentry
-          retry_sentry.verify_sentry_project_matches_dsn(
-              os.environ.get('SENTRY_URL'),
-              os.environ['SENTRY_ORG'],
-              os.environ['SENTRY_PROJECT'],
-              os.environ['SENTRY_AUTH_TOKEN'],
-              os.environ['SENTRY_DSN_PROJECT_ID'],
-          )
+          try:
+              retry_sentry.verify_sentry_project_matches_dsn(
+                  os.environ.get('SENTRY_URL'),
+                  os.environ['SENTRY_ORG'],
+                  os.environ['SENTRY_PROJECT'],
+                  os.environ['SENTRY_AUTH_TOKEN'],
+                  os.environ['SENTRY_DSN_PROJECT_ID'],
+              )
+          except retry_sentry.SentryConfigError as exc:
+              print(str(exc), file=sys.stderr)
+              sys.exit(2)
           PY
+          if [[ "$config_rc" -eq 2 ]]; then
+            hard_fail_config "Sentry project/credentials rejected or do not match app TELEMETRY_SENTRY_DSN; Play publication blocked."
+          elif [[ "$config_rc" -ne 0 ]]; then
+            fail_or_warn_push "Transient error checking Sentry project configuration; Play publication continues."
+          fi
+          upload_rc=0
+          (
             curl --fail --location --silent --show-error --connect-timeout 10 --max-time 35 --retry 2 --retry-delay 2 https://downloads.sentry-cdn.com/sentry-cli/3.5.1/sentry-cli-Linux-x86_64 -o "$RUNNER_TEMP/sentry-cli" &&
             printf '%s  %s\n' 50a1618336cdbb908e5559d6b941f3aa0ef5f341abeca08de40ed8c0070450b4 "$RUNNER_TEMP/sentry-cli" | sha256sum --check &&
             chmod +x "$RUNNER_TEMP/sentry-cli" &&
-            timeout 90 "$RUNNER_TEMP/sentry-cli" upload-proguard --uuid "$SENTRY_PROGUARD_UUID" dist/proguard-mapping.txt &&
+            {
+              upload_log="$RUNNER_TEMP/sentry-upload.log"
+              if ! timeout 90 "$RUNNER_TEMP/sentry-cli" upload-proguard --uuid "$SENTRY_PROGUARD_UUID" dist/proguard-mapping.txt 2>&1 | tee "$upload_log"; then
+                if grep -qiE '(HTTP status: (401|403|404)|Invalid token|Authentication credentials were not provided|You do not have permission|Project not found|Organization not found)' "$upload_log"; then
+                  exit 2
+                fi
+                exit 1
+              fi
+            } &&
             SENTRY_PROGUARD_UUID="$SENTRY_PROGUARD_UUID" SENTRY_DSN_PROJECT_ID="$SENTRY_DSN_PROJECT_ID" python3 - <<'PY'
           import os, sys
           sys.path.insert(0, 'scripts/release')
           import retry_sentry
-          retry_sentry.verify_proguard_mapping_available(
-              os.environ.get('SENTRY_URL'),
-              os.environ['SENTRY_ORG'],
-              os.environ['SENTRY_PROJECT'],
-              os.environ['SENTRY_AUTH_TOKEN'],
-              os.environ['SENTRY_PROGUARD_UUID'],
-              expected_project_id=os.environ['SENTRY_DSN_PROJECT_ID'],
-          )
+          try:
+              retry_sentry.verify_proguard_mapping_available(
+                  os.environ.get('SENTRY_URL'),
+                  os.environ['SENTRY_ORG'],
+                  os.environ['SENTRY_PROJECT'],
+                  os.environ['SENTRY_AUTH_TOKEN'],
+                  os.environ['SENTRY_PROGUARD_UUID'],
+                  expected_project_id=os.environ['SENTRY_DSN_PROJECT_ID'],
+              )
+          except retry_sentry.SentryConfigError as exc:
+              print(str(exc), file=sys.stderr)
+              sys.exit(2)
           PY
-          ); then
+          ) || upload_rc=$?
+          if [[ "$upload_rc" -eq 2 ]]; then
+            hard_fail_config "Sentry rejected credentials or project during ProGuard upload/verification; Play publication blocked."
+          elif [[ "$upload_rc" -ne 0 ]]; then
             fail_or_warn_push "sentry-cli install, ProGuard upload, or Sentry mapping availability verification failed/timed out; Play publication continues."
           fi
+          echo "config_valid=true" >> "$GITHUB_OUTPUT"
           echo "symbols_verified=true" >> "$GITHUB_OUTPUT"
   publish:
     needs: [build, upload-sentry-symbols]
-    if: ${{ github.event_name == 'push' && !cancelled() && needs.build.result == 'success' && needs.upload-sentry-symbols.outputs.secrets_configured == 'true' && github.repository == 'Envious-Labs-LLC/EnviousWispr-Android' && github.ref == 'refs/heads/internal-testing' }}
+    if: ${{ github.event_name == 'push' && !cancelled() && needs.build.result == 'success' && needs.upload-sentry-symbols.result == 'success' && needs.upload-sentry-symbols.outputs.secrets_configured == 'true' && needs.upload-sentry-symbols.outputs.config_valid == 'true' && github.repository == 'Envious-Labs-LLC/EnviousWispr-Android' && github.ref == 'refs/heads/internal-testing' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     environment: play-internal

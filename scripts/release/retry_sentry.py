@@ -179,15 +179,23 @@ def validate_and_extract_mapping(
     }
 
 
+class SentryConfigError(RuntimeError):
+    """Definitive Sentry configuration, authentication, permission, or project mismatch error."""
+
+
+def _is_definitive_http_error(code):
+    return 400 <= code < 500 and code != 429
+
+
 def parse_sentry_dsn_project_id(dsn):
     """Extract the trailing numeric Sentry project ID from TELEMETRY_SENTRY_DSN."""
     value = (dsn or '').strip()
     if not value:
-        raise RuntimeError('TELEMETRY_SENTRY_DSN is empty; cannot verify Sentry project ID')
+        raise SentryConfigError('TELEMETRY_SENTRY_DSN is empty; cannot verify Sentry project ID')
     parsed = urllib.parse.urlparse(value)
     project_id = parsed.path.strip('/').rsplit('/', 1)[-1]
     if not parsed.scheme or not parsed.netloc or not re.fullmatch(r'[0-9]+', project_id):
-        raise RuntimeError('Malformed Sentry DSN (expected https://<key>@<host>/<numeric_project_id>)')
+        raise SentryConfigError('Malformed Sentry DSN (expected https://<key>@<host>/<numeric_project_id>)')
     return project_id
 
 
@@ -228,7 +236,7 @@ def verify_sentry_project_matches_dsn(
     """Verify SENTRY_ORG/SENTRY_PROJECT matches expected_project_id before uploading or finalizing."""
     expected = str(expected_project_id or '').strip()
     if not re.fullmatch(r'[0-9]+', expected):
-        raise RuntimeError(f'Invalid expected Sentry project ID: {expected!r}')
+        raise SentryConfigError(f'Invalid expected Sentry project ID: {expected!r}')
     base = (sentry_url or 'https://sentry.io').rstrip('/')
     quoted_org = urllib.parse.quote(org, safe='')
     quoted_proj = urllib.parse.quote(project, safe='')
@@ -236,7 +244,8 @@ def verify_sentry_project_matches_dsn(
         payload = _sentry_get_json(f'{base}/api/0/projects/{quoted_org}/{quoted_proj}/', token, timeout=15)
     except urllib.error.HTTPError as exc:
         if exc.code != 403:
-            raise RuntimeError(f'Sentry project lookup failed for {org}/{project} with HTTP {exc.code}') from exc
+            err_cls = SentryConfigError if _is_definitive_http_error(exc.code) else RuntimeError
+            raise err_cls(f'Sentry project lookup failed for {org}/{project} with HTTP {exc.code}') from exc
         # Standard CI tokens scoped to `org:ci` lack `project:read` on `/projects/{org}/{project}/`.
         # Fall back to `org:ci`-compatible `/projects/{org}/{id_or_slug}/releases/` and `/files/dsyms/`.
         quoted_expected = urllib.parse.quote(expected, safe='')
@@ -247,7 +256,8 @@ def verify_sentry_project_matches_dsn(
                 timeout=15,
             )
         except urllib.error.HTTPError as rel_exc:
-            raise RuntimeError(
+            err_cls = SentryConfigError if _is_definitive_http_error(rel_exc.code) else RuntimeError
+            raise err_cls(
                 f'Sentry DSN project lookup failed for {org}/{expected} with HTTP {rel_exc.code}'
             ) from rel_exc
         if isinstance(expected_releases, list):
@@ -256,7 +266,7 @@ def verify_sentry_project_matches_dsn(
                     if isinstance(item, dict) and str(item.get('id') or '').strip() == expected:
                         actual_slug = str(item.get('slug') or '').strip()
                         if project != expected and actual_slug and actual_slug != project:
-                            raise RuntimeError(
+                            raise SentryConfigError(
                                 f'Sentry project mismatch: DSN project id {expected} has slug {actual_slug!r}, '
                                 f'not SENTRY_PROJECT={project!r}'
                             )
@@ -269,7 +279,8 @@ def verify_sentry_project_matches_dsn(
                 timeout=15,
             )
         except urllib.error.HTTPError as proj_rel_exc:
-            raise RuntimeError(
+            err_cls = SentryConfigError if _is_definitive_http_error(proj_rel_exc.code) else RuntimeError
+            raise err_cls(
                 f'Sentry project releases lookup failed for {org}/{project} with HTTP {proj_rel_exc.code}'
             ) from proj_rel_exc
         if isinstance(proj_releases, list):
@@ -278,7 +289,7 @@ def verify_sentry_project_matches_dsn(
                     if isinstance(item, dict) and (item.get('slug') == project or project == expected):
                         actual_id = str(item.get('id') or '').strip()
                         if actual_id and actual_id != expected:
-                            raise RuntimeError(
+                            raise SentryConfigError(
                                 f'Sentry project mismatch: {org}/{project} has project id {actual_id}, '
                                 f'but app TELEMETRY_SENTRY_DSN targets project id {expected}'
                             )
@@ -294,25 +305,26 @@ def verify_sentry_project_matches_dsn(
                     else _find_proguard_mapping(sentry_url, org, project, token, debug_id)
                 )
             except urllib.error.HTTPError as dsym_exc:
-                raise RuntimeError(
+                err_cls = SentryConfigError if _is_definitive_http_error(dsym_exc.code) else RuntimeError
+                raise err_cls(
                     f'Sentry debug-file check failed during project verification with HTTP {dsym_exc.code}'
                 ) from dsym_exc
             if on_expected and on_project:
                 return expected
             if on_project and not on_expected:
-                raise RuntimeError(
+                raise SentryConfigError(
                     f'Sentry project mismatch: ProGuard mapping {debug_id} is on {org}/{project}, '
                     f'not DSN project id {expected}'
                 )
 
-        raise RuntimeError(
+        raise SentryConfigError(
             f'Cannot verify {org}/{project} matches DSN project id {expected} before continuing: '
             f'token returned HTTP 403 on project lookup and no prior release exists on {org}/{expected}. '
             f'Grant project:read to SENTRY_AUTH_TOKEN or create an initial release on {org}/{expected}.'
         )
     actual = str(payload.get('id') or '').strip() if isinstance(payload, dict) else ''
     if actual != expected:
-        raise RuntimeError(
+        raise SentryConfigError(
             f'Sentry project mismatch: {org}/{project} has project id {actual or "<missing>"}, '
             f'but app TELEMETRY_SENTRY_DSN targets project id {expected}'
         )
@@ -380,16 +392,10 @@ def verify_proguard_mapping_available(
         try:
             if _find_proguard_mapping(sentry_url, org, target_project, token, expected_uuid):
                 return True
-            if expected_project_id and project and project != target_project:
-                if _find_proguard_mapping(sentry_url, org, project, token, expected_uuid):
-                    raise RuntimeError(
-                        f'Sentry project mismatch: ProGuard mapping {expected_uuid} was uploaded to '
-                        f'{org}/{project}, not DSN project id {target_project}'
-                    )
             last_error = 'mapping not yet indexed by Sentry'
         except urllib.error.HTTPError as exc:
-            if exc.code in (401, 403, 404):
-                raise RuntimeError(f'Sentry debug-file verification failed with HTTP {exc.code}') from exc
+            if _is_definitive_http_error(exc.code):
+                raise SentryConfigError(f'Sentry debug-file verification failed with HTTP {exc.code}') from exc
             last_error = f'HTTP {exc.code}'
         except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
             last_error = str(exc)

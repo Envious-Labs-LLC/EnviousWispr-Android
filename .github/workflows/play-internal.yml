@@ -66,7 +66,7 @@ jobs:
     needs: build
     if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && needs.build.result == 'success')) && github.repository == 'Envious-Labs-LLC/EnviousWispr-Android' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     environment: play-internal
     permissions:
       contents: read
@@ -79,8 +79,9 @@ jobs:
             exit 1
           fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        continue-on-error: ${{ github.event_name == 'push' }}
+        timeout-minutes: 4
         with:
-          fetch-depth: 0
           persist-credentials: false
       - if: github.event_name == 'push'
         name: Record push provenance expectations
@@ -91,6 +92,8 @@ jobs:
           } >> "$GITHUB_ENV"
       - if: github.event_name == 'push'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        continue-on-error: ${{ github.event_name == 'push' }}
+        timeout-minutes: 4
         with:
           name: unsigned-play-bundle
           path: dist
@@ -128,11 +131,32 @@ jobs:
           run-id: ${{ inputs.source_run_id }}
           github-token: ${{ github.token }}
       - name: Verify bundle mapping parity and upload to Sentry before publish
+        continue-on-error: ${{ github.event_name == 'push' }}
+        timeout-minutes: 4
         env:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
           SENTRY_ORG: ${{ secrets.SENTRY_ORG || vars.SENTRY_ORG }}
           SENTRY_PROJECT: ${{ secrets.SENTRY_PROJECT || vars.SENTRY_PROJECT }}
+          RETRY_RUN_ID: ${{ github.event_name == 'workflow_dispatch' && inputs.source_run_id || github.run_id }}
         run: |
+          fail_or_warn_push() {
+            local msg="$1"
+            echo "::error::$msg"
+            {
+              echo "### Sentry ProGuard symbol upload failed"
+              echo
+              echo "$msg"
+              echo
+              echo "Retry symbols only via \`workflow_dispatch\` on \`internal-testing\` with \`source_run_id=${RETRY_RUN_ID}\` (do not re-run \`publish\`)."
+            } >> "$GITHUB_STEP_SUMMARY"
+            if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+              exit 1
+            fi
+            exit 0
+          }
+          if [[ ! -f dist/build.json || ! -f dist/unsigned.aab || ! -f dist/proguard-mapping.txt || ! -f scripts/release/publish.py ]]; then
+            fail_or_warn_push "Checkout or unsigned-play-bundle download missing; Play publication continues without Sentry symbols."
+          fi
           sentry_env="$(python3 - <<'PY'
           import hashlib, json, os, shlex, sys, types
           from pathlib import Path
@@ -151,21 +175,6 @@ jobs:
           PY
           )"
           eval "$sentry_env"
-          fail_or_warn_push() {
-            local msg="$1"
-            echo "::error::$msg"
-            {
-              echo "### Sentry ProGuard symbol upload failed"
-              echo
-              echo "$msg"
-              echo
-              echo "Retry symbols only via \`workflow_dispatch\` on \`internal-testing\` with \`source_run_id=${GITHUB_RUN_ID}\` (do not re-run \`publish\`)."
-            } >> "$GITHUB_STEP_SUMMARY"
-            if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
-              exit 1
-            fi
-            exit 0
-          }
           if [[ -z "${SENTRY_AUTH_TOKEN:-}" || -z "${SENTRY_ORG:-}" || -z "${SENTRY_PROJECT:-}" ]]; then
             fail_or_warn_push "Missing SENTRY_AUTH_TOKEN, SENTRY_ORG, or SENTRY_PROJECT secret/variable; Play publication continues without Sentry symbols."
           fi
@@ -223,7 +232,7 @@ jobs:
     needs: [build, publish]
     if: ${{ github.event_name == 'push' && needs.publish.result == 'success' && github.repository == 'Envious-Labs-LLC/EnviousWispr-Android' && github.ref == 'refs/heads/internal-testing' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     environment: play-internal
     permissions:
       contents: read

@@ -418,17 +418,7 @@ internal class WelcomeVideoHost(
         if (seekTargetMs > 0) {
             clip.surfaceUpdatedAfterPrepare = false
             expectedPlayer.setOnSeekCompleteListener {
-                if (!released && !clip.retired && activeForeground && current === clip && clip.player === expectedPlayer) {
-                    clip.seekCompleted = true
-                    if (!playing) {
-                        if (clip.surfaceUpdatedAfterPrepare) {
-                            revealClip(clip, expectedPlayer)
-                        } else {
-                            // Seeked buffer is queued to the Surface by OnSeekComplete; post one frame when alpha=0 deferred applyUpdate().
-                            clip.view.post { revealClip(clip, expectedPlayer) }
-                        }
-                    }
-                }
+                onClipSeekComplete(clip, expectedPlayer)
             }
             val mode = if (resumeAtMs > 0) MediaPlayer.SEEK_CLOSEST else MediaPlayer.SEEK_PREVIOUS_SYNC
             runCatching { expectedPlayer.seekTo(seekTargetMs.toLong(), mode) }
@@ -438,6 +428,14 @@ internal class WelcomeVideoHost(
                 expectedPlayer.start()
                 clip.started = true
             }
+        }
+    }
+
+    internal fun onClipSeekComplete(clip: Clip, expectedPlayer: MediaPlayer) {
+        if (released || clip.retired || !activeForeground || current !== clip || clip.player !== expectedPlayer) return
+        clip.seekCompleted = true
+        if (!playing && clip.surfaceUpdatedAfterPrepare) {
+            revealClip(clip, expectedPlayer)
         }
     }
 

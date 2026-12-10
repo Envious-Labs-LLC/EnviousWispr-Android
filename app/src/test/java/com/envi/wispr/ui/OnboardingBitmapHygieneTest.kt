@@ -313,20 +313,24 @@ class OnboardingBitmapHygieneTest {
         assertFalse(clip2!!.retired)
         clip2.surfaceListener!!.onSurfaceTextureAvailable(SurfaceTexture(0), 640, 360)
         host.onClipPrepared(clip2, clip2.player!!)
-        // Simulate NuPlayer surface frame update completing seek while paused (without MEDIA_INFO_VIDEO_RENDERING_START).
-        // Calling onClipSurfaceUpdated BEFORE seekCompleted must keep firstFrameRendered false.
-        host.onClipSurfaceUpdated(clip2)
+        // Case 1: Seek completion arrives BEFORE first frame update -> must NOT reveal yet (keeps fallback visible).
+        host.onClipSeekComplete(clip2, clip2.player!!)
+        assertTrue(clip2.seekCompleted)
         assertFalse(clip2.firstFrameRendered)
-        val seekDone = WelcomeVideoHost.Clip::class.java.getDeclaredField("seekCompleted").apply { isAccessible = true }
-        seekDone.setBoolean(clip2, true)
+        // Once the TextureView receives its frame update after seek completion, clip reveals.
         host.onClipSurfaceUpdated(clip2)
         assertTrue(clip2.firstFrameRendered)
 
-        // Explicit select(2) resets any saved resume position instead of carrying scene 1's position to scene 2.
+        // Case 2: Surface update arrives BEFORE seek completion -> must NOT reveal until seek completion confirms.
         host.select(2)
         assertEquals(0, host.savedPositionMs)
-        val clip3 = host.current
-        assertNotNull(clip3)
+        val clip3 = host.current!!
+        clip3.surfaceListener!!.onSurfaceTextureAvailable(SurfaceTexture(0), 640, 360)
+        host.onClipPrepared(clip3, clip3.player!!)
+        host.onClipSurfaceUpdated(clip3)
+        assertFalse(clip3.firstFrameRendered)
+        host.onClipSeekComplete(clip3, clip3.player!!)
+        assertTrue(clip3.firstFrameRendered)
 
         // Surface destruction on clip3 retires it idempotently and clears host.current WITHOUT calling removeView during detach.
         assertTrue(clip3!!.surfaceListener!!.onSurfaceTextureDestroyed(SurfaceTexture(0)))

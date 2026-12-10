@@ -105,6 +105,20 @@ class R8ProguardContractTest {
             "Must keep app Parcelable AIDL types",
             rulesText.contains("-keep class com.envi.wispr.** implements android.os.Parcelable { *; }"),
         )
+        for (payloadType in listOf(
+            "com.envi.wispr.polish.PolishPolicy\$*",
+            "com.envi.wispr.polish.PolishReason",
+            "com.envi.wispr.polish.S1ControlSettings",
+            "com.envi.wispr.processing.ProcessingPreference",
+            "com.envi.wispr.processing.ProcessingUsage",
+            "com.envi.wispr.cleanup.CleanupOptions",
+            "com.envi.wispr.providers.Provider",
+        )) {
+            assertTrue(
+                "Must keep AIDL payload signature type $payloadType",
+                rulesText.contains("-keep class $payloadType { *; }"),
+            )
+        }
         assertFalse(
             "Must not over-keep entire app package",
             Regex("""-keep\s+class\s+com\.envi\.wispr\.\*\*\s*\{""").containsMatchIn(rulesText),

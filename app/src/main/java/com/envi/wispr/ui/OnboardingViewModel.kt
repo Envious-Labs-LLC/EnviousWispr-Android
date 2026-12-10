@@ -95,6 +95,7 @@ internal class OnboardingViewModel(application: Application, private val saved: 
     /** Clearable launcher-icon holder read at draw time without retaining [ImageBitmap]s in Compose snapshot state. */
     internal val iconWall = ClearableIconWall()
     val wallVersion: StateFlow<Int> get() = iconWall.wallVersion
+    internal val demoIconLoadRequests: Int get() = iconLoader.loadRequests
     /** The phone's own launcher icons for the demo's first scene; empty until [loadDemoIcons] has run. */
     val demoIcons: StateFlow<List<ImageBitmap>> get() = icons
     private val icons = MutableStateFlow<List<ImageBitmap>>(emptyList())
@@ -348,8 +349,11 @@ internal class DemoIconLoader(
     private val fetchIcons: suspend () -> List<ImageBitmap>,
 ) {
     private var iconsJob: Job? = null
+    internal var loadRequests: Int = 0
+        private set
 
     fun load() {
+        loadRequests++
         if (iconWall.snapshot().isNotEmpty() || iconsJob?.isActive == true) return
         lateinit var job: Job
         job = scope.launch(ioDispatcher, start = CoroutineStart.LAZY) {

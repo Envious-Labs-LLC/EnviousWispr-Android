@@ -94,6 +94,7 @@ class OnboardingBitmapHygieneTest {
         loader.load()
         scope.testScheduler.runCurrent()
         assertEquals(1, calls)
+        assertEquals(2, loader.loadRequests)
 
         // Clearing while IO is mid-flight cancels the fetch coroutine itself (even with gate kept closed).
         loader.clear()

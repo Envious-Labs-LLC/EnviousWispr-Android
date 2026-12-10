@@ -7,10 +7,13 @@ import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
@@ -92,7 +95,7 @@ class OnboardingBitmapHygieneDeviceTest {
     private fun captureWeakPoster(holder: ClearablePosterHolder): WeakReference<Bitmap?> =
         WeakReference(holder.snapshot())
 
-    private fun assertIconWallRenderedNonUniformPixels(backgroundColor: Color? = null, minDistinctColors: Int = 11) {
+    private fun sampleOverlayFreeIconWallPixels(): List<Color> {
         val wallNode = compose.onNodeWithTag("onboarding_demo_icon_wall")
         val wallBounds = wallNode.fetchSemanticsNode().boundsInRoot
         val cardBounds = compose.onNodeWithTag("onboarding_demo_overlay_card").fetchSemanticsNode().boundsInRoot
@@ -119,8 +122,6 @@ class OnboardingBitmapHygieneDeviceTest {
 
         val aboveRightMinY = topFadeEndY
         val aboveRightMaxY = minOf(bottomFadeStartY, cardTopInWall)
-        val aboveRightWidth = (pixels.width - badgeRightInWall).coerceAtLeast(0)
-        val aboveRightHeight = (aboveRightMaxY - aboveRightMinY).coerceAtLeast(0)
 
         val (minX, maxX, minY, maxY) = when {
             belowHeight >= aboveFullHeight && belowHeight >= 8 ->
@@ -135,18 +136,68 @@ class OnboardingBitmapHygieneDeviceTest {
             maxX - minX >= 32 && maxY - minY >= 8,
         )
 
-        val colors = HashSet<ULong>()
+        val sampled = ArrayList<Color>(24 * 8)
         val stepX = ((maxX - minX) / 24).coerceAtLeast(1)
         val stepY = ((maxY - minY) / 8).coerceAtLeast(1)
         for (y in minY until maxY step stepY) {
             for (x in minX until maxX step stepX) {
-                colors.add(pixels[x, y].value)
+                sampled.add(pixels[x, y])
             }
         }
+        return sampled
+    }
+
+    private fun colorsClose(a: Color, b: Color, maxChannelDiff: Float = 0.06f): Boolean =
+        kotlin.math.abs(a.red - b.red) <= maxChannelDiff &&
+            kotlin.math.abs(a.green - b.green) <= maxChannelDiff &&
+            kotlin.math.abs(a.blue - b.blue) <= maxChannelDiff
+
+    private fun assertIconWallRenderedNonUniformPixels(backgroundColor: Color? = null, minDistinctColors: Int = 11) {
+        val sampled = sampleOverlayFreeIconWallPixels()
+        val colors = sampled.mapTo(HashSet()) { it.value }
         backgroundColor?.let { bg ->
             assertTrue("Expected launcher icon pixels distinct from background", colors.any { it != bg.value })
         }
         assertTrue("Expected multi-color launcher icon pixels in overlay-free Canvas region, found only ${colors.size} color(s)", colors.size >= minDistinctColors)
+    }
+
+    private fun assertIconWallContainsColor(expected: Color, present: Boolean) {
+        val sampled = sampleOverlayFreeIconWallPixels()
+        val found = sampled.any { colorsClose(it, expected) }
+        if (present) {
+            assertTrue("Expected fixture icon color $expected in overlay-free icon-wall region", found)
+        } else {
+            assertFalse("Unexpected fixture icon color $expected while wall should show fallback", found)
+        }
+    }
+
+    private fun assertIconWallRenderedLoadedIcons(icons: List<ImageBitmap>, fallbackThemeColors: List<Color>) {
+        assertTrue("Expected non-empty loaded launcher icons", icons.isNotEmpty())
+        val realIconColors = ArrayList<Color>()
+        for (icon in icons.take(16)) {
+            val bmp = icon.asAndroidBitmap()
+            val minX = (bmp.width * 0.25f).toInt()
+            val maxX = (bmp.width * 0.75f).toInt().coerceAtLeast(minX + 1)
+            val minY = (bmp.height * 0.25f).toInt()
+            val maxY = (bmp.height * 0.75f).toInt().coerceAtLeast(minY + 1)
+            for (y in minY until maxY step ((maxY - minY) / 4).coerceAtLeast(1)) {
+                for (x in minX until maxX step ((maxX - minX) / 4).coerceAtLeast(1)) {
+                    val argb = bmp.getPixel(x, y)
+                    if ((argb ushr 24) == 0xFF) {
+                        val c = Color(argb)
+                        if (fallbackThemeColors.none { theme -> colorsClose(c, theme, maxChannelDiff = 0.14f) }) {
+                            realIconColors.add(c)
+                        }
+                    }
+                }
+            }
+        }
+        assertTrue("Expected loaded launcher icons to contain non-theme colors", realIconColors.isNotEmpty())
+        val sampled = sampleOverlayFreeIconWallPixels()
+        assertTrue(
+            "Expected rendered icon-wall Canvas to contain pixels matching loaded launcher icons (not only fallback tiles)",
+            sampled.any { rendered -> realIconColors.any { iconColor -> colorsClose(rendered, iconColor, maxChannelDiff = 0.08f) } },
+        )
     }
 
     private fun assertPosterCanvasRenderedNonBackgroundPixels(surfaceColor: Color? = null, minDistinctColors: Int = 11) {
@@ -311,9 +362,16 @@ class OnboardingBitmapHygieneDeviceTest {
         val stageStep = mutableStateOf(OnboardingStage.DEMO.ordinal)
         val readiness = AppReadiness(speechModelReady = true, polishModelReady = true, onboardingPolishModelReady = true)
         var backgroundColor = Color.Unspecified
+        var fallbackColors: List<Color> = emptyList()
         compose.setContent {
             MaterialTheme {
                 backgroundColor = MaterialTheme.colorScheme.background
+                fallbackColors = listOf(
+                    MaterialTheme.colorScheme.background,
+                    MaterialTheme.colorScheme.surface,
+                    MaterialTheme.colorScheme.outline,
+                    MaterialTheme.colorScheme.primary,
+                )
                 // Keep demo settled on Scene 1 (AppsScene) so Compose test clock does not auto-advance to PRACTICE.
                 CompositionLocalProvider(LocalReducedMotionOverride provides true) {
                     OnboardingScreen(
@@ -337,6 +395,7 @@ class OnboardingBitmapHygieneDeviceTest {
         compose.waitUntil(timeoutMillis = 10_000) { model.iconWall.snapshot().isNotEmpty() || model.demoIcons.value.isNotEmpty() }
         compose.waitForIdle()
         assertIconWallRenderedNonUniformPixels(backgroundColor)
+        assertIconWallRenderedLoadedIcons(model.iconWall.snapshot(), fallbackColors)
         val weakIcons = captureWeakIcons(model)
         assertTrue("Expected at least one loaded demo icon", weakIcons.isNotEmpty())
 
@@ -354,6 +413,7 @@ class OnboardingBitmapHygieneDeviceTest {
         compose.waitUntil(timeoutMillis = 10_000) { model.iconWall.snapshot().isNotEmpty() }
         compose.waitForIdle()
         assertIconWallRenderedNonUniformPixels(backgroundColor)
+        assertIconWallRenderedLoadedIcons(model.iconWall.snapshot(), fallbackColors)
     }
 
     @Test
@@ -947,13 +1007,25 @@ class OnboardingBitmapHygieneDeviceTest {
     @Test
     fun animatedDemoFallbackWallDrawsWithoutIconsAndMotionEnabledStopStartReloadsIcons() {
         var bgColor = Color.Unspecified
+        var fallbackColors: List<Color> = emptyList()
         val showFallbackOnly = mutableStateOf(true)
+        val fixtureWall = ClearableIconWall()
+        val fixtureColor = Color(0xFF00E57A)
+        val fixtureBitmap = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(0xFF00E57A.toInt())
+        }.asImageBitmap()
         val readiness = AppReadiness(speechModelReady = true, polishModelReady = true, onboardingPolishModelReady = true)
         compose.mainClock.autoAdvance = false
         try {
             compose.setContent {
                 MaterialTheme {
                     bgColor = MaterialTheme.colorScheme.background
+                    fallbackColors = listOf(
+                        MaterialTheme.colorScheme.background,
+                        MaterialTheme.colorScheme.surface,
+                        MaterialTheme.colorScheme.outline,
+                        MaterialTheme.colorScheme.primary,
+                    )
                     if (showFallbackOnly.value) {
                         val palette = DemoPalette(
                             background = MaterialTheme.colorScheme.background,
@@ -963,9 +1035,10 @@ class OnboardingBitmapHygieneDeviceTest {
                             accent = MaterialTheme.colorScheme.primary,
                             border = MaterialTheme.colorScheme.outline,
                         )
+                        val wallVersion by fixtureWall.wallVersion.collectAsState()
                         OnboardingDemo(
-                            iconWall = ClearableIconWall(),
-                            wallVersion = 0,
+                            iconWall = fixtureWall,
+                            wallVersion = wallVersion,
                             look = BubbleLook.DEFAULT,
                             palette = palette,
                             onFinished = {},
@@ -989,20 +1062,38 @@ class OnboardingBitmapHygieneDeviceTest {
                 }
             }
 
-            // Empty icon wall still renders lightweight fallback tiles rather than a blank canvas.
+            // Empty icon wall draws fallback tiles (no fixture color); setting, clearing, and restoring fixture icon draws its pixels.
             compose.mainClock.advanceTimeBy(200L)
             compose.waitForIdle()
             assertIconWallRenderedNonUniformPixels(bgColor, minDistinctColors = 2)
+            assertIconWallContainsColor(fixtureColor, present = false)
 
-            // Motion-enabled OnboardingScreen clears icons on ON_STOP and reloads before advancing past Apps.
+            fixtureWall.set(listOf(fixtureBitmap))
+            compose.mainClock.advanceTimeByFrame()
+            compose.waitForIdle()
+            assertIconWallContainsColor(fixtureColor, present = true)
+
+            fixtureWall.clear()
+            compose.mainClock.advanceTimeByFrame()
+            compose.waitForIdle()
+            assertIconWallContainsColor(fixtureColor, present = false)
+
+            fixtureWall.set(listOf(fixtureBitmap))
+            compose.mainClock.advanceTimeByFrame()
+            compose.waitForIdle()
+            assertIconWallContainsColor(fixtureColor, present = true)
+            fixtureWall.clear()
+
+            // Motion-enabled OnboardingScreen clears icons on ON_STOP and reloads real icons before advancing past Apps.
             compose.runOnIdle { showFallbackOnly.value = false }
             compose.mainClock.advanceTimeBy(500L)
             val model = ViewModelProvider(compose.activity)[OnboardingViewModel::class.java]
             compose.waitUntil(timeoutMillis = 10_000) { model.iconWall.snapshot().isNotEmpty() }
             compose.mainClock.advanceTimeByFrame()
             compose.onNodeWithText("99+ apps. One button.").assertIsDisplayed()
-            assertIconWallRenderedNonUniformPixels(bgColor, minDistinctColors = 11)
+            assertIconWallRenderedLoadedIcons(model.iconWall.snapshot(), fallbackColors)
             val weakIcons = captureWeakIcons(model)
+            val loadRequestsBeforeAppsStop = model.demoIconLoadRequests
 
             compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
             compose.runOnIdle {
@@ -1015,17 +1106,20 @@ class OnboardingBitmapHygieneDeviceTest {
             compose.waitUntil(timeoutMillis = 10_000) { model.iconWall.snapshot().isNotEmpty() }
             compose.mainClock.advanceTimeByFrame()
             compose.onNodeWithText("99+ apps. One button.").assertIsDisplayed()
-            assertIconWallRenderedNonUniformPixels(bgColor, minDistinctColors = 11)
+            assertTrue("ON_START inside Apps scene must request icon reload", model.demoIconLoadRequests > loadRequestsBeforeAppsStop)
+            assertIconWallRenderedLoadedIcons(model.iconWall.snapshot(), fallbackColors)
 
-            // Advance past the 4-second Apps scene: icons release and resuming in later scenes must NOT reload them.
+            // Advance past the 4-second Apps scene: icons release and resuming in later scenes must never request an icon load.
             repeat(45) { compose.mainClock.advanceTimeBy(100L) }
             compose.waitUntil(timeoutMillis = 10_000) { model.iconWall.snapshot().isEmpty() }
+            val loadRequestsBeforeBubbleStop = model.demoIconLoadRequests
             compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
             assertTrue(model.iconWall.snapshot().isEmpty())
             compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
             compose.mainClock.advanceTimeBy(200L)
             compose.waitForIdle()
-            assertTrue("Resuming demo after Apps scene must not reload launcher icons", model.iconWall.snapshot().isEmpty())
+            assertEquals("Resuming demo after Apps scene must never call loadDemoIcons()", loadRequestsBeforeBubbleStop, model.demoIconLoadRequests)
+            assertTrue("Resuming demo after Apps scene must keep iconWall empty", model.iconWall.snapshot().isEmpty())
         } finally {
             compose.mainClock.autoAdvance = true
         }

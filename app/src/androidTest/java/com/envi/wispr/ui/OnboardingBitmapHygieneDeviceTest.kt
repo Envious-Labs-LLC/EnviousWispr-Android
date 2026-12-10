@@ -7,6 +7,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.assertIsDisplayed
@@ -101,6 +102,41 @@ class OnboardingBitmapHygieneDeviceTest {
             }
         }
         assertTrue("Expected multi-color launcher icon pixels in unobstructed Canvas band, found only ${colors.size} color(s)", colors.size > 10)
+    }
+
+    private fun assertPosterCanvasRenderedNonBackgroundPixels(surfaceColor: Color? = null) {
+        val posterImage = compose.onNodeWithTag("onboarding_welcome_poster_canvas").captureToImage()
+        val pixels = posterImage.toPixelMap()
+        assertTrue("Expected positive poster bounds", pixels.width > 32 && pixels.height > 32)
+        val minX = (pixels.width * 0.10f).toInt()
+        val maxX = (pixels.width * 0.90f).toInt()
+        val minY = (pixels.height * 0.10f).toInt()
+        val maxY = (pixels.height * 0.90f).toInt()
+        val colors = HashSet<ULong>()
+        val stepX = ((maxX - minX) / 24).coerceAtLeast(1)
+        val stepY = ((maxY - minY) / 12).coerceAtLeast(1)
+        for (y in minY..maxY step stepY) {
+            for (x in minX..maxX step stepX) {
+                colors.add(pixels[x, y].value)
+            }
+        }
+        surfaceColor?.let { bg ->
+            assertTrue("Expected poster Canvas pixels to differ from background surface", colors.any { it != bg.value })
+        }
+        assertTrue("Expected multi-color poster pixels rendered in Canvas, found only ${colors.size} color(s)", colors.size > 10)
+    }
+
+    private fun runShell(command: String): String {
+        val descriptor = InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command)
+        return android.os.ParcelFileDescriptor.AutoCloseInputStream(descriptor).bufferedReader().use { it.readText().trim() }
+    }
+
+    private fun restoreAnimatorScale(previousValue: String) {
+        if (previousValue.isEmpty() || previousValue == "null") {
+            runShell("settings delete global animator_duration_scale")
+        } else {
+            runShell("settings put global animator_duration_scale $previousValue")
+        }
     }
 
     private data class OnStartSnapshot(
@@ -361,8 +397,10 @@ class OnboardingBitmapHygieneDeviceTest {
         val deferredPreparedCallbackRef = AtomicReference<(() -> Unit)?>(null)
         val targetPreparedByNative = CountDownLatch(1)
 
+        var surfaceColor = Color.Unspecified
         compose.setContent {
             MaterialTheme {
+                surfaceColor = MaterialTheme.colorScheme.surface
                 CompositionLocalProvider(LocalReducedMotionOverride provides true) {
                     OnboardingWelcomeStoryContent(
                         surface = MaterialTheme.colorScheme.surface,
@@ -392,12 +430,14 @@ class OnboardingBitmapHygieneDeviceTest {
             }
         }
 
-        // Reduced motion keeps the initial welcome card static (poster only, zero MediaPlayer clip).
+        // Reduced motion keeps the initial welcome card static (poster Canvas rendered, zero MediaPlayer clip).
         compose.waitUntil(timeoutMillis = 10_000) { posterHolder.snapshot() != null && videoHost != null }
+        compose.waitForIdle()
         val host = videoHost!!
         compose.runOnIdle {
             assertNull("Reduced motion must not allocate a video clip before Play is tapped", host.current)
         }
+        assertPosterCanvasRenderedNonBackgroundPixels(surfaceColor)
 
         // Tap Play under reduced == true, register ON_START observer before waiting, move to scene 1 (4.0s clip),
         // wait past 800 ms with > 2,200 ms remaining so scene cannot auto-advance before ON_STOP, then verify resume.
@@ -493,5 +533,83 @@ class OnboardingBitmapHygieneDeviceTest {
             assertTrue(active.view.parent === host)
         }
         compose.onNodeWithText("Pause").assertIsDisplayed()
+    }
+
+    @Test
+    fun systemReducedMotionEnabledWhileStoppedIsHonoredSynchronouslyBeforeComposeFrame() {
+        val appContext = InstrumentationRegistry.getInstrumentation().targetContext
+        val previousScale = runShell("settings get global animator_duration_scale")
+        try {
+            if (isReducedMotionEnabled(appContext)) {
+                runShell("settings put global animator_duration_scale 1.0")
+                compose.waitUntil(timeoutMillis = 5_000) { !isReducedMotionEnabled(appContext) }
+            }
+            val posterHolder = ClearablePosterHolder()
+            var videoHost: WelcomeVideoHost? = null
+            var surfaceColor = Color.Unspecified
+            compose.setContent {
+                MaterialTheme {
+                    surfaceColor = MaterialTheme.colorScheme.surface
+                    // Leave LocalReducedMotionOverride unset so production Settings.Global observation runs.
+                    OnboardingWelcomeStoryContent(
+                        surface = MaterialTheme.colorScheme.surface,
+                        foreground = MaterialTheme.colorScheme.onBackground,
+                        muted = MaterialTheme.colorScheme.onSurfaceVariant,
+                        accent = MaterialTheme.colorScheme.primary,
+                        posterHolder = posterHolder,
+                        onHost = { videoHost = it },
+                    )
+                }
+            }
+            compose.waitUntil(timeoutMillis = 10_000) {
+                var ready = false
+                compose.runOnUiThread {
+                    val host = videoHost
+                    val active = host?.current
+                    val player = active?.player
+                    ready = host != null && host.playing && active != null && active.prepared && active.started && active.firstFrameRendered && player != null && player.isPlaying
+                }
+                ready
+            }
+            val host = videoHost!!
+            val readOnStart = observeNextOnStart { videoHost }
+
+            compose.mainClock.autoAdvance = false
+            try {
+                compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+                assertFalse(host.playing)
+                assertNull(host.current)
+
+                runShell("settings put global animator_duration_scale 0")
+                assertTrue("Expected Settings.Global animator scale to be 0 before ON_START", isReducedMotionEnabled(appContext))
+
+                compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+                val onStartSnapshot = readOnStart()
+                assertNotNull("Expected ON_START observer to capture host state", onStartSnapshot)
+                assertTrue(onStartSnapshot!!.activeForeground)
+                assertFalse("Synchronous ON_START must honor live system Reduce Motion before Compose frame", onStartSnapshot.playing)
+                assertFalse("System Reduce Motion active on ON_START must not allocate a MediaPlayer clip", onStartSnapshot.hasCurrentClip)
+                compose.runOnUiThread {
+                    assertFalse("Host must remain paused after RESUMED/AndroidView.update before Compose frame", host.playing)
+                    assertFalse("Host animate flag must update to false synchronously", host.animate)
+                    assertNull("Host must not allocate or start a video clip before Compose frame", host.current)
+                }
+                // Compose has not recomposed "Pause" -> "Play" yet because mainClock.autoAdvance is false.
+                compose.onNodeWithText("Pause").assertExists()
+            } finally {
+                compose.mainClock.autoAdvance = true
+            }
+
+            compose.onNodeWithText("Play").assertIsDisplayed()
+            compose.waitUntil(timeoutMillis = 10_000) { posterHolder.snapshot() != null }
+            compose.waitForIdle()
+            assertPosterCanvasRenderedNonBackgroundPixels(surfaceColor)
+            compose.runOnIdle {
+                assertFalse(host.playing)
+                assertNull(host.current)
+            }
+        } finally {
+            restoreAnimatorScale(previousScale)
+        }
     }
 }

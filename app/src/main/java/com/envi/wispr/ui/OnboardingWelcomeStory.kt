@@ -21,6 +21,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -136,12 +137,25 @@ internal fun OnboardingWelcomeStoryContent(
 ) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
+    val overrideReduced = LocalReducedMotionOverride.current
+    val overrideReducedRef = remember { AtomicReference(overrideReduced) }
+    overrideReducedRef.set(overrideReduced)
     val reduced = onboardingReducedMotion()
     var index by remember { mutableIntStateOf(0) }
     var manualPause by remember { mutableStateOf<Boolean?>(null) }
     val manualPauseRef = remember { AtomicReference<Boolean?>(null) }
-    val reducedRef = remember { AtomicReference(reduced) }
-    reducedRef.set(reduced)
+    val lastReducedRef = remember { AtomicReference(reduced) }
+    fun syncLiveReducedState(updateComposeState: Boolean): Pair<Boolean, Boolean> {
+        val liveReduced = overrideReducedRef.get() ?: isReducedMotionEnabled(context)
+        val prevReduced = lastReducedRef.getAndSet(liveReduced)
+        if (!prevReduced && liveReduced && manualPauseRef.get() == false) {
+            manualPauseRef.set(null)
+            if (updateComposeState) {
+                manualPause = null
+            }
+        }
+        return liveReduced to (manualPauseRef.get() ?: liveReduced)
+    }
     val paused = manualPause ?: reduced
     var host by remember { mutableStateOf<WelcomeVideoHost?>(null) }
     var foregrounded by remember { mutableStateOf(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
@@ -149,11 +163,13 @@ internal fun OnboardingWelcomeStoryContent(
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
     val posterJobRef = remember { AtomicReference<Job?>(null) }
     LaunchedEffect(reduced) {
+        val (liveReduced, effectivePaused) = syncLiveReducedState(updateComposeState = true)
         if (reduced && manualPause == false) {
             manualPauseRef.set(null)
             manualPause = null
-            host?.updatePlayback(foregrounded = foregrounded, paused = true)
         }
+        host?.animate = !liveReduced
+        host?.updatePlayback(foregrounded = foregrounded, paused = effectivePaused)
     }
     LaunchedEffect(index, foregrounded, foregroundGeneration, containerSize) {
         posterJobRef.getAndSet(null)?.cancel()
@@ -185,14 +201,16 @@ internal fun OnboardingWelcomeStoryContent(
                 Lifecycle.Event.ON_START -> {
                     foregrounded = true
                     foregroundGeneration++
-                    val currentPaused = manualPauseRef.get() ?: reducedRef.get()
+                    val (liveReduced, currentPaused) = syncLiveReducedState(updateComposeState = true)
+                    host?.animate = !liveReduced
                     host?.updatePlayback(foregrounded = true, paused = currentPaused)
                 }
                 Lifecycle.Event.ON_STOP -> {
                     foregrounded = false
                     posterJobRef.getAndSet(null)?.cancel()
                     posterHolder.clear()
-                    val currentPaused = manualPauseRef.get() ?: reducedRef.get()
+                    val (liveReduced, currentPaused) = syncLiveReducedState(updateComposeState = true)
+                    host?.animate = !liveReduced
                     host?.updatePlayback(foregrounded = false, paused = currentPaused)
                 }
                 Lifecycle.Event.ON_CREATE,
@@ -221,6 +239,7 @@ internal fun OnboardingWelcomeStoryContent(
                 Modifier
                     .fillMaxSize()
                     .clipToBounds()
+                    .testTag("onboarding_welcome_poster_canvas")
                     .semantics { contentDescription = welcomeScenes[index].title },
             ) {
                 if (posterHolder.posterVersion < 0) return@Canvas
@@ -241,17 +260,22 @@ internal fun OnboardingWelcomeStoryContent(
             }
             AndroidView(
                 factory = {
-                    WelcomeVideoHost(it, !reduced, prepareMedia = prepareMedia) { scene -> index = scene }.also { created ->
+                    val (liveReduced, initialPaused) = syncLiveReducedState(updateComposeState = false)
+                    WelcomeVideoHost(it, !liveReduced, prepareMedia = prepareMedia) { scene -> index = scene }.also { created ->
                         host = created
                         onHost(created)
-                        created.updatePlayback(foregrounded = foregrounded, paused = manualPauseRef.get() ?: reducedRef.get())
+                        created.updatePlayback(foregrounded = foregrounded, paused = initialPaused)
                     }
                 },
                 update = {
-                    // Read Compose `paused` so AndroidView.update re-runs on reduced-motion resets, while preferring
-                    // manualPauseRef.get() so a synchronous Pause tap before recomposition cannot be overwritten.
-                    val effectivePaused = manualPauseRef.get() ?: paused
-                    it.animate = !reduced
+                    // Read Compose `paused` and `reduced` so AndroidView.update re-runs on snapshot changes,
+                    // while querying live reduced/manual state so stale snapshot refs cannot overwrite ON_START or Pause.
+                    @Suppress("UNUSED_VARIABLE")
+                    val snapshotPaused = paused
+                    @Suppress("UNUSED_VARIABLE")
+                    val snapshotReduced = reduced
+                    val (liveReduced, effectivePaused) = syncLiveReducedState(updateComposeState = false)
+                    it.animate = !liveReduced
                     it.updatePlayback(foregrounded = foregrounded, paused = effectivePaused)
                 },
                 modifier = Modifier.fillMaxSize(),
@@ -266,9 +290,11 @@ internal fun OnboardingWelcomeStoryContent(
                 }
             }
             TextButton(onClick = {
-                val nextManual = !(manualPauseRef.get() ?: reducedRef.get())
+                val (liveReduced, currentPaused) = syncLiveReducedState(updateComposeState = false)
+                val nextManual = !currentPaused
                 manualPauseRef.set(nextManual)
                 manualPause = nextManual
+                host?.animate = !liveReduced
                 host?.updatePlayback(foregrounded = foregrounded, paused = nextManual)
             }) { Text(if (paused) "Play" else "Pause", color = accent, fontSize = 12.sp) }
         }
@@ -344,7 +370,7 @@ internal class WelcomeVideoHost(
         val active = current
         if (!playing) {
             if (active == null) {
-                if (restorePausedClipOnForeground) {
+                if (restorePausedClipOnForeground && animate) {
                     selectInternal(index, resetPosition = false)
                 }
             } else if (ended) {

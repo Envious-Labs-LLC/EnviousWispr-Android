@@ -107,16 +107,21 @@ def api(session, method, url, timeout=240, **kwargs):
 
 
 def read_api(session, method, url, attempts=3, **kwargs):
-    """A READ-ONLY call after the commit, retried a bounded number of times on any failure.
+    """A READ-ONLY call after the commit, retried a bounded number of times on API or transport failure.
 
-    The commit is already done when these run, so a transient 5xx on the verification edit or the track
-    read-back (run 137, #390) must not turn a committed release red. Still fail closed: when every attempt
-    fails, the last error propagates and the run is red, because publication is then unconfirmed.
+    The commit is already done when these run, so a transient 5xx or transport timeout on the verification
+    edit or the track read-back (run 137, #390) must not turn a committed release red. Still fail closed:
+    when every attempt fails, the last error propagates and the run is red, because publication is then unconfirmed.
     """
     for attempt in range(attempts):
         try:
             return api(session, method, url, **kwargs)
-        except RuntimeError:
+        except Exception as exc:
+            is_transport = isinstance(exc, (RuntimeError, OSError)) or getattr(
+                type(exc), '__module__', ''
+            ).startswith(('requests.', 'urllib3.', 'google.auth.'))
+            if not is_transport:
+                raise
             if attempt == attempts - 1:
                 raise
             time.sleep(5 * (attempt + 1))
@@ -307,9 +312,9 @@ def record_pre_commit_identity(version, version_name, commit, sentry_proguard_uu
 
 def verify_track_release_confirmed(session, version, notes, on_confirmed=None):
     """Read-only verification edit against Google Play internal track without mutating releases."""
-    verification = read_api(session, 'POST', ROOT, timeout=30, json={})['id']
+    verification = read_api(session, 'POST', ROOT, timeout=60, json={})['id']
     try:
-        state = read_api(session, 'GET', f'{ROOT}/{verification}/tracks/{TRACK}', timeout=30)
+        state = read_api(session, 'GET', f'{ROOT}/{verification}/tracks/{TRACK}', timeout=60)
         confirmed = release_confirmed(state, version, notes)
         if confirmed and on_confirmed is not None:
             on_confirmed()

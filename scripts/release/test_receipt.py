@@ -154,13 +154,47 @@ class ReleaseBundleParityTests(unittest.TestCase):
         )
         self.assertEqual(events, [('confirmed', 2)])
         self.assertEqual(calls, [
-            ('POST', publish.ROOT, 30),
-            ('GET', f'{publish.ROOT}/edit-123/tracks/{publish.TRACK}', 30),
+            ('POST', publish.ROOT, 60),
+            ('GET', f'{publish.ROOT}/edit-123/tracks/{publish.TRACK}', 60),
             ('DELETE', f'{publish.ROOT}/edit-123', 15),
         ])
         calls.clear()
         self.assertFalse(publish.verify_track_release_confirmed(FakeSession({'releases': []}), 999, notes))
         self.assertEqual(len(calls), 3)
+
+    def test_read_api_retries_transport_timeout_and_fails_closed(self):
+        from unittest import mock
+        publish = _load_publish_module()
+        attempts = []
+
+        class TimeoutSession:
+            def __init__(self, outcomes):
+                self._outcomes = list(outcomes)
+
+            def request(self, method, url, timeout=None, **kwargs):
+                attempts.append((method, timeout))
+                item = self._outcomes.pop(0)
+                if isinstance(item, BaseException):
+                    raise item
+                return item
+
+        class OkResp:
+            ok = True
+            status_code = 200
+            content = b'{"id": "edit-9"}'
+
+            def json(self):
+                return {'id': 'edit-9'}
+
+        with mock.patch.object(publish.time, 'sleep'):
+            res = publish.read_api(TimeoutSession([TimeoutError('read timed out'), OkResp()]), 'GET', 'u', timeout=60)
+            self.assertEqual(res, {'id': 'edit-9'})
+            self.assertEqual(attempts, [('GET', 60), ('GET', 60)])
+
+            attempts.clear()
+            with self.assertRaises(TimeoutError):
+                publish.read_api(TimeoutSession([TimeoutError('1'), TimeoutError('2'), TimeoutError('3')]), 'GET', 'u', timeout=60)
+            self.assertEqual(len(attempts), 3)
 
     def test_recovery_plan_selection_prefers_receipt_over_confirmed_uuid(self):
         release_dir = str(Path(__file__).resolve().parent)
@@ -269,6 +303,36 @@ class ReleaseBundleParityTests(unittest.TestCase):
             unsigned.write_bytes(b'corrupted')
             with self.assertRaises(RuntimeError):
                 retry_sentry.validate_and_extract_mapping(dist, 'published_receipt', commit, 1099)
+
+            # published_bundle must check signed_sha256 even if mapping & UUID entries match
+            signed = dist / 'signed.aab'
+            self._write_aab(signed, {
+                'base/assets/sentry-debug-meta.properties': f'io.sentry.ProguardUuids={self.UUID}\n'.encode('utf-8'),
+                'BUNDLE-METADATA/com.android.tools.build.obfuscation/proguard.map': self.MAP_BYTES,
+                'META-INF/CERT.SF': b'sig-v1',
+            })
+            signed_sha = hashlib.sha256(signed.read_bytes()).hexdigest()
+            (dist / 'published.json').write_text(json.dumps({
+                'status': 'completed',
+                'commit': commit,
+                'version_code': 1099,
+                'version_name': '0.4.0',
+                'sha256': unsigned_sha,
+                'signed_sha256': signed_sha,
+                'sentry_proguard_uuid': self.UUID,
+                'proguard_mapping_sha256': map_sha,
+                'published_at': '2026-12-10T01:02:03Z',
+            }), encoding='utf-8')
+            meta_signed = retry_sentry.validate_and_extract_mapping(dist, 'published_bundle', commit, 1099)
+            self.assertEqual(meta_signed['sentry_proguard_uuid'], self.UUID)
+
+            self._write_aab(signed, {
+                'base/assets/sentry-debug-meta.properties': f'io.sentry.ProguardUuids={self.UUID}\n'.encode('utf-8'),
+                'BUNDLE-METADATA/com.android.tools.build.obfuscation/proguard.map': self.MAP_BYTES,
+                'META-INF/CERT.SF': b'tampered-sig',
+            })
+            with self.assertRaises(RuntimeError):
+                retry_sentry.validate_and_extract_mapping(dist, 'published_bundle', commit, 1099)
 
     def test_resolve_sentry_cli_downloads_into_private_dir_and_verifies_sha256(self):
         import os

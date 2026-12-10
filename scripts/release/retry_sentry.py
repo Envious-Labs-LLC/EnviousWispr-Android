@@ -121,9 +121,13 @@ def validate_and_extract_mapping(
         raise RuntimeError(f'{receipt_path.name} status is not completed')
     if receipt.get('commit') != expected_commit or int(receipt['version_code']) != int(expected_version_code):
         raise RuntimeError(f'{receipt_path.name} provenance does not match verified source run')
-    if plan in ('published_receipt', 'unsigned_with_confirmed_uuid'):
+    if plan == 'published_bundle':
+        signed_sha = hashlib.sha256(aab_path.read_bytes()).hexdigest()
+        if not receipt.get('signed_sha256') or signed_sha != receipt['signed_sha256']:
+            raise RuntimeError(f'signed.aab SHA-256 does not match {receipt_path.name} signed_sha256')
+    elif plan in ('published_receipt', 'unsigned_with_confirmed_uuid'):
         unsigned_sha = hashlib.sha256(aab_path.read_bytes()).hexdigest()
-        if unsigned_sha != receipt.get('sha256'):
+        if not receipt.get('sha256') or unsigned_sha != receipt['sha256']:
             raise RuntimeError(f'unsigned.aab SHA-256 does not match {receipt_path.name} sha256')
 
     uuid_val = receipt['sentry_proguard_uuid']

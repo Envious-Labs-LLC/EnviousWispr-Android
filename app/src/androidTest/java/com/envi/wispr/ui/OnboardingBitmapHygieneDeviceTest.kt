@@ -1,6 +1,7 @@
 package com.envi.wispr.ui
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.MediaDataSource
 import android.media.MediaPlayer
 import android.net.Uri
@@ -235,8 +236,8 @@ class OnboardingBitmapHygieneDeviceTest {
         val posterImage = compose.onNodeWithTag("onboarding_welcome_poster_canvas").captureToImage()
         val pixels = posterImage.toPixelMap()
         assertTrue("Expected positive poster bounds", pixels.width > 32 && pixels.height > 32)
-        val expectedBmp = decodeWelcomePoster({ appContext.assets.open("onboarding/$expectedAsset") }, pixels.width, pixels.height)!!
-        val unexpectedBmp = decodeWelcomePoster({ appContext.assets.open("onboarding/$unexpectedAsset") }, pixels.width, pixels.height)!!
+        val expectedBmp = appContext.assets.open("onboarding/$expectedAsset").use { BitmapFactory.decodeStream(it) }!!
+        val unexpectedBmp = appContext.assets.open("onboarding/$unexpectedAsset").use { BitmapFactory.decodeStream(it) }!!
         try {
             fun meanAbsRgbDiff(bmp: Bitmap): Float {
                 val scale = maxOf(pixels.width.toFloat() / bmp.width, pixels.height.toFloat() / bmp.height)
@@ -478,6 +479,47 @@ class OnboardingBitmapHygieneDeviceTest {
         return captureWeakIcons(model)
     }
 
+    private fun verifyAnimatedIconsRenderedAndCaptureWeak(
+        model: OnboardingViewModel,
+        fallbackBaseline: List<Color>,
+    ): List<WeakReference<*>> {
+        assertIconWallRenderedLoadedIcons(model.iconWall.snapshot(), fallbackBaseline)
+        return captureWeakIcons(model)
+    }
+
+    private fun verifyScene1PosterAndCaptureWeak(
+        host: WelcomeVideoHost,
+        posterHolder: ClearablePosterHolder,
+    ): WeakReference<Bitmap?> {
+        // Wait for initial scene 0 poster before selecting scene 1 so we verify scene 1 replaces it.
+        compose.waitUntil(timeoutMillis = 10_000) { posterHolder.snapshot() != null }
+        val scene0Poster = posterHolder.snapshot()
+        assertNotNull("Expected initial scene 0 poster before selecting scene 1", scene0Poster)
+
+        // Wait on longer scene 1 (4.0s) for > 800 ms with > 2,200 ms remaining so playback never auto-advances before Pause.
+        compose.runOnUiThread { host.select(1) }
+        compose.waitUntil(timeoutMillis = 10_000) {
+            var ready = false
+            compose.runOnUiThread {
+                val clip = host.current
+                val player = clip?.player
+                val currentPoster = posterHolder.snapshot()
+                if (host.index == 1 && currentPoster != null && currentPoster !== scene0Poster && clip != null && clip.prepared && clip.started && clip.firstFrameRendered && host.outgoing == null && host.childCount == 1 && player != null) {
+                    val pos = player.currentPosition
+                    val dur = player.duration
+                    ready = pos > 800 && dur > pos + 2_200
+                }
+            }
+            ready
+        }
+        compose.runOnIdle {
+            val decoded = posterHolder.snapshot()!!
+            assertEquals(Bitmap.Config.RGB_565, decoded.config)
+            assertTrue(host.current?.player?.isPlaying == true)
+        }
+        return captureWeakPoster(posterHolder)
+    }
+
     @Test
     fun welcomePosterDownsamplesAndReleasesWhileStoppedAndPreservesManualPauseAcrossStopStart() {
         // Verify real BitmapFactory decoding downsamples the 1280x720 asset to 320x180 RGB_565 for a 300x169 container.
@@ -516,39 +558,11 @@ class OnboardingBitmapHygieneDeviceTest {
             }
         }
 
-        // Wait for initial scene 0 poster before selecting scene 1 so we verify scene 1 replaces it.
-        compose.waitUntil(timeoutMillis = 10_000) { posterHolder.snapshot() != null }
-        val scene0Poster = posterHolder.snapshot()
-        assertNotNull("Expected initial scene 0 poster before selecting scene 1", scene0Poster)
-
         // Register ON_START observer before waiting on playback so stop runs immediately once checkpoint lands.
+        compose.waitUntil(timeoutMillis = 10_000) { videoHost != null }
         val host = videoHost!!
         val readOnStart = observeNextOnStart { videoHost }
-
-        // Wait on longer scene 1 (4.0s) for > 800 ms with > 2,200 ms remaining so playback never auto-advances before Pause.
-        compose.runOnUiThread { host.select(1) }
-        compose.waitUntil(timeoutMillis = 10_000) {
-            var ready = false
-            compose.runOnUiThread {
-                val clip = host.current
-                val player = clip?.player
-                val currentPoster = posterHolder.snapshot()
-                if (host.index == 1 && currentPoster != null && currentPoster !== scene0Poster && clip != null && clip.prepared && clip.started && clip.firstFrameRendered && host.outgoing == null && host.childCount == 1 && player != null) {
-                    val pos = player.currentPosition
-                    val dur = player.duration
-                    ready = pos > 800 && dur > pos + 2_200
-                }
-            }
-            ready
-        }
-        compose.runOnIdle {
-            val decoded = posterHolder.snapshot()!!
-            assertEquals(Bitmap.Config.RGB_565, decoded.config)
-            assertTrue(host.current?.player?.isPlaying == true)
-        }
-
-        // Capture weak reference to the actual scene-1 poster displayed right before Pause -> ON_STOP.
-        val weakPoster = captureWeakPoster(posterHolder)
+        val weakPoster = verifyScene1PosterAndCaptureWeak(host, posterHolder)
         assertNotNull("Expected non-null scene 1 poster before ON_STOP", weakPoster.get())
 
         // Manual Pause with Compose frame clock paused -> immediate ON_STOP -> ON_START without an intervening Compose frame.
@@ -938,6 +952,8 @@ class OnboardingBitmapHygieneDeviceTest {
         compose.runOnUiThread {
             assertTrue("Native MediaDataSource read must still be blocked before ON_STOP", inFlightReadBlocked.get())
         }
+        assertFalse("Mid-prepare clip must not be retired before ON_STOP", inFlightClip.retired)
+        val clipRetirementSignaled = AtomicBoolean(false)
         val onStopLifecycleStarted = CountDownLatch(1)
         val stopObserver = object : LifecycleEventObserver {
             override fun onStateChanged(source: androidx.lifecycle.LifecycleOwner, event: Lifecycle.Event) {
@@ -949,12 +965,10 @@ class OnboardingBitmapHygieneDeviceTest {
         }
         compose.runOnUiThread { compose.activity.lifecycle.addObserver(stopObserver) }
         val releaser = Thread {
-            if (!onStopLifecycleStarted.await(5, TimeUnit.SECONDS)) return@Thread
-            val deadlineNs = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
-            while (!inFlightClip.retired && System.nanoTime() < deadlineNs) {
-                Thread.onSpinWait()
-            }
-            if (inFlightClip.retired) {
+            try {
+                clipRetirementSignaled.set(inFlightClip.retiredLatch.await(5, TimeUnit.SECONDS))
+            } finally {
+                // Always open the read gate on timeout so moveToState(CREATED) cannot stall on the 15s MediaDataSource read timeout.
                 inFlightAbortReads.set(true)
                 inFlightHoldGate.countDown()
             }
@@ -963,6 +977,8 @@ class OnboardingBitmapHygieneDeviceTest {
             compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
             releaser.join(5_000)
             assertFalse("Releaser thread timed out waiting for ON_STOP retirement", releaser.isAlive)
+            assertTrue("Missing ON_STOP lifecycle dispatch during moveToState(CREATED)", onStopLifecycleStarted.await(0, TimeUnit.MILLISECONDS))
+            assertTrue("Timed out waiting for ON_STOP to signal mid-prepare clip retirement", clipRetirementSignaled.get())
             assertTrue("Expected blocked MediaDataSource read to exit after ON_STOP", inFlightReadExited.await(5, TimeUnit.SECONDS))
             assertFalse("MediaDataSource hold gate timed out instead of being released independently at ON_STOP", inFlightGateTimedOut.get())
             assertTrue("ON_STOP must retire clip while MediaDataSource read was still blocked", inFlightRetiredWhileBlocked.get())
@@ -1343,8 +1359,7 @@ class OnboardingBitmapHygieneDeviceTest {
             compose.waitUntil(timeoutMillis = 10_000) { model.iconWall.snapshot().isNotEmpty() }
             compose.mainClock.advanceTimeByFrame()
             compose.onNodeWithText("99+ apps. One button.").assertIsDisplayed()
-            assertIconWallRenderedLoadedIcons(model.iconWall.snapshot(), fallbackBaseline)
-            val weakIcons = captureWeakIcons(model)
+            val weakIcons = verifyAnimatedIconsRenderedAndCaptureWeak(model, fallbackBaseline)
             val loadRequestsBeforeAppsStop = model.demoIconLoadRequests
 
             compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)

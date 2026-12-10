@@ -6,6 +6,7 @@ import android.media.MediaPlayer
 import android.net.Uri
 import android.view.View
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
@@ -172,8 +173,9 @@ class OnboardingBitmapHygieneDeviceTest {
         }
     }
 
-    private fun assertIconWallRenderedLoadedIcons(icons: List<ImageBitmap>, fallbackThemeColors: List<Color>) {
+    private fun assertIconWallRenderedLoadedIcons(icons: List<ImageBitmap>, fallbackBaselinePixels: List<Color>) {
         assertTrue("Expected non-empty loaded launcher icons", icons.isNotEmpty())
+        assertTrue("Expected non-empty fallback baseline pixels", fallbackBaselinePixels.isNotEmpty())
         val seenArgb = HashSet<Int>()
         val realIconColors = ArrayList<Color>()
         for (icon in icons) {
@@ -187,15 +189,19 @@ class OnboardingBitmapHygieneDeviceTest {
                     val argb = bmp.getPixel(x, y)
                     if ((argb ushr 24) == 0xFF && seenArgb.add(argb)) {
                         val c = Color(argb)
-                        if (fallbackThemeColors.none { theme -> colorsClose(c, theme, maxChannelDiff = 0.14f) }) {
+                        if (fallbackBaselinePixels.none { fb -> colorsClose(c, fb, maxChannelDiff = 0.10f) }) {
                             realIconColors.add(c)
                         }
                     }
                 }
             }
         }
-        assertTrue("Expected loaded launcher icons to contain non-theme colors", realIconColors.isNotEmpty())
+        assertTrue("Expected loaded launcher icons to contain non-fallback colors", realIconColors.isNotEmpty())
         val sampled = sampleOverlayFreeIconWallPixels()
+        assertTrue(
+            "Expected rendered icon-wall Canvas pixels to differ from empty fallback wall baseline",
+            sampled.any { rendered -> fallbackBaselinePixels.none { fb -> colorsClose(rendered, fb, maxChannelDiff = 0.08f) } },
+        )
         assertTrue(
             "Expected rendered icon-wall Canvas to contain pixels matching loaded launcher icons (not only fallback tiles)",
             sampled.any { rendered -> realIconColors.any { iconColor -> colorsClose(rendered, iconColor, maxChannelDiff = 0.08f) } },
@@ -362,42 +368,51 @@ class OnboardingBitmapHygieneDeviceTest {
     @Test
     fun demoIconsAreClearedAndGarbageCollectibleWhileActivityIsStoppedBeforeRestart() {
         val stageStep = mutableStateOf(OnboardingStage.DEMO.ordinal)
+        val showBaselineOnly = mutableStateOf(true)
         val readiness = AppReadiness(speechModelReady = true, polishModelReady = true, onboardingPolishModelReady = true)
         var backgroundColor = Color.Unspecified
-        var fallbackColors: List<Color> = emptyList()
         compose.setContent {
             MaterialTheme {
-                backgroundColor = MaterialTheme.colorScheme.background
-                fallbackColors = listOf(
-                    MaterialTheme.colorScheme.background,
-                    MaterialTheme.colorScheme.surface,
-                    MaterialTheme.colorScheme.outline,
-                    MaterialTheme.colorScheme.primary,
-                )
+                val palette = onboardingDemoPalette(isSystemInDarkTheme())
+                backgroundColor = palette.background
                 // Keep demo settled on Scene 1 (AppsScene) so Compose test clock does not auto-advance to PRACTICE.
                 CompositionLocalProvider(LocalReducedMotionOverride provides true) {
-                    OnboardingScreen(
-                        step = stageStep.value,
-                        readiness = readiness.copy(microphoneGranted = true),
-                        autoPaste = AutoPasteAvailability.LIVE,
-                        onStepChange = { stageStep.value = it },
-                        onAdvance = { _, _ -> },
-                        onDismiss = {},
-                        onRequestMicrophone = {},
-                        onRequestNotifications = {},
-                        onOpenAccessibility = {},
-                        onComplete = {},
-                    )
+                    if (showBaselineOnly.value) {
+                        OnboardingDemo(
+                            iconWall = ClearableIconWall(),
+                            wallVersion = 0,
+                            look = BubbleLook.DEFAULT,
+                            palette = palette,
+                            onFinished = {},
+                        )
+                    } else {
+                        OnboardingScreen(
+                            step = stageStep.value,
+                            readiness = readiness.copy(microphoneGranted = true),
+                            autoPaste = AutoPasteAvailability.LIVE,
+                            onStepChange = { stageStep.value = it },
+                            onAdvance = { _, _ -> },
+                            onDismiss = {},
+                            onRequestMicrophone = {},
+                            onRequestNotifications = {},
+                            onOpenAccessibility = {},
+                            onComplete = {},
+                        )
+                    }
                 }
             }
         }
+
+        compose.waitForIdle()
+        val fallbackBaseline = sampleOverlayFreeIconWallPixels()
+        compose.runOnIdle { showBaselineOnly.value = false }
 
         val model = ViewModelProvider(compose.activity)[OnboardingViewModel::class.java]
         compose.onNodeWithText("99+ apps. One button.").assertIsDisplayed()
         compose.waitUntil(timeoutMillis = 10_000) { model.iconWall.snapshot().isNotEmpty() || model.demoIcons.value.isNotEmpty() }
         compose.waitForIdle()
         assertIconWallRenderedNonUniformPixels(backgroundColor)
-        assertIconWallRenderedLoadedIcons(model.iconWall.snapshot(), fallbackColors)
+        assertIconWallRenderedLoadedIcons(model.iconWall.snapshot(), fallbackBaseline)
         val weakIcons = captureWeakIcons(model)
         assertTrue("Expected at least one loaded demo icon", weakIcons.isNotEmpty())
 
@@ -415,7 +430,7 @@ class OnboardingBitmapHygieneDeviceTest {
         compose.waitUntil(timeoutMillis = 10_000) { model.iconWall.snapshot().isNotEmpty() }
         compose.waitForIdle()
         assertIconWallRenderedNonUniformPixels(backgroundColor)
-        assertIconWallRenderedLoadedIcons(model.iconWall.snapshot(), fallbackColors)
+        assertIconWallRenderedLoadedIcons(model.iconWall.snapshot(), fallbackBaseline)
     }
 
     @Test
@@ -594,7 +609,7 @@ class OnboardingBitmapHygieneDeviceTest {
         val inFlightNativePrepared = AtomicBoolean(false)
         val inFlightReadBlocked = AtomicBoolean(false)
         val inFlightRetiredWhileBlocked = AtomicBoolean(false)
-        val inFlightHoldExpiredBeforeStop = AtomicBoolean(false)
+        val inFlightGateTimedOut = AtomicBoolean(false)
 
         var surfaceColor = Color.Unspecified
         compose.setContent {
@@ -627,15 +642,14 @@ class OnboardingBitmapHygieneDeviceTest {
                                             inFlightReadBlocked.set(true)
                                             inFlightReadingStarted.countDown()
                                             try {
-                                                // Hold native prepareAsync mid-read across ON_STOP with bounded safety wait.
-                                                val unblockedEarly = inFlightHoldGate.await(1_500, TimeUnit.MILLISECONDS)
-                                                val retiredAtWake = inFlightTarget.retired
-                                                if (retiredAtWake) {
+                                                // Hold native prepareAsync mid-read until the ON_STOP releaser opens the gate; timeout fails test.
+                                                val unblocked = inFlightHoldGate.await(15, TimeUnit.SECONDS)
+                                                if (!unblocked) {
+                                                    inFlightGateTimedOut.set(true)
+                                                } else if (inFlightTarget.retired) {
                                                     inFlightRetiredWhileBlocked.set(true)
-                                                } else if (!unblockedEarly) {
-                                                    inFlightHoldExpiredBeforeStop.set(true)
                                                 }
-                                                if (!unblockedEarly || inFlightAbortReads.get()) return -1
+                                                return -1
                                             } finally {
                                                 inFlightReadBlocked.set(false)
                                                 inFlightReadExited.countDown()
@@ -867,12 +881,33 @@ class OnboardingBitmapHygieneDeviceTest {
         compose.runOnUiThread {
             assertTrue("Native MediaDataSource read must still be blocked before ON_STOP", inFlightReadBlocked.get())
         }
+        val onStopLifecycleStarted = CountDownLatch(1)
+        val stopObserver = object : LifecycleEventObserver {
+            override fun onStateChanged(source: androidx.lifecycle.LifecycleOwner, event: Lifecycle.Event) {
+                if (event == Lifecycle.Event.ON_STOP) {
+                    onStopLifecycleStarted.countDown()
+                    source.lifecycle.removeObserver(this)
+                }
+            }
+        }
+        compose.runOnUiThread { compose.activity.lifecycle.addObserver(stopObserver) }
+        val releaser = Thread {
+            if (!onStopLifecycleStarted.await(5, TimeUnit.SECONDS)) return@Thread
+            val deadlineNs = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            while (!inFlightClip.retired && System.nanoTime() < deadlineNs) {
+                Thread.onSpinWait()
+            }
+            if (inFlightClip.retired) {
+                inFlightAbortReads.set(true)
+                inFlightHoldGate.countDown()
+            }
+        }.apply { isDaemon = true; start() }
         try {
             compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
-            inFlightAbortReads.set(true)
-            inFlightHoldGate.countDown()
+            releaser.join(5_000)
+            assertFalse("Releaser thread timed out waiting for ON_STOP retirement", releaser.isAlive)
             assertTrue("Expected blocked MediaDataSource read to exit after ON_STOP", inFlightReadExited.await(5, TimeUnit.SECONDS))
-            assertFalse("MediaDataSource hold expired before ON_STOP retired the clip", inFlightHoldExpiredBeforeStop.get())
+            assertFalse("MediaDataSource hold gate timed out instead of being released independently at ON_STOP", inFlightGateTimedOut.get())
             assertTrue("ON_STOP must retire clip while MediaDataSource read was still blocked", inFlightRetiredWhileBlocked.get())
             assertTrue("Mid-prepare clip must be marked retired on ON_STOP", inFlightClip.retired)
             assertFalse("Native prepareAsync must not complete into retired clip", inFlightClip.prepared)
@@ -883,6 +918,7 @@ class OnboardingBitmapHygieneDeviceTest {
         } finally {
             inFlightAbortReads.set(true)
             inFlightHoldGate.countDown()
+            compose.runOnUiThread { compose.activity.lifecycle.removeObserver(stopObserver) }
         }
 
         compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
@@ -1040,6 +1076,35 @@ class OnboardingBitmapHygieneDeviceTest {
             compose.runOnIdle {
                 assertTrue("Fresh Play tapped before LaunchedEffect(reduced) settled must stay playing", host.playing)
             }
+
+            // Also verify tapping Pause while button shows "Pause" as Reduce Motion turns on pauses rather than inverting to Play.
+            compose.mainClock.autoAdvance = false
+            try {
+                runShell("settings put global animator_duration_scale 1.0")
+                compose.waitUntil(timeoutMillis = 5_000) { !isReducedMotionEnabled(appContext) }
+            } finally {
+                compose.mainClock.autoAdvance = true
+            }
+            compose.waitUntil(timeoutMillis = 5_000) {
+                compose.onAllNodesWithText("Pause").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.mainClock.autoAdvance = false
+            try {
+                runShell("settings put global animator_duration_scale 0")
+                compose.waitUntil(timeoutMillis = 5_000) { isReducedMotionEnabled(appContext) }
+                // Button still advertises "Pause"; tapping it must pause rather than inverting live reduced=true into Play.
+                compose.onNodeWithText("Pause").assertExists().performClick()
+                compose.runOnUiThread {
+                    assertFalse("Tapping Pause as Reduce Motion turns on must pause host synchronously", host.playing)
+                }
+            } finally {
+                compose.mainClock.autoAdvance = true
+            }
+            compose.waitForIdle()
+            compose.onNodeWithText("Play").assertIsDisplayed()
+            compose.runOnIdle {
+                assertFalse("Tapping Pause before Reduce Motion recomposed must remain paused", host.playing)
+            }
         } finally {
             restoreAnimatorScale(previousScale)
         }
@@ -1146,7 +1211,6 @@ class OnboardingBitmapHygieneDeviceTest {
     @Test
     fun animatedDemoFallbackWallDrawsWithoutIconsAndMotionEnabledStopStartReloadsIcons() {
         var bgColor = Color.Unspecified
-        var fallbackColors: List<Color> = emptyList()
         val showFallbackOnly = mutableStateOf(true)
         val fixtureWall = ClearableIconWall()
         val fixtureColor = Color(0xFF00E57A)
@@ -1158,22 +1222,9 @@ class OnboardingBitmapHygieneDeviceTest {
         try {
             compose.setContent {
                 MaterialTheme {
-                    bgColor = MaterialTheme.colorScheme.background
-                    fallbackColors = listOf(
-                        MaterialTheme.colorScheme.background,
-                        MaterialTheme.colorScheme.surface,
-                        MaterialTheme.colorScheme.outline,
-                        MaterialTheme.colorScheme.primary,
-                    )
+                    val palette = onboardingDemoPalette(isSystemInDarkTheme())
+                    bgColor = palette.background
                     if (showFallbackOnly.value) {
-                        val palette = DemoPalette(
-                            background = MaterialTheme.colorScheme.background,
-                            surface = MaterialTheme.colorScheme.surface,
-                            foreground = MaterialTheme.colorScheme.onBackground,
-                            muted = MaterialTheme.colorScheme.onSurfaceVariant,
-                            accent = MaterialTheme.colorScheme.primary,
-                            border = MaterialTheme.colorScheme.outline,
-                        )
                         val wallVersion by fixtureWall.wallVersion.collectAsState()
                         OnboardingDemo(
                             iconWall = fixtureWall,
@@ -1201,11 +1252,12 @@ class OnboardingBitmapHygieneDeviceTest {
                 }
             }
 
-            // Empty icon wall draws fallback tiles (no fixture color); setting, clearing, and restoring fixture icon draws its pixels.
-            compose.mainClock.advanceTimeBy(200L)
+            // Capture empty fallback baseline at t=500ms (matching animated AppsScene position), then verify fixture cycle.
+            compose.mainClock.advanceTimeBy(500L)
             compose.waitForIdle()
             assertIconWallRenderedNonUniformPixels(bgColor, minDistinctColors = 2)
             assertIconWallContainsColor(fixtureColor, present = false)
+            val fallbackBaseline = sampleOverlayFreeIconWallPixels()
 
             fixtureWall.set(listOf(fixtureBitmap))
             compose.mainClock.advanceTimeByFrame()
@@ -1230,7 +1282,7 @@ class OnboardingBitmapHygieneDeviceTest {
             compose.waitUntil(timeoutMillis = 10_000) { model.iconWall.snapshot().isNotEmpty() }
             compose.mainClock.advanceTimeByFrame()
             compose.onNodeWithText("99+ apps. One button.").assertIsDisplayed()
-            assertIconWallRenderedLoadedIcons(model.iconWall.snapshot(), fallbackColors)
+            assertIconWallRenderedLoadedIcons(model.iconWall.snapshot(), fallbackBaseline)
             val weakIcons = captureWeakIcons(model)
             val loadRequestsBeforeAppsStop = model.demoIconLoadRequests
 
@@ -1246,7 +1298,7 @@ class OnboardingBitmapHygieneDeviceTest {
             compose.mainClock.advanceTimeByFrame()
             compose.onNodeWithText("99+ apps. One button.").assertIsDisplayed()
             assertTrue("ON_START inside Apps scene must request icon reload", model.demoIconLoadRequests > loadRequestsBeforeAppsStop)
-            assertIconWallRenderedLoadedIcons(model.iconWall.snapshot(), fallbackColors)
+            assertIconWallRenderedLoadedIcons(model.iconWall.snapshot(), fallbackBaseline)
 
             // Advance past the 4-second Apps scene: icons release and resuming in later scenes must never request an icon load.
             repeat(45) { compose.mainClock.advanceTimeBy(100L) }

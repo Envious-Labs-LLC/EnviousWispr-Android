@@ -333,8 +333,8 @@ internal fun OnboardingWelcomeStoryContent(
                 }
             }
             TextButton(onClick = {
-                val (_, currentPaused) = syncLiveReducedState(updateComposeState = false)
-                val nextManual = !currentPaused
+                syncLiveReducedState(updateComposeState = false)
+                val nextManual = !paused
                 pendingManualClearRef.set(false)
                 manualPauseRef.set(nextManual)
                 manualPause = nextManual
@@ -371,7 +371,7 @@ internal class WelcomeVideoHost(
         var decodedFrameReady: Boolean = false,
         var postFrameCheckScheduled: Boolean = false,
         var firstFrameRendered: Boolean = false,
-        var retired: Boolean = false,
+        @Volatile var retired: Boolean = false,
         var surfaceListener: TextureView.SurfaceTextureListener? = null,
     )
 

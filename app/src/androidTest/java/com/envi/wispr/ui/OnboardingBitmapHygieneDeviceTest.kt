@@ -64,11 +64,10 @@ class OnboardingBitmapHygieneDeviceTest {
             Runtime.getRuntime().gc()
             System.runFinalization()
             Runtime.getRuntime().gc()
-            if (queue.poll() != null || canaryRef.get() == null) {
+            if (queue.remove(50) != null || canaryRef.get() == null) {
                 gcCompleted = true
                 if (refs.all { it.get() == null }) return
             }
-            Thread.sleep(50)
         }
         assertTrue("ART GC did not sweep the unreferenced canary within budget", gcCompleted)
         val retained = refs.count { it.get() != null }

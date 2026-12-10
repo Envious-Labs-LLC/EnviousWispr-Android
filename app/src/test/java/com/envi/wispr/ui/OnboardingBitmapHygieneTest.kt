@@ -250,15 +250,29 @@ class OnboardingBitmapHygieneTest {
         assertTrue(clip0.prepared)
         assertTrue(clip0.started)
 
-        // Selecting scene 1 retains clip 0 as outgoing and creates clip 1 as current.
+        // Backgrounding while playing preserves savedPositionMs across ON_STOP -> ON_START (not wiped by resetPosition).
+        host.updatePlayback(foregrounded = false, paused = false)
+        assertNull(host.current)
+        // Simulate a non-zero position saved before ON_STOP, then resume while playing = true.
+        val posField = WelcomeVideoHost::class.java.getDeclaredField("savedPositionMs").apply { isAccessible = true }
+        posField.setInt(host, 1234)
+        host.updatePlayback(foregrounded = true, paused = false)
+        assertEquals(1234, host.savedPositionMs)
+        val resumedClip0 = host.current!!
+        resumedClip0.surfaceListener!!.onSurfaceTextureAvailable(SurfaceTexture(0), 640, 360)
+        host.onClipPrepared(resumedClip0, resumedClip0.player!!)
+        assertEquals(0, host.savedPositionMs)
+        assertTrue(resumedClip0.started)
+
+        // Selecting scene 1 retains clip as outgoing and creates clip 1 as current.
         host.select(1)
         val clip1 = host.current
         assertNotNull(clip1)
-        assertSame(clip0, host.outgoing)
+        assertSame(resumedClip0, host.outgoing)
         assertEquals(1, host.index)
 
-        // Stale clip0 callbacks are ignored while clip1 is current.
-        host.onClipCompletion(clip0, player0)
+        // Stale resumedClip0 callbacks are ignored while clip1 is current.
+        host.onClipCompletion(resumedClip0, resumedClip0.player!!)
         assertFalse(host.ended)
 
         // ON_STOP (foregrounded = false) retires BOTH current and outgoing, clears refs, preserves index, keeps released=false.
@@ -269,7 +283,7 @@ class OnboardingBitmapHygieneTest {
         assertEquals(1, host.index)
         assertNull(host.current)
         assertNull(host.outgoing)
-        assertTrue(clip0.retired)
+        assertTrue(resumedClip0.retired)
         assertTrue(clip1!!.retired)
         assertNull(clip0.player)
         assertNull(clip0.surface)

@@ -335,7 +335,7 @@ internal class WelcomeVideoHost(
         }
         restorePausedClipOnForeground = false
         if (active == null || ended) {
-            selectInternal(if (ended) (index + 1) % welcomeScenes.size else index, resetPosition = !ended)
+            selectInternal(if (ended) (index + 1) % welcomeScenes.size else index, resetPosition = ended)
         } else if (active.prepared) {
             runCatching {
                 active.player?.start()

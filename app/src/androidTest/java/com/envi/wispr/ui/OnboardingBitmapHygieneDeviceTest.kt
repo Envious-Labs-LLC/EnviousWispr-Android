@@ -231,6 +231,24 @@ class OnboardingBitmapHygieneDeviceTest {
         }
     }
 
+    private fun withNormalizedAnimatorScale(block: () -> Unit) {
+        val appContext = InstrumentationRegistry.getInstrumentation().targetContext
+        val previousScale = runShell("settings get global animator_duration_scale")
+        try {
+            runShell("settings put global animator_duration_scale 1.0")
+            compose.waitUntil(timeoutMillis = 5_000) {
+                android.provider.Settings.Global.getFloat(
+                    appContext.contentResolver,
+                    android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
+                    1f,
+                ) == 1.0f && !isReducedMotionEnabled(appContext)
+            }
+            block()
+        } finally {
+            restoreAnimatorScale(previousScale)
+        }
+    }
+
     private fun assertMediaPlayerReleased(label: String, player: MediaPlayer) {
         val failure = runCatching { player.isPlaying }.exceptionOrNull()
         assertTrue(
@@ -353,7 +371,8 @@ class OnboardingBitmapHygieneDeviceTest {
         assertEquals(180, downsampled.height)
         downsampled.recycle()
 
-        val showStory = mutableStateOf(true)
+        withNormalizedAnimatorScale {
+            val showStory = mutableStateOf(true)
         val reducedOverride = mutableStateOf(false)
         val posterHolder = ClearablePosterHolder()
         var videoHost: WelcomeVideoHost? = null
@@ -489,6 +508,7 @@ class OnboardingBitmapHygieneDeviceTest {
         compose.waitForIdle()
         assertTrue(host.released)
         compose.runOnUiThread { assertEquals(0, host.childCount) }
+        }
     }
 
     @Test
@@ -821,7 +841,7 @@ class OnboardingBitmapHygieneDeviceTest {
     }
 
     @Test
-    fun welcomeClipPausedNearEndRestoresVisibleFrameAcrossStopStart() {
+    fun welcomeClipPausedNearEndRestoresVisibleFrameAcrossStopStart() = withNormalizedAnimatorScale {
         val posterHolder = ClearablePosterHolder()
         var videoHost: WelcomeVideoHost? = null
         compose.setContent {

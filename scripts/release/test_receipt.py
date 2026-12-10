@@ -95,6 +95,21 @@ class ReleaseBundleParityTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 publish.read_aab_sentry_metadata(aab, self.UUID, '0' * 64)
 
+    def test_rejects_duplicate_key_or_trailing_colon_line(self):
+        publish = _load_publish_module()
+        expected_sha = hashlib.sha256(self.MAP_BYTES).hexdigest()
+        with tempfile.TemporaryDirectory() as tmp:
+            aab = Path(tmp) / 'duplicate-uuid.aab'
+            self._write_aab(aab, {
+                'base/assets/sentry-debug-meta.properties': (
+                    f'io.sentry.ProguardUuids={self.UUID}\n'
+                    'io.sentry.ProguardUuids:aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee\n'
+                ).encode('utf-8'),
+                'BUNDLE-METADATA/com.android.tools.build.obfuscation/proguard.map': self.MAP_BYTES,
+            })
+            with self.assertRaises(RuntimeError):
+                publish.read_aab_sentry_metadata(aab, self.UUID, expected_sha)
+
 
 if __name__ == '__main__':
     if '--unit-test' in sys.argv:

@@ -30,18 +30,96 @@ class R8ProguardContractTest {
             .map { it.substringBefore('#').trim() }
             .filter { it.isNotEmpty() }
 
+    private fun stripKotlinComments(source: String): String {
+        val out = StringBuilder(source.length)
+        var i = 0
+        var inString = false
+        while (i < source.length) {
+            val ch = source[i]
+            val next = source.getOrNull(i + 1)
+            if (inString) {
+                out.append(ch)
+                if (ch == '\\' && next != null) {
+                    out.append(next)
+                    i += 2
+                    continue
+                }
+                if (ch == '"') inString = false
+                i++
+            } else if (ch == '/' && next == '/') {
+                i += 2
+                while (i < source.length && source[i] != '\n') i++
+            } else if (ch == '/' && next == '*') {
+                i += 2
+                while (i + 1 < source.length && !(source[i] == '*' && source[i + 1] == '/')) i++
+                i += 2
+            } else {
+                if (ch == '"') inString = true
+                out.append(ch)
+                i++
+            }
+        }
+        return out.toString()
+    }
+
+    private fun extractBraceBlock(source: String, header: String): String {
+        val start = source.indexOf(header)
+        require(start >= 0) { "Missing block $header" }
+        val open = source.indexOf('{', start + header.length)
+        require(open >= 0) { "Missing opening brace for $header" }
+        var depth = 0
+        var i = open
+        var inString = false
+        while (i < source.length) {
+            val ch = source[i]
+            if (inString) {
+                if (ch == '\\' && i + 1 < source.length) {
+                    i += 2
+                    continue
+                }
+                if (ch == '"') inString = false
+            } else {
+                when (ch) {
+                    '"' -> inString = true
+                    '{' -> depth++
+                    '}' -> {
+                        depth--
+                        if (depth == 0) return source.substring(open + 1, i)
+                    }
+                }
+            }
+            i++
+        }
+        error("Unclosed brace block for $header")
+    }
+
     @Test
     fun releaseBuildEnablesR8MinificationAndResourceShrinking() {
-        val gradle = resolveRepoFile("app/build.gradle.kts").readText()
-        assertTrue("Expected isMinifyEnabled = true", gradle.contains("isMinifyEnabled = true"))
-        assertTrue("Expected isShrinkResources = true", gradle.contains("isShrinkResources = true"))
+        val gradle = stripKotlinComments(resolveRepoFile("app/build.gradle.kts").readText())
+        val releaseBlock = extractBraceBlock(gradle, """buildTypes.getByName("release")""")
         assertTrue(
-            "Expected proguard-android-optimize.txt",
-            gradle.contains("""getDefaultProguardFile("proguard-android-optimize.txt")"""),
+            "Expected active isMinifyEnabled = true in release block",
+            Regex("""\bisMinifyEnabled\s*=\s*true\b""").containsMatchIn(releaseBlock),
+        )
+        assertFalse(
+            "Release block must not disable minification",
+            Regex("""\bisMinifyEnabled\s*=\s*false\b""").containsMatchIn(releaseBlock),
         )
         assertTrue(
-            "Expected proguard-rules.pro",
-            gradle.contains(""""proguard-rules.pro""""),
+            "Expected active isShrinkResources = true in release block",
+            Regex("""\bisShrinkResources\s*=\s*true\b""").containsMatchIn(releaseBlock),
+        )
+        assertFalse(
+            "Release block must not disable resource shrinking",
+            Regex("""\bisShrinkResources\s*=\s*false\b""").containsMatchIn(releaseBlock),
+        )
+        assertTrue(
+            "Expected proguard-android-optimize.txt in release block",
+            releaseBlock.contains("""getDefaultProguardFile("proguard-android-optimize.txt")"""),
+        )
+        assertTrue(
+            "Expected proguard-rules.pro in release block",
+            releaseBlock.contains(""""proguard-rules.pro""""),
         )
         assertTrue(
             "Expected recoveryQualification testProguardFiles",
@@ -49,7 +127,7 @@ class R8ProguardContractTest {
         )
         assertTrue(
             "Expected qualification-only ProGuard rules gated on recoveryQualification",
-            Regex("""if\s*\(\s*recoveryQualification\s*\)\s*\{\s*proguardFile\("recovery-qualification-proguard-rules\.pro"\)""").containsMatchIn(gradle),
+            Regex("""if\s*\(\s*recoveryQualification\s*\)\s*\{\s*proguardFile\("recovery-qualification-proguard-rules\.pro"\)""").containsMatchIn(releaseBlock),
         )
         val recoveryRulesText = activeProguardLines(resolveRepoFile("app/recovery-qualification-proguard-rules.pro")).joinToString("\n")
         assertFalse(
@@ -65,7 +143,7 @@ class R8ProguardContractTest {
 
     @Test
     fun releaseBuildWiresStrictSentryProguardUuidAssetGenerator() {
-        val gradle = resolveRepoFile("app/build.gradle.kts").readText()
+        val gradle = stripKotlinComments(resolveRepoFile("app/build.gradle.kts").readText())
         assertTrue(
             "Expected canonical lowercase UUID validation",
             gradle.contains("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"),

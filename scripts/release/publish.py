@@ -132,10 +132,7 @@ DICTIONARY_SERVICES = ('com.envi.wispr.dictionary.DictionaryEngineService', 'com
 RUST_NOTICES = 'base/assets/THIRD_PARTY_NOTICES_RUST.txt'
 SENTRY_DEBUG_META = 'base/assets/sentry-debug-meta.properties'
 AAB_PROGUARD_MAP = 'BUNDLE-METADATA/com.android.tools.build.obfuscation/proguard.map'
-SENTRY_UUID_RE = re.compile(
-    r'^io\.sentry\.ProguardUuids=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$',
-    re.MULTILINE,
-)
+SENTRY_UUID_RE = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
 PLAY_UNCOMPRESSED_DEX_LIMIT_BYTES = 10_000_000
 
 
@@ -146,7 +143,10 @@ def sum_aab_uncompressed_dex_bytes(source):
 
 
 def read_aab_sentry_metadata(source, expected_uuid, expected_map_sha256):
-    """Verify AAB carries exact base/assets/sentry-debug-meta.properties UUID and proguard.map SHA-256."""
+    """Verify AAB carries exact one-line base/assets/sentry-debug-meta.properties UUID and proguard.map SHA-256."""
+    if not SENTRY_UUID_RE.fullmatch(expected_uuid):
+        raise RuntimeError(f'Invalid expected Sentry UUID: {expected_uuid!r}')
+    expected_meta = f'io.sentry.ProguardUuids={expected_uuid}\n'
     with zipfile.ZipFile(source) as bundle:
         names = set(bundle.namelist())
         if SENTRY_DEBUG_META not in names:
@@ -154,14 +154,13 @@ def read_aab_sentry_metadata(source, expected_uuid, expected_map_sha256):
         if AAB_PROGUARD_MAP not in names:
             raise RuntimeError(f'Missing {AAB_PROGUARD_MAP} in {source}')
         meta_text = bundle.read(SENTRY_DEBUG_META).decode('utf-8')
-        matches = SENTRY_UUID_RE.findall(meta_text)
-        if len(matches) != 1 or matches[0] != expected_uuid:
-            raise RuntimeError(f'{SENTRY_DEBUG_META} UUID mismatch: expected {expected_uuid!r}, found {matches!r}')
+        if meta_text != expected_meta:
+            raise RuntimeError(f'{SENTRY_DEBUG_META} mismatch: expected exact {expected_meta!r}, got {meta_text!r}')
         map_bytes = bundle.read(AAB_PROGUARD_MAP)
         map_sha256 = hashlib.sha256(map_bytes).hexdigest()
         if map_sha256 != expected_map_sha256:
             raise RuntimeError(f'{AAB_PROGUARD_MAP} SHA-256 mismatch: expected {expected_map_sha256}, got {map_sha256}')
-        return matches[0], map_sha256, map_bytes
+        return expected_uuid, map_sha256, map_bytes
 
 
 def require_dictionary_library(source):

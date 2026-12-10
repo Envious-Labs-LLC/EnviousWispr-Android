@@ -187,22 +187,27 @@ class OnboardingBitmapHygieneDeviceTest {
         val appContext = instrumentation.targetContext
         val activityClass = "com.envi.wispr.LauncherIconFixtureActivity"
         val component = "$testPackage/$activityClass"
-        val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val scopedLauncherIntent = Intent(Intent.ACTION_MAIN)
+            .addCategory(Intent.CATEGORY_LAUNCHER)
+            .setPackage(testPackage)
+        val model = ViewModelProvider(compose.activity)[OnboardingViewModel::class.java]
+        val previousQuery = model.queryLauncherActivities
         runShell("pm enable $component")
         try {
             compose.waitUntil(timeoutMillis = 5_000) {
-                appContext.packageManager.queryIntentActivities(launcherIntent, 0)
-                    .filter { it.activityInfo.packageName != appContext.packageName }
-                    .take(OnboardingViewModel.DEMO_ICON_LIMIT)
-                    .any { it.activityInfo.name == activityClass }
+                appContext.packageManager.queryIntentActivities(scopedLauncherIntent, 0)
+                    .any { it.activityInfo.packageName == testPackage && it.activityInfo.name == activityClass }
             }
-            val visible = appContext.packageManager.queryIntentActivities(launcherIntent, 0)
-                .filter { it.activityInfo.packageName != appContext.packageName }
-                .take(OnboardingViewModel.DEMO_ICON_LIMIT)
-                .any { it.activityInfo.name == activityClass }
+            val visible = appContext.packageManager.queryIntentActivities(scopedLauncherIntent, 0)
+                .any { it.activityInfo.packageName == testPackage && it.activityInfo.name == activityClass }
             assertTrue("Expected launcher fixture $component to be visible to target app via PackageManager", visible)
+            // Scope launcher icon queries to the test package so unrelated apps cannot push the fixture past DEMO_ICON_LIMIT.
+            model.queryLauncherActivities = { pm, intent ->
+                pm.queryIntentActivities(Intent(intent).setPackage(testPackage), 0)
+            }
             block()
         } finally {
+            model.queryLauncherActivities = previousQuery
             runShell("pm disable $component")
         }
     }
@@ -1516,6 +1521,9 @@ class OnboardingBitmapHygieneDeviceTest {
         val reloadTimedOut = AtomicBoolean(false)
         val boundsHoldTimedOut = AtomicBoolean(false)
         val boundsHoldOpens = AtomicInteger(0)
+        val holdOnOpenNumber = AtomicInteger(1)
+        val countPixelDecodes = AtomicBoolean(false)
+        val pixelDecodeAllocations = AtomicInteger(0)
         compose.setContent {
             MaterialTheme {
                 surfaceColor = MaterialTheme.colorScheme.surface
@@ -1535,16 +1543,24 @@ class OnboardingBitmapHygieneDeviceTest {
                             }
                             val entered = boundsHoldEnteredRef.get()
                             if (entered != null) {
-                                boundsHoldOpens.incrementAndGet()
-                                entered.countDown()
-                                boundsHoldReleaseRef.get()?.let { gate ->
-                                    if (!gate.await(15, TimeUnit.SECONDS)) {
-                                        boundsHoldTimedOut.set(true)
-                                        throw IllegalStateException("Timed out waiting for bounds-hold gate")
+                                val openCount = boundsHoldOpens.incrementAndGet()
+                                if (openCount == holdOnOpenNumber.get()) {
+                                    entered.countDown()
+                                    boundsHoldReleaseRef.get()?.let { gate ->
+                                        if (!gate.await(15, TimeUnit.SECONDS)) {
+                                            boundsHoldTimedOut.set(true)
+                                            throw IllegalStateException("Timed out waiting for bounds-hold gate")
+                                        }
                                     }
                                 }
                             }
                             ctx.assets.open(path)
+                        },
+                        decodePosterStream = { stream, opts ->
+                            if (countPixelDecodes.get() && !opts.inJustDecodeBounds) {
+                                pixelDecodeAllocations.incrementAndGet()
+                            }
+                            BitmapFactory.decodeStream(stream, null, opts)
                         },
                         onPosterDecodeSettled = { boundsDecodeSettledRef.get()?.countDown() },
                         onHost = { videoHost = it },
@@ -1598,6 +1614,30 @@ class OnboardingBitmapHygieneDeviceTest {
             assertFalse("Bounds-hold gate timed out", boundsHoldTimedOut.get())
             assertEquals("Pixel decode pass must not open stream after ON_STOP during bounds pass", 1, boundsHoldOpens.get())
             assertNull("Stopped decode must not publish a poster bitmap", posterHolder.snapshot())
+
+            // Hold second stream open across ON_STOP: pixel decode must be skipped inside use{} with zero Bitmap allocations.
+            val pass2Entered = CountDownLatch(1)
+            val pass2Release = CountDownLatch(1)
+            val pass2Settled = CountDownLatch(1)
+            holdOnOpenNumber.set(2)
+            boundsHoldOpens.set(0)
+            pixelDecodeAllocations.set(0)
+            countPixelDecodes.set(true)
+            boundsHoldEnteredRef.set(pass2Entered)
+            boundsHoldReleaseRef.set(pass2Release)
+            boundsDecodeSettledRef.set(pass2Settled)
+            compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+            assertTrue("Expected pass #2 stream open to begin on ON_START", pass2Entered.await(5, TimeUnit.SECONDS))
+            assertFalse("Pass #2 hold gate expired before ON_STOP", boundsHoldTimedOut.get())
+            compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+            boundsHoldReleaseRef.set(null)
+            pass2Release.countDown()
+            assertTrue("Expected Dispatchers.IO decode worker to finish after pass #2 ON_STOP", pass2Settled.await(5, TimeUnit.SECONDS))
+            compose.waitForIdle()
+            assertFalse("Pass #2 hold gate timed out", boundsHoldTimedOut.get())
+            assertEquals("Expected both bounds pass and second stream open before ON_STOP", 2, boundsHoldOpens.get())
+            assertEquals("ON_STOP during second stream open must skip pixel decoding without allocating a Bitmap", 0, pixelDecodeAllocations.get())
+            assertNull("Stopped pass #2 decode must not publish a poster bitmap", posterHolder.snapshot())
         } finally {
             reloadGateRef.getAndSet(null)?.countDown()
             boundsHoldReleaseRef.getAndSet(null)?.countDown()

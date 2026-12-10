@@ -3,6 +3,8 @@ package com.envi.wispr.ui
 import android.app.Application
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ResolveInfo
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.graphics.drawable.toBitmap
@@ -99,6 +101,9 @@ internal class OnboardingViewModel(application: Application, private val saved: 
     /** The phone's own launcher icons for the demo's first scene; empty until [loadDemoIcons] has run. */
     val demoIcons: StateFlow<List<ImageBitmap>> get() = icons
     private val icons = MutableStateFlow<List<ImageBitmap>>(emptyList())
+    @Volatile internal var queryLauncherActivities: (PackageManager, Intent) -> List<ResolveInfo> = { pm, intent ->
+        pm.queryIntentActivities(intent, 0)
+    }
     private val iconLoader = DemoIconLoader(
         scope = viewModelScope,
         iconWall = iconWall,
@@ -186,7 +191,7 @@ internal class OnboardingViewModel(application: Application, private val saved: 
         val pm = appContext.packageManager
         val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val size = (DEMO_ICON_PX * appContext.resources.displayMetrics.density).toInt().coerceAtLeast(48)
-        val activities = pm.queryIntentActivities(launcher, 0)
+        val activities = queryLauncherActivities(pm, launcher)
             .filter { it.activityInfo.packageName != appContext.packageName }
             .take(DEMO_ICON_LIMIT)
         val loaded = ArrayList<ImageBitmap>(activities.size)

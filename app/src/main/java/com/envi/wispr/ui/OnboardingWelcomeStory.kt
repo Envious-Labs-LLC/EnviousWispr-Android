@@ -85,14 +85,14 @@ internal fun decodeWelcomePoster(
 ): Bitmap? {
     if (reqWidth <= 0 || reqHeight <= 0 || !isDecodeActive()) return null
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    openStream().use { decodeStream(it, bounds) }
+    openStream().use { if (!isDecodeActive()) return null; decodeStream(it, bounds) }
     if (bounds.outWidth <= 0 || bounds.outHeight <= 0 || !isDecodeActive()) return null
     val sampleSize = calculatePosterInSampleSize(bounds.outWidth, bounds.outHeight, reqWidth, reqHeight)
     val options = BitmapFactory.Options().apply {
         inSampleSize = sampleSize
         inPreferredConfig = Bitmap.Config.RGB_565
     }
-    return openStream().use { decodeStream(it, options) }
+    return openStream().use { if (!isDecodeActive()) null else decodeStream(it, options) }
 }
 
 /**
@@ -132,6 +132,7 @@ internal fun OnboardingWelcomeStoryContent(
     accent: Color,
     posterHolder: ClearablePosterHolder,
     openPosterAsset: (Context, String) -> InputStream = { ctx, path -> ctx.assets.open(path) },
+    decodePosterStream: (InputStream, BitmapFactory.Options) -> Bitmap? = { s, o -> BitmapFactory.decodeStream(s, null, o) },
     onPosterDecodeSettled: () -> Unit = {},
     prepareMedia: (MediaPlayer, Context, Int, () -> Unit) -> Unit = { player, appContext, videoRes, onPrepared ->
         player.setOnPreparedListener { onPrepared() }
@@ -195,6 +196,7 @@ internal fun OnboardingWelcomeStoryContent(
                         reqWidth = containerSize.width,
                         reqHeight = containerSize.height,
                         isDecodeActive = { foregroundedRef.get() && isActive && posterJobRef.get() === currentJob },
+                        decodeStream = decodePosterStream,
                     )
                 }.getOrNull()
             } finally {

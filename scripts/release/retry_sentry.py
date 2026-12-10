@@ -56,7 +56,7 @@ def select_recovery_plan(jobs, artifacts):
     raise RuntimeError('Source run has no usable non-expired play bundle or receipt artifacts')
 
 
-def verify_source_run(repo, run_id, token):
+def verify_source_run(repo, run_id, token, artifact_id=''):
     """Validate that run_id is a push run on internal-testing and compute expected provenance."""
     if not re.fullmatch(r'[0-9]+', str(run_id)):
         raise RuntimeError(f'source_run_id must be a numeric workflow run ID (got {run_id!r})')
@@ -67,6 +67,16 @@ def verify_source_run(repo, run_id, token):
         )
     jobs = github_get_json(f'https://api.github.com/repos/{repo}/actions/runs/{run_id}/jobs?filter=all&per_page=100', token).get('jobs', [])
     artifacts = github_get_json(f'https://api.github.com/repos/{repo}/actions/runs/{run_id}/artifacts?per_page=100', token).get('artifacts', [])
+    if artifact_id:
+        if not re.fullmatch(r'[0-9]+', str(artifact_id)):
+            raise RuntimeError(f'artifact_id must be numeric (got {artifact_id!r})')
+        if not any(
+            str(a.get('id')) == str(artifact_id) and a.get('name') == 'unsigned-play-bundle' and not a.get('expired')
+            for a in artifacts
+        ):
+            raise RuntimeError(
+                f'Artifact {artifact_id} is not a non-expired unsigned-play-bundle belonging to source run {run_id}'
+            )
     plan = select_recovery_plan(jobs, artifacts)
     publish_job = next((j for j in jobs if j.get('name') == 'publish'), {})
     fallback_released_at = publish_job.get('completed_at') or run.get('updated_at') or ''
@@ -317,7 +327,9 @@ def main():
             raise SystemExit(f'Missing required environment variable: {var}')
 
     token = resolve_gh_token()
-    plan, expected_commit, expected_version_code, fallback_released_at = verify_source_run(args.repo, args.run_id, token)
+    plan, expected_commit, expected_version_code, fallback_released_at = verify_source_run(
+        args.repo, args.run_id, token, args.artifact_id
+    )
     if args.artifact_id:
         plan = 'unsigned_with_confirmed_uuid'
     if plan == 'unsigned_with_confirmed_uuid' and not args.confirmed_proguard_uuid.strip():

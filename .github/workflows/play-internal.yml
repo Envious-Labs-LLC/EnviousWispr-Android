@@ -273,6 +273,11 @@ jobs:
       contents: read
       id-token: write
     outputs:
+      play_confirmed: ${{ steps.play_meta.outputs.play_confirmed }}
+      version_name: ${{ steps.play_meta.outputs.version_name }}
+      version_code: ${{ steps.play_meta.outputs.version_code }}
+      build_commit: ${{ steps.play_meta.outputs.build_commit }}
+      released_at: ${{ steps.play_meta.outputs.released_at }}
       receipt_uploaded: ${{ steps.save_receipt.outcome == 'success' && 'true' || 'false' }}
       bundle_uploaded: ${{ steps.save_bundle.outcome == 'success' && 'true' || 'false' }}
     steps:
@@ -300,6 +305,23 @@ jobs:
       - name: Sign and publish to internal testing
         id: play_publish
         run: python3 scripts/release/publish.py
+      - name: Record confirmed Play publication outputs
+        id: play_meta
+        if: ${{ !cancelled() && steps.play_publish.outcome == 'success' }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          published = json.loads(Path('dist/published.json').read_text(encoding='utf-8'))
+          if published.get('status') != 'completed':
+              raise SystemExit('dist/published.json is not completed')
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out_file:
+              out_file.write('play_confirmed=true\n')
+              out_file.write(f"version_name={published['version_name']}\n")
+              out_file.write(f"version_code={published['version_code']}\n")
+              out_file.write(f"build_commit={published['commit']}\n")
+              out_file.write(f"released_at={published.get('published_at', '')}\n")
+          PY
       - name: Save publication receipt
         id: save_receipt
         if: ${{ !cancelled() && steps.play_publish.outcome == 'success' }}
@@ -322,19 +344,31 @@ jobs:
             dist/published.json
           if-no-files-found: error
           retention-days: 14
-      - name: Fail if both publication receipt and signed bundle uploads failed
-        if: ${{ !cancelled() && steps.play_publish.outcome == 'success' && steps.save_receipt.outcome != 'success' && steps.save_bundle.outcome != 'success' }}
+  report-artifact-storage-failure:
+    needs: [publish]
+    if: ${{ !cancelled() && github.event_name == 'push' && needs.publish.outputs.play_confirmed == 'true' && (needs.publish.outputs.receipt_uploaded != 'true' || needs.publish.outputs.bundle_uploaded != 'true') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Report missing Play publication artifacts without rerunning publish
+        env:
+          RECEIPT_UPLOADED: ${{ needs.publish.outputs.receipt_uploaded }}
+          BUNDLE_UPLOADED: ${{ needs.publish.outputs.bundle_uploaded }}
         run: |
-          echo "::error::Play publication succeeded, but saving both published-play-receipt and published-play-bundle failed."
+          echo "::error::Play confirmed version ${{ needs.publish.outputs.version_code }}, but artifact upload failed (receipt=${RECEIPT_UPLOADED}, bundle=${BUNDLE_UPLOADED}). Do NOT re-run publish."
+          {
+            echo "### Play publication confirmed, artifact upload incomplete"
+            echo
+            echo "- \`receipt_uploaded\`: \`${RECEIPT_UPLOADED}\`"
+            echo "- \`bundle_uploaded\`: \`${BUNDLE_UPLOADED}\`"
+            echo "- Recover symbols if needed via \`scripts/release/retry_sentry.py --run-id ${GITHUB_RUN_ID} --confirmed-proguard-uuid <uuid>\` using the pre-commit UUID from the \`publish\` summary."
+          } >> "$GITHUB_STEP_SUMMARY"
           exit 1
-      - name: Warn if one publication artifact upload failed
-        if: ${{ !cancelled() && steps.play_publish.outcome == 'success' && (steps.save_receipt.outcome != 'success' || steps.save_bundle.outcome != 'success') && (steps.save_receipt.outcome == 'success' || steps.save_bundle.outcome == 'success') }}
-        run: |
-          echo "::warning::One publication artifact upload failed (receipt=${{ steps.save_receipt.outcome }}, bundle=${{ steps.save_bundle.outcome }}); keeping publish green because Play already accepted this version."
-          echo "One publication artifact upload failed (receipt=${{ steps.save_receipt.outcome }}, bundle=${{ steps.save_bundle.outcome }}); check artifacts before production promotion." >> "$GITHUB_STEP_SUMMARY"
   finalize-sentry-release:
     needs: [build, upload-sentry-symbols, publish]
-    if: ${{ !cancelled() && github.repository == 'Envious-Labs-LLC/EnviousWispr-Android' && github.ref == 'refs/heads/internal-testing' && ((github.event_name == 'push' && (needs.publish.result == 'success' || needs.publish.outputs.receipt_uploaded == 'true' || needs.publish.outputs.bundle_uploaded == 'true')) || (github.event_name == 'workflow_dispatch' && needs.upload-sentry-symbols.result == 'success' && needs.upload-sentry-symbols.outputs.can_finalize == 'true')) }}
+    if: ${{ !cancelled() && github.repository == 'Envious-Labs-LLC/EnviousWispr-Android' && github.ref == 'refs/heads/internal-testing' && ((github.event_name == 'push' && needs.publish.outputs.play_confirmed == 'true') || (github.event_name == 'workflow_dispatch' && needs.upload-sentry-symbols.result == 'success' && needs.upload-sentry-symbols.outputs.can_finalize == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: play-internal
@@ -350,7 +384,7 @@ jobs:
         with:
           name: published-play-receipt
           path: dist
-      - if: github.event_name == 'push' && needs.publish.outputs.receipt_uploaded != 'true'
+      - if: github.event_name == 'push' && needs.publish.outputs.receipt_uploaded != 'true' && needs.publish.outputs.bundle_uploaded == 'true'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: published-play-bundle
@@ -366,6 +400,10 @@ jobs:
           DISPATCH_VERSION_CODE: ${{ needs.upload-sentry-symbols.outputs.version_code }}
           DISPATCH_BUILD_COMMIT: ${{ needs.upload-sentry-symbols.outputs.build_commit }}
           DISPATCH_RELEASED_AT: ${{ needs.upload-sentry-symbols.outputs.released_at }}
+          PUSH_VERSION_NAME: ${{ needs.publish.outputs.version_name }}
+          PUSH_VERSION_CODE: ${{ needs.publish.outputs.version_code }}
+          PUSH_BUILD_COMMIT: ${{ needs.publish.outputs.build_commit }}
+          PUSH_RELEASED_AT: ${{ needs.publish.outputs.released_at }}
         run: |
           sentry_env="$(python3 - <<'PY'
           import json, os, re, shlex
@@ -377,7 +415,7 @@ jobs:
               released_at = os.environ['DISPATCH_RELEASED_AT'].strip()
               if not version_name or not re.fullmatch(r'[0-9]+', version_code) or not re.fullmatch(r'[0-9a-f]{40}', build_commit):
                   raise SystemExit('Verified Sentry recovery outputs missing or malformed')
-          else:
+          elif Path('dist/published.json').is_file():
               published = json.loads(Path('dist/published.json').read_text(encoding='utf-8'))
               if published.get('commit') != os.environ['GITHUB_SHA'] or int(published['version_code']) != int(os.environ['GITHUB_RUN_NUMBER']) + 100:
                   raise SystemExit('Published receipt provenance mismatch')
@@ -385,6 +423,13 @@ jobs:
               version_code = str(published['version_code'])
               build_commit = published['commit']
               released_at = str(published.get('published_at') or '').strip()
+          else:
+              version_name = os.environ['PUSH_VERSION_NAME'].strip()
+              version_code = os.environ['PUSH_VERSION_CODE'].strip()
+              build_commit = os.environ['PUSH_BUILD_COMMIT'].strip()
+              released_at = os.environ['PUSH_RELEASED_AT'].strip()
+              if not version_name or build_commit != os.environ['GITHUB_SHA'] or int(version_code) != int(os.environ['GITHUB_RUN_NUMBER']) + 100:
+                  raise SystemExit('Confirmed Play publication outputs mismatch')
           if released_at and not re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z', released_at):
               raise SystemExit(f'Malformed release timestamp: {released_at}')
           print(f'VERSION_NAME={shlex.quote(version_name)}')

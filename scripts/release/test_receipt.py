@@ -392,6 +392,48 @@ class ReleaseBundleParityTests(unittest.TestCase):
         res = subprocess.run([sys.executable, '-c', probe], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, msg=res.stderr)
 
+    def test_verify_source_run_enforces_artifact_id_ownership_and_type(self):
+        from unittest import mock
+        release_dir = str(Path(__file__).resolve().parent)
+        if release_dir not in sys.path:
+            sys.path.insert(0, release_dir)
+        import retry_sentry
+
+        run_payload = {
+            'path': retry_sentry.WORKFLOW_PATH,
+            'event': 'push',
+            'head_branch': retry_sentry.PLAY_BRANCH,
+            'head_sha': 'e' * 40,
+            'run_number': 50,
+            'updated_at': '2026-12-10T01:02:03Z',
+        }
+        jobs_payload = {'jobs': [{'name': 'build', 'conclusion': 'success'}]}
+        artifacts_payload = {
+            'artifacts': [
+                {'id': 701, 'name': 'unsigned-play-bundle', 'expired': False},
+                {'id': 702, 'name': 'published-play-bundle', 'expired': False},
+                {'id': 703, 'name': 'unsigned-play-bundle', 'expired': True},
+            ]
+        }
+
+        def fake_get(url, token):
+            if url.endswith('/runs/10'):
+                return run_payload
+            if '/jobs' in url:
+                return jobs_payload
+            if '/artifacts' in url:
+                return artifacts_payload
+            raise AssertionError(url)
+
+        with mock.patch.object(retry_sentry, 'github_get_json', side_effect=fake_get):
+            plan, commit, code, _ = retry_sentry.verify_source_run('owner/repo', '10', 'tok', '701')
+            self.assertEqual(commit, 'e' * 40)
+            self.assertEqual(code, 150)
+            self.assertEqual(plan, 'published_bundle')
+            for bad_id in ('999', '702', '703'):
+                with self.assertRaises(RuntimeError):
+                    retry_sentry.verify_source_run('owner/repo', '10', 'tok', bad_id)
+
 
 if __name__ == '__main__':
     if '--unit-test' in sys.argv:

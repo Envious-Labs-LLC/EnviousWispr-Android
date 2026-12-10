@@ -739,11 +739,11 @@ class OnboardingBitmapHygieneDeviceTest {
                                             inFlightReadBlocked.set(true)
                                             inFlightReadingStarted.countDown()
                                             try {
-                                                // Hold native prepareAsync mid-read until native MediaPlayer.release() closes MediaDataSource; timeout prevents deadlock.
+                                                // Hold native prepareAsync mid-read until ON_STOP signals clip retirement and the releaser opens the gate; timeout prevents deadlock.
                                                 val unblocked = inFlightHoldGate.await(5, TimeUnit.SECONDS)
                                                 if (!unblocked) {
                                                     inFlightGateTimedOut.set(true)
-                                                } else if (inFlightTarget.retired && inFlightClosedByTeardown.get()) {
+                                                } else if (inFlightTarget.retired) {
                                                     inFlightRetiredWhileBlocked.set(true)
                                                 }
                                                 return -1
@@ -985,12 +985,36 @@ class OnboardingBitmapHygieneDeviceTest {
             assertFalse("MediaDataSource must not be closed before ON_STOP", inFlightClosedByTeardown.get())
         }
         assertFalse("Mid-prepare clip must not be retired before ON_STOP", inFlightClip.retired)
+        val clipRetirementSignaled = AtomicBoolean(false)
+        val onStopLifecycleStarted = CountDownLatch(1)
+        val stopObserver = object : LifecycleEventObserver {
+            override fun onStateChanged(source: androidx.lifecycle.LifecycleOwner, event: Lifecycle.Event) {
+                if (event == Lifecycle.Event.ON_STOP) {
+                    onStopLifecycleStarted.countDown()
+                    source.lifecycle.removeObserver(this)
+                }
+            }
+        }
+        compose.runOnUiThread { compose.activity.lifecycle.addObserver(stopObserver) }
+        val releaser = Thread {
+            try {
+                clipRetirementSignaled.set(inFlightClip.retiredLatch.await(5, TimeUnit.SECONDS))
+            } finally {
+                // Unblock readAt() on retirement or timeout because Android's MediaDataSource bridge holds the same lock across readAt() and close().
+                inFlightAbortReads.set(true)
+                inFlightHoldGate.countDown()
+            }
+        }.apply { isDaemon = true; start() }
         try {
             compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
-            assertTrue("Native MediaPlayer.release() must close MediaDataSource during ON_STOP", inFlightClosedByTeardown.get())
-            assertTrue("Expected blocked MediaDataSource read to exit after native teardown", inFlightReadExited.await(5, TimeUnit.SECONDS))
-            assertFalse("MediaDataSource hold gate timed out instead of being closed by native teardown", inFlightGateTimedOut.get())
+            releaser.join(5_000)
+            assertFalse("Releaser thread timed out waiting for ON_STOP retirement", releaser.isAlive)
+            assertTrue("Missing ON_STOP lifecycle dispatch during moveToState(CREATED)", onStopLifecycleStarted.await(0, TimeUnit.MILLISECONDS))
+            assertTrue("Timed out waiting for ON_STOP to signal mid-prepare clip retirement", clipRetirementSignaled.get())
+            assertTrue("Expected blocked MediaDataSource read to exit after ON_STOP", inFlightReadExited.await(5, TimeUnit.SECONDS))
+            assertFalse("MediaDataSource hold gate timed out instead of being released after clip retirement", inFlightGateTimedOut.get())
             assertTrue("ON_STOP must retire clip while MediaDataSource read was still blocked", inFlightRetiredWhileBlocked.get())
+            assertTrue("Native MediaPlayer.release() must close MediaDataSource during ON_STOP", inFlightClosedByTeardown.get())
             assertTrue("Mid-prepare clip must be marked retired on ON_STOP", inFlightClip.retired)
             assertFalse("Native prepareAsync must not complete into retired clip", inFlightClip.prepared)
             assertNull(host.current)
@@ -1000,6 +1024,7 @@ class OnboardingBitmapHygieneDeviceTest {
         } finally {
             inFlightAbortReads.set(true)
             inFlightHoldGate.countDown()
+            compose.runOnUiThread { compose.activity.lifecycle.removeObserver(stopObserver) }
         }
 
         compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)

@@ -8,6 +8,11 @@ on:
         description: 'Prior internal-testing workflow run ID to retry Sentry symbol upload without rebuilding or re-publishing to Play'
         required: true
         type: string
+      confirmed_proguard_uuid:
+        description: 'Sentry ProGuard UUID from publish job pre-commit identity summary/logs (required only if published-play-receipt is missing)'
+        required: false
+        type: string
+        default: ''
 permissions:
   contents: read
 concurrency:
@@ -71,7 +76,6 @@ jobs:
     permissions:
       contents: read
       actions: read
-      id-token: write
     outputs:
       secrets_configured: ${{ steps.sentry_config.outputs.secrets_configured }}
       version_name: ${{ steps.sentry_upload.outputs.version_name }}
@@ -128,6 +132,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+          CONFIRMED_UUID: ${{ inputs.confirmed_proguard_uuid }}
         run: |
           python3 - <<'PY'
           import os, sys
@@ -136,6 +141,11 @@ jobs:
           plan, commit, version_code, released_at = retry_sentry.verify_source_run(
               os.environ['GITHUB_REPOSITORY'], os.environ['SOURCE_RUN_ID'], os.environ['GH_TOKEN']
           )
+          if plan == 'unsigned_with_confirmed_uuid' and not os.environ.get('CONFIRMED_UUID', '').strip():
+              raise SystemExit(
+                  'Source run lacks published-play-bundle and published-play-receipt; provide confirmed_proguard_uuid from '
+                  'the publish job pre-commit identity summary/logs.'
+              )
           with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out_file:
               out_file.write(f"plan={plan}\n")
           with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as env_file:
@@ -157,30 +167,13 @@ jobs:
           path: dist
           run-id: ${{ inputs.source_run_id }}
           github-token: ${{ github.token }}
-      - if: github.event_name == 'workflow_dispatch' && (steps.source_run.outputs.plan == 'published_receipt' || steps.source_run.outputs.plan == 'unsigned_only')
+      - if: github.event_name == 'workflow_dispatch' && (steps.source_run.outputs.plan == 'published_receipt' || steps.source_run.outputs.plan == 'unsigned_with_confirmed_uuid')
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: unsigned-play-bundle
           path: dist
           run-id: ${{ inputs.source_run_id }}
           github-token: ${{ github.token }}
-      - if: github.event_name == 'workflow_dispatch' && steps.source_run.outputs.plan == 'unsigned_only'
-        name: Install Play verification tools
-        timeout-minutes: 3
-        run: |
-          python3 -m pip install google-auth==2.40.3 requests==2.32.4
-          curl --fail --location --silent --show-error --connect-timeout 15 --max-time 60 --retry 3 https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar -o "$RUNNER_TEMP/bundletool.jar"
-          printf '%s  %s\n' a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29 "$RUNNER_TEMP/bundletool.jar" | sha256sum --check
-      - if: github.event_name == 'workflow_dispatch' && steps.source_run.outputs.plan == 'unsigned_only'
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
-        with:
-          workload_identity_provider: ${{ vars.PLAY_WORKLOAD_IDENTITY_PROVIDER }}
-          service_account: ${{ vars.PLAY_SERVICE_ACCOUNT }}
-          project_id: ageless-domain-493017-j8
-      - if: github.event_name == 'workflow_dispatch' && steps.source_run.outputs.plan == 'unsigned_only'
-        name: Verify published version on Google Play (edit-less GET)
-        timeout-minutes: 2
-        run: python3 scripts/release/publish.py --verify-only
       - name: Verify bundle mapping parity and upload to Sentry before publish
         id: sentry_upload
         continue-on-error: ${{ github.event_name == 'push' }}
@@ -191,6 +184,7 @@ jobs:
           SENTRY_PROJECT: ${{ secrets.SENTRY_PROJECT || vars.SENTRY_PROJECT }}
           RETRY_RUN_ID: ${{ github.event_name == 'workflow_dispatch' && inputs.source_run_id || github.run_id }}
           RECOVERY_PLAN: ${{ steps.source_run.outputs.plan }}
+          CONFIRMED_UUID: ${{ inputs.confirmed_proguard_uuid }}
         run: |
           fail_or_warn_push() {
             local msg="$1"
@@ -228,6 +222,7 @@ jobs:
                   os.environ['EXPECTED_COMMIT'],
                   int(os.environ['EXPECTED_VERSION_CODE']),
                   os.environ.get('ORIGINAL_RELEASED_AT', ''),
+                  os.environ.get('CONFIRMED_UUID', ''),
               )
               uuid_val = meta['sentry_proguard_uuid']
               with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out_file:

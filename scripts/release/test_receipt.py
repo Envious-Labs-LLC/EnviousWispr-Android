@@ -156,60 +156,7 @@ class ReleaseBundleParityTests(unittest.TestCase):
         self.assertFalse(publish.verify_track_release_confirmed(FakeSession({'releases': []}), 999, notes))
         self.assertEqual(len(calls), 3)
 
-    def test_verify_track_release_published_editless_never_opens_edit(self):
-        publish = _load_publish_module()
-        calls = []
-
-        class FakeResponse:
-            def __init__(self, payload):
-                self.status_code = 200
-                self.ok = True
-                self._payload = payload
-                self.content = b'{}'
-
-            def json(self):
-                return self._payload
-
-        class FakeSession:
-            def __init__(self, payload):
-                self._payload = payload
-
-            def request(self, method, url, timeout=None, **kwargs):
-                calls.append((method, url))
-                if method == 'GET' and url == publish.RELEASES.format(track=publish.TRACK):
-                    return FakeResponse(self._payload)
-                raise AssertionError(f'Unexpected API call (must not open edits): {method} {url}')
-
-        commit = 'a' * 40
-        matching = {
-            'releases': [{
-                'releaseName': f'Internal build 999 ({commit[:7]})',
-                'releaseLifecycleState': 'RELEASE_LIFECYCLE_STATE_PUBLISHED',
-                'activeArtifacts': [{'versionCode': '999'}],
-            }]
-        }
-        self.assertTrue(publish.verify_track_release_published_editless(FakeSession(matching), 999, commit))
-        self.assertEqual(calls, [('GET', publish.RELEASES.format(track=publish.TRACK))])
-
-        calls.clear()
-        wrong_commit = {
-            'releases': [{
-                'releaseName': 'Internal build 999 (bbbbbbb)',
-                'releaseLifecycleState': 'RELEASE_LIFECYCLE_STATE_PUBLISHED',
-                'activeArtifacts': [{'versionCode': '999'}],
-            }]
-        }
-        self.assertFalse(publish.verify_track_release_published_editless(FakeSession(wrong_commit), 999, commit))
-        draft_only = {
-            'releases': [{
-                'releaseName': f'Internal build 999 ({commit[:7]})',
-                'releaseLifecycleState': 'RELEASE_LIFECYCLE_STATE_DRAFT',
-                'activeArtifacts': [{'versionCode': '999'}],
-            }]
-        }
-        self.assertFalse(publish.verify_track_release_published_editless(FakeSession(draft_only), 999, commit))
-
-    def test_recovery_plan_selection_prefers_receipt_over_unsigned_only(self):
+    def test_recovery_plan_selection_prefers_receipt_over_confirmed_uuid(self):
         release_dir = str(Path(__file__).resolve().parent)
         if release_dir not in sys.path:
             sys.path.insert(0, release_dir)
@@ -231,12 +178,12 @@ class ReleaseBundleParityTests(unittest.TestCase):
         )
         self.assertEqual(
             retry_sentry.select_recovery_plan(jobs_pub_failed, [{'name': 'unsigned-play-bundle', 'expired': False}]),
-            'unsigned_only',
+            'unsigned_with_confirmed_uuid',
         )
         with self.assertRaises(RuntimeError):
             retry_sentry.select_recovery_plan([{'name': 'build', 'conclusion': 'failure'}], [{'name': 'unsigned-play-bundle', 'expired': False}])
 
-    def test_validate_and_extract_mapping_via_published_receipt_and_unsigned_aab(self):
+    def test_validate_and_extract_mapping_via_published_receipt_and_confirmed_uuid(self):
         import json
         release_dir = str(Path(__file__).resolve().parent)
         if release_dir not in sys.path:
@@ -267,6 +214,29 @@ class ReleaseBundleParityTests(unittest.TestCase):
             self.assertEqual(meta['sentry_proguard_uuid'], self.UUID)
             self.assertEqual(meta['released_at'], '2026-12-10T01:02:03Z')
             self.assertEqual((dist / 'proguard-mapping.txt').read_bytes(), self.MAP_BYTES)
+
+            # unsigned_with_confirmed_uuid succeeds only when operator's confirmed UUID matches artifact UUID
+            (dist / 'build.json').write_text(json.dumps({
+                'commit': commit,
+                'version_code': 1099,
+                'version_name': '0.4.0',
+                'sha256': unsigned_sha,
+                'sentry_proguard_uuid': self.UUID,
+                'proguard_mapping_sha256': map_sha,
+            }), encoding='utf-8')
+            (dist / 'proguard-mapping.txt').write_bytes(self.MAP_BYTES)
+            meta_uuid = retry_sentry.validate_and_extract_mapping(
+                dist, 'unsigned_with_confirmed_uuid', commit, 1099, '2026-12-10T01:02:03Z', self.UUID
+            )
+            self.assertEqual(meta_uuid['sentry_proguard_uuid'], self.UUID)
+
+            # Missing confirmed UUID or mismatched rerun UUID must be rejected
+            with self.assertRaises(RuntimeError):
+                retry_sentry.validate_and_extract_mapping(dist, 'unsigned_with_confirmed_uuid', commit, 1099, '', '')
+            with self.assertRaises(RuntimeError):
+                retry_sentry.validate_and_extract_mapping(
+                    dist, 'unsigned_with_confirmed_uuid', commit, 1099, '', 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+                )
 
             # Tampered unsigned.aab must be rejected against published.json sha256
             unsigned.write_bytes(b'corrupted')
@@ -301,8 +271,11 @@ class ReleaseBundleParityTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     retry_sentry.resolve_sentry_cli(priv)
 
-    def test_local_bundletool_and_relative_dist_dir_work_without_runner_temp(self):
+    def test_set_commits_timeout_continues_and_pre_commit_summary_recorded(self):
+        import io
+        import json
         import os
+        import subprocess
         from unittest import mock
         release_dir = str(Path(__file__).resolve().parent)
         if release_dir not in sys.path:
@@ -310,52 +283,34 @@ class ReleaseBundleParityTests(unittest.TestCase):
         import retry_sentry
         publish = _load_publish_module()
 
+        # TimeoutExpired in set-commits must not raise
+        head = 'd' * 40
+        with mock.patch.object(retry_sentry.subprocess, 'run', side_effect=[
+            subprocess.CompletedProcess(['git'], 0, stdout=head + '\n'),
+            subprocess.TimeoutExpired(['sentry-cli'], 60),
+        ]):
+            retry_sentry.run_set_commits_best_effort('sentry-cli', 'com.envi.wispr@0.4.0+1099', head)
+
+        # is_sentry_release_finalized preserves dateReleased when present and handles 404
+        with mock.patch.object(retry_sentry.urllib.request, 'urlopen') as m_open:
+            m_open.return_value.__enter__.return_value.read.return_value = json.dumps({
+                'dateReleased': '2026-12-10T01:02:03Z'
+            }).encode('utf-8')
+            self.assertTrue(retry_sentry.is_sentry_release_finalized(None, 'org', 'tok', 'rel'))
+        err_404 = retry_sentry.urllib.error.HTTPError('u', 404, 'Not Found', {}, io.BytesIO(b''))
+        with mock.patch.object(retry_sentry.urllib.request, 'urlopen', side_effect=err_404):
+            self.assertFalse(retry_sentry.is_sentry_release_finalized(None, 'org', 'tok', 'rel'))
+
+        # record_pre_commit_identity writes immutable UUID/hashes to GITHUB_STEP_SUMMARY
         with tempfile.TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-            fake_jar = tmp_path / 'local-bundletool.jar'
-            fake_jar.write_bytes(b'jar-bytes')
-            rel_dist_parent = tmp_path / 'work'
-            rel_dist_parent.mkdir()
-            (rel_dist_parent / 'artifacts').mkdir()
-
-            with mock.patch.dict(os.environ, {}, clear=True):
-                resolved = retry_sentry.resolve_bundletool_jar(tmp_path, str(fake_jar))
-                self.assertEqual(resolved, str(fake_jar.resolve()))
-                with mock.patch.dict(os.environ, {'BUNDLETOOL_JAR': resolved}):
-                    self.assertEqual(publish.resolve_bundletool_jar(), resolved)
-
-                real_import = __import__
-
-                def block_google_auth(name, *args, **kwargs):
-                    if name == 'google.auth' or name.startswith('google.auth.'):
-                        raise ImportError('no google-auth')
-                    return real_import(name, *args, **kwargs)
-
-                with mock.patch('builtins.__import__', side_effect=block_google_auth):
-                    with self.assertRaises(RuntimeError) as ctx:
-                        retry_sentry.check_unsigned_only_prerequisites(tmp_path, str(fake_jar))
-                    self.assertIn('google-auth', str(ctx.exception))
-
-            observed = {}
-
-            def fake_verify(commit, code):
-                observed['cwd'] = os.getcwd()
-                observed['dist'] = publish.DIST
-                observed['jar'] = os.environ.get('BUNDLETOOL_JAR')
-
-            orig_cwd = os.getcwd()
-            os.chdir(rel_dist_parent)
-            try:
-                with mock.patch.object(retry_sentry, 'load_publish_module', return_value=publish), \
-                     mock.patch.object(publish, 'verify_published_only', side_effect=fake_verify):
-                    retry_sentry.verify_unsigned_only_on_play('artifacts', 'owner/repo', 'c' * 40, 123, str(fake_jar))
-                self.assertEqual(os.getcwd(), str(rel_dist_parent.resolve()))
-                self.assertEqual(observed['cwd'], str(rel_dist_parent.resolve()))
-                self.assertTrue(observed['dist'].is_absolute())
-                self.assertEqual(observed['dist'], (rel_dist_parent / 'artifacts').resolve())
-                self.assertEqual(observed['jar'], str(fake_jar.resolve()))
-            finally:
-                os.chdir(orig_cwd)
+            summary_file = Path(tmp) / 'summary.md'
+            with mock.patch.dict(os.environ, {'GITHUB_STEP_SUMMARY': str(summary_file)}):
+                publish.record_pre_commit_identity(1099, '0.4.0', head, self.UUID, 'm' * 64, 'u' * 64, 's' * 64)
+            text = summary_file.read_text(encoding='utf-8')
+            self.assertIn(self.UUID, text)
+            self.assertIn('u' * 64, text)
+            self.assertIn('m' * 64, text)
+            self.assertIn('1099', text)
 
 
 if __name__ == '__main__':

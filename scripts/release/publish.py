@@ -1,5 +1,4 @@
 """Sign one verified GitHub build and publish only to this app's internal track."""
-import argparse
 import base64
 import hashlib
 import json
@@ -286,25 +285,26 @@ def validate_unsigned_dist(expected_commit, expected_version_code):
     return receipt, source, version, version_name, notes, expected_uuid, expected_map_sha256
 
 
-def release_summary_confirmed(summaries, version, expected_commit):
-    """True when edit-less track release summaries confirm this commit's version is published."""
-    expected_name = f'Internal build {version} ({expected_commit[:7]})'
-    for summary in summaries:
-        if summary.get('releaseLifecycleState') != 'RELEASE_LIFECYCLE_STATE_PUBLISHED':
-            continue
-        name = summary.get('releaseName')
-        if name and name != expected_name:
-            continue
-        artifacts = summary.get('activeArtifacts', [])
-        if any(int(a['versionCode']) == int(version) for a in artifacts if a.get('versionCode') is not None):
-            return True
-    return False
-
-
-def verify_track_release_published_editless(session, version, expected_commit):
-    """Verify track publication via edit-less GET tracks/{track}/releases (never invalidates active edits)."""
-    summaries = read_api(session, 'GET', RELEASES.format(track=quote(TRACK, safe=''))).get('releases', [])
-    return release_summary_confirmed(summaries, version, expected_commit)
+def record_pre_commit_identity(version, version_name, commit, sentry_proguard_uuid, proguard_mapping_sha256, unsigned_aab_sha256, signed_aab_sha256):
+    """Log immutable Play upload bundle identity before commit so recovery works even if artifacts/tracks change."""
+    summary_lines = (
+        f'Pre-commit Play bundle identity: version_code={version} version_name={version_name} commit={commit} '
+        f'sentry_proguard_uuid={sentry_proguard_uuid} proguard_mapping_sha256={proguard_mapping_sha256} '
+        f'unsigned_aab_sha256={unsigned_aab_sha256} signed_aab_sha256={signed_aab_sha256}'
+    )
+    print(summary_lines)
+    summary_path = os.environ.get('GITHUB_STEP_SUMMARY')
+    if summary_path:
+        with open(summary_path, 'a', encoding='utf-8') as summary:
+            summary.write(
+                f'### Play Upload Bundle Identity (Pre-Commit)\n\n'
+                f'- `version_code`: `{version}` (`{version_name}`)\n'
+                f'- `commit`: `{commit}`\n'
+                f'- `sentry_proguard_uuid`: `{sentry_proguard_uuid}`\n'
+                f'- `proguard_mapping_sha256`: `{proguard_mapping_sha256}`\n'
+                f'- `unsigned_aab_sha256`: `{unsigned_aab_sha256}`\n'
+                f'- `signed_aab_sha256`: `{signed_aab_sha256}`\n\n'
+            )
 
 
 def verify_track_release_confirmed(session, version, notes):
@@ -322,39 +322,8 @@ def verify_track_release_confirmed(session, version, notes):
             pass
 
 
-def verify_published_only(expected_commit, expected_version_code):
-    """Verify an already-published version exists on Google Play without opening edits or republishing."""
-    if os.environ.get('GITHUB_REPOSITORY') != 'Envious-Labs-LLC/EnviousWispr-Android' or os.environ.get('GITHUB_REF') != 'refs/heads/internal-testing':
-        raise RuntimeError('Play verification is restricted to the internal-testing branch')
-    receipt, _, version, version_name, notes, expected_uuid, expected_map_sha256 = validate_unsigned_dist(
-        expected_commit, expected_version_code
-    )
-    credentials, _ = google.auth.default(scopes=['https://www.googleapis.com/auth/androidpublisher'])
-    session = AuthorizedSession(credentials)
-    if not verify_track_release_published_editless(session, version, expected_commit):
-        raise RuntimeError(f'Version {version} is not confirmed as published on Google Play internal track; refusing Sentry recovery')
-    verified = dict(
-        receipt,
-        package=PACKAGE,
-        track=TRACK,
-        version_name=version_name,
-        release_notes=notes,
-        sentry_proguard_uuid=expected_uuid,
-        proguard_mapping_sha256=expected_map_sha256,
-        status='completed',
-    )
-    (DIST / 'verified-published.json').write_text(json.dumps(verified, indent=2) + '\n')
-    print(f'Verified existing {PACKAGE} version {version} ({version_name}) on Google Play internal testing')
-
-
 def main():
-    parser = argparse.ArgumentParser(description='Publish or verify internal testing bundle')
-    parser.add_argument('--verify-only', action='store_true', help='Read-only Play verification for Sentry recovery')
-    args = parser.parse_args()
     os.umask(0o077)
-    if args.verify_only:
-        verify_published_only(os.environ['EXPECTED_COMMIT'], int(os.environ['EXPECTED_VERSION_CODE']))
-        return
     if os.environ.get('GITHUB_REPOSITORY') != 'Envious-Labs-LLC/EnviousWispr-Android' or os.environ.get('GITHUB_REF') != 'refs/heads/internal-testing':
         raise RuntimeError('Publishing is restricted to the internal-testing branch')
     receipt, source, version, version_name, notes, expected_uuid, expected_map_sha256 = validate_unsigned_dist(
@@ -397,6 +366,15 @@ def main():
         }
         api(session, 'PUT', f'{ROOT}/{edit}/tracks/{TRACK}', json={'track': TRACK, 'releases': [release]})
         api(session, 'POST', f'{ROOT}/{edit}:validate')
+        record_pre_commit_identity(
+            version,
+            version_name,
+            receipt['commit'],
+            expected_uuid,
+            expected_map_sha256,
+            receipt['sha256'],
+            signed_hash,
+        )
         # A lost response may still have committed. Reconcile through a new edit, never retry blindly; keep the
         # refusal so an unconfirmed publication says why (a review in progress reads as Google's own reason).
         commit_error = ''

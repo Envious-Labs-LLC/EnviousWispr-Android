@@ -211,6 +211,24 @@ class OnboardingBitmapHygieneTest {
     }
 
     @Test
+    fun decodeWelcomePosterStopsBeforeSecondStreamWhenCancelledAfterBoundsPass() {
+        var openCount = 0
+        var active = true
+        val result = decodeWelcomePoster(
+            openStream = {
+                openCount++
+                active = false
+                ByteArrayInputStream(ByteArray(0))
+            },
+            reqWidth = 300,
+            reqHeight = 169,
+            isDecodeActive = { active },
+        )
+        assertNull(result)
+        assertEquals(1, openCount)
+    }
+
+    @Test
     fun welcomeVideoHostEnforcesStoppedGuardIdempotentReleaseAndCallbackInvalidation() {
         val scenes = mutableListOf<Int>()
         val testContext = object : ContextWrapper(null) {

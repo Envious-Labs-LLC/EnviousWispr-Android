@@ -39,6 +39,7 @@ import java.lang.ref.ReferenceQueue
 import java.lang.ref.WeakReference
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -167,6 +168,53 @@ class OnboardingBitmapHygieneDeviceTest {
             assertTrue("Expected poster Canvas pixels to differ from background surface", colors.any { it != bg.value })
         }
         assertTrue("Expected multi-color poster pixels rendered in Canvas, found only ${colors.size} color(s)", colors.size >= minDistinctColors)
+    }
+
+    private fun assertPosterCanvasMatchesAsset(expectedAsset: String, unexpectedAsset: String) {
+        val appContext = InstrumentationRegistry.getInstrumentation().targetContext
+        val posterImage = compose.onNodeWithTag("onboarding_welcome_poster_canvas").captureToImage()
+        val pixels = posterImage.toPixelMap()
+        assertTrue("Expected positive poster bounds", pixels.width > 32 && pixels.height > 32)
+        val expectedBmp = decodeWelcomePoster({ appContext.assets.open("onboarding/$expectedAsset") }, pixels.width, pixels.height)!!
+        val unexpectedBmp = decodeWelcomePoster({ appContext.assets.open("onboarding/$unexpectedAsset") }, pixels.width, pixels.height)!!
+        try {
+            fun meanAbsRgbDiff(bmp: Bitmap): Float {
+                val scale = maxOf(pixels.width.toFloat() / bmp.width, pixels.height.toFloat() / bmp.height)
+                val dx = (pixels.width - bmp.width * scale) / 2f
+                val dy = (pixels.height - bmp.height * scale) / 2f
+                val minX = (pixels.width * 0.15f).toInt()
+                val maxX = (pixels.width * 0.85f).toInt()
+                val minY = (pixels.height * 0.15f).toInt()
+                val maxY = (pixels.height * 0.85f).toInt()
+                val stepX = ((maxX - minX) / 16).coerceAtLeast(1)
+                val stepY = ((maxY - minY) / 10).coerceAtLeast(1)
+                var sum = 0f
+                var count = 0
+                for (cy in minY..maxY step stepY) {
+                    val by = ((cy - dy) / scale).toInt().coerceIn(0, bmp.height - 1)
+                    for (cx in minX..maxX step stepX) {
+                        val bx = ((cx - dx) / scale).toInt().coerceIn(0, bmp.width - 1)
+                        val c = pixels[cx, cy]
+                        val p = bmp.getPixel(bx, by)
+                        val er = kotlin.math.abs(c.red - ((p ushr 16) and 0xFF) / 255f)
+                        val eg = kotlin.math.abs(c.green - ((p ushr 8) and 0xFF) / 255f)
+                        val eb = kotlin.math.abs(c.blue - (p and 0xFF) / 255f)
+                        sum += (er + eg + eb) / 3f
+                        count++
+                    }
+                }
+                return sum / count.coerceAtLeast(1)
+            }
+            val errExpected = meanAbsRgbDiff(expectedBmp)
+            val errUnexpected = meanAbsRgbDiff(unexpectedBmp)
+            assertTrue(
+                "Expected poster Canvas to match $expectedAsset (err=$errExpected) far closer than $unexpectedAsset (err=$errUnexpected)",
+                errExpected < 0.08f && errExpected * 2f < errUnexpected,
+            )
+        } finally {
+            expectedBmp.recycle()
+            unexpectedBmp.recycle()
+        }
     }
 
     private fun runShell(command: String): String {
@@ -506,6 +554,7 @@ class OnboardingBitmapHygieneDeviceTest {
             assertEquals("Scene selection under Reduce Motion before Play must add no TextureView child", 0, host.childCount)
         }
         assertPosterCanvasRenderedNonBackgroundPixels(surfaceColor)
+        assertPosterCanvasMatchesAsset(expectedAsset = "offline.png", unexpectedAsset = "on_device.png")
 
         // Tap Play under reduced == true, register ON_START observer before waiting, move to scene 1 (4.0s clip),
         // wait past 800 ms with > 2,200 ms remaining so scene cannot auto-advance before ON_STOP, then verify resume.
@@ -945,6 +994,9 @@ class OnboardingBitmapHygieneDeviceTest {
         var videoHost: WelcomeVideoHost? = null
         var surfaceColor = Color.Unspecified
         val reloadGateRef = AtomicReference<CountDownLatch?>(null)
+        val boundsHoldEnteredRef = AtomicReference<CountDownLatch?>(null)
+        val boundsHoldReleaseRef = AtomicReference<CountDownLatch?>(null)
+        val boundsHoldOpens = AtomicInteger(0)
         compose.setContent {
             MaterialTheme {
                 surfaceColor = MaterialTheme.colorScheme.surface
@@ -957,6 +1009,12 @@ class OnboardingBitmapHygieneDeviceTest {
                         posterHolder = posterHolder,
                         openPosterAsset = { ctx, path ->
                             reloadGateRef.get()?.await(5, TimeUnit.SECONDS)
+                            val entered = boundsHoldEnteredRef.get()
+                            if (entered != null) {
+                                boundsHoldOpens.incrementAndGet()
+                                entered.countDown()
+                                boundsHoldReleaseRef.get()?.await(5, TimeUnit.SECONDS)
+                            }
                             ctx.assets.open(path)
                         },
                         onHost = { videoHost = it },
@@ -983,8 +1041,24 @@ class OnboardingBitmapHygieneDeviceTest {
 
         // Unblock IO decode and confirm the full RGB_565 poster replaces the fallback.
         reloadGate.countDown()
+        reloadGateRef.set(null)
         compose.waitUntil(timeoutMillis = 10_000) { posterHolder.snapshot() != null }
         compose.waitForIdle()
         assertPosterCanvasRenderedNonBackgroundPixels(surfaceColor, minDistinctColors = 11)
+
+        // Hold bounds pass across ON_STOP: pixel-decode pass #2 must never open a stream or allocate a Bitmap.
+        val boundsEntered = CountDownLatch(1)
+        val boundsRelease = CountDownLatch(1)
+        boundsHoldOpens.set(0)
+        boundsHoldEnteredRef.set(boundsEntered)
+        boundsHoldReleaseRef.set(boundsRelease)
+        compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        assertTrue("Expected decode bounds pass to begin on ON_START", boundsEntered.await(5, TimeUnit.SECONDS))
+        compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        boundsRelease.countDown()
+        compose.waitForIdle()
+        assertEquals("Pixel decode pass must not open stream after ON_STOP during bounds pass", 1, boundsHoldOpens.get())
+        assertNull("Stopped decode must not publish a poster bitmap", posterHolder.snapshot())
     }
 }

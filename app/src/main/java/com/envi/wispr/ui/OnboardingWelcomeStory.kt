@@ -42,7 +42,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import java.io.InputStream
-import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.atomic.*
 import kotlin.math.roundToInt
 
 private data class WelcomeScene(val video: Int, val poster: String, val title: String, val copy: String)
@@ -80,11 +80,12 @@ internal fun decodeWelcomePoster(
     openStream: () -> InputStream,
     reqWidth: Int,
     reqHeight: Int,
+    isDecodeActive: () -> Boolean = { true },
 ): Bitmap? {
-    if (reqWidth <= 0 || reqHeight <= 0) return null
+    if (reqWidth <= 0 || reqHeight <= 0 || !isDecodeActive()) return null
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     openStream().use { BitmapFactory.decodeStream(it, null, bounds) }
-    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0 || !isDecodeActive()) return null
     val sampleSize = calculatePosterInSampleSize(bounds.outWidth, bounds.outHeight, reqWidth, reqHeight)
     val options = BitmapFactory.Options().apply {
         inSampleSize = sampleSize
@@ -166,6 +167,7 @@ internal fun OnboardingWelcomeStoryContent(
     }
     val paused = manualPause ?: reduced
     var foregrounded by remember { mutableStateOf(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
+    val foregroundedRef = remember { AtomicBoolean(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
     var foregroundGeneration by remember { mutableIntStateOf(0) }
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
     val posterJobRef = remember { AtomicReference<Job?>(null) }
@@ -193,6 +195,7 @@ internal fun OnboardingWelcomeStoryContent(
                     openStream = { openPosterAsset(context, posterPath) },
                     reqWidth = containerSize.width,
                     reqHeight = containerSize.height,
+                    isDecodeActive = { foregroundedRef.get() && isActive && posterJobRef.get() === currentJob },
                 )
             }.getOrNull()
         }
@@ -206,12 +209,14 @@ internal fun OnboardingWelcomeStoryContent(
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_START -> {
+                    foregroundedRef.set(true)
                     foregrounded = true
                     foregroundGeneration++
                     val (_, currentPaused) = syncLiveReducedState(updateComposeState = true)
                     host?.updatePlayback(foregrounded = true, paused = currentPaused)
                 }
                 Lifecycle.Event.ON_STOP -> {
+                    foregroundedRef.set(false)
                     foregrounded = false
                     posterJobRef.getAndSet(null)?.cancel()
                     posterHolder.clear()
@@ -228,6 +233,7 @@ internal fun OnboardingWelcomeStoryContent(
         owner.lifecycle.addObserver(observer)
         onDispose {
             owner.lifecycle.removeObserver(observer)
+            foregroundedRef.set(false)
             posterJobRef.getAndSet(null)?.cancel()
             posterHolder.clear()
             host?.release()

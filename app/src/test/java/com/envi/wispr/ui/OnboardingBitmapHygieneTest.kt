@@ -385,6 +385,28 @@ class OnboardingBitmapHygieneTest {
         assertEquals(1340, restoredPaused.seekTargetMs)
         assertFalse(host.ended)
 
+        // Pause coinciding with completion keeps the completed clip in place across UI updates until Play advances.
+        host.animate = true
+        host.explicitPause = false
+        host.updatePlayback(foregrounded = true, paused = false)
+        val clipBeforeCompletion = host.current!!
+        clipBeforeCompletion.surfaceListener!!.onSurfaceTextureAvailable(SurfaceTexture(0), 640, 360)
+        host.onClipPrepared(clipBeforeCompletion, clipBeforeCompletion.player!!)
+        host.onClipSeekComplete(clipBeforeCompletion, clipBeforeCompletion.player!!)
+        host.onClipSurfaceUpdated(clipBeforeCompletion, 4_000_000L)
+        assertTrue(clipBeforeCompletion.firstFrameRendered)
+        val sceneAtCompletion = host.index
+        host.updatePlayback(foregrounded = true, paused = true)
+        host.onClipCompletion(clipBeforeCompletion, clipBeforeCompletion.player!!)
+        assertTrue(host.ended)
+        host.updatePlayback(foregrounded = true, paused = true)
+        assertSame(clipBeforeCompletion, host.current)
+        assertFalse(clipBeforeCompletion.retired)
+        host.updatePlayback(foregrounded = true, paused = false)
+        assertTrue(host.current !== clipBeforeCompletion)
+        assertSame(clipBeforeCompletion, host.outgoing)
+        assertEquals((sceneAtCompletion + 1) % 4, host.index)
+
         // Terminal release() permanently prevents further select/updatePlayback.
         host.release()
         assertTrue(host.released)

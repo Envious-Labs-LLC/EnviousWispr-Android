@@ -783,31 +783,41 @@ class OnboardingBitmapHygieneDeviceTest {
             }
         }
 
-        var clipDurationMs = 0
         compose.waitUntil(timeoutMillis = 10_000) {
             var ready = false
             compose.runOnUiThread {
                 val active = videoHost?.current
-                val player = active?.player
-                if (videoHost != null && active != null && active.prepared && active.firstFrameRendered && player != null) {
-                    val dur = player.duration
-                    if (dur > 1_000) {
-                        clipDurationMs = dur
-                        ready = true
-                    }
-                }
+                ready = videoHost != null && active != null && active.prepared && active.firstFrameRendered
             }
             ready
         }
         val host = videoHost!!
         compose.onNodeWithText("Pause").performClick()
 
+        // Wait on the paused clip itself before capturing its scene/duration and seeking near its end.
+        var pausedScene = -1
+        var clipDurationMs = 0
+        compose.waitUntil(timeoutMillis = 10_000) {
+            var ready = false
+            compose.runOnUiThread {
+                val active = host.current
+                val player = active?.player
+                if (!host.playing && active != null && active.prepared && active.firstFrameRendered && player != null) {
+                    val dur = player.duration
+                    if (dur > 1_000) {
+                        ready = true
+                    }
+                }
+            }
+            ready
+        }
         val seekNearEndDone = CountDownLatch(1)
         var nearEndPosMs = 0
         compose.runOnUiThread {
+            pausedScene = host.index
             val player = host.current!!.player!!
-            val dur = player.duration
-            val target = (dur - 1).coerceAtLeast(1)
+            clipDurationMs = player.duration
+            val target = (clipDurationMs - 1).coerceAtLeast(1)
             player.setOnSeekCompleteListener { seekNearEndDone.countDown() }
             player.seekTo(target.toLong(), MediaPlayer.SEEK_CLOSEST)
         }
@@ -815,7 +825,7 @@ class OnboardingBitmapHygieneDeviceTest {
         compose.runOnUiThread {
             val player = host.current!!.player!!
             nearEndPosMs = player.currentPosition
-            assertTrue("Expected paused position near end (> dur - 300), got $nearEndPosMs / ${player.duration}", nearEndPosMs >= player.duration - 300)
+            assertTrue("Expected paused position near end (> dur - 300), got $nearEndPosMs / $clipDurationMs", nearEndPosMs >= clipDurationMs - 300)
         }
 
         val readOnStart = observeNextOnStart { videoHost }
@@ -839,6 +849,7 @@ class OnboardingBitmapHygieneDeviceTest {
         }
         compose.runOnIdle {
             val restored = host.current!!
+            assertEquals("Expected same paused scene $pausedScene after ON_STOP -> ON_START", pausedScene, host.index)
             assertFalse("Restored near-end paused clip must not be playing", host.playing)
             assertFalse("Restored near-end MediaPlayer must stay paused", restored.player?.isPlaying ?: true)
             assertEquals("Restored paused frame must be visible (alpha 1f)", 1f, restored.view.alpha, 0.01f)

@@ -411,9 +411,7 @@ internal class WelcomeVideoHost(
                 if (restorePausedClipOnForeground && (animate || explicitPause)) {
                     selectInternal(index, resetPosition = false)
                 }
-            } else if (ended) {
-                selectInternal(index, resetPosition = true)
-            } else if (active.started && !active.pauseOnFirstFrame) {
+            } else if (!ended && active.started && !active.pauseOnFirstFrame) {
                 runCatching { active.player?.pause() }
             }
             return

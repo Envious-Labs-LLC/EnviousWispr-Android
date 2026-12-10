@@ -213,9 +213,10 @@ class ReleaseBundleParityTests(unittest.TestCase):
             meta = retry_sentry.validate_and_extract_mapping(dist, 'published_receipt', commit, 1099)
             self.assertEqual(meta['sentry_proguard_uuid'], self.UUID)
             self.assertEqual(meta['released_at'], '2026-12-10T01:02:03Z')
+            self.assertTrue(meta['can_finalize'])
             self.assertEqual((dist / 'proguard-mapping.txt').read_bytes(), self.MAP_BYTES)
 
-            # unsigned_with_confirmed_uuid succeeds only when operator's confirmed UUID matches artifact UUID
+            # unsigned_with_confirmed_uuid allows mapping upload ONLY unless play_confirmed_at is supplied
             (dist / 'build.json').write_text(json.dumps({
                 'commit': commit,
                 'version_code': 1099,
@@ -225,10 +226,24 @@ class ReleaseBundleParityTests(unittest.TestCase):
                 'proguard_mapping_sha256': map_sha,
             }), encoding='utf-8')
             (dist / 'proguard-mapping.txt').write_bytes(self.MAP_BYTES)
-            meta_uuid = retry_sentry.validate_and_extract_mapping(
+            meta_no_finalize = retry_sentry.validate_and_extract_mapping(
                 dist, 'unsigned_with_confirmed_uuid', commit, 1099, '2026-12-10T01:02:03Z', self.UUID
             )
-            self.assertEqual(meta_uuid['sentry_proguard_uuid'], self.UUID)
+            self.assertEqual(meta_no_finalize['sentry_proguard_uuid'], self.UUID)
+            self.assertFalse(meta_no_finalize['can_finalize'])
+            self.assertEqual(meta_no_finalize['released_at'], '')
+
+            meta_confirmed = retry_sentry.validate_and_extract_mapping(
+                dist,
+                'unsigned_with_confirmed_uuid',
+                commit,
+                1099,
+                '2026-12-10T01:02:03Z',
+                self.UUID,
+                '2026-12-10T01:05:00Z',
+            )
+            self.assertTrue(meta_confirmed['can_finalize'])
+            self.assertEqual(meta_confirmed['released_at'], '2026-12-10T01:05:00Z')
 
             # Missing confirmed UUID or mismatched rerun UUID must be rejected
             with self.assertRaises(RuntimeError):
@@ -311,6 +326,48 @@ class ReleaseBundleParityTests(unittest.TestCase):
             self.assertIn('u' * 64, text)
             self.assertIn('m' * 64, text)
             self.assertIn('1099', text)
+
+    def test_download_artifact_by_id_strips_auth_on_redirect(self):
+        import io
+        from unittest import mock
+        release_dir = str(Path(__file__).resolve().parent)
+        if release_dir not in sys.path:
+            sys.path.insert(0, release_dir)
+        import retry_sentry
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            zip_path = tmp_path / 'sample.zip'
+            self._write_aab(zip_path, {'build.json': b'{}'})
+            zip_bytes = zip_path.read_bytes()
+            out_dir = tmp_path / 'out'
+            seen_requests = []
+
+            class FakeOpener:
+                def open(self, req, timeout=None):
+                    seen_requests.append((req.full_url, dict(req.header_items())))
+                    raise retry_sentry.urllib.error.HTTPError(
+                        req.full_url,
+                        302,
+                        'Found',
+                        {'Location': 'https://storage.example/signed-zip?sig=1'},
+                        io.BytesIO(b''),
+                    )
+
+            def fake_urlopen(req, timeout=None):
+                seen_requests.append((req.full_url, dict(req.header_items())))
+                resp = mock.MagicMock()
+                resp.__enter__.return_value.read.return_value = zip_bytes
+                return resp
+
+            with mock.patch.object(retry_sentry.urllib.request, 'build_opener', return_value=FakeOpener()), \
+                 mock.patch.object(retry_sentry.urllib.request, 'urlopen', side_effect=fake_urlopen):
+                retry_sentry.download_artifact_by_id('owner/repo', '42', 'secret-token', out_dir)
+
+            self.assertEqual(len(seen_requests), 2)
+            self.assertIn('Authorization', seen_requests[0][1])
+            self.assertNotIn('Authorization', seen_requests[1][1])
+            self.assertTrue((out_dir / 'build.json').is_file())
 
 
 if __name__ == '__main__':

@@ -88,6 +88,7 @@ def validate_and_extract_mapping(
     expected_version_code,
     fallback_released_at='',
     confirmed_proguard_uuid='',
+    play_confirmed_at='',
 ):
     """Validate receipt/UUID parity and AAB mapping metadata, then write dist/proguard-mapping.txt."""
     publish = load_publish_module()
@@ -141,7 +142,14 @@ def validate_and_extract_mapping(
     _, _, map_bytes = publish.read_aab_sentry_metadata(aab_path, uuid_val, mapping_sha)
     (dist / 'proguard-mapping.txt').write_bytes(map_bytes)
 
-    released_at = str(receipt.get('published_at') or fallback_released_at or '').strip()
+    released_at = ''
+    can_finalize = False
+    if plan in ('published_bundle', 'published_receipt'):
+        can_finalize = True
+        released_at = str(receipt.get('published_at') or fallback_released_at or '').strip()
+    elif play_confirmed_at:
+        can_finalize = True
+        released_at = play_confirmed_at.strip()
     if released_at and not re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z', released_at):
         raise RuntimeError(f'Malformed release timestamp: {released_at}')
     version_name = str(receipt.get('version_name') or '').strip()
@@ -155,6 +163,7 @@ def validate_and_extract_mapping(
         'version_code': str(receipt['version_code']),
         'build_commit': receipt['commit'],
         'released_at': released_at,
+        'can_finalize': can_finalize,
     }
 
 
@@ -214,18 +223,38 @@ def resolve_sentry_cli(private_dir, explicit=None):
     raise RuntimeError('sentry-cli not found in PATH; install sentry-cli or pass --sentry-cli')
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Capture redirect Location without following so Bearer tokens are never forwarded off-origin."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 def download_artifact_by_id(repo, artifact_id, token, dist_dir):
-    """Download and safely extract a specific GitHub Actions artifact zip by numeric ID."""
+    """Download and safely extract a specific GitHub Actions artifact zip without leaking GH_TOKEN on redirect."""
     if not re.fullmatch(r'[0-9]+', str(artifact_id)):
         raise RuntimeError(f'artifact_id must be numeric (got {artifact_id!r})')
     dist = Path(dist_dir).resolve()
     dist.mkdir(parents=True, exist_ok=True)
+    opener = urllib.request.build_opener(_NoRedirectHandler)
     req = urllib.request.Request(
         f'https://api.github.com/repos/{repo}/actions/artifacts/{artifact_id}/zip',
         headers={'Authorization': f'Bearer {token}', 'Accept': 'application/vnd.github+json'},
     )
-    with urllib.request.urlopen(req, timeout=120) as resp:
-        raw = resp.read()
+    signed_url = ''
+    try:
+        with opener.open(req, timeout=30) as resp:
+            raw = resp.read()
+    except urllib.error.HTTPError as exc:
+        if exc.code in (301, 302, 303, 307, 308):
+            signed_url = exc.headers.get('Location', '')
+        else:
+            raise
+    if signed_url:
+        if not signed_url.startswith('https://'):
+            raise RuntimeError('Artifact redirect URL must use https')
+        with urllib.request.urlopen(urllib.request.Request(signed_url), timeout=120) as resp:
+            raw = resp.read()
     with zipfile.ZipFile(io.BytesIO(raw)) as zf:
         for member in zf.infolist():
             if member.is_dir():
@@ -282,6 +311,11 @@ def main():
         default='',
         help='Sentry ProGuard UUID from publish job summary/logs (required if published-play-receipt is absent)',
     )
+    parser.add_argument(
+        '--play-confirmed-at',
+        default='',
+        help='UTC ISO-8601 timestamp when Play Console confirmed publication (required to finalize without published.json)',
+    )
     parser.add_argument('--artifact-id', default='', help='Optional GitHub Actions unsigned-play-bundle artifact ID for multi-attempt runs')
     args = parser.parse_args()
 
@@ -317,11 +351,19 @@ def main():
             expected_version_code,
             fallback_released_at,
             args.confirmed_proguard_uuid,
+            args.play_confirmed_at,
         )
         mapping_file = str(dist_path / 'proguard-mapping.txt')
         run_cli([sentry_cli, 'upload-proguard', '--uuid', meta['sentry_proguard_uuid'], mapping_file])
 
         release_name = f"com.envi.wispr@{meta['version_name']}+{meta['version_code']}"
+        if not meta['can_finalize']:
+            print(
+                f'Uploaded ProGuard mapping for UUID {meta["sentry_proguard_uuid"]}; skipping Sentry release '
+                'finalization because no completed Play publication receipt exists (pass --play-confirmed-at '
+                '<UTC_TIMESTAMP> after verifying publication in Play Console).'
+            )
+            return
         if is_sentry_release_finalized(os.environ.get('SENTRY_URL'), os.environ['SENTRY_ORG'], os.environ['SENTRY_AUTH_TOKEN'], release_name):
             print(f'Sentry release {release_name} already finalized; preserving existing release date')
             return

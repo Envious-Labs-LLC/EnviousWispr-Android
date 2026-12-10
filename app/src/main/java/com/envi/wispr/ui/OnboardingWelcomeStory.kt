@@ -243,12 +243,12 @@ internal fun OnboardingWelcomeStoryContent(
                     WelcomeVideoHost(it, !reduced, prepareMedia = prepareMedia) { scene -> index = scene }.also { created ->
                         host = created
                         onHost(created)
-                        created.updatePlayback(foregrounded = foregrounded, paused = paused)
+                        created.updatePlayback(foregrounded = foregrounded, paused = manualPauseRef.get() ?: reducedRef.get())
                     }
                 },
                 update = {
                     it.animate = !reduced
-                    it.updatePlayback(foregrounded = foregrounded, paused = paused)
+                    it.updatePlayback(foregrounded = foregrounded, paused = manualPauseRef.get() ?: reducedRef.get())
                 },
                 modifier = Modifier.fillMaxSize(),
             )

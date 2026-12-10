@@ -238,7 +238,6 @@ class OnboardingBitmapHygieneDeviceTest {
 
         // Register ON_START observer before waiting on playback so stop runs immediately once checkpoint lands.
         val host = videoHost!!
-        val weakPoster = captureWeakPoster(posterHolder)
         val readOnStart = observeNextOnStart { videoHost }
 
         // Wait on longer scene 1 (4.0s) for > 800 ms with > 2,200 ms remaining so playback never auto-advances before Pause.
@@ -261,6 +260,10 @@ class OnboardingBitmapHygieneDeviceTest {
             assertEquals(Bitmap.Config.RGB_565, decoded.config)
             assertTrue(host.current?.player?.isPlaying == true)
         }
+
+        // Capture weak reference to the actual scene-1 poster displayed right before Pause -> ON_STOP.
+        val weakPoster = captureWeakPoster(posterHolder)
+        assertNotNull("Expected non-null scene 1 poster before ON_STOP", weakPoster.get())
 
         // Manual Pause with Compose frame clock paused -> immediate ON_STOP -> ON_START without an intervening Compose frame.
         var pausedScene = -1
@@ -289,8 +292,11 @@ class OnboardingBitmapHygieneDeviceTest {
 
             compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
             onStartSnapshot = readOnStart()
-            // Verify ON_START saw Pause BEFORE any Compose recomposition ran.
+            // Verify ON_START and any queued AndroidView.update saw Pause BEFORE Compose recomposed.
             compose.onNodeWithText("Pause").assertExists()
+            compose.runOnUiThread {
+                assertFalse("Host must stay paused after RESUMED/AndroidView.update while Compose clock is paused", host.playing)
+            }
         } finally {
             compose.mainClock.autoAdvance = true
         }

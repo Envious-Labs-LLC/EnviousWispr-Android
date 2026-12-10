@@ -233,6 +233,12 @@ class ReleaseBundleParityTests(unittest.TestCase):
             self.assertFalse(meta_no_finalize['can_finalize'])
             self.assertEqual(meta_no_finalize['released_at'], '')
 
+            meta_blank_timestamp = retry_sentry.validate_and_extract_mapping(
+                dist, 'unsigned_with_confirmed_uuid', commit, 1099, '2026-12-10T01:02:03Z', self.UUID, '   \t\n  '
+            )
+            self.assertFalse(meta_blank_timestamp['can_finalize'])
+            self.assertEqual(meta_blank_timestamp['released_at'], '')
+
             meta_confirmed = retry_sentry.validate_and_extract_mapping(
                 dist,
                 'unsigned_with_confirmed_uuid',

@@ -144,12 +144,13 @@ def validate_and_extract_mapping(
 
     released_at = ''
     can_finalize = False
+    confirmed_play_time = (play_confirmed_at or '').strip()
     if plan in ('published_bundle', 'published_receipt'):
         can_finalize = True
         released_at = str(receipt.get('published_at') or fallback_released_at or '').strip()
-    elif play_confirmed_at:
+    elif confirmed_play_time:
         can_finalize = True
-        released_at = play_confirmed_at.strip()
+        released_at = confirmed_play_time
     if released_at and not re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z', released_at):
         raise RuntimeError(f'Malformed release timestamp: {released_at}')
     version_name = str(receipt.get('version_name') or '').strip()

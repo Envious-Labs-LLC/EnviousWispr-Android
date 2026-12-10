@@ -41,6 +41,26 @@
 -keep interface com.envi.wispr.** extends android.os.IInterface { *; }
 -keep class com.envi.wispr.** implements android.os.IInterface { *; }
 -keep class com.envi.wispr.** implements android.os.Parcelable { *; }
+-keep class com.envi.wispr.audio.AudioCaptureService { *; }
+-keep class com.envi.wispr.audio.AudioCaptureService$Companion { *; }
+-keep class com.envi.wispr.audio.CaptureFiles { *; }
+-keep class com.envi.wispr.asr.AsrService { *; }
+-keep class com.envi.wispr.asr.AsrService$Companion { *; }
+-keep class com.envi.wispr.asr.AsrFailureReason { *; }
+-keep class com.envi.wispr.asr.AsrFailureReason$* { *; }
+-keep class com.envi.wispr.polish.PolishService { *; }
+-keep class com.envi.wispr.polish.PolishService$Companion { *; }
+-keep class com.envi.wispr.vad.SilenceVadService { *; }
+-keep class com.envi.wispr.vad.SilenceVadService$Companion { *; }
+-keep class com.envi.wispr.paste.PasteAccessibilityService { *; }
+-keep class com.envi.wispr.paste.PasteAccessibilityService$Companion { *; }
+-keep class com.envi.wispr.ui.PipelineBindings { *; }
+-keep class com.envi.wispr.ui.PipelineBindings$Companion { *; }
+-keep interface com.envi.wispr.ui.SpeechLink { *; }
+-keep interface com.envi.wispr.ui.SpeechListener { *; }
+-keep interface com.envi.wispr.ui.PolishLink { *; }
+-keep interface com.envi.wispr.ui.PolishListener { *; }
+-keep class com.envi.wispr.debug.DebugLogger { *; }
 -keep class com.envi.wispr.polish.PolishPolicy$* { *; }
 -keep class com.envi.wispr.polish.PolishOutcome$* { *; }
 -keep class com.envi.wispr.polish.CleanupRequestOptions$* { *; }

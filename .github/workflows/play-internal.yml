@@ -272,6 +272,8 @@ jobs:
     permissions:
       contents: read
       id-token: write
+    outputs:
+      receipt_uploaded: ${{ steps.save_receipt.outcome == 'success' && 'true' || 'false' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -297,6 +299,7 @@ jobs:
       - name: Sign and publish to internal testing
         run: python3 scripts/release/publish.py
       - name: Save publication receipt
+        id: save_receipt
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: published-play-receipt
@@ -314,7 +317,7 @@ jobs:
           retention-days: 14
   finalize-sentry-release:
     needs: [build, upload-sentry-symbols, publish]
-    if: ${{ !cancelled() && github.repository == 'Envious-Labs-LLC/EnviousWispr-Android' && github.ref == 'refs/heads/internal-testing' && ((github.event_name == 'push' && needs.publish.result == 'success') || (github.event_name == 'workflow_dispatch' && needs.upload-sentry-symbols.result == 'success' && needs.upload-sentry-symbols.outputs.can_finalize == 'true')) }}
+    if: ${{ !cancelled() && github.repository == 'Envious-Labs-LLC/EnviousWispr-Android' && github.ref == 'refs/heads/internal-testing' && ((github.event_name == 'push' && (needs.publish.result == 'success' || needs.publish.outputs.receipt_uploaded == 'true')) || (github.event_name == 'workflow_dispatch' && needs.upload-sentry-symbols.result == 'success' && needs.upload-sentry-symbols.outputs.can_finalize == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: play-internal
@@ -328,7 +331,7 @@ jobs:
       - if: github.event_name == 'push'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: published-play-bundle
+          name: published-play-receipt
           path: dist
       - name: Create and finalize Sentry release after confirmed Play publish
         timeout-minutes: 5

@@ -33,7 +33,6 @@ import java.lang.ref.ReferenceQueue
 import java.lang.ref.WeakReference
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -44,8 +43,10 @@ import java.util.concurrent.atomic.AtomicReference
  *    icon wall Canvas actually renders non-background pixels before ON_STOP and after RESUMED.
  * 2. Reduced motion keeps the initial welcome poster static (no MediaPlayer clip until Play is tapped),
  *    manual Pause preserves pause synchronously on ON_START and clip position across stop/start,
- *    stopping mid-prepareAsync retires the targeted clip cleanly, and resumed explicit Play renders
- *    a visible frame (`alpha == 1f`, `isPlaying == true`).
+ *    host retirement ignores a late onPrepared callback when ON_STOP occurs before the host receives
+ *    onPrepared (stopping while native MediaPlayer.prepareAsync() is still in flight on bundled raw
+ *    clips is unverified here because native preparation completes sub-millisecond), and resumed
+ *    explicit Play renders a visible frame (`alpha == 1f`, `isPlaying == true`) near the saved position.
  */
 @RunWith(AndroidJUnit4::class)
 class OnboardingBitmapHygieneDeviceTest {
@@ -306,15 +307,12 @@ class OnboardingBitmapHygieneDeviceTest {
     }
 
     @Test
-    fun explicitPlayUnderReducedMotionResumesVisiblePlaybackAndHandlesMidPrepareStop() {
+    fun explicitPlayUnderReducedMotionResumesVisiblePlaybackAndRetiresPendingHostPreparation() {
         val posterHolder = ClearablePosterHolder()
         var videoHost: WelcomeVideoHost? = null
         val targetedClipRef = AtomicReference<WelcomeVideoHost.Clip?>(null)
         val deferredPreparedCallbackRef = AtomicReference<(() -> Unit)?>(null)
         val targetPreparedByNative = CountDownLatch(1)
-        val pendingClipRef = AtomicReference<WelcomeVideoHost.Clip?>(null)
-        val nativePrepareStarted = CountDownLatch(1)
-        val nativePreparedFired = AtomicBoolean(false)
 
         compose.setContent {
             MaterialTheme {
@@ -328,26 +326,18 @@ class OnboardingBitmapHygieneDeviceTest {
                         prepareMedia = { player, appContext, videoRes, onPrepared ->
                             val currentClip = videoHost?.current
                             val targeted = targetedClipRef.get()
-                            val pending = pendingClipRef.get()
                             val isTarget = targeted != null && currentClip === targeted
-                            val isPending = pending != null && currentClip === pending
                             player.setOnPreparedListener {
                                 if (isTarget) {
                                     // Real prepareAsync completed natively; hold host callback delivery until after ON_STOP.
                                     deferredPreparedCallbackRef.set(onPrepared)
                                     targetPreparedByNative.countDown()
                                 } else {
-                                    if (isPending) {
-                                        nativePreparedFired.set(true)
-                                    }
                                     onPrepared()
                                 }
                             }
                             player.setDataSource(appContext, Uri.parse("android.resource://${appContext.packageName}/$videoRes"))
                             player.prepareAsync()
-                            if (isPending) {
-                                nativePrepareStarted.countDown()
-                            }
                         },
                         onHost = { videoHost = it },
                     )
@@ -363,7 +353,7 @@ class OnboardingBitmapHygieneDeviceTest {
         }
 
         // Tap Play under reduced == true, move to scene 1 (4.0s clip), wait past 1,200 ms with > 1,200 ms remaining,
-        // then background and verify same-scene nonzero position resumption within bounded range.
+        // then background and verify same-scene nonzero position resumption immediately upon seek completion.
         compose.onNodeWithText("Play").assertIsDisplayed().performClick()
         compose.onNodeWithText("Pause").assertIsDisplayed()
         compose.runOnUiThread { host.select(1) }
@@ -391,39 +381,29 @@ class OnboardingBitmapHygieneDeviceTest {
         val playingStartSnap = readOnPlayingStart()
         assertNotNull(playingStartSnap)
         assertTrue(playingStartSnap!!.playing)
+        var firstResumedPosMs = -1
         compose.waitUntil(timeoutMillis = 10_000) {
-            val active = host.current
-            active != null && active.prepared && active.started && active.seekCompleted && active.firstFrameRendered && active.view.alpha >= 0.99f && active.player?.isPlaying == true
+            var ready = false
+            compose.runOnUiThread {
+                val active = host.current
+                val player = active?.player
+                if (active != null && active.prepared && active.started && active.seekCompleted && active.firstFrameRendered && active.view.alpha >= 0.99f && player != null && player.isPlaying) {
+                    firstResumedPosMs = player.currentPosition
+                    ready = true
+                }
+            }
+            ready
         }
         compose.runOnIdle {
             assertEquals("Expected same scene $sceneAtStop after ON_STOP -> ON_START", sceneAtStop, host.index)
-            val active = host.current!!
-            assertTextureViewHasRenderedNonSolidFrame(active.view)
-            val resumedPos = active.player?.currentPosition ?: 0
+            assertTextureViewHasRenderedNonSolidFrame(host.current!!.view)
             assertTrue(
-                "Expected playing clip to resume in [${savedAtStop - 250}..${savedAtStop + 600}] ms, got $resumedPos",
-                resumedPos in (savedAtStop - 250)..(savedAtStop + 600),
+                "Expected first resumed position in [${savedAtStop - 250}..${savedAtStop + 500}] ms (never 0 ms restart), got $firstResumedPosMs",
+                firstResumedPosMs in (savedAtStop - 250)..(savedAtStop + 500),
             )
         }
 
-        // Case A: Stop while native prepareAsync() is actively pending (before native onPrepared fires).
-        compose.runOnUiThread {
-            host.select(3)
-            pendingClipRef.set(host.current)
-        }
-        val pendingClip = pendingClipRef.get()!!
-        assertTrue("Expected native prepareAsync to start", nativePrepareStarted.await(10, TimeUnit.SECONDS))
-        assertFalse("Expected native preparation to still be pending before ON_STOP", nativePreparedFired.get())
-        assertFalse("Clip must not be marked prepared while native prepare is pending", pendingClip.prepared)
-        compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
-        assertTrue("Pending clip must be retired on ON_STOP mid-prepareAsync", pendingClip.retired)
-        assertNull(pendingClip.player)
-        assertNull(host.current)
-
-        compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
-        compose.waitUntil(timeoutMillis = 10_000) { host.current?.prepared == true }
-
-        // Case B: Select scene 2, let native prepareAsync complete, and ON_STOP before delivering onPrepared to host.
+        // Select scene 2, let native prepareAsync complete, and ON_STOP before delivering onPrepared to host.
         compose.runOnUiThread {
             host.select(2)
             targetedClipRef.set(host.current)

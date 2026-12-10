@@ -518,14 +518,26 @@ class OnboardingBitmapHygieneDeviceTest {
     private fun verifyScene1PosterAndCaptureWeak(
         host: WelcomeVideoHost,
         posterHolder: ClearablePosterHolder,
+        onEnablePlayback: () -> Unit,
     ): WeakReference<Bitmap?> {
-        // Wait for initial scene 0 poster before selecting scene 1 so we verify scene 1 replaces it.
+        // Hold autoplay until scene 0's poster is verified so the 1.5s opening clip cannot auto-advance to scene 1 first.
         compose.waitUntil(timeoutMillis = 10_000) { posterHolder.snapshot() != null }
         val scene0Poster = posterHolder.snapshot()
         assertNotNull("Expected initial scene 0 poster before selecting scene 1", scene0Poster)
-
-        // Wait for scene 1 replacement + crossfade cleanup without gating on a narrow playback-position window, then stage ~1,000 ms.
-        compose.runOnUiThread { host.select(1) }
+        compose.runOnIdle {
+            assertEquals("Expected scene 0 before enabling playback", 0, host.index)
+            onEnablePlayback()
+        }
+        compose.waitUntil(timeoutMillis = 5_000) {
+            var switched = false
+            compose.runOnUiThread {
+                if (host.animate) {
+                    host.select(1)
+                    switched = true
+                }
+            }
+            switched
+        }
         compose.waitUntil(timeoutMillis = 10_000) {
             var ready = false
             compose.runOnUiThread {
@@ -574,12 +586,12 @@ class OnboardingBitmapHygieneDeviceTest {
             val showCompactProbe = mutableStateOf(true)
             val compactPosterHolder = ClearablePosterHolder()
             val showStory = mutableStateOf(false)
-            val reducedOverride = mutableStateOf(false)
+            val reducedOverride = mutableStateOf(true)
             val posterHolder = ClearablePosterHolder()
             var videoHost: WelcomeVideoHost? = null
             compose.setContent {
                 MaterialTheme {
-                    // Override reduced motion off initially so this test deterministically exercises manual Pause regardless of device settings.
+                    // Start with reduced motion on to pin scene 0's poster, then turn autoplay off/on cleanly regardless of device settings.
                     CompositionLocalProvider(LocalReducedMotionOverride provides reducedOverride.value) {
                         if (showCompactProbe.value) {
                             val compactWidth = with(LocalDensity.current) { 300.toDp() }
@@ -622,7 +634,9 @@ class OnboardingBitmapHygieneDeviceTest {
         compose.waitUntil(timeoutMillis = 10_000) { videoHost != null }
         val host = videoHost!!
         val readOnStart = observeNextOnStart { videoHost }
-        val weakPoster = verifyScene1PosterAndCaptureWeak(host, posterHolder)
+        val weakPoster = verifyScene1PosterAndCaptureWeak(host, posterHolder) {
+            reducedOverride.value = false
+        }
         assertNotNull("Expected non-null scene 1 poster before ON_STOP", weakPoster.get())
 
         // Manual Pause with Compose frame clock paused -> immediate ON_STOP -> ON_START without an intervening Compose frame.

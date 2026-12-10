@@ -127,11 +127,6 @@ jobs:
           path: dist
           run-id: ${{ inputs.source_run_id }}
           github-token: ${{ github.token }}
-      - name: Install pinned sentry-cli
-        run: |
-          curl --fail --location --silent --show-error --retry 3 https://downloads.sentry-cdn.com/sentry-cli/3.5.1/sentry-cli-Linux-x86_64 -o "$RUNNER_TEMP/sentry-cli"
-          printf '%s  %s\n' 50a1618336cdbb908e5559d6b941f3aa0ef5f341abeca08de40ed8c0070450b4 "$RUNNER_TEMP/sentry-cli" | sha256sum --check
-          chmod +x "$RUNNER_TEMP/sentry-cli"
       - name: Verify bundle mapping parity and upload to Sentry before publish
         env:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
@@ -156,13 +151,31 @@ jobs:
           PY
           )"
           eval "$sentry_env"
+          fail_or_warn_push() {
+            local msg="$1"
+            echo "::error::$msg"
+            {
+              echo "### Sentry ProGuard symbol upload failed"
+              echo
+              echo "$msg"
+              echo
+              echo "Retry symbols only via \`workflow_dispatch\` on \`internal-testing\` with \`source_run_id=${GITHUB_RUN_ID}\` (do not re-run \`publish\`)."
+            } >> "$GITHUB_STEP_SUMMARY"
+            if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+              exit 1
+            fi
+            exit 0
+          }
           if [[ -z "${SENTRY_AUTH_TOKEN:-}" || -z "${SENTRY_ORG:-}" || -z "${SENTRY_PROJECT:-}" ]]; then
-            echo '::warning::Missing SENTRY_AUTH_TOKEN, SENTRY_ORG, or SENTRY_PROJECT; Play publication continues without Sentry symbols'
-            exit 1
+            fail_or_warn_push "Missing SENTRY_AUTH_TOKEN, SENTRY_ORG, or SENTRY_PROJECT secret/variable; Play publication continues without Sentry symbols."
           fi
-          if ! timeout 120 "$RUNNER_TEMP/sentry-cli" upload-proguard --uuid "$SENTRY_PROGUARD_UUID" dist/proguard-mapping.txt; then
-            echo '::warning::Sentry mapping upload failed or timed out; Play publication continues'
-            exit 1
+          if ! (
+            curl --fail --location --silent --show-error --retry 3 https://downloads.sentry-cdn.com/sentry-cli/3.5.1/sentry-cli-Linux-x86_64 -o "$RUNNER_TEMP/sentry-cli" &&
+            printf '%s  %s\n' 50a1618336cdbb908e5559d6b941f3aa0ef5f341abeca08de40ed8c0070450b4 "$RUNNER_TEMP/sentry-cli" | sha256sum --check &&
+            chmod +x "$RUNNER_TEMP/sentry-cli" &&
+            timeout 120 "$RUNNER_TEMP/sentry-cli" upload-proguard --uuid "$SENTRY_PROGUARD_UUID" dist/proguard-mapping.txt
+          ); then
+            fail_or_warn_push "sentry-cli install or ProGuard upload failed/timed out; Play publication continues."
           fi
   publish:
     needs: [build, upload-sentry-symbols]
@@ -223,11 +236,6 @@ jobs:
         with:
           name: published-play-bundle
           path: dist
-      - name: Install pinned sentry-cli
-        run: |
-          curl --fail --location --silent --show-error --retry 3 https://downloads.sentry-cdn.com/sentry-cli/3.5.1/sentry-cli-Linux-x86_64 -o "$RUNNER_TEMP/sentry-cli"
-          printf '%s  %s\n' 50a1618336cdbb908e5559d6b941f3aa0ef5f341abeca08de40ed8c0070450b4 "$RUNNER_TEMP/sentry-cli" | sha256sum --check
-          chmod +x "$RUNNER_TEMP/sentry-cli"
       - name: Create and finalize Sentry release after confirmed Play publish
         env:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
@@ -246,12 +254,20 @@ jobs:
           PY
           )"
           eval "$sentry_env"
+          warn_finalize() {
+            echo "::error::$1"
+            echo "### Sentry release finalization skipped" >> "$GITHUB_STEP_SUMMARY"
+            echo "$1" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          }
           if [[ -z "${SENTRY_AUTH_TOKEN:-}" || -z "${SENTRY_ORG:-}" || -z "${SENTRY_PROJECT:-}" ]]; then
-            echo '::warning::Missing SENTRY_AUTH_TOKEN, SENTRY_ORG, or SENTRY_PROJECT; skipping Sentry release finalization'
-            exit 1
+            warn_finalize "Missing SENTRY_AUTH_TOKEN, SENTRY_ORG, or SENTRY_PROJECT; skipping Sentry release finalization."
           fi
           SENTRY_RELEASE="com.envi.wispr@${VERSION_NAME}+${VERSION_CODE}"
           if ! (
+            curl --fail --location --silent --show-error --retry 3 https://downloads.sentry-cdn.com/sentry-cli/3.5.1/sentry-cli-Linux-x86_64 -o "$RUNNER_TEMP/sentry-cli" &&
+            printf '%s  %s\n' 50a1618336cdbb908e5559d6b941f3aa0ef5f341abeca08de40ed8c0070450b4 "$RUNNER_TEMP/sentry-cli" | sha256sum --check &&
+            chmod +x "$RUNNER_TEMP/sentry-cli" &&
             timeout 60 "$RUNNER_TEMP/sentry-cli" releases new "$SENTRY_RELEASE" &&
             (if git cat-file -e "${BUILD_COMMIT}^{commit}" 2>/dev/null; then
                git -c advice.detachedHead=false checkout --detach "$BUILD_COMMIT" &&
@@ -261,6 +277,5 @@ jobs:
              fi || true) &&
             timeout 60 "$RUNNER_TEMP/sentry-cli" releases finalize "$SENTRY_RELEASE"
           ); then
-            echo '::warning::Sentry release finalization failed or timed out'
-            exit 1
+            warn_finalize "Sentry release finalization failed or timed out for $SENTRY_RELEASE."
           fi

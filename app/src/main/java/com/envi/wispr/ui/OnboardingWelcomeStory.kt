@@ -145,19 +145,20 @@ internal fun OnboardingWelcomeStoryContent(
     var manualPause by remember { mutableStateOf<Boolean?>(null) }
     val manualPauseRef = remember { AtomicReference<Boolean?>(null) }
     val lastReducedRef = remember { AtomicReference(reduced) }
+    var host by remember { mutableStateOf<WelcomeVideoHost?>(null) }
     fun syncLiveReducedState(updateComposeState: Boolean): Pair<Boolean, Boolean> {
         val liveReduced = overrideReducedRef.get() ?: isReducedMotionEnabled(context)
         val prevReduced = lastReducedRef.getAndSet(liveReduced)
-        if (!prevReduced && liveReduced && manualPauseRef.get() == false) {
+        if (!prevReduced && liveReduced && manualPauseRef.get() != true) {
             manualPauseRef.set(null)
             if (updateComposeState) {
                 manualPause = null
             }
+            host?.clearPausedClipRestore()
         }
         return liveReduced to (manualPauseRef.get() ?: liveReduced)
     }
     val paused = manualPause ?: reduced
-    var host by remember { mutableStateOf<WelcomeVideoHost?>(null) }
     var foregrounded by remember { mutableStateOf(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
     var foregroundGeneration by remember { mutableIntStateOf(0) }
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
@@ -348,6 +349,10 @@ internal class WelcomeVideoHost(
         private set
     private var restorePausedClipOnForeground = false
 
+    internal fun clearPausedClipRestore() {
+        restorePausedClipOnForeground = false
+    }
+
     fun updatePlayback(foregrounded: Boolean, paused: Boolean) {
         if (released) return
         activeForeground = foregrounded
@@ -370,7 +375,7 @@ internal class WelcomeVideoHost(
         val active = current
         if (!playing) {
             if (active == null) {
-                if (restorePausedClipOnForeground && animate) {
+                if (restorePausedClipOnForeground) {
                     selectInternal(index, resetPosition = false)
                 }
             } else if (ended) {

@@ -9,6 +9,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
@@ -77,8 +78,10 @@ class OnboardingBitmapHygieneDeviceTest {
         assertEquals("Retained $retained pre-stop bitmap reference(s) across a completed GC cycle", 0, retained)
     }
 
-    private fun captureWeakIcons(model: OnboardingViewModel): List<WeakReference<ImageBitmap>> =
-        model.iconWall.snapshot().map { WeakReference(it) }
+    private fun captureWeakIcons(model: OnboardingViewModel): List<WeakReference<*>> =
+        model.iconWall.snapshot().flatMap { img ->
+            listOf(WeakReference<Any>(img), WeakReference<Any>(img.asAndroidBitmap()))
+        }
 
     private fun captureWeakPoster(holder: ClearablePosterHolder): WeakReference<Bitmap?> =
         WeakReference(holder.snapshot())
@@ -489,6 +492,48 @@ class OnboardingBitmapHygieneDeviceTest {
                 firstResumedPosMs in (savedAtStop - 250)..(savedAtStop + 500),
             )
         }
+
+        // Under Reduce Motion, pausing a manually played clip and returning from ON_STOP must restore that paused frame.
+        compose.onNodeWithText("Pause").performClick()
+        var reducedPausedPosMs = 0
+        compose.runOnUiThread {
+            val active = host.current!!
+            assertFalse("Pause must clear host.playing", host.playing)
+            assertFalse("Pause must pause MediaPlayer under Reduce Motion", active.player?.isPlaying ?: true)
+            reducedPausedPosMs = active.player?.currentPosition ?: 0
+            assertTrue("Expected paused clip position > 500 ms, got $reducedPausedPosMs", reducedPausedPosMs > 500)
+        }
+        val readOnPausedReducedStart = observeNextOnStart { videoHost }
+        compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        assertNull(host.current)
+        assertTrue("Expected savedPositionMs near $reducedPausedPosMs at ON_STOP", host.savedPositionMs >= reducedPausedPosMs - 100)
+
+        compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        val pausedReducedSnap = readOnPausedReducedStart()
+        assertNotNull(pausedReducedSnap)
+        assertFalse("Manually paused clip under Reduce Motion must stay paused synchronously on ON_START", pausedReducedSnap!!.playing)
+        assertTrue("Manually paused clip under Reduce Motion must re-prepare paused frame on ON_START", pausedReducedSnap.hasCurrentClip)
+        compose.waitUntil(timeoutMillis = 10_000) {
+            var ready = false
+            compose.runOnUiThread {
+                val clip = host.current
+                ready = clip != null && clip.prepared && clip.seekCompleted && clip.firstFrameRendered && clip.view.alpha >= 0.99f
+            }
+            ready
+        }
+        compose.runOnIdle {
+            val pausedClip = host.current!!
+            assertEquals(sceneAtStop, host.index)
+            assertFalse("Restored paused clip under Reduce Motion must not auto-play", pausedClip.player?.isPlaying ?: true)
+            assertTextureViewHasRenderedNonSolidFrame(pausedClip.view)
+            val restoredPos = pausedClip.player?.currentPosition ?: 0
+            assertTrue(
+                "Expected restored paused position in [${reducedPausedPosMs - 250}..${reducedPausedPosMs + 500}] ms, got $restoredPos",
+                restoredPos in (reducedPausedPosMs - 250)..(reducedPausedPosMs + 500),
+            )
+        }
+        compose.onNodeWithText("Play").assertIsDisplayed().performClick()
+        compose.onNodeWithText("Pause").assertIsDisplayed()
 
         // Select scene 2, let native prepareAsync complete, and ON_STOP before delivering onPrepared to host.
         compose.runOnUiThread {

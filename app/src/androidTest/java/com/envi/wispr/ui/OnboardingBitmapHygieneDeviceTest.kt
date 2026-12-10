@@ -236,17 +236,22 @@ class OnboardingBitmapHygieneDeviceTest {
             }
         }
 
-        // Wait on longer scene 1 (4.0s) so playback does not auto-advance across Pause -> ON_STOP.
-        compose.runOnUiThread { videoHost?.select(1) }
+        // Register ON_START observer before waiting on playback so stop runs immediately once checkpoint lands.
+        val host = videoHost!!
+        val weakPoster = captureWeakPoster(posterHolder)
+        val readOnStart = observeNextOnStart { videoHost }
+
+        // Wait on longer scene 1 (4.0s) for > 800 ms with > 2,200 ms remaining so playback never auto-advances before Pause.
+        compose.runOnUiThread { host.select(1) }
         compose.waitUntil(timeoutMillis = 10_000) {
             var ready = false
             compose.runOnUiThread {
-                val clip = videoHost?.current
+                val clip = host.current
                 val player = clip?.player
-                if (videoHost?.index == 1 && posterHolder.snapshot() != null && clip != null && clip.prepared && clip.started && player != null) {
+                if (host.index == 1 && posterHolder.snapshot() != null && clip != null && clip.prepared && clip.started && player != null) {
                     val pos = player.currentPosition
                     val dur = player.duration
-                    ready = pos > 1_000 && dur > pos + 1_200
+                    ready = pos > 800 && dur > pos + 2_200
                 }
             }
             ready
@@ -254,13 +259,10 @@ class OnboardingBitmapHygieneDeviceTest {
         compose.runOnIdle {
             val decoded = posterHolder.snapshot()!!
             assertEquals(Bitmap.Config.RGB_565, decoded.config)
-            assertTrue(videoHost?.current?.player?.isPlaying == true)
+            assertTrue(host.current?.player?.isPlaying == true)
         }
 
         // Manual Pause with Compose frame clock paused -> immediate ON_STOP -> ON_START without an intervening Compose frame.
-        val host = videoHost!!
-        val weakPoster = captureWeakPoster(posterHolder)
-        val readOnStart = observeNextOnStart { videoHost }
         var pausedScene = -1
         var pausedPositionMs = 0
         var onStartSnapshot: OnStartSnapshot? = null
@@ -272,7 +274,7 @@ class OnboardingBitmapHygieneDeviceTest {
                 val player = host.current?.player
                 assertFalse("Pause click must pause player synchronously before Compose frame", player?.isPlaying ?: true)
                 pausedPositionMs = player?.currentPosition ?: 0
-                assertTrue("Expected playback position > 1000 before Pause, got $pausedPositionMs", pausedPositionMs > 1_000)
+                assertTrue("Expected playback position > 800 before Pause, got $pausedPositionMs", pausedPositionMs > 800)
             }
             // Verify Compose has NOT recomposed "Pause" -> "Play" before ON_STOP.
             compose.onNodeWithText("Pause").assertExists()
@@ -372,8 +374,9 @@ class OnboardingBitmapHygieneDeviceTest {
             assertNull("Reduced motion must not allocate a video clip before Play is tapped", host.current)
         }
 
-        // Tap Play under reduced == true, move to scene 1 (4.0s clip), wait past 1,200 ms with > 1,200 ms remaining,
-        // then background and verify same-scene nonzero position resumption immediately upon seek completion.
+        // Tap Play under reduced == true, register ON_START observer before waiting, move to scene 1 (4.0s clip),
+        // wait past 800 ms with > 2,200 ms remaining so scene cannot auto-advance before ON_STOP, then verify resume.
+        val readOnPlayingStart = observeNextOnStart { videoHost }
         compose.onNodeWithText("Play").assertIsDisplayed().performClick()
         compose.onNodeWithText("Pause").assertIsDisplayed()
         compose.runOnUiThread { host.select(1) }
@@ -385,17 +388,16 @@ class OnboardingBitmapHygieneDeviceTest {
                 if (host.index == 1 && active != null && active.prepared && active.started && active.firstFrameRendered && player != null) {
                     val pos = player.currentPosition
                     val dur = player.duration
-                    ready = pos > 1_200 && dur > pos + 1_200
+                    ready = pos > 800 && dur > pos + 2_200
                 }
             }
             ready
         }
-        val readOnPlayingStart = observeNextOnStart { videoHost }
         compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
         val sceneAtStop = host.index
         val savedAtStop = host.savedPositionMs
         assertNull(host.current)
-        assertTrue("Expected nonzero savedPositionMs > 1200 at ON_STOP, got $savedAtStop", savedAtStop > 1_200)
+        assertTrue("Expected nonzero savedPositionMs > 800 at ON_STOP, got $savedAtStop", savedAtStop > 800)
 
         compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
         val playingStartSnap = readOnPlayingStart()

@@ -563,8 +563,13 @@ internal class WelcomeVideoHost(
     internal fun onClipSurfaceDestroyed(clip: Clip): Boolean {
         if (current === clip) current = null
         if (outgoing === clip) outgoing = null
-        // Android calls onSurfaceTextureDestroyed while detaching the TextureView; never call removeView here.
+        // Android calls onSurfaceTextureDestroyed while detaching the TextureView; defer removeView until detach returns.
         releaseClip(clip, detachView = false)
+        post {
+            if (clip.retired && clip.view.parent === this) {
+                removeView(clip.view)
+            }
+        }
         return true
     }
 
@@ -585,6 +590,7 @@ internal class WelcomeVideoHost(
         outgoing = null
         releaseClip(cur)
         releaseClip(out)
+        removeAllViews()
     }
 
     private fun releaseClip(clip: Clip?, detachView: Boolean = true) {

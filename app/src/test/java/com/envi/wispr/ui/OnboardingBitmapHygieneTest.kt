@@ -342,14 +342,15 @@ class OnboardingBitmapHygieneTest {
         host.onClipSeekComplete(clip3, clip3.player!!)
         assertTrue(clip3.firstFrameRendered)
 
-        // Surface destruction on clip3 retires it idempotently and clears host.current WITHOUT calling removeView during detach.
-        assertTrue(clip3!!.surfaceListener!!.onSurfaceTextureDestroyed(SurfaceTexture(0)))
+        // Surface destruction on clip3 retires it idempotently, clears host.current, and schedules detached child removal.
+        assertTrue(clip3.surfaceListener!!.onSurfaceTextureDestroyed(SurfaceTexture(0)))
         assertTrue(clip3.retired)
         assertNull(host.current)
         assertTrue(host.onClipSurfaceDestroyed(clip3))
 
-        // Terminal release() permanently prevents further select/updatePlayback.
+        // Terminal release() removes all child views and permanently prevents further select/updatePlayback.
         host.release()
+        assertEquals(0, host.childCount)
         assertTrue(host.released)
         assertFalse(host.activeForeground)
         host.updatePlayback(foregrounded = true, paused = false)

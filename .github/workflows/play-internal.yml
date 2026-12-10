@@ -347,7 +347,10 @@ jobs:
             chmod +x "$RUNNER_TEMP/sentry-cli" &&
             {
               upload_log="$RUNNER_TEMP/sentry-upload.log"
-              if ! timeout 90 "$RUNNER_TEMP/sentry-cli" upload-proguard --uuid "$SENTRY_PROGUARD_UUID" dist/proguard-mapping.txt 2>&1 | tee "$upload_log"; then
+              cli_rc=0
+              timeout 90 "$RUNNER_TEMP/sentry-cli" upload-proguard --uuid "$SENTRY_PROGUARD_UUID" dist/proguard-mapping.txt > "$upload_log" 2>&1 || cli_rc=$?
+              cat "$upload_log"
+              if [[ "$cli_rc" -ne 0 ]]; then
                 if grep -qiE '(HTTP status: (401|403|404)|Invalid token|Authentication credentials were not provided|You do not have permission|Project not found|Organization not found)' "$upload_log"; then
                   exit 2
                 fi

@@ -279,7 +279,7 @@ Live Play release `364 (0.4.0)` ships unminified with **35.7 MB** uncompressed D
 
 ## 14. Open questions
 
-1. Confirm GitHub `environment: play-internal` has `SENTRY_AUTH_TOKEN`, `SENTRY_ORG` (`envious-labs-llc`), and `SENTRY_PROJECT` (`enviouswispr-android`) secrets configured before pushing to `internal-testing` (otherwise `upload-sentry-symbols` will fail loudly while leaving `publish` green).
+1. Confirm GitHub `environment: play-internal` has `SENTRY_AUTH_TOKEN`, `SENTRY_ORG` (`envious-labs-llc`), and `SENTRY_PROJECT` (`4512117176795136`, the numeric project ID matching `TELEMETRY_SENTRY_DSN` so an `org:ci`-scoped token can verify the project before its first release; `enviouswispr-android` also works once a release exists or if `SENTRY_AUTH_TOKEN` grants `project:read`) secrets configured before pushing to `internal-testing` (a definitive project/credential mismatch blocks `publish` cleanly, while a transient Sentry outage warns and leaves `publish` green).
 
 ---
 

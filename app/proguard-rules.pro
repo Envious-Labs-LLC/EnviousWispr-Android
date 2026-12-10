@@ -297,6 +297,20 @@
 -keep class com.envi.wispr.vocabulary.StructuredTermRestorer$* { *; }
 -keep class com.envi.wispr.vocabulary.VocabularyTransfer { *; }
 
+# Keep parameter/return type names appearing in retained release-facing method signatures
+# so separately installed androidTest APKs link full method descriptors cleanly.
+-keepnames class androidx.compose.material3.SnackbarHostState
+-keepnames class androidx.compose.runtime.Composer
+-keepnames class androidx.compose.runtime.ProvidableCompositionLocal
+-keepnames class kotlin.coroutines.Continuation
+-keepnames class kotlin.jvm.functions.Function2
+-keepnames class kotlin.jvm.functions.Function3
+-keepnames class kotlin.jvm.functions.Function4
+-keepnames class kotlinx.coroutines.CoroutineScope
+-keepnames class kotlinx.coroutines.Deferred
+-keepnames class kotlinx.coroutines.flow.Flow
+-keepnames class kotlinx.coroutines.flow.StateFlow
+
 # Preserve retained Throwable class names: SentrySchema.THROWABLE_NAME requires
 # Throwable.javaClass.simpleName to end with Exception, Error, or Throwable.
 -keepnames class * extends java.lang.Throwable

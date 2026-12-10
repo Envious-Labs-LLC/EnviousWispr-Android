@@ -329,7 +329,9 @@ def verify_sentry_project_matches_dsn(
         raise SentryConfigError(
             f'Cannot verify {org}/{project} matches DSN project id {expected} before continuing: '
             f'token returned HTTP 403 on project lookup and no prior release exists on {org}/{expected}. '
-            f'Grant project:read to SENTRY_AUTH_TOKEN or create an initial release on {org}/{expected}.'
+            f'Set SENTRY_PROJECT={expected} (the numeric project ID matching TELEMETRY_SENTRY_DSN) for an '
+            f'org:ci token on a fresh Sentry project, grant project:read to SENTRY_AUTH_TOKEN, or create '
+            f'an initial release on {org}/{expected}.'
         )
     actual = str(payload.get('id') or '').strip() if isinstance(payload, dict) else ''
     if actual != expected:

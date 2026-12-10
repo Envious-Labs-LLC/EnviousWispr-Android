@@ -756,10 +756,11 @@ class ReleaseBundleParityTests(unittest.TestCase):
             'urlopen',
             side_effect=[err_403, make_resp([]), make_resp([])],
         ):
-            with self.assertRaises(RuntimeError):
+            with self.assertRaises(retry_sentry.SentryConfigError) as fresh_ctx:
                 retry_sentry.verify_sentry_project_matches_dsn(
                     None, 'envious-labs-llc', 'enviouswispr-android', 'tok', '4512117176795136',
                 )
+            self.assertIn('Set SENTRY_PROJECT=4512117176795136', str(fresh_ctx.exception))
 
         dsym_hit = make_resp([{'debugId': self.UUID, 'symbolType': 'proguard', 'size': 2048}])
         with mock.patch.object(

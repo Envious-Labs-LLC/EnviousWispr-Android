@@ -232,7 +232,7 @@ jobs:
               echo
               echo "$msg"
               echo
-              echo "Fix \`SENTRY_AUTH_TOKEN\`, \`SENTRY_ORG\`, \`SENTRY_PROJECT\`, or \`TELEMETRY_SENTRY_DSN\` in GitHub \`environment: play-internal\` before publishing."
+              echo "Fix \`SENTRY_AUTH_TOKEN\`, \`SENTRY_ORG\`, \`SENTRY_PROJECT\` (use the numeric project ID matching \`TELEMETRY_SENTRY_DSN\` if \`SENTRY_AUTH_TOKEN\` only has \`org:ci\` on a fresh Sentry project), or \`TELEMETRY_SENTRY_DSN\` in GitHub \`environment: play-internal\` before publishing."
             } >> "$GITHUB_STEP_SUMMARY"
             exit 1
           }
@@ -501,6 +501,8 @@ jobs:
           PLAY_OUTCOME: ${{ needs.publish.outputs.publish_step_outcome }}
           RECEIPT_UPLOADED: ${{ needs.publish.outputs.receipt_uploaded }}
           BUNDLE_UPLOADED: ${{ needs.publish.outputs.bundle_uploaded }}
+          PROGUARD_UUID: ${{ needs.publish.outputs.sentry_proguard_uuid }}
+          RELEASED_AT: ${{ needs.publish.outputs.released_at }}
         run: |
           echo "::error::Play confirmed version ${{ needs.publish.outputs.version_code }}, but post-confirmation step/upload failed (publish_step=${PLAY_OUTCOME}, receipt=${RECEIPT_UPLOADED}, bundle=${BUNDLE_UPLOADED}). Do NOT re-run publish."
           {
@@ -509,7 +511,11 @@ jobs:
             echo "- \`publish_step_outcome\`: \`${PLAY_OUTCOME}\`"
             echo "- \`receipt_uploaded\`: \`${RECEIPT_UPLOADED}\`"
             echo "- \`bundle_uploaded\`: \`${BUNDLE_UPLOADED}\`"
-            echo "- Recover symbols if needed via \`scripts/release/retry_sentry.py --run-id ${GITHUB_RUN_ID} --confirmed-proguard-uuid <uuid>\` using the pre-commit UUID from the \`publish\` summary."
+            if [[ "$RECEIPT_UPLOADED" == "true" || "$BUNDLE_UPLOADED" == "true" ]]; then
+              echo "- Recover symbols if needed via \`workflow_dispatch\` (\`source_run_id=${GITHUB_RUN_ID}\`) or \`python3 scripts/release/retry_sentry.py --run-id ${GITHUB_RUN_ID}\`."
+            else
+              echo "- Recover symbols & finalize if needed via \`workflow_dispatch\` (\`source_run_id=${GITHUB_RUN_ID}\`, \`confirmed_proguard_uuid=${PROGUARD_UUID}\`${RELEASED_AT:+, \`play_confirmed_at=${RELEASED_AT}\`}) or \`python3 scripts/release/retry_sentry.py --run-id ${GITHUB_RUN_ID} --confirmed-proguard-uuid ${PROGUARD_UUID}${RELEASED_AT:+ --play-confirmed-at ${RELEASED_AT}}\`."
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
           exit 1
   report-missing-sentry-symbols:
@@ -521,6 +527,11 @@ jobs:
       contents: read
     steps:
       - name: Fail workflow when Play published without verified Sentry symbols
+        env:
+          RECEIPT_UPLOADED: ${{ needs.publish.outputs.receipt_uploaded }}
+          BUNDLE_UPLOADED: ${{ needs.publish.outputs.bundle_uploaded }}
+          PROGUARD_UUID: ${{ needs.publish.outputs.sentry_proguard_uuid }}
+          RELEASED_AT: ${{ needs.publish.outputs.released_at }}
         run: |
           echo "::error::Play confirmed version ${{ needs.publish.outputs.version_code }}, but Sentry ProGuard mapping upload or verification failed."
           {
@@ -528,8 +539,13 @@ jobs:
             echo
             echo "Play published version \`${{ needs.publish.outputs.version_code }}\`, so **do NOT re-run \`publish\`**."
             echo "Retry symbols only:"
-            echo "- Post-merge: run \`workflow_dispatch\` on \`internal-testing\` with \`source_run_id=${GITHUB_RUN_ID}\`."
-            echo "- Pre-merge: run \`python3 scripts/release/retry_sentry.py --run-id ${GITHUB_RUN_ID}\` with \`SENTRY_AUTH_TOKEN\`, \`SENTRY_ORG\`, and \`SENTRY_PROJECT\`."
+            if [[ "$RECEIPT_UPLOADED" == "true" || "$BUNDLE_UPLOADED" == "true" ]]; then
+              echo "- Post-merge: run \`workflow_dispatch\` on \`internal-testing\` with \`source_run_id=${GITHUB_RUN_ID}\`."
+              echo "- Pre-merge: run \`python3 scripts/release/retry_sentry.py --run-id ${GITHUB_RUN_ID}\` with \`SENTRY_AUTH_TOKEN\`, \`SENTRY_ORG\`, and \`SENTRY_PROJECT\`."
+            else
+              echo "- Post-merge: run \`workflow_dispatch\` on \`internal-testing\` with \`source_run_id=${GITHUB_RUN_ID}\`, \`confirmed_proguard_uuid=${PROGUARD_UUID}\`${RELEASED_AT:+, and \`play_confirmed_at=${RELEASED_AT}\`}."
+              echo "- Pre-merge: run \`python3 scripts/release/retry_sentry.py --run-id ${GITHUB_RUN_ID} --confirmed-proguard-uuid ${PROGUARD_UUID}${RELEASED_AT:+ --play-confirmed-at ${RELEASED_AT}}\` with \`SENTRY_AUTH_TOKEN\`, \`SENTRY_ORG\`, and \`SENTRY_PROJECT\`."
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
           exit 1
   finalize-sentry-release:
@@ -567,6 +583,8 @@ jobs:
           PUSH_VERSION_CODE: ${{ needs.publish.outputs.version_code }}
           PUSH_BUILD_COMMIT: ${{ needs.publish.outputs.build_commit }}
           PUSH_RELEASED_AT: ${{ needs.publish.outputs.released_at }}
+          PUSH_RECEIPT_UPLOADED: ${{ needs.publish.outputs.receipt_uploaded }}
+          PUSH_BUNDLE_UPLOADED: ${{ needs.publish.outputs.bundle_uploaded }}
         run: |
           sentry_env="$(python3 - <<'PY'
           import os, re, shlex, sys
@@ -612,7 +630,11 @@ jobs:
               echo
               echo "$1"
               echo
-              echo "Re-run failed job \`finalize-sentry-release\`, run \`workflow_dispatch\` on \`internal-testing\` with \`source_run_id=${RETRY_RUN_ID}\` (post-merge), or run \`python3 scripts/release/retry_sentry.py --run-id ${RETRY_RUN_ID}\` locally (pre-merge). Never re-run \`publish\`."
+              if [[ "${PUSH_RECEIPT_UPLOADED:-}" == "true" || "${PUSH_BUNDLE_UPLOADED:-}" == "true" || "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+                echo "Re-run failed job \`finalize-sentry-release\`, run \`workflow_dispatch\` on \`internal-testing\` with \`source_run_id=${RETRY_RUN_ID}\` (post-merge), or run \`python3 scripts/release/retry_sentry.py --run-id ${RETRY_RUN_ID}\` locally (pre-merge). Never re-run \`publish\`."
+              else
+                echo "Re-run failed job \`finalize-sentry-release\`, run \`workflow_dispatch\` on \`internal-testing\` with \`source_run_id=${RETRY_RUN_ID}\`, \`confirmed_proguard_uuid=${SENTRY_PROGUARD_UUID}\`${ORIGINAL_RELEASED_AT:+, and \`play_confirmed_at=${ORIGINAL_RELEASED_AT}\`} (post-merge), or run \`python3 scripts/release/retry_sentry.py --run-id ${RETRY_RUN_ID} --confirmed-proguard-uuid ${SENTRY_PROGUARD_UUID}${ORIGINAL_RELEASED_AT:+ --play-confirmed-at ${ORIGINAL_RELEASED_AT}}\` locally (pre-merge). Never re-run \`publish\`."
+              fi
             } >> "$GITHUB_STEP_SUMMARY"
             exit 1
           }

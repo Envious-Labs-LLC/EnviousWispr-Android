@@ -53,7 +53,6 @@
             android:launchMode="singleTask" />
         <activity
             android:name="com.envi.wispr.LauncherIconFixtureActivity"
-            android:enabled="false"
             android:exported="true"
             android:icon="@drawable/test_launcher_fixture_icon"
             android:label="Launcher icon fixture">

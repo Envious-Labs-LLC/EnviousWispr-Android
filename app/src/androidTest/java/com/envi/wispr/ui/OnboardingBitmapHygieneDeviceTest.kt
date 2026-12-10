@@ -193,12 +193,7 @@ class OnboardingBitmapHygieneDeviceTest {
             .setPackage(testPackage)
         val model = ViewModelProvider(compose.activity)[OnboardingViewModel::class.java]
         val previousQuery = model.queryLauncherActivities
-        runShell("pm enable $component")
         try {
-            compose.waitUntil(timeoutMillis = 5_000) {
-                appContext.packageManager.queryIntentActivities(scopedLauncherIntent, 0)
-                    .any { it.activityInfo.packageName == testPackage && it.activityInfo.name == activityClass }
-            }
             val visible = appContext.packageManager.queryIntentActivities(scopedLauncherIntent, 0)
                 .any { it.activityInfo.packageName == testPackage && it.activityInfo.name == activityClass }
             assertTrue("Expected launcher fixture $component to be visible to target app via PackageManager", visible)
@@ -209,7 +204,6 @@ class OnboardingBitmapHygieneDeviceTest {
             block()
         } finally {
             model.queryLauncherActivities = previousQuery
-            runShell("pm disable $component")
         }
     }
 
@@ -1616,7 +1610,8 @@ class OnboardingBitmapHygieneDeviceTest {
             compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
             boundsDecodeSettledRef.set(boundsSettled)
             compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
-            assertTrue("Expected decode bounds pass to begin on ON_START", boundsEntered.await(5, TimeUnit.SECONDS))
+            compose.waitUntil(timeoutMillis = 5_000) { boundsEntered.count == 0L }
+            assertTrue("Expected decode bounds pass to begin on ON_START", boundsEntered.count == 0L)
             assertFalse("Bounds-hold gate expired before ON_STOP", boundsHoldTimedOut.get())
             compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
             boundsHoldReleaseRef.set(null)
@@ -1639,7 +1634,8 @@ class OnboardingBitmapHygieneDeviceTest {
             boundsHoldReleaseRef.set(pass2Release)
             boundsDecodeSettledRef.set(pass2Settled)
             compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
-            assertTrue("Expected pass #2 stream open to begin on ON_START", pass2Entered.await(5, TimeUnit.SECONDS))
+            compose.waitUntil(timeoutMillis = 5_000) { pass2Entered.count == 0L }
+            assertTrue("Expected pass #2 stream open to begin on ON_START", pass2Entered.count == 0L)
             assertFalse("Pass #2 hold gate expired before ON_STOP", boundsHoldTimedOut.get())
             compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
             boundsHoldReleaseRef.set(null)

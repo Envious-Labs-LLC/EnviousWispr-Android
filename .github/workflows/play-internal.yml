@@ -2,6 +2,12 @@ name: Google Play internal testing
 on:
   push:
     branches: [internal-testing]
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: 'Prior internal-testing workflow run ID to retry Sentry symbol upload without rebuilding or re-publishing to Play'
+        required: true
+        type: string
 permissions:
   contents: read
 concurrency:
@@ -9,6 +15,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   build:
+    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -57,21 +64,36 @@ jobs:
           retention-days: 14
   upload-sentry-symbols:
     needs: build
-    if: github.repository == 'Envious-Labs-LLC/EnviousWispr-Android' && github.ref == 'refs/heads/internal-testing'
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && needs.build.result == 'success')) && github.repository == 'Envious-Labs-LLC/EnviousWispr-Android' && github.ref == 'refs/heads/internal-testing' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     environment: play-internal
     permissions:
       contents: read
+      actions: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - if: github.event_name == 'push'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: unsigned-play-bundle
           path: dist
+      - if: github.event_name == 'workflow_dispatch'
+        name: Validate source run id for symbol retry
+        env:
+          SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+        run: |
+          [[ "$SOURCE_RUN_ID" =~ ^[0-9]+$ ]] || { echo "source_run_id must be a numeric workflow run ID"; exit 1; }
+      - if: github.event_name == 'workflow_dispatch'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: unsigned-play-bundle
+          path: dist
+          run-id: ${{ inputs.source_run_id }}
+          github-token: ${{ github.token }}
       - name: Install pinned sentry-cli
         run: |
           curl --fail --location --silent --show-error --retry 3 https://downloads.sentry-cdn.com/sentry-cli/3.5.1/sentry-cli-Linux-x86_64 -o "$RUNNER_TEMP/sentry-cli"
@@ -117,7 +139,7 @@ jobs:
           fi
   publish:
     needs: [build, upload-sentry-symbols]
-    if: ${{ !cancelled() && needs.build.result == 'success' && github.repository == 'Envious-Labs-LLC/EnviousWispr-Android' && github.ref == 'refs/heads/internal-testing' }}
+    if: ${{ github.event_name == 'push' && !cancelled() && needs.build.result == 'success' && github.repository == 'Envious-Labs-LLC/EnviousWispr-Android' && github.ref == 'refs/heads/internal-testing' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment: play-internal

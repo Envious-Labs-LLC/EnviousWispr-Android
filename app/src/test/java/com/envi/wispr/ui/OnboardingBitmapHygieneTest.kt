@@ -359,6 +359,12 @@ class OnboardingBitmapHygieneTest {
         assertNull(host.current)
         host.updatePlayback(foregrounded = true, paused = true)
         assertNull(host.current)
+        // Scene dot switch in default Reduce Motion poster state updates scene index without allocating a clip.
+        val sceneCountBefore = scenes.size
+        host.select(2)
+        assertEquals(2, host.index)
+        assertEquals(sceneCountBefore + 1, scenes.size)
+        assertNull(host.current)
 
         host.explicitPause = false
         host.updatePlayback(foregrounded = true, paused = false)
@@ -367,6 +373,8 @@ class OnboardingBitmapHygieneTest {
         host.updatePlayback(foregrounded = true, paused = true)
         host.updatePlayback(foregrounded = false, paused = true)
         assertNull(host.current)
+        val savedNearEndField = WelcomeVideoHost::class.java.getDeclaredField("savedPositionMs").apply { isAccessible = true }
+        savedNearEndField.setInt(host, 1490)
         host.updatePlayback(foregrounded = true, paused = true)
         val restoredPaused = host.current
         assertNotNull(restoredPaused)
@@ -374,6 +382,7 @@ class OnboardingBitmapHygieneTest {
         host.onClipPrepared(restoredPaused, restoredPaused.player!!)
         host.onClipCompletion(restoredPaused, restoredPaused.player!!)
         assertTrue(restoredPaused.fallbackSeekRetried)
+        assertEquals(1340, restoredPaused.seekTargetMs)
         assertFalse(host.ended)
 
         // Terminal release() permanently prevents further select/updatePlayback.

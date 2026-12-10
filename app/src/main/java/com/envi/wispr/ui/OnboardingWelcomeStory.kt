@@ -398,6 +398,17 @@ internal class WelcomeVideoHost(
     }
 
     fun select(scene: Int) {
+        if (released || !activeForeground) return
+        if (!animate && !playing) {
+            restorePausedClipOnForeground = false
+            savedPositionMs = 0
+            failed = false
+            ended = false
+            index = scene
+            onScene(scene)
+            releaseClips()
+            return
+        }
         selectInternal(scene, resetPosition = true)
     }
 
@@ -599,7 +610,8 @@ internal class WelcomeVideoHost(
             expectedPlayer.setOnSeekCompleteListener {
                 onClipSeekComplete(clip, expectedPlayer)
             }
-            runCatching { expectedPlayer.seekTo(fallbackTargetMs.toLong(), MediaPlayer.SEEK_PREVIOUS_SYNC) }
+            // Use SEEK_CLOSEST just ahead of EOF instead of SEEK_PREVIOUS_SYNC so single-keyframe clips do not rewind to 0 ms.
+            runCatching { expectedPlayer.seekTo(fallbackTargetMs.toLong(), MediaPlayer.SEEK_CLOSEST) }
                 .onFailure { ended = true }
             return
         }
@@ -681,6 +693,6 @@ internal class WelcomeVideoHost(
 
     private companion object {
         const val HIDDEN_TEXTURE_ALPHA = 0.002f
-        const val END_FRAME_RETRY_OFFSET_MS = 500
+        const val END_FRAME_RETRY_OFFSET_MS = 150
     }
 }

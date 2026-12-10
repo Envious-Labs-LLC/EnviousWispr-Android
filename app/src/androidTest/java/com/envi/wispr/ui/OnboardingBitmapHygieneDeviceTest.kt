@@ -15,6 +15,7 @@ import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -490,6 +491,21 @@ class OnboardingBitmapHygieneDeviceTest {
         }
         assertPosterCanvasRenderedNonBackgroundPixels(surfaceColor)
 
+        // Switching scenes via dot before tapping Play under Reduce Motion must stay poster-only (zero clip/TextureView).
+        val initialPoster = posterHolder.snapshot()
+        compose.onAllNodesWithText("○")[0].performClick()
+        compose.waitUntil(timeoutMillis = 10_000) {
+            val nextPoster = posterHolder.snapshot()
+            nextPoster != null && nextPoster !== initialPoster
+        }
+        compose.waitForIdle()
+        compose.runOnIdle {
+            assertEquals(1, host.index)
+            assertNull("Scene selection under Reduce Motion before Play must not allocate a MediaPlayer clip", host.current)
+            assertEquals("Scene selection under Reduce Motion before Play must add no TextureView child", 0, host.childCount)
+        }
+        assertPosterCanvasRenderedNonBackgroundPixels(surfaceColor)
+
         // Tap Play under reduced == true, register ON_START observer before waiting, move to scene 1 (4.0s clip),
         // wait past 800 ms with > 2,200 ms remaining so scene cannot auto-advance before ON_STOP, then verify resume.
         val readOnPlayingStart = observeNextOnStart { videoHost }
@@ -766,12 +782,17 @@ class OnboardingBitmapHygieneDeviceTest {
             }
         }
 
+        var clipDurationMs = 0
         compose.waitUntil(timeoutMillis = 10_000) {
             var ready = false
             compose.runOnUiThread {
                 val active = videoHost?.current
                 val player = active?.player
-                ready = videoHost != null && active != null && active.prepared && active.firstFrameRendered && player != null && player.duration > 500
+                val dur = player?.duration ?: 0
+                if (videoHost != null && active != null && active.prepared && active.firstFrameRendered && player != null && dur > 1_000) {
+                    clipDurationMs = dur
+                    ready = true
+                }
             }
             ready
         }
@@ -819,6 +840,11 @@ class OnboardingBitmapHygieneDeviceTest {
             assertFalse("Restored near-end MediaPlayer must stay paused", restored.player?.isPlaying ?: true)
             assertEquals("Restored paused frame must be visible (alpha 1f)", 1f, restored.view.alpha, 0.01f)
             assertTextureViewHasRenderedNonSolidFrame(restored.view)
+            val restoredPos = restored.player?.currentPosition ?: 0
+            assertTrue(
+                "Expected restored near-end frame near $nearEndPosMs (not rewound to 0 ms), got $restoredPos / $clipDurationMs",
+                restoredPos in (nearEndPosMs - 350)..clipDurationMs,
+            )
         }
     }
 }

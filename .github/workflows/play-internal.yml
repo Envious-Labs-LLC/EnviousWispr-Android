@@ -211,7 +211,7 @@ jobs:
           PY
       - name: Verify bundle mapping parity and upload to Sentry before publish
         id: sentry_upload
-        timeout-minutes: 6
+        timeout-minutes: 8
         env:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
           SENTRY_ORG: ${{ secrets.SENTRY_ORG || vars.SENTRY_ORG }}
@@ -342,7 +342,7 @@ jobs:
           fi
           upload_rc=0
           (
-            curl --fail --location --silent --show-error --connect-timeout 10 --max-time 35 --retry 2 --retry-delay 2 https://downloads.sentry-cdn.com/sentry-cli/3.5.1/sentry-cli-Linux-x86_64 -o "$RUNNER_TEMP/sentry-cli" &&
+            timeout 90 curl --fail --location --silent --show-error --connect-timeout 10 --max-time 35 --retry 2 --retry-delay 2 https://downloads.sentry-cdn.com/sentry-cli/3.5.1/sentry-cli-Linux-x86_64 -o "$RUNNER_TEMP/sentry-cli" &&
             printf '%s  %s\n' 50a1618336cdbb908e5559d6b941f3aa0ef5f341abeca08de40ed8c0070450b4 "$RUNNER_TEMP/sentry-cli" | sha256sum --check &&
             chmod +x "$RUNNER_TEMP/sentry-cli" &&
             {
@@ -654,7 +654,7 @@ jobs:
             FINALIZE_ARGS=(--released "$ORIGINAL_RELEASED_AT")
           fi
           if ! (
-            curl --fail --location --silent --show-error --connect-timeout 10 --max-time 35 --retry 2 --retry-delay 2 https://downloads.sentry-cdn.com/sentry-cli/3.5.1/sentry-cli-Linux-x86_64 -o "$RUNNER_TEMP/sentry-cli" &&
+            timeout 90 curl --fail --location --silent --show-error --connect-timeout 10 --max-time 35 --retry 2 --retry-delay 2 https://downloads.sentry-cdn.com/sentry-cli/3.5.1/sentry-cli-Linux-x86_64 -o "$RUNNER_TEMP/sentry-cli" &&
             printf '%s  %s\n' 50a1618336cdbb908e5559d6b941f3aa0ef5f341abeca08de40ed8c0070450b4 "$RUNNER_TEMP/sentry-cli" | sha256sum --check &&
             chmod +x "$RUNNER_TEMP/sentry-cli" &&
             timeout 60 "$RUNNER_TEMP/sentry-cli" releases new "$SENTRY_RELEASE" &&

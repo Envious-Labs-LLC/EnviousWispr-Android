@@ -184,7 +184,7 @@ class SentryConfigError(RuntimeError):
 
 
 def _is_definitive_http_error(code):
-    return 400 <= code < 500 and code != 429
+    return 400 <= code < 500 and code not in (408, 429)
 
 
 def parse_sentry_dsn_project_id(dsn):
@@ -194,7 +194,12 @@ def parse_sentry_dsn_project_id(dsn):
         raise SentryConfigError('TELEMETRY_SENTRY_DSN is empty; cannot verify Sentry project ID')
     parsed = urllib.parse.urlparse(value)
     project_id = parsed.path.strip('/').rsplit('/', 1)[-1]
-    if not parsed.scheme or not parsed.netloc or not re.fullmatch(r'[0-9]+', project_id):
+    if (
+        parsed.scheme not in ('http', 'https')
+        or not parsed.hostname
+        or not (parsed.username or '').strip()
+        or not re.fullmatch(r'[0-9]+', project_id)
+    ):
         raise SentryConfigError('Malformed Sentry DSN (expected https://<key>@<host>/<numeric_project_id>)')
     return project_id
 

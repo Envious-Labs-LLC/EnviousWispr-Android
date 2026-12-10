@@ -601,8 +601,16 @@ class ReleaseBundleParityTests(unittest.TestCase):
             retry_sentry.parse_sentry_dsn_project_id('https://pub123@o123.ingest.us.sentry.io/4512117176795136'),
             '4512117176795136',
         )
-        for bad_dsn in ('', 'https://o123.ingest.sentry.io/', 'not-a-url', 'https://key@sentry.io/non-numeric'):
-            with self.assertRaises(RuntimeError):
+        for bad_dsn in (
+            '',
+            'https://o123.ingest.sentry.io/',
+            'https://o123.ingest.sentry.io/4512117176795136',
+            'ftp://pub123@o123.ingest.sentry.io/4512117176795136',
+            'https://pub123@/4512117176795136',
+            'not-a-url',
+            'https://key@sentry.io/non-numeric',
+        ):
+            with self.assertRaises(retry_sentry.SentryConfigError):
                 retry_sentry.parse_sentry_dsn_project_id(bad_dsn)
 
         def make_resp(payload):
@@ -790,6 +798,24 @@ class ReleaseBundleParityTests(unittest.TestCase):
                     None, 'envious-labs-llc', 'enviouswispr-android', 'tok', '4512117176795136',
                 )
             self.assertNotIsInstance(ctx.exception, retry_sentry.SentryConfigError)
+
+        err_408 = retry_sentry.urllib.error.HTTPError('u', 408, 'Request Timeout', {}, io.BytesIO(b''))
+        with mock.patch.object(retry_sentry.urllib.request, 'urlopen', side_effect=err_408):
+            with self.assertRaises(RuntimeError) as ctx_408:
+                retry_sentry.verify_sentry_project_matches_dsn(
+                    None, 'envious-labs-llc', 'enviouswispr-android', 'tok', '4512117176795136',
+                )
+            self.assertNotIsInstance(ctx_408.exception, retry_sentry.SentryConfigError)
+
+        with mock.patch.object(
+            retry_sentry.urllib.request, 'urlopen', side_effect=[err_408, dsym_hit]
+        ), mock.patch.object(retry_sentry.time, 'sleep'):
+            self.assertTrue(
+                retry_sentry.verify_proguard_mapping_available(
+                    None, 'envious-labs-llc', 'enviouswispr-android', 'tok', self.UUID,
+                    timeout_seconds=10, poll_interval=1, expected_project_id='4512117176795136',
+                )
+            )
 
         with mock.patch.object(retry_sentry.urllib.request, 'urlopen', side_effect=err_403):
             with self.assertRaises(retry_sentry.SentryConfigError):

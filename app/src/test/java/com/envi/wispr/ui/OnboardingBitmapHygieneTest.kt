@@ -432,6 +432,30 @@ class OnboardingBitmapHygieneTest {
         assertSame(clipBeforeCompletion, host.outgoing)
         assertEquals((sceneAtCompletion + 1) % 4, host.index)
 
+        // Pause arriving mid-restore (after onClipPrepared seekTo+start, before seekComplete / first frame)
+        // must re-arm pauseOnFirstFrame so onClipSeekComplete primes and reveals the first frame once decoded.
+        host.updatePlayback(foregrounded = false, paused = false)
+        val savedResumeField = WelcomeVideoHost::class.java.getDeclaredField("savedPositionMs").apply { isAccessible = true }
+        savedResumeField.setInt(host, 900)
+        host.updatePlayback(foregrounded = true, paused = false)
+        val midRestoreClip = host.current!!
+        midRestoreClip.surfaceListener!!.onSurfaceTextureAvailable(SurfaceTexture(0), 640, 360)
+        host.onClipPrepared(midRestoreClip, midRestoreClip.player!!)
+        assertFalse(midRestoreClip.pauseOnFirstFrame)
+        assertFalse(midRestoreClip.seekCompleted)
+        assertTrue(midRestoreClip.started)
+        host.updatePlayback(foregrounded = true, paused = true)
+        assertTrue(midRestoreClip.pauseOnFirstFrame)
+        assertFalse(midRestoreClip.started)
+        host.onClipSeekComplete(midRestoreClip, midRestoreClip.player!!)
+        assertTrue(midRestoreClip.seekCompleted)
+        assertTrue(midRestoreClip.started)
+        assertFalse(midRestoreClip.firstFrameRendered)
+        host.onClipSurfaceUpdated(midRestoreClip, 5_000_000L)
+        assertTrue(midRestoreClip.decodedFrameReady)
+        assertTrue(midRestoreClip.firstFrameRendered)
+        assertFalse(midRestoreClip.pauseOnFirstFrame)
+
         // Terminal release() permanently prevents further select/updatePlayback.
         host.release()
         assertTrue(host.released)

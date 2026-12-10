@@ -39,6 +39,7 @@ import java.lang.ref.ReferenceQueue
 import java.lang.ref.WeakReference
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
@@ -1003,6 +1004,8 @@ class OnboardingBitmapHygieneDeviceTest {
         val boundsHoldEnteredRef = AtomicReference<CountDownLatch?>(null)
         val boundsHoldReleaseRef = AtomicReference<CountDownLatch?>(null)
         val boundsDecodeSettledRef = AtomicReference<CountDownLatch?>(null)
+        val reloadTimedOut = AtomicBoolean(false)
+        val boundsHoldTimedOut = AtomicBoolean(false)
         val boundsHoldOpens = AtomicInteger(0)
         compose.setContent {
             MaterialTheme {
@@ -1015,12 +1018,22 @@ class OnboardingBitmapHygieneDeviceTest {
                         accent = MaterialTheme.colorScheme.primary,
                         posterHolder = posterHolder,
                         openPosterAsset = { ctx, path ->
-                            reloadGateRef.get()?.await(5, TimeUnit.SECONDS)
+                            reloadGateRef.get()?.let { gate ->
+                                if (!gate.await(15, TimeUnit.SECONDS)) {
+                                    reloadTimedOut.set(true)
+                                    throw IllegalStateException("Timed out waiting for reload gate")
+                                }
+                            }
                             val entered = boundsHoldEnteredRef.get()
                             if (entered != null) {
                                 boundsHoldOpens.incrementAndGet()
                                 entered.countDown()
-                                boundsHoldReleaseRef.get()?.await(5, TimeUnit.SECONDS)
+                                boundsHoldReleaseRef.get()?.let { gate ->
+                                    if (!gate.await(15, TimeUnit.SECONDS)) {
+                                        boundsHoldTimedOut.set(true)
+                                        throw IllegalStateException("Timed out waiting for bounds-hold gate")
+                                    }
+                                }
                             }
                             ctx.assets.open(path)
                         },
@@ -1031,45 +1044,54 @@ class OnboardingBitmapHygieneDeviceTest {
             }
         }
 
-        compose.waitUntil(timeoutMillis = 10_000) { posterHolder.snapshot() != null && videoHost != null }
-        compose.waitForIdle()
-        assertPosterCanvasRenderedNonBackgroundPixels(surfaceColor, minDistinctColors = 11)
+        try {
+            compose.waitUntil(timeoutMillis = 10_000) { posterHolder.snapshot() != null && videoHost != null }
+            compose.waitForIdle()
+            assertPosterCanvasRenderedNonBackgroundPixels(surfaceColor, minDistinctColors = 11)
 
-        // Hold async decode across ON_START so Reduce Motion posterCanvas must draw its lightweight fallback.
-        val reloadGate = CountDownLatch(1)
-        reloadGateRef.set(reloadGate)
-        compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
-        assertNull(posterHolder.snapshot())
+            // Hold async decode across ON_START so Reduce Motion posterCanvas must draw its lightweight fallback.
+            val reloadGate = CountDownLatch(1)
+            reloadGateRef.set(reloadGate)
+            compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+            assertNull(posterHolder.snapshot())
 
-        compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
-        compose.waitForIdle()
-        assertNull(videoHost!!.current)
-        assertNull(posterHolder.snapshot())
-        assertPosterCanvasRenderedNonBackgroundPixels(surfaceColor, minDistinctColors = 2)
+            compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+            compose.waitForIdle()
+            assertNull(videoHost!!.current)
+            assertNull(posterHolder.snapshot())
+            assertPosterCanvasRenderedNonBackgroundPixels(surfaceColor, minDistinctColors = 2)
+            assertFalse("Reload gate expired before fallback assertion completed", reloadTimedOut.get())
 
-        // Unblock IO decode and confirm the full RGB_565 poster replaces the fallback.
-        reloadGate.countDown()
-        reloadGateRef.set(null)
-        compose.waitUntil(timeoutMillis = 10_000) { posterHolder.snapshot() != null }
-        compose.waitForIdle()
-        assertPosterCanvasRenderedNonBackgroundPixels(surfaceColor, minDistinctColors = 11)
+            // Unblock IO decode and confirm the full RGB_565 poster replaces the fallback.
+            reloadGateRef.set(null)
+            reloadGate.countDown()
+            compose.waitUntil(timeoutMillis = 10_000) { posterHolder.snapshot() != null }
+            compose.waitForIdle()
+            assertPosterCanvasRenderedNonBackgroundPixels(surfaceColor, minDistinctColors = 11)
 
-        // Hold bounds pass across ON_STOP: pixel-decode pass #2 must never open a stream or allocate a Bitmap.
-        val boundsEntered = CountDownLatch(1)
-        val boundsRelease = CountDownLatch(1)
-        val boundsSettled = CountDownLatch(1)
-        boundsHoldOpens.set(0)
-        boundsHoldEnteredRef.set(boundsEntered)
-        boundsHoldReleaseRef.set(boundsRelease)
-        compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
-        boundsDecodeSettledRef.set(boundsSettled)
-        compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
-        assertTrue("Expected decode bounds pass to begin on ON_START", boundsEntered.await(5, TimeUnit.SECONDS))
-        compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
-        boundsRelease.countDown()
-        assertTrue("Expected Dispatchers.IO decode worker to finish after ON_STOP", boundsSettled.await(5, TimeUnit.SECONDS))
-        compose.waitForIdle()
-        assertEquals("Pixel decode pass must not open stream after ON_STOP during bounds pass", 1, boundsHoldOpens.get())
-        assertNull("Stopped decode must not publish a poster bitmap", posterHolder.snapshot())
+            // Hold bounds pass across ON_STOP: pixel-decode pass #2 must never open a stream or allocate a Bitmap.
+            val boundsEntered = CountDownLatch(1)
+            val boundsRelease = CountDownLatch(1)
+            val boundsSettled = CountDownLatch(1)
+            boundsHoldOpens.set(0)
+            boundsHoldEnteredRef.set(boundsEntered)
+            boundsHoldReleaseRef.set(boundsRelease)
+            compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+            boundsDecodeSettledRef.set(boundsSettled)
+            compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+            assertTrue("Expected decode bounds pass to begin on ON_START", boundsEntered.await(5, TimeUnit.SECONDS))
+            assertFalse("Bounds-hold gate expired before ON_STOP", boundsHoldTimedOut.get())
+            compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+            boundsHoldReleaseRef.set(null)
+            boundsRelease.countDown()
+            assertTrue("Expected Dispatchers.IO decode worker to finish after ON_STOP", boundsSettled.await(5, TimeUnit.SECONDS))
+            compose.waitForIdle()
+            assertFalse("Bounds-hold gate timed out", boundsHoldTimedOut.get())
+            assertEquals("Pixel decode pass must not open stream after ON_STOP during bounds pass", 1, boundsHoldOpens.get())
+            assertNull("Stopped decode must not publish a poster bitmap", posterHolder.snapshot())
+        } finally {
+            reloadGateRef.getAndSet(null)?.countDown()
+            boundsHoldReleaseRef.getAndSet(null)?.countDown()
+        }
     }
 }

@@ -422,8 +422,22 @@ internal class WelcomeVideoHost(
                 if (restorePausedClipOnForeground && (animate || explicitPause)) {
                     selectInternal(index, resetPosition = false)
                 }
-            } else if (!ended && active.started && !active.pauseOnFirstFrame) {
-                runCatching { active.player?.pause() }
+            } else if (!ended) {
+                if (!active.decodedFrameReady && !active.firstFrameRendered) {
+                    // Preserve the one-frame reveal pipeline if Pause arrives mid-restore before the first frame arrives.
+                    active.pauseOnFirstFrame = true
+                    if (active.prepared && !active.seekCompleted && active.started) {
+                        runCatching { active.player?.pause() }
+                        active.started = false
+                    } else if (active.prepared && active.seekCompleted && !active.started) {
+                        runCatching {
+                            active.player?.start()
+                            active.started = true
+                        }
+                    }
+                } else if (active.started && !active.pauseOnFirstFrame) {
+                    runCatching { active.player?.pause() }
+                }
             }
             return
         }

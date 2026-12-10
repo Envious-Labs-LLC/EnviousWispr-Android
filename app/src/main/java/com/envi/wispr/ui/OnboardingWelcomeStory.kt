@@ -277,6 +277,7 @@ internal class WelcomeVideoHost(
         var prepared: Boolean = false,
         var started: Boolean = false,
         var seekCompleted: Boolean = false,
+        var surfaceUpdatedAfterPrepare: Boolean = false,
         var firstFrameRendered: Boolean = false,
         var retired: Boolean = false,
         var surfaceListener: TextureView.SurfaceTextureListener? = null,
@@ -372,7 +373,9 @@ internal class WelcomeVideoHost(
             }
 
             override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) = Unit
-            override fun onSurfaceTextureUpdated(texture: SurfaceTexture) = Unit
+            override fun onSurfaceTextureUpdated(texture: SurfaceTexture) {
+                onClipSurfaceUpdated(clip)
+            }
             override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean = onClipSurfaceDestroyed(clip)
         }
         clip.surfaceListener = listener
@@ -410,44 +413,63 @@ internal class WelcomeVideoHost(
         clip.prepared = true
         val resumeAtMs = savedPositionMs
         savedPositionMs = 0
-        clip.seekCompleted = resumeAtMs <= 0
-        if (resumeAtMs > 0) {
+        val seekTargetMs = if (resumeAtMs > 0) resumeAtMs else if (!playing) 1 else 0
+        clip.seekCompleted = seekTargetMs <= 0
+        if (seekTargetMs > 0) {
             expectedPlayer.setOnSeekCompleteListener {
-                if (!released && !clip.retired && current === clip && clip.player === expectedPlayer) {
+                if (!released && !clip.retired && activeForeground && current === clip && clip.player === expectedPlayer) {
                     clip.seekCompleted = true
+                    if (!playing) {
+                        revealClip(clip, expectedPlayer)
+                    }
                 }
             }
-            runCatching { expectedPlayer.seekTo(resumeAtMs.toLong(), MediaPlayer.SEEK_CLOSEST) }
+            val mode = if (resumeAtMs > 0) MediaPlayer.SEEK_CLOSEST else MediaPlayer.SEEK_PREVIOUS_SYNC
+            runCatching { expectedPlayer.seekTo(seekTargetMs.toLong(), mode) }
         }
         if (playing) {
             runCatching {
                 expectedPlayer.start()
                 clip.started = true
             }
-        } else if (resumeAtMs <= 0) {
-            runCatching { expectedPlayer.seekTo(1) }
+        }
+    }
+
+    internal fun onClipSurfaceUpdated(clip: Clip) {
+        if (released || clip.retired || !activeForeground || current !== clip || !clip.prepared) return
+        clip.surfaceUpdatedAfterPrepare = true
+        val player = clip.player ?: return
+        if (clip.seekCompleted) {
+            revealClip(clip, player)
         }
     }
 
     internal fun onClipInfo(clip: Clip, expectedPlayer: MediaPlayer, what: Int) {
         if (released || clip.retired || !activeForeground || current !== clip || clip.player !== expectedPlayer) return
         if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
-            clip.firstFrameRendered = true
-            val animator = clip.view.animate()
-            if (animator != null) {
-                animator.alpha(1f).setDuration(if (animate) 650 else 0).withEndAction {
-                    if (!released && !clip.retired && current === clip && clip.player === expectedPlayer) {
-                        val oldOutgoing = outgoing
-                        outgoing = null
-                        releaseClip(oldOutgoing)
-                    }
-                }.start()
-            } else {
-                clip.view.alpha = 1f
-                val oldOutgoing = outgoing
-                outgoing = null
-                releaseClip(oldOutgoing)
-            }
+            revealClip(clip, expectedPlayer)
+        }
+    }
+
+    private fun revealClip(clip: Clip, expectedPlayer: MediaPlayer) {
+        if (released || clip.retired || !activeForeground || current !== clip || clip.player !== expectedPlayer || clip.firstFrameRendered) {
+            return
+        }
+        clip.firstFrameRendered = true
+        val animator = clip.view.animate()
+        if (animator != null) {
+            animator.alpha(1f).setDuration(if (animate) 650 else 0).withEndAction {
+                if (!released && !clip.retired && current === clip && clip.player === expectedPlayer) {
+                    val oldOutgoing = outgoing
+                    outgoing = null
+                    releaseClip(oldOutgoing)
+                }
+            }.start()
+        } else {
+            clip.view.alpha = 1f
+            val oldOutgoing = outgoing
+            outgoing = null
+            releaseClip(oldOutgoing)
         }
     }
 

@@ -254,11 +254,13 @@ class OnboardingBitmapHygieneDeviceTest {
 
         compose.waitUntil(timeoutMillis = 10_000) {
             val clip = host.current
-            posterHolder.snapshot() != null && clip?.prepared == true && clip.seekCompleted
+            posterHolder.snapshot() != null && clip?.prepared == true && clip.seekCompleted && clip.firstFrameRendered && clip.view.alpha >= 0.99f
         }
         compose.runOnIdle {
-            val resumedPlayer = host.current?.player
+            val resumedClip = host.current!!
+            val resumedPlayer = resumedClip.player
             assertFalse("Resumed clip under manual Pause must stay paused", resumedPlayer?.isPlaying ?: true)
+            assertEquals("Restored paused frame must be visible (alpha 1f)", 1f, resumedClip.view.alpha, 0.01f)
             assertTrue(
                 "Expected resumed clip position near $pausedPositionMs ms, got ${resumedPlayer?.currentPosition}",
                 (resumedPlayer?.currentPosition ?: 0) >= (pausedPositionMs - 250).coerceAtLeast(1),
@@ -318,12 +320,37 @@ class OnboardingBitmapHygieneDeviceTest {
             assertNull("Reduced motion must not allocate a video clip before Play is tapped", host.current)
         }
 
-        // Tap Play under reduced == true and verify real playback becomes visible.
+        // Tap Play under reduced == true and wait until playback reaches a known nonzero position on scene 0.
         compose.onNodeWithText("Play").assertIsDisplayed().performClick()
         compose.onNodeWithText("Pause").assertIsDisplayed()
         compose.waitUntil(timeoutMillis = 10_000) {
             val active = host.current
-            active != null && active.prepared && active.started && active.firstFrameRendered
+            active != null && active.prepared && active.started && active.firstFrameRendered && (active.player?.currentPosition ?: 0) > 250
+        }
+        var playingPosMs = 0
+        compose.runOnIdle {
+            playingPosMs = host.current?.player?.currentPosition ?: 0
+            assertTrue("Expected nonzero playing position before ON_STOP", playingPosMs > 250)
+        }
+
+        // Background while actively playing on scene 0, then return and verify it resumes near playingPosMs.
+        val readOnPlayingStart = observeNextOnStart { videoHost }
+        compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        assertNull(host.current)
+        assertTrue("Expected savedPositionMs >= ${playingPosMs - 100}, got ${host.savedPositionMs}", host.savedPositionMs >= playingPosMs - 100)
+
+        compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        val playingStartSnap = readOnPlayingStart()
+        assertNotNull(playingStartSnap)
+        assertTrue(playingStartSnap!!.playing)
+        compose.waitUntil(timeoutMillis = 10_000) {
+            val active = host.current
+            active != null && active.prepared && active.started && active.seekCompleted && active.firstFrameRendered && active.view.alpha >= 0.99f && active.player?.isPlaying == true
+        }
+        compose.runOnIdle {
+            assertEquals("Expected same scene 0 after ON_STOP -> ON_START", 0, host.index)
+            val resumedPos = host.current?.player?.currentPosition ?: 0
+            assertTrue("Expected playing clip to resume near $playingPosMs ms, got $resumedPos", resumedPos >= (playingPosMs - 250).coerceAtLeast(1))
         }
 
         // Select scene 1, identify the targeted clip, run real prepareAsync(), and ON_STOP before onPrepared delivers.

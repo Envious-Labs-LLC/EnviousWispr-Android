@@ -59,4 +59,9 @@
 -keep class androidx.collection.** { *; }
 -keep class androidx.concurrent.** { *; }
 -keep class androidx.tracing.** { *; }
+-keep class androidx.work.** { *; }
+-keep interface androidx.work.** { *; }
+-keep class com.google.android.gms.tasks.** { *; }
+-keep interface com.google.android.gms.tasks.** { *; }
+-keep class com.google.android.play.core.review.** { *; }
 -keep class com.google.common.util.concurrent.ListenableFuture { *; }

@@ -276,6 +276,8 @@ def verify_sentry_project_matches_dsn(
                                 f'not SENTRY_PROJECT={project!r}'
                             )
                         return expected
+            if project == expected:
+                return expected
 
         try:
             proj_releases = _sentry_get_json(
@@ -300,6 +302,8 @@ def verify_sentry_project_matches_dsn(
                             )
                         if actual_id == expected:
                             return expected
+            if project == expected:
+                return expected
 
         if debug_id:
             try:

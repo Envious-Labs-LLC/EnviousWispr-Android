@@ -738,7 +738,19 @@ class ReleaseBundleParityTests(unittest.TestCase):
                     None, 'envious-labs-llc', 'wrong-slug', 'tok', '4512117176795136',
                 )
 
-        # org:ci token with 0 releases on both projects refuses to upload without pre-upload proof
+        # org:ci token with 0 releases refuses a slug without pre-upload proof, but accepts matching numeric DSN ID
+        with mock.patch.object(
+            retry_sentry.urllib.request,
+            'urlopen',
+            side_effect=[err_403, make_resp([])],
+        ):
+            self.assertEqual(
+                retry_sentry.verify_sentry_project_matches_dsn(
+                    None, 'envious-labs-llc', '4512117176795136', 'tok', '4512117176795136',
+                ),
+                '4512117176795136',
+            )
+
         with mock.patch.object(
             retry_sentry.urllib.request,
             'urlopen',

@@ -81,7 +81,7 @@ jobs:
     needs: build
     if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && needs.build.result == 'success')) && github.repository == 'Envious-Labs-LLC/EnviousWispr-Android' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
+    timeout-minutes: 20
     environment:
       name: play-internal
       deployment: false
@@ -208,7 +208,7 @@ jobs:
       - name: Verify bundle mapping parity and upload to Sentry before publish
         id: sentry_upload
         continue-on-error: ${{ github.event_name == 'push' }}
-        timeout-minutes: 4
+        timeout-minutes: 6
         env:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
           SENTRY_ORG: ${{ secrets.SENTRY_ORG || vars.SENTRY_ORG }}
@@ -284,9 +284,21 @@ jobs:
             curl --fail --location --silent --show-error --connect-timeout 10 --max-time 35 --retry 2 --retry-delay 2 https://downloads.sentry-cdn.com/sentry-cli/3.5.1/sentry-cli-Linux-x86_64 -o "$RUNNER_TEMP/sentry-cli" &&
             printf '%s  %s\n' 50a1618336cdbb908e5559d6b941f3aa0ef5f341abeca08de40ed8c0070450b4 "$RUNNER_TEMP/sentry-cli" | sha256sum --check &&
             chmod +x "$RUNNER_TEMP/sentry-cli" &&
-            timeout 90 "$RUNNER_TEMP/sentry-cli" upload-proguard --uuid "$SENTRY_PROGUARD_UUID" dist/proguard-mapping.txt
+            timeout 90 "$RUNNER_TEMP/sentry-cli" upload-proguard --uuid "$SENTRY_PROGUARD_UUID" dist/proguard-mapping.txt &&
+            SENTRY_PROGUARD_UUID="$SENTRY_PROGUARD_UUID" python3 - <<'PY'
+          import os, sys
+          sys.path.insert(0, 'scripts/release')
+          import retry_sentry
+          retry_sentry.verify_proguard_mapping_available(
+              os.environ.get('SENTRY_URL'),
+              os.environ['SENTRY_ORG'],
+              os.environ['SENTRY_PROJECT'],
+              os.environ['SENTRY_AUTH_TOKEN'],
+              os.environ['SENTRY_PROGUARD_UUID'],
+          )
+          PY
           ); then
-            fail_or_warn_push "sentry-cli install or ProGuard upload failed/timed out; Play publication continues."
+            fail_or_warn_push "sentry-cli install, ProGuard upload, or Sentry mapping availability verification failed/timed out; Play publication continues."
           fi
   publish:
     needs: [build, upload-sentry-symbols]

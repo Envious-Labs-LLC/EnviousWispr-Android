@@ -541,6 +541,46 @@ class ReleaseBundleParityTests(unittest.TestCase):
             self.assertEqual(list(second.iterdir()), [])
             self.assertTrue((first / 'published.json').is_file())
 
+    def test_verify_proguard_mapping_available_polls_and_fails_closed(self):
+        import io
+        import json
+        from unittest import mock
+        release_dir = str(Path(__file__).resolve().parent)
+        if release_dir not in sys.path:
+            sys.path.insert(0, release_dir)
+        import retry_sentry
+
+        def make_resp(payload):
+            resp = mock.MagicMock()
+            resp.__enter__.return_value.read.return_value = json.dumps(payload).encode('utf-8')
+            return resp
+
+        responses = [
+            make_resp([]),
+            make_resp([{'debugId': self.UUID, 'symbolType': 'dsym', 'size': 100}]),
+            make_resp([{'debugId': self.UUID, 'symbolType': 'proguard', 'size': 2048}]),
+        ]
+        with mock.patch.object(retry_sentry.urllib.request, 'urlopen', side_effect=responses), \
+             mock.patch.object(retry_sentry.time, 'sleep'):
+            self.assertTrue(
+                retry_sentry.verify_proguard_mapping_available(
+                    None, 'org', 'proj', 'tok', self.UUID, timeout_seconds=10, poll_interval=1
+                )
+            )
+
+        with mock.patch.object(retry_sentry.urllib.request, 'urlopen', return_value=make_resp([])), \
+             mock.patch.object(retry_sentry.time, 'monotonic', side_effect=[0.0, 0.5, 1.5]), \
+             mock.patch.object(retry_sentry.time, 'sleep'):
+            with self.assertRaises(RuntimeError):
+                retry_sentry.verify_proguard_mapping_available(
+                    None, 'org', 'proj', 'tok', self.UUID, timeout_seconds=1, poll_interval=1
+                )
+
+        err_403 = retry_sentry.urllib.error.HTTPError('u', 403, 'Forbidden', {}, io.BytesIO(b''))
+        with mock.patch.object(retry_sentry.urllib.request, 'urlopen', side_effect=err_403):
+            with self.assertRaises(RuntimeError):
+                retry_sentry.verify_proguard_mapping_available(None, 'org', 'proj', 'tok', self.UUID)
+
 
 if __name__ == '__main__':
     if '--unit-test' in sys.argv:

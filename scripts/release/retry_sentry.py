@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -191,6 +192,55 @@ def is_sentry_release_finalized(sentry_url, org, token, release):
         if exc.code == 404:
             return False
         raise RuntimeError(f'Sentry release lookup failed with HTTP {exc.code}') from exc
+
+
+def verify_proguard_mapping_available(
+    sentry_url,
+    org,
+    project,
+    token,
+    expected_uuid,
+    timeout_seconds=45,
+    poll_interval=3,
+):
+    """Poll Sentry's project debug files endpoint until expected_uuid is available as proguard."""
+    base = (sentry_url or 'https://sentry.io').rstrip('/')
+    quoted_org = urllib.parse.quote(org, safe='')
+    quoted_proj = urllib.parse.quote(project, safe='')
+    quoted_uuid = urllib.parse.quote(expected_uuid, safe='')
+    url = f'{base}/api/0/projects/{quoted_org}/{quoted_proj}/files/dsyms/?debug_id={quoted_uuid}&file_formats=proguard'
+    target = expected_uuid.lower()
+    deadline = time.monotonic() + max(0, timeout_seconds)
+    last_error = ''
+    while True:
+        req = urllib.request.Request(
+            url,
+            headers={'Authorization': f'Bearer {token}', 'Accept': 'application/json'},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                payload = json.loads(resp.read().decode('utf-8'))
+            if isinstance(payload, list) and any(
+                (item.get('debugId') or item.get('uuid') or '').lower() == target
+                and item.get('symbolType') == 'proguard'
+                and int(item.get('size', 1)) > 0
+                for item in payload
+            ):
+                return True
+            last_error = 'mapping not yet indexed by Sentry'
+        except urllib.error.HTTPError as exc:
+            if exc.code in (401, 403, 404):
+                raise RuntimeError(f'Sentry debug-file verification failed with HTTP {exc.code}') from exc
+            last_error = f'HTTP {exc.code}'
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+            last_error = str(exc)
+
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError(
+                f'Sentry did not confirm ProGuard mapping UUID {expected_uuid} within {timeout_seconds}s ({last_error})'
+            )
+        time.sleep(min(poll_interval, remaining))
 
 
 def resolve_gh_token():
@@ -374,6 +424,13 @@ def main():
         )
         mapping_file = str(dist_path / 'proguard-mapping.txt')
         run_cli([sentry_cli, 'upload-proguard', '--uuid', meta['sentry_proguard_uuid'], mapping_file])
+        verify_proguard_mapping_available(
+            os.environ.get('SENTRY_URL'),
+            os.environ['SENTRY_ORG'],
+            os.environ['SENTRY_PROJECT'],
+            os.environ['SENTRY_AUTH_TOKEN'],
+            meta['sentry_proguard_uuid'],
+        )
 
         release_name = f"com.envi.wispr@{meta['version_name']}+{meta['version_code']}"
         if not meta['can_finalize']:

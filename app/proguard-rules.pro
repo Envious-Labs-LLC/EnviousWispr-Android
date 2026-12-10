@@ -42,26 +42,44 @@
 -keep class com.envi.wispr.** implements android.os.IInterface { *; }
 -keep class com.envi.wispr.** implements android.os.Parcelable { *; }
 -keep class com.envi.wispr.polish.PolishPolicy$* { *; }
+-keep class com.envi.wispr.polish.PolishOutcome$* { *; }
+-keep class com.envi.wispr.polish.CleanupRequestOptions$* { *; }
 -keep class com.envi.wispr.polish.PolishReason { *; }
+-keep class com.envi.wispr.polish.PolishReason$* { *; }
 -keep class com.envi.wispr.polish.S1ControlSettings { *; }
+-keep class com.envi.wispr.polish.S1ControlSettings$* { *; }
 -keep class com.envi.wispr.polish.S1Styling { *; }
+-keep class com.envi.wispr.polish.S1Styling$* { *; }
 -keep class com.envi.wispr.polish.S1Structure { *; }
+-keep class com.envi.wispr.polish.S1Structure$* { *; }
 -keep class com.envi.wispr.polish.S1Context { *; }
+-keep class com.envi.wispr.polish.S1Context$* { *; }
 -keep class com.envi.wispr.polish.LocalPolishModel { *; }
+-keep class com.envi.wispr.polish.LocalPolishModel$* { *; }
 -keep class com.envi.wispr.polish.LocalPolishDiagnostics { *; }
+-keep class com.envi.wispr.polish.LocalPolishDiagnostics$* { *; }
 -keep class com.envi.wispr.polish.S1LoadTiming { *; }
 -keep class com.envi.wispr.processing.ProcessingPreference { *; }
+-keep class com.envi.wispr.processing.ProcessingPreference$* { *; }
 -keep class com.envi.wispr.processing.ProcessingQualification { *; }
+-keep class com.envi.wispr.processing.ProcessingQualification$* { *; }
 -keep class com.envi.wispr.processing.ProcessingBackend { *; }
+-keep class com.envi.wispr.processing.ProcessingBackend$* { *; }
 -keep class com.envi.wispr.processing.BackendOrder { *; }
+-keep class com.envi.wispr.processing.BackendOrder$* { *; }
 -keep class com.envi.wispr.processing.ProcessingUsage { *; }
+-keep class com.envi.wispr.processing.ProcessingUsage$* { *; }
+-keep class com.envi.wispr.processing.ProcessingCheckResult$* { *; }
 -keep class com.envi.wispr.processing.ProcessingCheckStatus { *; }
 -keep class com.envi.wispr.processing.ProcessingEvidenceStamp { *; }
+-keep class com.envi.wispr.processing.ProcessingEvidenceStamp$* { *; }
 -keep class com.envi.wispr.processing.ProcessingObservation { *; }
+-keep class com.envi.wispr.processing.ProcessingObservation$* { *; }
 -keep class com.envi.wispr.providers.Provider { *; }
 -keep class com.envi.wispr.providers.SelfHostedProtocol { *; }
 -keep class com.envi.wispr.cleanup.CleanupOptions { *; }
 -keep class com.envi.wispr.cleanup.EnglishSpelling { *; }
+-keep class com.envi.wispr.cleanup.EnglishSpelling$* { *; }
 
 # Preserve retained Throwable class names: SentrySchema.THROWABLE_NAME requires
 # Throwable.javaClass.simpleName to end with Exception, Error, or Throwable.

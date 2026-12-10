@@ -117,8 +117,8 @@ jobs:
           if run.get('path') != '.github/workflows/play-internal.yml' or run.get('event') != 'push' or run.get('head_branch') != 'internal-testing':
               raise SystemExit(f"Invalid source run {run_id}: path={run.get('path')} event={run.get('event')} branch={run.get('head_branch')}")
           jobs = get_json(f'https://api.github.com/repos/{repo}/actions/runs/{run_id}/jobs?filter=all&per_page=100').get('jobs', [])
-          if not any(j.get('name') == 'build' and j.get('conclusion') == 'success' for j in jobs):
-              raise SystemExit(f"Source run {run_id} lacks a successful build job")
+          if not any(j.get('name') == 'publish' and j.get('conclusion') == 'success' for j in jobs):
+              raise SystemExit(f"Source run {run_id} lacks a successful publish job")
           with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as env_file:
               env_file.write(f"EXPECTED_COMMIT={run['head_sha']}\n")
               env_file.write(f"EXPECTED_VERSION_CODE={int(run['run_number']) + 100}\n")
@@ -126,7 +126,7 @@ jobs:
       - if: github.event_name == 'workflow_dispatch'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: unsigned-play-bundle
+          name: published-play-bundle
           path: dist
           run-id: ${{ inputs.source_run_id }}
           github-token: ${{ github.token }}
@@ -154,7 +154,11 @@ jobs:
             fi
             exit 0
           }
-          if [[ ! -f dist/build.json || ! -f dist/unsigned.aab || ! -f dist/proguard-mapping.txt || ! -f scripts/release/publish.py ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            if [[ ! -f dist/published.json || ! -f dist/signed.aab || ! -f scripts/release/publish.py ]]; then
+              fail_or_warn_push "Checkout or published-play-bundle download missing."
+            fi
+          elif [[ ! -f dist/build.json || ! -f dist/unsigned.aab || ! -f dist/proguard-mapping.txt || ! -f scripts/release/publish.py ]]; then
             fail_or_warn_push "Checkout or unsigned-play-bundle download missing; Play publication continues without Sentry symbols."
           fi
           sentry_env="$(python3 - <<'PY'
@@ -165,12 +169,23 @@ jobs:
           sys.modules['google.auth.transport.requests'].AuthorizedSession = object
           sys.path.insert(0, 'scripts/release')
           import publish
-          receipt = json.loads(Path('dist/build.json').read_text(encoding='utf-8'))
-          if receipt.get('commit') != os.environ['EXPECTED_COMMIT'] or int(receipt['version_code']) != int(os.environ['EXPECTED_VERSION_CODE']):
-              raise SystemExit('Artifact provenance does not match verified source run')
-          uuid_val = receipt['sentry_proguard_uuid']
-          mapping_sha = hashlib.sha256(Path('dist/proguard-mapping.txt').read_bytes()).hexdigest()
-          publish.read_aab_sentry_metadata(Path('dist/unsigned.aab'), uuid_val, mapping_sha)
+          if os.environ['GITHUB_EVENT_NAME'] == 'workflow_dispatch':
+              receipt = json.loads(Path('dist/published.json').read_text(encoding='utf-8'))
+              if receipt.get('status') != 'completed':
+                  raise SystemExit('Published receipt is not completed')
+              if receipt.get('commit') != os.environ['EXPECTED_COMMIT'] or int(receipt['version_code']) != int(os.environ['EXPECTED_VERSION_CODE']):
+                  raise SystemExit('Published receipt provenance does not match verified source run')
+              uuid_val = receipt['sentry_proguard_uuid']
+              mapping_sha = receipt['proguard_mapping_sha256']
+              _, _, map_bytes = publish.read_aab_sentry_metadata(Path('dist/signed.aab'), uuid_val, mapping_sha)
+              Path('dist/proguard-mapping.txt').write_bytes(map_bytes)
+          else:
+              receipt = json.loads(Path('dist/build.json').read_text(encoding='utf-8'))
+              if receipt.get('commit') != os.environ['EXPECTED_COMMIT'] or int(receipt['version_code']) != int(os.environ['EXPECTED_VERSION_CODE']):
+                  raise SystemExit('Artifact provenance does not match verified source run')
+              uuid_val = receipt['sentry_proguard_uuid']
+              mapping_sha = hashlib.sha256(Path('dist/proguard-mapping.txt').read_bytes()).hexdigest()
+              publish.read_aab_sentry_metadata(Path('dist/unsigned.aab'), uuid_val, mapping_sha)
           print(f'SENTRY_PROGUARD_UUID={shlex.quote(uuid_val)}')
           PY
           )"

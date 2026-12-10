@@ -394,6 +394,11 @@ class OnboardingBitmapHygieneDeviceTest {
             }
         }
 
+        // Wait for initial scene 0 poster before selecting scene 1 so we verify scene 1 replaces it.
+        compose.waitUntil(timeoutMillis = 10_000) { posterHolder.snapshot() != null }
+        val scene0Poster = posterHolder.snapshot()
+        assertNotNull("Expected initial scene 0 poster before selecting scene 1", scene0Poster)
+
         // Register ON_START observer before waiting on playback so stop runs immediately once checkpoint lands.
         val host = videoHost!!
         val readOnStart = observeNextOnStart { videoHost }
@@ -405,7 +410,8 @@ class OnboardingBitmapHygieneDeviceTest {
             compose.runOnUiThread {
                 val clip = host.current
                 val player = clip?.player
-                if (host.index == 1 && posterHolder.snapshot() != null && clip != null && clip.prepared && clip.started && clip.firstFrameRendered && host.outgoing == null && host.childCount == 1 && player != null) {
+                val currentPoster = posterHolder.snapshot()
+                if (host.index == 1 && currentPoster != null && currentPoster !== scene0Poster && clip != null && clip.prepared && clip.started && clip.firstFrameRendered && host.outgoing == null && host.childCount == 1 && player != null) {
                     val pos = player.currentPosition
                     val dur = player.duration
                     ready = pos > 800 && dur > pos + 2_200
@@ -1010,6 +1016,16 @@ class OnboardingBitmapHygieneDeviceTest {
             compose.mainClock.advanceTimeByFrame()
             compose.onNodeWithText("99+ apps. One button.").assertIsDisplayed()
             assertIconWallRenderedNonUniformPixels(bgColor, minDistinctColors = 11)
+
+            // Advance past the 4-second Apps scene: icons release and resuming in later scenes must NOT reload them.
+            repeat(45) { compose.mainClock.advanceTimeBy(100L) }
+            compose.waitUntil(timeoutMillis = 10_000) { model.iconWall.snapshot().isEmpty() }
+            compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+            assertTrue(model.iconWall.snapshot().isEmpty())
+            compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+            compose.mainClock.advanceTimeBy(200L)
+            compose.waitForIdle()
+            assertTrue("Resuming demo after Apps scene must not reload launcher icons", model.iconWall.snapshot().isEmpty())
         } finally {
             compose.mainClock.autoAdvance = true
         }

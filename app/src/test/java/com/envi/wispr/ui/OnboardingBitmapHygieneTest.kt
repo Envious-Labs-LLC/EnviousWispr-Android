@@ -472,8 +472,9 @@ class OnboardingBitmapHygieneTest {
         val demo = File("src/main/java/com/envi/wispr/ui/OnboardingDemo.kt").readText()
         val story = File("src/main/java/com/envi/wispr/ui/OnboardingWelcomeStory.kt").readText()
 
-        // OnboardingScreen gates demo icons on started + {PERMISSIONS, DEMO} and clears synchronously on stop/dispose.
-        assertTrue(screen.contains("val needsDemoIcons = stage == OnboardingStage.PERMISSIONS || stage == OnboardingStage.DEMO"))
+        // OnboardingScreen gates demo icons on started + {PERMISSIONS, DEMO && Apps} and clears synchronously on stop/dispose.
+        assertTrue(screen.contains("val needsDemoIcons = stage == OnboardingStage.PERMISSIONS || (stage == OnboardingStage.DEMO && demoShowsApps)"))
+        assertTrue(screen.contains("onSceneChange = { demoShowsApps = it == DemoScene.APPS }"))
         assertTrue(screen.contains("LifecycleStartEffect(needsDemoIcons)"))
         assertTrue(screen.contains("onStopOrDispose { model.clearDemoIcons() }"))
         assertFalse(screen.contains("model.demoIcons.collectAsStateWithLifecycle"))

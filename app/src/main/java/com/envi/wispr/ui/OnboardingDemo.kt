@@ -86,9 +86,10 @@ internal fun OnboardingDemo(
     look: BubbleLook,
     palette: DemoPalette,
     onFinished: () -> Unit,
+    onSceneChange: (DemoScene) -> Unit = {},
 ) {
     val wall = remember(icons) { ClearableIconWall().apply { set(icons) } }
-    OnboardingDemo(wall, wall.wallVersion.value, look, palette, onFinished)
+    OnboardingDemo(wall, wall.wallVersion.value, look, palette, onFinished, onSceneChange)
 }
 
 /**
@@ -106,6 +107,7 @@ internal fun OnboardingDemo(
     look: BubbleLook,
     palette: DemoPalette,
     onFinished: () -> Unit,
+    onSceneChange: (DemoScene) -> Unit = {},
 ) {
     val reduced = onboardingReducedMotion()
     var elapsed by remember {
@@ -130,6 +132,9 @@ internal fun OnboardingDemo(
         onFinished()
     }
     val moment = DemoScript.at(elapsed)
+    LaunchedEffect(moment.scene) {
+        onSceneChange(moment.scene)
+    }
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
         DemoCaption(moment, palette)
         Box(Modifier.weight(1f).fillMaxWidth().padding(top = 8.dp)) {

@@ -95,9 +95,10 @@ internal fun OnboardingScreen(
         if (stage == OnboardingStage.PRACTICE) model.enterPractice()
         onPauseOrDispose { if (stage == OnboardingStage.PRACTICE) model.leavePractice() }
     }
-    // The demo's first scene is a wall of the phone's own app icons; they load while the permissions
-    // or demo show while started, and release synchronously on ON_STOP, stage exit, or disposal.
-    val needsDemoIcons = stage == OnboardingStage.PERMISSIONS || stage == OnboardingStage.DEMO
+    // The demo's first scene is a wall of the phone's own app icons; they load while permissions or the
+    // Apps demo scene show while started, and release synchronously on ON_STOP, scene exit, or disposal.
+    var demoShowsApps by remember(stage) { mutableStateOf(true) }
+    val needsDemoIcons = stage == OnboardingStage.PERMISSIONS || (stage == OnboardingStage.DEMO && demoShowsApps)
     val wallVersion by model.wallVersion.collectAsStateWithLifecycle(minActiveState = Lifecycle.State.CREATED)
     LifecycleStartEffect(needsDemoIcons) {
         if (needsDemoIcons) model.loadDemoIcons()
@@ -121,9 +122,7 @@ internal fun OnboardingScreen(
                         energetic = stage == OnboardingStage.DOWNLOADS || model.practicePhase == RecordingOverlayState.Phase.RECORDING)
                     if (stage == OnboardingStage.DEMO) {
                         Box(Modifier.weight(1f).widthIn(max = 480.dp).fillMaxWidth().padding(top = 8.dp)) {
-                            OnboardingDemo(model.iconWall, wallVersion, look, DemoPalette(background, surface, foreground, muted, accent, border)) {
-                                onStepChange(OnboardingStage.PRACTICE.ordinal)
-                            }
+                            OnboardingDemo(model.iconWall, wallVersion, look, DemoPalette(background, surface, foreground, muted, accent, border), onFinished = { onStepChange(OnboardingStage.PRACTICE.ordinal) }, onSceneChange = { demoShowsApps = it == DemoScene.APPS })
                         }
                     } else Column((if (wholePageScroll) Modifier else Modifier.weight(1f).verticalScroll(bodyScroll))
                         .widthIn(max = 480.dp).fillMaxWidth(),

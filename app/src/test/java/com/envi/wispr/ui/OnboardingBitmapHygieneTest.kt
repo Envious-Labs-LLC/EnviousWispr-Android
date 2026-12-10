@@ -348,6 +348,34 @@ class OnboardingBitmapHygieneTest {
         assertNull(host.current)
         assertTrue(host.onClipSurfaceDestroyed(clip3))
 
+        // Reduce Motion pause (animate=false, explicitPause=false) keeps poster static across stop/start,
+        // whereas explicit Pause (explicitPause=true) restores a paused frame across stop/start.
+        host.updatePlayback(foregrounded = true, paused = false)
+        assertNotNull(host.current)
+        host.animate = false
+        host.explicitPause = false
+        host.updatePlayback(foregrounded = true, paused = true)
+        host.updatePlayback(foregrounded = false, paused = true)
+        assertNull(host.current)
+        host.updatePlayback(foregrounded = true, paused = true)
+        assertNull(host.current)
+
+        host.explicitPause = false
+        host.updatePlayback(foregrounded = true, paused = false)
+        assertNotNull(host.current)
+        host.explicitPause = true
+        host.updatePlayback(foregrounded = true, paused = true)
+        host.updatePlayback(foregrounded = false, paused = true)
+        assertNull(host.current)
+        host.updatePlayback(foregrounded = true, paused = true)
+        val restoredPaused = host.current
+        assertNotNull(restoredPaused)
+        restoredPaused!!.surfaceListener!!.onSurfaceTextureAvailable(SurfaceTexture(0), 640, 360)
+        host.onClipPrepared(restoredPaused, restoredPaused.player!!)
+        host.onClipCompletion(restoredPaused, restoredPaused.player!!)
+        assertTrue(restoredPaused.fallbackSeekRetried)
+        assertFalse(host.ended)
+
         // Terminal release() permanently prevents further select/updatePlayback.
         host.release()
         assertTrue(host.released)

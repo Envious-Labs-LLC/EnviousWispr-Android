@@ -180,6 +180,14 @@ class OnboardingBitmapHygieneDeviceTest {
         }
     }
 
+    private fun assertMediaPlayerReleased(label: String, player: MediaPlayer) {
+        val failure = runCatching { player.isPlaying }.exceptionOrNull()
+        assertTrue(
+            "Expected $label MediaPlayer to enter native released state (IllegalStateException on isPlaying), got $failure",
+            failure is IllegalStateException,
+        )
+    }
+
     private data class OnStartSnapshot(
         val activeForeground: Boolean,
         val playing: Boolean,
@@ -583,6 +591,14 @@ class OnboardingBitmapHygieneDeviceTest {
         val preStopClip = targetedClipRef.get()!!
         assertTrue("Expected native prepareAsync to complete before holding callback", targetPreparedByNative.await(10, TimeUnit.SECONDS))
         assertFalse("Clip must still be un-prepared in host before ON_STOP", preStopClip.prepared)
+        var preStopCurrentPlayer: MediaPlayer? = null
+        var preStopOutgoingPlayer: MediaPlayer? = null
+        compose.runOnUiThread {
+            preStopCurrentPlayer = preStopClip.player
+            preStopOutgoingPlayer = host.outgoing?.player
+        }
+        assertNotNull("Expected current MediaPlayer before ON_STOP", preStopCurrentPlayer)
+        assertNotNull("Expected outgoing MediaPlayer while target clip prepares", preStopOutgoingPlayer)
         val readOnStart = observeNextOnStart { videoHost }
 
         compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
@@ -593,6 +609,8 @@ class OnboardingBitmapHygieneDeviceTest {
         assertNull(host.current)
         assertNull(host.outgoing)
         assertNull(posterHolder.snapshot())
+        assertMediaPlayerReleased("pre-stop current", preStopCurrentPlayer!!)
+        assertMediaPlayerReleased("pre-stop outgoing", preStopOutgoingPlayer!!)
 
         // Return to RESUMED: verify synchronous ON_START state and visible resumed playback (alpha == 1f, isPlaying == true).
         compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
@@ -657,6 +675,37 @@ class OnboardingBitmapHygieneDeviceTest {
                 ready
             }
             val host = videoHost!!
+            // Subcase A: Reduce Motion enabled BEFORE ON_STOP must keep welcome poster static after stop/start.
+            runShell("settings put global animator_duration_scale 0")
+            compose.onNodeWithText("Play").assertIsDisplayed()
+            compose.runOnIdle {
+                assertFalse("Enabling Reduce Motion before ON_STOP must clear host.playing", host.playing)
+                assertFalse("Active clip must pause when Reduce Motion turns on", host.current?.player?.isPlaying ?: false)
+            }
+            val readBeforeStopStart = observeNextOnStart { videoHost }
+            compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+            assertNull(host.current)
+            compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+            val beforeStopStartSnap = readBeforeStopStart()
+            assertNotNull(beforeStopStartSnap)
+            assertFalse("Reduce Motion enabled before ON_STOP must keep host paused on ON_START", beforeStopStartSnap!!.playing)
+            assertFalse("Reduce Motion enabled before ON_STOP must keep poster static (no MediaPlayer allocated)", beforeStopStartSnap.hasCurrentClip)
+            compose.runOnIdle {
+                assertFalse(host.playing)
+                assertNull(host.current)
+            }
+
+            // Re-enable animations, let autoplay resume, then test Subcase B: setting changed WHILE STOPPED.
+            runShell("settings put global animator_duration_scale 1.0")
+            compose.waitUntil(timeoutMillis = 10_000) {
+                var ready = false
+                compose.runOnUiThread {
+                    val active = host.current
+                    val player = active?.player
+                    ready = host.playing && active != null && active.prepared && active.started && active.firstFrameRendered && player != null && player.isPlaying
+                }
+                ready
+            }
             val readOnStart = observeNextOnStart { videoHost }
 
             compose.mainClock.autoAdvance = false

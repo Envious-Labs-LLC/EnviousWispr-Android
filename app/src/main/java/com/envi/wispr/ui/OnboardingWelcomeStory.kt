@@ -154,7 +154,10 @@ internal fun OnboardingWelcomeStoryContent(
             if (updateComposeState) {
                 manualPause = null
             }
-            host?.clearPausedClipRestore()
+        }
+        host?.let {
+            it.animate = !liveReduced
+            it.explicitPause = manualPauseRef.get() == true
         }
         return liveReduced to (manualPauseRef.get() ?: liveReduced)
     }
@@ -164,12 +167,12 @@ internal fun OnboardingWelcomeStoryContent(
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
     val posterJobRef = remember { AtomicReference<Job?>(null) }
     LaunchedEffect(reduced) {
-        val (liveReduced, effectivePaused) = syncLiveReducedState(updateComposeState = true)
+        val (_, effectivePaused) = syncLiveReducedState(updateComposeState = true)
         if (reduced && manualPause == false) {
             manualPauseRef.set(null)
             manualPause = null
+            host?.explicitPause = false
         }
-        host?.animate = !liveReduced
         host?.updatePlayback(foregrounded = foregrounded, paused = effectivePaused)
     }
     LaunchedEffect(index, foregrounded, foregroundGeneration, containerSize) {
@@ -202,16 +205,14 @@ internal fun OnboardingWelcomeStoryContent(
                 Lifecycle.Event.ON_START -> {
                     foregrounded = true
                     foregroundGeneration++
-                    val (liveReduced, currentPaused) = syncLiveReducedState(updateComposeState = true)
-                    host?.animate = !liveReduced
+                    val (_, currentPaused) = syncLiveReducedState(updateComposeState = true)
                     host?.updatePlayback(foregrounded = true, paused = currentPaused)
                 }
                 Lifecycle.Event.ON_STOP -> {
                     foregrounded = false
                     posterJobRef.getAndSet(null)?.cancel()
                     posterHolder.clear()
-                    val (liveReduced, currentPaused) = syncLiveReducedState(updateComposeState = true)
-                    host?.animate = !liveReduced
+                    val (_, currentPaused) = syncLiveReducedState(updateComposeState = true)
                     host?.updatePlayback(foregrounded = false, paused = currentPaused)
                 }
                 Lifecycle.Event.ON_CREATE,
@@ -263,6 +264,7 @@ internal fun OnboardingWelcomeStoryContent(
                 factory = {
                     val (liveReduced, initialPaused) = syncLiveReducedState(updateComposeState = false)
                     WelcomeVideoHost(it, !liveReduced, prepareMedia = prepareMedia) { scene -> index = scene }.also { created ->
+                        created.explicitPause = manualPauseRef.get() == true
                         host = created
                         onHost(created)
                         created.updatePlayback(foregrounded = foregrounded, paused = initialPaused)
@@ -275,8 +277,7 @@ internal fun OnboardingWelcomeStoryContent(
                     val snapshotPaused = paused
                     @Suppress("UNUSED_VARIABLE")
                     val snapshotReduced = reduced
-                    val (liveReduced, effectivePaused) = syncLiveReducedState(updateComposeState = false)
-                    it.animate = !liveReduced
+                    val (_, effectivePaused) = syncLiveReducedState(updateComposeState = false)
                     it.updatePlayback(foregrounded = foregrounded, paused = effectivePaused)
                 },
                 modifier = Modifier.fillMaxSize(),
@@ -291,11 +292,11 @@ internal fun OnboardingWelcomeStoryContent(
                 }
             }
             TextButton(onClick = {
-                val (liveReduced, currentPaused) = syncLiveReducedState(updateComposeState = false)
+                val (_, currentPaused) = syncLiveReducedState(updateComposeState = false)
                 val nextManual = !currentPaused
                 manualPauseRef.set(nextManual)
                 manualPause = nextManual
-                host?.animate = !liveReduced
+                host?.explicitPause = nextManual
                 host?.updatePlayback(foregrounded = foregrounded, paused = nextManual)
             }) { Text(if (paused) "Play" else "Pause", color = accent, fontSize = 12.sp) }
         }
@@ -306,6 +307,7 @@ internal fun OnboardingWelcomeStoryContent(
 internal class WelcomeVideoHost(
     private val hostContext: Context,
     var animate: Boolean,
+    var explicitPause: Boolean = false,
     private val prepareMedia: (MediaPlayer, Context, Int, () -> Unit) -> Unit = { player, appContext, videoRes, onPrepared ->
         player.setOnPreparedListener { onPrepared() }
         player.setDataSource(appContext, Uri.parse("android.resource://${appContext.packageName}/$videoRes"))
@@ -351,17 +353,13 @@ internal class WelcomeVideoHost(
         private set
     private var restorePausedClipOnForeground = false
 
-    internal fun clearPausedClipRestore() {
-        restorePausedClipOnForeground = false
-    }
-
     fun updatePlayback(foregrounded: Boolean, paused: Boolean) {
         if (released) return
         activeForeground = foregrounded
         if (!foregrounded) {
             val active = current
             if (active != null) {
-                restorePausedClipOnForeground = true
+                restorePausedClipOnForeground = animate || explicitPause
                 if (active.prepared) {
                     savedPositionMs = runCatching { active.player?.currentPosition ?: 0 }
                         .getOrDefault(0)
@@ -377,7 +375,7 @@ internal class WelcomeVideoHost(
         val active = current
         if (!playing) {
             if (active == null) {
-                if (restorePausedClipOnForeground) {
+                if (restorePausedClipOnForeground && (animate || explicitPause)) {
                     selectInternal(index, resetPosition = false)
                 }
             } else if (ended) {

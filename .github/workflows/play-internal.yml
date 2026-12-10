@@ -267,7 +267,7 @@ jobs:
     needs: [build, upload-sentry-symbols]
     if: ${{ github.event_name == 'push' && !cancelled() && needs.build.result == 'success' && needs.upload-sentry-symbols.outputs.secrets_configured == 'true' && github.repository == 'Envious-Labs-LLC/EnviousWispr-Android' && github.ref == 'refs/heads/internal-testing' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 25
     environment: play-internal
     permissions:
       contents: read
@@ -304,6 +304,7 @@ jobs:
           project_id: ageless-domain-493017-j8
       - name: Sign and publish to internal testing
         id: play_publish
+        timeout-minutes: 10
         run: python3 scripts/release/publish.py
       - name: Record confirmed Play publication outputs
         id: play_meta
@@ -326,6 +327,7 @@ jobs:
         id: save_receipt
         if: ${{ !cancelled() && steps.play_publish.outcome == 'success' }}
         continue-on-error: true
+        timeout-minutes: 2
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: published-play-receipt
@@ -336,6 +338,7 @@ jobs:
         id: save_bundle
         if: ${{ !cancelled() && steps.play_publish.outcome == 'success' }}
         continue-on-error: true
+        timeout-minutes: 5
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: published-play-bundle
@@ -379,18 +382,6 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - if: github.event_name == 'push' && needs.publish.outputs.receipt_uploaded == 'true'
-        continue-on-error: true
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: published-play-receipt
-          path: dist
-      - if: github.event_name == 'push' && needs.publish.outputs.bundle_uploaded == 'true' && hashFiles('dist/published.json') == ''
-        continue-on-error: true
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: published-play-bundle
-          path: dist
       - name: Create and finalize Sentry release after confirmed Play publish
         timeout-minutes: 5
         env:
@@ -408,8 +399,7 @@ jobs:
           PUSH_RELEASED_AT: ${{ needs.publish.outputs.released_at }}
         run: |
           sentry_env="$(python3 - <<'PY'
-          import json, os, re, shlex
-          from pathlib import Path
+          import os, re, shlex
           if os.environ['GITHUB_EVENT_NAME'] == 'workflow_dispatch':
               version_name = os.environ['DISPATCH_VERSION_NAME'].strip()
               version_code = os.environ['DISPATCH_VERSION_CODE'].strip()
@@ -417,14 +407,6 @@ jobs:
               released_at = os.environ['DISPATCH_RELEASED_AT'].strip()
               if not version_name or not re.fullmatch(r'[0-9]+', version_code) or not re.fullmatch(r'[0-9a-f]{40}', build_commit):
                   raise SystemExit('Verified Sentry recovery outputs missing or malformed')
-          elif Path('dist/published.json').is_file():
-              published = json.loads(Path('dist/published.json').read_text(encoding='utf-8'))
-              if published.get('commit') != os.environ['GITHUB_SHA'] or int(published['version_code']) != int(os.environ['GITHUB_RUN_NUMBER']) + 100:
-                  raise SystemExit('Published receipt provenance mismatch')
-              version_name = published['version_name']
-              version_code = str(published['version_code'])
-              build_commit = published['commit']
-              released_at = str(published.get('published_at') or '').strip()
           else:
               version_name = os.environ['PUSH_VERSION_NAME'].strip()
               version_code = os.environ['PUSH_VERSION_CODE'].strip()

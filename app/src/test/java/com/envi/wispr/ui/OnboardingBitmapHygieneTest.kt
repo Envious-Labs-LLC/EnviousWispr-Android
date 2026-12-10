@@ -323,9 +323,11 @@ class OnboardingBitmapHygieneTest {
         assertFalse(clip2.firstFrameRendered)
         host.onClipSurfaceUpdated(clip2, 500_000L)
         assertFalse(clip2.firstFrameRendered)
-        // Once a nonzero changed video frame arrives after seek completion, clip reveals.
+        // Once a nonzero changed video frame arrives after seek completion, clip primes-pause and reveals.
         host.onClipSurfaceUpdated(clip2, 2_000_000L)
         assertTrue(clip2.firstFrameRendered)
+        assertFalse(clip2.pauseOnFirstFrame)
+        assertFalse(host.playing)
 
         // Case 2: Surface update OR MEDIA_INFO_VIDEO_RENDERING_START arrives BEFORE seek completion -> must NOT reveal until seek completion confirms.
         host.select(2)

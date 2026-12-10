@@ -289,6 +289,7 @@ internal class WelcomeVideoHost(
         var prepared: Boolean = false,
         var started: Boolean = false,
         var seekCompleted: Boolean = false,
+        var pauseOnFirstFrame: Boolean = false,
         var preSeekTimestampNs: Long = 0L,
         var decodedFrameReady: Boolean = false,
         var postFrameCheckScheduled: Boolean = false,
@@ -344,7 +345,7 @@ internal class WelcomeVideoHost(
                 }
             } else if (ended) {
                 selectInternal(index, resetPosition = true)
-            } else if (active.started) {
+            } else if (active.started && !active.pauseOnFirstFrame) {
                 runCatching { active.player?.pause() }
             }
             return
@@ -353,6 +354,7 @@ internal class WelcomeVideoHost(
         if (active == null || ended) {
             selectInternal(if (ended) (index + 1) % welcomeScenes.size else index, resetPosition = ended)
         } else if (active.prepared) {
+            active.pauseOnFirstFrame = false
             runCatching {
                 active.player?.start()
                 active.started = true
@@ -431,6 +433,7 @@ internal class WelcomeVideoHost(
         clip.preSeekTimestampNs = clip.view.surfaceTexture?.timestamp ?: 0L
         clip.decodedFrameReady = false
         clip.postFrameCheckScheduled = false
+        clip.pauseOnFirstFrame = !playing
         clip.seekCompleted = seekTargetMs <= 0
         if (seekTargetMs > 0) {
             if (!playing) {
@@ -454,7 +457,15 @@ internal class WelcomeVideoHost(
     internal fun onClipSeekComplete(clip: Clip, expectedPlayer: MediaPlayer) {
         if (released || clip.retired || !activeForeground || current !== clip || clip.player !== expectedPlayer) return
         clip.seekCompleted = true
-        tryRevealClip(clip, expectedPlayer)
+        if (!playing && !clip.decodedFrameReady && clip.pauseOnFirstFrame && !clip.started) {
+            // NuPlayer does not decode a frame on seekTo() before start() for video-only clips; prime until the first frame renders.
+            runCatching {
+                expectedPlayer.start()
+                clip.started = true
+            }
+        } else {
+            tryRevealClip(clip, expectedPlayer)
+        }
     }
 
     internal fun onClipSurfaceUpdated(clip: Clip, frameTimestampNs: Long) {
@@ -462,6 +473,7 @@ internal class WelcomeVideoHost(
         val player = clip.player ?: return
         if (isChangedVideoTimestamp(clip, frameTimestampNs)) {
             clip.decodedFrameReady = true
+            pausePrimedClipIfNeeded(clip, player)
             tryRevealClip(clip, player)
         } else if (!clip.postFrameCheckScheduled) {
             schedulePostFrameCheck(clip, player)
@@ -474,6 +486,7 @@ internal class WelcomeVideoHost(
             val ts = clip.view.surfaceTexture?.timestamp ?: 0L
             if (isChangedVideoTimestamp(clip, ts)) {
                 clip.decodedFrameReady = true
+                pausePrimedClipIfNeeded(clip, expectedPlayer)
                 tryRevealClip(clip, expectedPlayer)
             } else if (!clip.postFrameCheckScheduled) {
                 schedulePostFrameCheck(clip, expectedPlayer)
@@ -483,6 +496,15 @@ internal class WelcomeVideoHost(
 
     private fun isChangedVideoTimestamp(clip: Clip, timestampNs: Long): Boolean =
         timestampNs > 0L && timestampNs != clip.preSeekTimestampNs
+
+    private fun pausePrimedClipIfNeeded(clip: Clip, expectedPlayer: MediaPlayer) {
+        if (clip.pauseOnFirstFrame && !playing) {
+            clip.pauseOnFirstFrame = false
+            if (clip.started) {
+                runCatching { expectedPlayer.pause() }
+            }
+        }
+    }
 
     private fun schedulePostFrameCheck(clip: Clip, expectedPlayer: MediaPlayer) {
         clip.postFrameCheckScheduled = true
@@ -494,6 +516,7 @@ internal class WelcomeVideoHost(
             val postTs = clip.view.surfaceTexture?.timestamp ?: 0L
             if (isChangedVideoTimestamp(clip, postTs)) {
                 clip.decodedFrameReady = true
+                pausePrimedClipIfNeeded(clip, expectedPlayer)
                 tryRevealClip(clip, expectedPlayer)
             }
         }

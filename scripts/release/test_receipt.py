@@ -581,6 +581,11 @@ class ReleaseBundleParityTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 retry_sentry.verify_proguard_mapping_available(None, 'org', 'proj', 'tok', self.UUID)
 
+    def test_build_script_always_mints_fresh_sentry_uuid(self):
+        build_sh = (Path(__file__).resolve().parent / 'build.sh').read_text(encoding='utf-8')
+        self.assertIn('SENTRY_PROGUARD_UUID="$(python3 -c \'import uuid; print(uuid.uuid4())\')"', build_sh)
+        self.assertNotIn('${SENTRY_PROGUARD_UUID:-', build_sh)
+
 
 if __name__ == '__main__':
     if '--unit-test' in sys.argv:

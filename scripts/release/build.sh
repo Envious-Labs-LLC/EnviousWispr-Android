@@ -14,7 +14,8 @@ source "$(dirname "$0")/../ci/setup-android-deps.sh"
 : "${TELEMETRY_SENTRY_DSN:?TELEMETRY_SENTRY_DSN repository variable required for a Play build}"
 # #574 Play route D7: the workflow states self-learning on or off for every Play build; the receipt records it.
 : "${DICTIONARY_LEARNING:?DICTIONARY_LEARNING (true or false) required for a Play build}"
-export SENTRY_PROGUARD_UUID="${SENTRY_PROGUARD_UUID:-$(python3 -c 'import uuid; print(uuid.uuid4())')}"
+SENTRY_PROGUARD_UUID="$(python3 -c 'import uuid; print(uuid.uuid4())')"
+export SENTRY_PROGUARD_UUID
 ./gradlew :app:testReleaseUnitTest :app:lintVitalRelease :app:bundleRelease --rerun-tasks --console=plain --max-workers=2 \
   -PplayVersionCode="$PLAY_VERSION_CODE" \
   -PtelemetryPostHogKey="$TELEMETRY_POSTHOG_KEY" \

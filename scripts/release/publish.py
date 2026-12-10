@@ -1,4 +1,5 @@
 """Sign one verified GitHub build and publish only to this app's internal track."""
+import argparse
 import base64
 import hashlib
 import json
@@ -247,14 +248,12 @@ def sign(source, output, material):
                 raise RuntimeError('Signing changed the bundle payload')
 
 
-def main():
-    os.umask(0o077)
-    if os.environ.get('GITHUB_REPOSITORY') != 'Envious-Labs-LLC/EnviousWispr-Android' or os.environ.get('GITHUB_REF') != 'refs/heads/internal-testing':
-        raise RuntimeError('Publishing is restricted to the internal-testing branch')
+def validate_unsigned_dist(expected_commit, expected_version_code):
+    """Validate dist/build.json, unsigned.aab, proguard-mapping.txt, and release notes."""
     receipt = json.loads((DIST / 'build.json').read_text())
-    source, signed = DIST / 'unsigned.aab', DIST / 'signed.aab'
+    source = DIST / 'unsigned.aab'
     version = int(receipt['version_code'])
-    if receipt['commit'] != os.environ['GITHUB_SHA'] or version != int(os.environ['GITHUB_RUN_NUMBER']) + 100:
+    if receipt['commit'] != expected_commit or version != int(expected_version_code):
         raise RuntimeError('Artifact does not belong to this workflow run')
     if hashlib.sha256(source.read_bytes()).hexdigest() != receipt['sha256']:
         raise RuntimeError('Unsigned artifact changed')
@@ -273,6 +272,63 @@ def main():
         raise RuntimeError(f'AAB uncompressed DEX {uncompressed_dex_bytes} violates >0 and <{PLAY_UNCOMPRESSED_DEX_LIMIT_BYTES} limit')
     version_name = require_bundle(source, version, receipt['dictionary_learning'])
     notes = compiled_release_notes(version_name, receipt)
+    return receipt, source, version, version_name, notes, expected_uuid, expected_map_sha256
+
+
+def verify_track_release_confirmed(session, version, notes):
+    """Read-only verification edit against Google Play internal track without mutating releases."""
+    verification = read_api(session, 'POST', ROOT, json={})['id']
+    try:
+        state = read_api(session, 'GET', f'{ROOT}/{verification}/tracks/{TRACK}')
+        return release_confirmed(state, version, notes)
+    finally:
+        # Best effort, like the main edit's cleanup below: the verification edit is read-only, and a 5xx on
+        # its delete (run 137, 2026-09-30: HTTP 503) must not turn a confirmed publication into a failure (#390).
+        try:
+            api(session, 'DELETE', f'{ROOT}/{verification}')
+        except Exception:
+            pass
+
+
+def verify_published_only(expected_commit, expected_version_code):
+    """Verify an already-published version exists as completed on Google Play without republishing."""
+    if os.environ.get('GITHUB_REPOSITORY') != 'Envious-Labs-LLC/EnviousWispr-Android' or os.environ.get('GITHUB_REF') != 'refs/heads/internal-testing':
+        raise RuntimeError('Play verification is restricted to the internal-testing branch')
+    receipt, _, version, version_name, notes, expected_uuid, expected_map_sha256 = validate_unsigned_dist(
+        expected_commit, expected_version_code
+    )
+    credentials, _ = google.auth.default(scopes=['https://www.googleapis.com/auth/androidpublisher'])
+    session = AuthorizedSession(credentials)
+    if not verify_track_release_confirmed(session, version, notes):
+        raise RuntimeError(f'Version {version} is not confirmed as completed on Google Play internal track; refusing Sentry recovery')
+    verified = dict(
+        receipt,
+        package=PACKAGE,
+        track=TRACK,
+        version_name=version_name,
+        release_notes=notes,
+        sentry_proguard_uuid=expected_uuid,
+        proguard_mapping_sha256=expected_map_sha256,
+        status='completed',
+    )
+    (DIST / 'verified-published.json').write_text(json.dumps(verified, indent=2) + '\n')
+    print(f'Verified existing {PACKAGE} version {version} ({version_name}) on Google Play internal testing')
+
+
+def main():
+    parser = argparse.ArgumentParser(description='Publish or verify internal testing bundle')
+    parser.add_argument('--verify-only', action='store_true', help='Read-only Play verification for Sentry recovery')
+    args = parser.parse_args()
+    os.umask(0o077)
+    if args.verify_only:
+        verify_published_only(os.environ['EXPECTED_COMMIT'], int(os.environ['EXPECTED_VERSION_CODE']))
+        return
+    if os.environ.get('GITHUB_REPOSITORY') != 'Envious-Labs-LLC/EnviousWispr-Android' or os.environ.get('GITHUB_REF') != 'refs/heads/internal-testing':
+        raise RuntimeError('Publishing is restricted to the internal-testing branch')
+    receipt, source, version, version_name, notes, expected_uuid, expected_map_sha256 = validate_unsigned_dist(
+        os.environ['GITHUB_SHA'], int(os.environ['GITHUB_RUN_NUMBER']) + 100
+    )
+    signed = DIST / 'signed.aab'
     credentials, _ = google.auth.default(scopes=['https://www.googleapis.com/auth/cloud-platform', 'https://www.googleapis.com/auth/androidpublisher'])
     session = AuthorizedSession(credentials)
     edit = api(session, 'POST', ROOT, json={})['id']
@@ -316,17 +372,7 @@ def main():
             api(session, 'POST', f'{ROOT}/{edit}:commit?{COMMIT_QUERY}')
         except Exception as error:
             commit_error = str(error)
-        verification = read_api(session, 'POST', ROOT, json={})['id']
-        try:
-            state = read_api(session, 'GET', f'{ROOT}/{verification}/tracks/{TRACK}')
-            committed = release_confirmed(state, version, notes)
-        finally:
-            # Best effort, like the main edit's cleanup below: the verification edit is read-only, and a 5xx on
-            # its delete (run 137, 2026-09-30: HTTP 503) must not turn a confirmed publication into a failure (#390).
-            try:
-                api(session, 'DELETE', f'{ROOT}/{verification}')
-            except Exception:
-                pass
+        committed = verify_track_release_confirmed(session, version, notes)
         if not committed:
             reason = f' (commit: {commit_error})' if commit_error else ''
             raise RuntimeError(f'Publication not confirmed{reason}; inspect Play before retrying')

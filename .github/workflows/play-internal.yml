@@ -43,7 +43,7 @@ jobs:
         with:
           workspaces: native/dictionary-tokenizer -> ../../app/build/dictionary-cargo-target
       - name: Install bundletool for the pre-upload bundle check
-        run: curl --fail --location --silent --show-error --retry 3 https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar -o "$RUNNER_TEMP/bundletool.jar"
+        run: curl --fail --location --silent --show-error --connect-timeout 15 --max-time 60 --retry 3 https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar -o "$RUNNER_TEMP/bundletool.jar"
       - name: Assign increasing Play version
         run: echo "PLAY_VERSION_CODE=$((GITHUB_RUN_NUMBER + 100))" >> "$GITHUB_ENV"
       - name: Build and test the pushed source
@@ -66,13 +66,17 @@ jobs:
     needs: build
     if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && needs.build.result == 'success')) && github.repository == 'Envious-Labs-LLC/EnviousWispr-Android' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 18
     environment: play-internal
     permissions:
       contents: read
       actions: read
+      id-token: write
     outputs:
       secrets_configured: ${{ steps.sentry_config.outputs.secrets_configured }}
+      version_name: ${{ steps.sentry_upload.outputs.version_name }}
+      version_code: ${{ steps.sentry_upload.outputs.version_code }}
+      build_commit: ${{ steps.sentry_upload.outputs.build_commit }}
     steps:
       - name: Enforce internal-testing branch restriction
         run: |
@@ -118,6 +122,7 @@ jobs:
           name: unsigned-play-bundle
           path: dist
       - if: github.event_name == 'workflow_dispatch'
+        id: source_run
         name: Verify source run provenance for symbol retry
         env:
           GH_TOKEN: ${{ github.token }}
@@ -137,19 +142,50 @@ jobs:
           if run.get('path') != '.github/workflows/play-internal.yml' or run.get('event') != 'push' or run.get('head_branch') != 'internal-testing':
               raise SystemExit(f"Invalid source run {run_id}: path={run.get('path')} event={run.get('event')} branch={run.get('head_branch')}")
           jobs = get_json(f'https://api.github.com/repos/{repo}/actions/runs/{run_id}/jobs?filter=all&per_page=100').get('jobs', [])
-          if not any(j.get('name') == 'publish' and j.get('conclusion') == 'success' for j in jobs):
-              raise SystemExit(f"Source run {run_id} lacks a successful publish job")
+          if not any(j.get('name') == 'build' and j.get('conclusion') == 'success' for j in jobs):
+              raise SystemExit(f"Source run {run_id} lacks a successful build job")
+          artifacts = get_json(f'https://api.github.com/repos/{repo}/actions/runs/{run_id}/artifacts?per_page=100').get('artifacts', [])
+          publish_ok = any(j.get('name') == 'publish' and j.get('conclusion') == 'success' for j in jobs)
+          has_published = publish_ok and any(a.get('name') == 'published-play-bundle' and not a.get('expired') for a in artifacts)
+          if not has_published and not any(a.get('name') == 'unsigned-play-bundle' and not a.get('expired') for a in artifacts):
+              raise SystemExit(f"Source run {run_id} has neither published-play-bundle nor unsigned-play-bundle")
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out_file:
+              out_file.write(f"has_published_bundle={'true' if has_published else 'false'}\n")
           with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as env_file:
               env_file.write(f"EXPECTED_COMMIT={run['head_sha']}\n")
               env_file.write(f"EXPECTED_VERSION_CODE={int(run['run_number']) + 100}\n")
           PY
-      - if: github.event_name == 'workflow_dispatch'
+      - if: github.event_name == 'workflow_dispatch' && steps.source_run.outputs.has_published_bundle == 'true'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: published-play-bundle
           path: dist
           run-id: ${{ inputs.source_run_id }}
           github-token: ${{ github.token }}
+      - if: github.event_name == 'workflow_dispatch' && steps.source_run.outputs.has_published_bundle == 'false'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: unsigned-play-bundle
+          path: dist
+          run-id: ${{ inputs.source_run_id }}
+          github-token: ${{ github.token }}
+      - if: github.event_name == 'workflow_dispatch' && steps.source_run.outputs.has_published_bundle == 'false'
+        name: Install Play verification tools
+        timeout-minutes: 3
+        run: |
+          python3 -m pip install google-auth==2.40.3 requests==2.32.4
+          curl --fail --location --silent --show-error --connect-timeout 15 --max-time 60 --retry 3 https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar -o "$RUNNER_TEMP/bundletool.jar"
+          printf '%s  %s\n' a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29 "$RUNNER_TEMP/bundletool.jar" | sha256sum --check
+      - if: github.event_name == 'workflow_dispatch' && steps.source_run.outputs.has_published_bundle == 'false'
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ vars.PLAY_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.PLAY_SERVICE_ACCOUNT }}
+          project_id: ageless-domain-493017-j8
+      - if: github.event_name == 'workflow_dispatch' && steps.source_run.outputs.has_published_bundle == 'false'
+        name: Verify published version on Google Play (read-only)
+        timeout-minutes: 2
+        run: python3 scripts/release/publish.py --verify-only
       - name: Verify bundle mapping parity and upload to Sentry before publish
         id: sentry_upload
         continue-on-error: ${{ github.event_name == 'push' }}
@@ -176,8 +212,8 @@ jobs:
             exit 0
           }
           if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
-            if [[ ! -f dist/published.json || ! -f dist/signed.aab || ! -f scripts/release/publish.py ]]; then
-              fail_or_warn_push "Checkout or published-play-bundle download missing."
+            if [[ ! -f scripts/release/publish.py ]] || { [[ ! -f dist/published.json || ! -f dist/signed.aab ]] && [[ ! -f dist/verified-published.json || ! -f dist/unsigned.aab || ! -f dist/proguard-mapping.txt ]]; }; then
+              fail_or_warn_push "Checkout or Play-verified bundle download missing."
             fi
           elif [[ ! -f dist/build.json || ! -f dist/unsigned.aab || ! -f dist/proguard-mapping.txt || ! -f scripts/release/publish.py ]]; then
             fail_or_warn_push "Checkout or unsigned-play-bundle download missing; Play publication continues without Sentry symbols."
@@ -191,15 +227,24 @@ jobs:
           sys.path.insert(0, 'scripts/release')
           import publish
           if os.environ['GITHUB_EVENT_NAME'] == 'workflow_dispatch':
-              receipt = json.loads(Path('dist/published.json').read_text(encoding='utf-8'))
+              if Path('dist/published.json').is_file():
+                  receipt = json.loads(Path('dist/published.json').read_text(encoding='utf-8'))
+                  aab_path = Path('dist/signed.aab')
+              else:
+                  receipt = json.loads(Path('dist/verified-published.json').read_text(encoding='utf-8'))
+                  aab_path = Path('dist/unsigned.aab')
               if receipt.get('status') != 'completed':
                   raise SystemExit('Published receipt is not completed')
               if receipt.get('commit') != os.environ['EXPECTED_COMMIT'] or int(receipt['version_code']) != int(os.environ['EXPECTED_VERSION_CODE']):
                   raise SystemExit('Published receipt provenance does not match verified source run')
               uuid_val = receipt['sentry_proguard_uuid']
               mapping_sha = receipt['proguard_mapping_sha256']
-              _, _, map_bytes = publish.read_aab_sentry_metadata(Path('dist/signed.aab'), uuid_val, mapping_sha)
+              _, _, map_bytes = publish.read_aab_sentry_metadata(aab_path, uuid_val, mapping_sha)
               Path('dist/proguard-mapping.txt').write_bytes(map_bytes)
+              with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out_file:
+                  out_file.write(f"version_name={receipt['version_name']}\n")
+                  out_file.write(f"version_code={receipt['version_code']}\n")
+                  out_file.write(f"build_commit={receipt['commit']}\n")
           else:
               receipt = json.loads(Path('dist/build.json').read_text(encoding='utf-8'))
               if receipt.get('commit') != os.environ['EXPECTED_COMMIT'] or int(receipt['version_code']) != int(os.environ['EXPECTED_VERSION_CODE']):
@@ -212,10 +257,10 @@ jobs:
           )"
           eval "$sentry_env"
           if ! (
-            curl --fail --location --silent --show-error --retry 3 https://downloads.sentry-cdn.com/sentry-cli/3.5.1/sentry-cli-Linux-x86_64 -o "$RUNNER_TEMP/sentry-cli" &&
+            curl --fail --location --silent --show-error --connect-timeout 10 --max-time 35 --retry 2 --retry-delay 2 https://downloads.sentry-cdn.com/sentry-cli/3.5.1/sentry-cli-Linux-x86_64 -o "$RUNNER_TEMP/sentry-cli" &&
             printf '%s  %s\n' 50a1618336cdbb908e5559d6b941f3aa0ef5f341abeca08de40ed8c0070450b4 "$RUNNER_TEMP/sentry-cli" | sha256sum --check &&
             chmod +x "$RUNNER_TEMP/sentry-cli" &&
-            timeout 120 "$RUNNER_TEMP/sentry-cli" upload-proguard --uuid "$SENTRY_PROGUARD_UUID" dist/proguard-mapping.txt
+            timeout 90 "$RUNNER_TEMP/sentry-cli" upload-proguard --uuid "$SENTRY_PROGUARD_UUID" dist/proguard-mapping.txt
           ); then
             fail_or_warn_push "sentry-cli install or ProGuard upload failed/timed out; Play publication continues."
           fi
@@ -243,7 +288,7 @@ jobs:
       - name: Install publishing tools
         run: |
           python3 -m pip install google-auth==2.40.3 requests==2.32.4
-          curl --fail --location --silent --show-error --retry 3 https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar -o "$RUNNER_TEMP/bundletool.jar"
+          curl --fail --location --silent --show-error --connect-timeout 15 --max-time 60 --retry 3 https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar -o "$RUNNER_TEMP/bundletool.jar"
           printf '%s  %s\n' a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29 "$RUNNER_TEMP/bundletool.jar" | sha256sum --check
       - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
         with:
@@ -262,8 +307,8 @@ jobs:
           if-no-files-found: error
           retention-days: 14
   finalize-sentry-release:
-    needs: [build, publish]
-    if: ${{ github.event_name == 'push' && needs.publish.result == 'success' && github.repository == 'Envious-Labs-LLC/EnviousWispr-Android' && github.ref == 'refs/heads/internal-testing' }}
+    needs: [build, upload-sentry-symbols, publish]
+    if: ${{ !cancelled() && github.repository == 'Envious-Labs-LLC/EnviousWispr-Android' && github.ref == 'refs/heads/internal-testing' && ((github.event_name == 'push' && needs.publish.result == 'success') || (github.event_name == 'workflow_dispatch' && needs.upload-sentry-symbols.result == 'success')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: play-internal
@@ -274,25 +319,41 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - if: github.event_name == 'push'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: published-play-bundle
           path: dist
       - name: Create and finalize Sentry release after confirmed Play publish
+        timeout-minutes: 5
         env:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
           SENTRY_ORG: ${{ secrets.SENTRY_ORG || vars.SENTRY_ORG }}
           SENTRY_PROJECT: ${{ secrets.SENTRY_PROJECT || vars.SENTRY_PROJECT }}
+          RETRY_RUN_ID: ${{ github.event_name == 'workflow_dispatch' && inputs.source_run_id || github.run_id }}
+          DISPATCH_VERSION_NAME: ${{ needs.upload-sentry-symbols.outputs.version_name }}
+          DISPATCH_VERSION_CODE: ${{ needs.upload-sentry-symbols.outputs.version_code }}
+          DISPATCH_BUILD_COMMIT: ${{ needs.upload-sentry-symbols.outputs.build_commit }}
         run: |
           sentry_env="$(python3 - <<'PY'
-          import json, os, shlex
+          import json, os, re, shlex
           from pathlib import Path
-          published = json.loads(Path('dist/published.json').read_text(encoding='utf-8'))
-          if published.get('commit') != os.environ['GITHUB_SHA'] or int(published['version_code']) != int(os.environ['GITHUB_RUN_NUMBER']) + 100:
-              raise SystemExit('Published receipt provenance mismatch')
-          print(f'VERSION_NAME={shlex.quote(published["version_name"])}')
-          print(f'VERSION_CODE={shlex.quote(str(published["version_code"]))}')
-          print(f'BUILD_COMMIT={shlex.quote(published["commit"])}')
+          if os.environ['GITHUB_EVENT_NAME'] == 'workflow_dispatch':
+              version_name = os.environ['DISPATCH_VERSION_NAME'].strip()
+              version_code = os.environ['DISPATCH_VERSION_CODE'].strip()
+              build_commit = os.environ['DISPATCH_BUILD_COMMIT'].strip()
+              if not version_name or not re.fullmatch(r'[0-9]+', version_code) or not re.fullmatch(r'[0-9a-f]{40}', build_commit):
+                  raise SystemExit('Verified Sentry recovery outputs missing or malformed')
+          else:
+              published = json.loads(Path('dist/published.json').read_text(encoding='utf-8'))
+              if published.get('commit') != os.environ['GITHUB_SHA'] or int(published['version_code']) != int(os.environ['GITHUB_RUN_NUMBER']) + 100:
+                  raise SystemExit('Published receipt provenance mismatch')
+              version_name = published['version_name']
+              version_code = str(published['version_code'])
+              build_commit = published['commit']
+          print(f'VERSION_NAME={shlex.quote(version_name)}')
+          print(f'VERSION_CODE={shlex.quote(version_code)}')
+          print(f'BUILD_COMMIT={shlex.quote(build_commit)}')
           PY
           )"
           eval "$sentry_env"
@@ -303,7 +364,7 @@ jobs:
               echo
               echo "$1"
               echo
-              echo "Re-run failed job \`finalize-sentry-release\` (Play publication is already complete and will not be re-run)."
+              echo "Re-run failed job \`finalize-sentry-release\`, or run \`workflow_dispatch\` on \`internal-testing\` with \`source_run_id=${RETRY_RUN_ID}\` (Play publication is already complete and will not be re-run)."
             } >> "$GITHUB_STEP_SUMMARY"
             exit 1
           }
@@ -312,7 +373,7 @@ jobs:
           fi
           SENTRY_RELEASE="com.envi.wispr@${VERSION_NAME}+${VERSION_CODE}"
           if ! (
-            curl --fail --location --silent --show-error --retry 3 https://downloads.sentry-cdn.com/sentry-cli/3.5.1/sentry-cli-Linux-x86_64 -o "$RUNNER_TEMP/sentry-cli" &&
+            curl --fail --location --silent --show-error --connect-timeout 10 --max-time 35 --retry 2 --retry-delay 2 https://downloads.sentry-cdn.com/sentry-cli/3.5.1/sentry-cli-Linux-x86_64 -o "$RUNNER_TEMP/sentry-cli" &&
             printf '%s  %s\n' 50a1618336cdbb908e5559d6b941f3aa0ef5f341abeca08de40ed8c0070450b4 "$RUNNER_TEMP/sentry-cli" | sha256sum --check &&
             chmod +x "$RUNNER_TEMP/sentry-cli" &&
             timeout 60 "$RUNNER_TEMP/sentry-cli" releases new "$SENTRY_RELEASE" &&

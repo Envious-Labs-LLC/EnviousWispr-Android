@@ -110,6 +110,52 @@ class ReleaseBundleParityTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 publish.read_aab_sentry_metadata(aab, self.UUID, expected_sha)
 
+    def test_verify_track_release_confirmed_is_read_only(self):
+        publish = _load_publish_module()
+        calls = []
+
+        class FakeResponse:
+            def __init__(self, status_code, payload):
+                self.status_code = status_code
+                self.ok = 200 <= status_code < 300
+                self._payload = payload
+                self.content = b'{}' if payload is not None else b''
+
+            def json(self):
+                return self._payload
+
+        class FakeSession:
+            def __init__(self, state_payload):
+                self._state_payload = state_payload
+
+            def request(self, method, url, timeout=None, **kwargs):
+                calls.append((method, url))
+                if method == 'POST' and url == publish.ROOT:
+                    return FakeResponse(200, {'id': 'edit-123'})
+                if method == 'GET' and url == f'{publish.ROOT}/edit-123/tracks/{publish.TRACK}':
+                    return FakeResponse(200, self._state_payload)
+                if method == 'DELETE' and url == f'{publish.ROOT}/edit-123':
+                    return FakeResponse(204, None)
+                raise AssertionError(f'Unexpected API call: {method} {url}')
+
+        notes = 'Bug fixes and performance improvements.'
+        confirmed_state = {
+            'releases': [{
+                'versionCodes': ['999'],
+                'status': 'completed',
+                'releaseNotes': [{'language': 'en-US', 'text': notes}],
+            }]
+        }
+        self.assertTrue(publish.verify_track_release_confirmed(FakeSession(confirmed_state), 999, notes))
+        self.assertEqual(calls, [
+            ('POST', publish.ROOT),
+            ('GET', f'{publish.ROOT}/edit-123/tracks/{publish.TRACK}'),
+            ('DELETE', f'{publish.ROOT}/edit-123'),
+        ])
+        calls.clear()
+        self.assertFalse(publish.verify_track_release_confirmed(FakeSession({'releases': []}), 999, notes))
+        self.assertEqual(len(calls), 3)
+
 
 if __name__ == '__main__':
     if '--unit-test' in sys.argv:

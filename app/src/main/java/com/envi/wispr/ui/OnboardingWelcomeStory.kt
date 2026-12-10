@@ -150,15 +150,17 @@ internal fun OnboardingWelcomeStoryContent(
     var manualPause by remember { mutableStateOf<Boolean?>(null) }
     val manualPauseRef = remember { AtomicReference<Boolean?>(null) }
     val lastReducedRef = remember { AtomicReference(reduced) }
+    val pendingManualClearRef = remember { AtomicBoolean(false) }
     var host by remember { mutableStateOf<WelcomeVideoHost?>(null) }
     fun syncLiveReducedState(updateComposeState: Boolean): Pair<Boolean, Boolean> {
         val liveReduced = overrideReducedRef.get() ?: isReducedMotionEnabled(context)
         val prevReduced = lastReducedRef.getAndSet(liveReduced)
         if (!prevReduced && liveReduced && manualPauseRef.get() != true) {
             manualPauseRef.set(null)
-            if (updateComposeState) {
-                manualPause = null
-            }
+            pendingManualClearRef.set(true)
+        }
+        if (updateComposeState && pendingManualClearRef.getAndSet(false)) {
+            manualPause = null
         }
         host?.let {
             it.animate = !liveReduced
@@ -174,11 +176,6 @@ internal fun OnboardingWelcomeStoryContent(
     val posterJobRef = remember { AtomicReference<Job?>(null) }
     LaunchedEffect(reduced) {
         val (_, effectivePaused) = syncLiveReducedState(updateComposeState = true)
-        if (reduced && manualPause == false) {
-            manualPauseRef.set(null)
-            manualPause = null
-            host?.explicitPause = false
-        }
         host?.updatePlayback(foregrounded = foregrounded, paused = effectivePaused)
     }
     LaunchedEffect(index, foregrounded, foregroundGeneration, containerSize) {
@@ -338,6 +335,7 @@ internal fun OnboardingWelcomeStoryContent(
             TextButton(onClick = {
                 val (_, currentPaused) = syncLiveReducedState(updateComposeState = false)
                 val nextManual = !currentPaused
+                pendingManualClearRef.set(false)
                 manualPauseRef.set(nextManual)
                 manualPause = nextManual
                 host?.explicitPause = nextManual

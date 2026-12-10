@@ -1,6 +1,7 @@
 package com.envi.wispr.ui
 
 import android.graphics.Bitmap
+import android.media.MediaDataSource
 import android.media.MediaPlayer
 import android.net.Uri
 import android.view.View
@@ -55,9 +56,9 @@ import java.util.concurrent.atomic.AtomicReference
  * 2. Reduced motion keeps the initial welcome poster static (no MediaPlayer clip until Play is tapped),
  *    manual Pause preserves pause synchronously on ON_START and clip position across stop/start,
  *    host retirement ignores a late onPrepared callback when ON_STOP occurs before the host receives
- *    onPrepared (stopping while native MediaPlayer.prepareAsync() is still in flight on bundled raw
- *    clips is unverified here because native preparation completes sub-millisecond), and resumed
- *    explicit Play renders a visible frame (`alpha == 1f`, `isPlaying == true`) near the saved position.
+ *    onPrepared, `ON_STOP` releases cleanly while native `MediaPlayer.prepareAsync()` is still
+ *    in flight via a slow [MediaDataSource], and resumed explicit Play renders a visible frame
+ *    (`alpha == 1f`, `isPlaying == true`) near the saved position.
  */
 @RunWith(AndroidJUnit4::class)
 class OnboardingBitmapHygieneDeviceTest {
@@ -585,6 +586,11 @@ class OnboardingBitmapHygieneDeviceTest {
         val targetedClipRef = AtomicReference<WelcomeVideoHost.Clip?>(null)
         val deferredPreparedCallbackRef = AtomicReference<(() -> Unit)?>(null)
         val targetPreparedByNative = CountDownLatch(1)
+        val inFlightClipRef = AtomicReference<WelcomeVideoHost.Clip?>(null)
+        val inFlightReadingStarted = CountDownLatch(1)
+        val inFlightHoldGate = CountDownLatch(1)
+        val inFlightAbortReads = AtomicBoolean(false)
+        val inFlightNativePrepared = AtomicBoolean(false)
 
         var surfaceColor = Color.Unspecified
         compose.setContent {
@@ -600,18 +606,51 @@ class OnboardingBitmapHygieneDeviceTest {
                         prepareMedia = { player, appContext, videoRes, onPrepared ->
                             val currentClip = videoHost?.current
                             val targeted = targetedClipRef.get()
-                            val isTarget = targeted != null && currentClip === targeted
-                            player.setOnPreparedListener {
-                                if (isTarget) {
-                                    // Real prepareAsync completed natively; hold host callback delivery until after ON_STOP.
-                                    deferredPreparedCallbackRef.set(onPrepared)
-                                    targetPreparedByNative.countDown()
-                                } else {
+                            val isDeferredTarget = targeted != null && currentClip === targeted
+                            val inFlightTarget = inFlightClipRef.get()
+                            val isInFlightPrepare = inFlightTarget != null && currentClip === inFlightTarget
+                            if (isInFlightPrepare) {
+                                val videoBytes = appContext.resources.openRawResource(videoRes).use { it.readBytes() }
+                                player.setOnPreparedListener {
+                                    inFlightNativePrepared.set(true)
                                     onPrepared()
                                 }
+                                player.setDataSource(object : MediaDataSource() {
+                                    private val reads = AtomicInteger(0)
+                                    override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
+                                        if (inFlightAbortReads.get()) return -1
+                                        if (reads.incrementAndGet() == 2) {
+                                            inFlightReadingStarted.countDown()
+                                            // Keep native prepareAsync mid-read across ON_STOP while bounding release wait.
+                                            val unblockedEarly = inFlightHoldGate.await(500, TimeUnit.MILLISECONDS)
+                                            if (!unblockedEarly || inFlightAbortReads.get()) return -1
+                                        }
+                                        if (position >= videoBytes.size) return -1
+                                        val avail = (videoBytes.size - position).toInt().coerceAtMost(size)
+                                        System.arraycopy(videoBytes, position.toInt(), buffer, offset, avail)
+                                        return avail
+                                    }
+
+                                    override fun getSize(): Long = videoBytes.size.toLong()
+                                    override fun close() {
+                                        inFlightAbortReads.set(true)
+                                        inFlightHoldGate.countDown()
+                                    }
+                                })
+                                player.prepareAsync()
+                            } else {
+                                player.setOnPreparedListener {
+                                    if (isDeferredTarget) {
+                                        // Real prepareAsync completed natively; hold host callback delivery until after ON_STOP.
+                                        deferredPreparedCallbackRef.set(onPrepared)
+                                        targetPreparedByNative.countDown()
+                                    } else {
+                                        onPrepared()
+                                    }
+                                }
+                                player.setDataSource(appContext, Uri.parse("android.resource://${appContext.packageName}/$videoRes"))
+                                player.prepareAsync()
                             }
-                            player.setDataSource(appContext, Uri.parse("android.resource://${appContext.packageName}/$videoRes"))
-                            player.prepareAsync()
                         },
                         onHost = { videoHost = it },
                     )
@@ -790,6 +829,48 @@ class OnboardingBitmapHygieneDeviceTest {
             assertTrue(active.view.parent === host)
         }
         compose.onNodeWithText("Pause").assertIsDisplayed()
+
+        // Also test ON_STOP while native MediaPlayer.prepareAsync() is genuinely still in flight via MediaDataSource.
+        compose.runOnUiThread {
+            host.select(3)
+            inFlightClipRef.set(host.current)
+        }
+        val inFlightClip = inFlightClipRef.get()!!
+        assertTrue("Expected native prepareAsync to start reading MediaDataSource", inFlightReadingStarted.await(5, TimeUnit.SECONDS))
+        assertFalse("Native MediaPlayer.prepareAsync must still be pending before ON_STOP", inFlightNativePrepared.get())
+        assertFalse("Host clip must remain un-prepared before ON_STOP", inFlightClip.prepared)
+        var inFlightCurrentPlayer: MediaPlayer? = null
+        var inFlightOutgoingPlayer: MediaPlayer? = null
+        compose.runOnUiThread {
+            inFlightCurrentPlayer = inFlightClip.player
+            inFlightOutgoingPlayer = host.outgoing?.player
+        }
+        assertNotNull(inFlightCurrentPlayer)
+        assertNotNull(inFlightOutgoingPlayer)
+
+        try {
+            compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+            assertTrue("Mid-prepare clip must be marked retired on ON_STOP", inFlightClip.retired)
+            assertFalse("Native prepareAsync must not complete into retired clip", inFlightClip.prepared)
+            assertNull(host.current)
+            assertNull(host.outgoing)
+            assertMediaPlayerReleased("mid-prepare current", inFlightCurrentPlayer!!)
+            assertMediaPlayerReleased("mid-prepare outgoing", inFlightOutgoingPlayer!!)
+        } finally {
+            inFlightAbortReads.set(true)
+            inFlightHoldGate.countDown()
+        }
+
+        compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        compose.waitUntil(timeoutMillis = 10_000) {
+            var ready = false
+            compose.runOnUiThread {
+                val active = host.current
+                val player = active?.player
+                ready = active != null && active.prepared && active.started && active.firstFrameRendered && player != null && player.isPlaying
+            }
+            ready
+        }
     }
 
     @Test
@@ -901,6 +982,29 @@ class OnboardingBitmapHygieneDeviceTest {
             compose.runOnIdle {
                 assertFalse(host.playing)
                 assertNull(host.current)
+            }
+
+            // Re-enable animations, manually Pause, then tap Play right as system Reduce Motion turns back on:
+            // fresh Play must stay playing once Compose's LaunchedEffect(reduced) settles.
+            runShell("settings put global animator_duration_scale 1.0")
+            compose.waitUntil(timeoutMillis = 10_000) {
+                var ready = false
+                compose.runOnUiThread {
+                    val active = host.current
+                    val player = active?.player
+                    ready = !isReducedMotionEnabled(appContext) && host.playing && active != null && active.prepared && active.started && active.firstFrameRendered && player != null && player.isPlaying
+                }
+                ready
+            }
+            compose.onNodeWithText("Pause").performClick()
+            compose.onNodeWithText("Play").assertIsDisplayed()
+            runShell("settings put global animator_duration_scale 0")
+            compose.waitUntil(timeoutMillis = 5_000) { isReducedMotionEnabled(appContext) }
+            compose.onNodeWithText("Play").performClick()
+            compose.waitForIdle()
+            compose.onNodeWithText("Pause").assertIsDisplayed()
+            compose.runOnIdle {
+                assertTrue("Fresh Play tapped during Reduce Motion transition must stay playing", host.playing)
             }
         } finally {
             restoreAnimatorScale(previousScale)

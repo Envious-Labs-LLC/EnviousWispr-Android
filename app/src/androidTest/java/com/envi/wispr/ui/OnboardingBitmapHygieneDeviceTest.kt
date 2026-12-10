@@ -418,32 +418,20 @@ class OnboardingBitmapHygieneDeviceTest {
         val fallbackBaseline = sampleOverlayFreeIconWallPixels()
         compose.runOnIdle { showBaselineOnly.value = false }
 
-        // Start on PERMISSIONS, wait for icon prefetch, then advance to DEMO and verify icons are reused without reload.
+        // Start on PERMISSIONS, wait for icon prefetch, then advance to DEMO and verify reuse in a separate frame
+        // so local icon lists pop before GC checks.
         val model = ViewModelProvider(compose.activity)[OnboardingViewModel::class.java]
         compose.waitUntil(timeoutMillis = 10_000) { model.iconWall.snapshot().isNotEmpty() }
-        val preloadedIcons = model.iconWall.snapshot()
-        val loadRequestsAtPermissions = model.demoIconLoadRequests
-
-        compose.runOnIdle {
-            readiness.value = readiness.value.copy(microphoneGranted = true)
-            stageStep.value = OnboardingStage.DEMO.ordinal
+        val weakIcons = verifyPermissionsToDemoReuseAndCaptureWeakIcons(
+            model = model,
+            fallbackBaseline = fallbackBaseline,
+            backgroundColor = backgroundColor,
+        ) {
+            compose.runOnIdle {
+                readiness.value = readiness.value.copy(microphoneGranted = true)
+                stageStep.value = OnboardingStage.DEMO.ordinal
+            }
         }
-        compose.onNodeWithText("99+ apps. One button.").assertIsDisplayed()
-        compose.waitForIdle()
-        val demoIcons = model.iconWall.snapshot()
-        assertEquals(
-            "Advancing PERMISSIONS -> DEMO must reuse preloaded icons without requesting another load",
-            loadRequestsAtPermissions,
-            model.demoIconLoadRequests,
-        )
-        assertEquals(preloadedIcons.size, demoIcons.size)
-        assertTrue(
-            "DEMO must reuse the exact ImageBitmap instances preloaded on PERMISSIONS",
-            preloadedIcons.zip(demoIcons).all { (a, b) -> a === b },
-        )
-        assertIconWallRenderedNonUniformPixels(backgroundColor)
-        assertIconWallRenderedLoadedIcons(demoIcons, fallbackBaseline)
-        val weakIcons = captureWeakIcons(model)
         assertTrue("Expected at least one loaded demo icon", weakIcons.isNotEmpty())
 
         // Background the Activity (ON_STOP) while keeping it alive, and assert BEFORE returning to STARTED.
@@ -461,6 +449,33 @@ class OnboardingBitmapHygieneDeviceTest {
         compose.waitForIdle()
         assertIconWallRenderedNonUniformPixels(backgroundColor)
         assertIconWallRenderedLoadedIcons(model.iconWall.snapshot(), fallbackBaseline)
+    }
+
+    private fun verifyPermissionsToDemoReuseAndCaptureWeakIcons(
+        model: OnboardingViewModel,
+        fallbackBaseline: List<Color>,
+        backgroundColor: Color,
+        onAdvanceToDemo: () -> Unit,
+    ): List<WeakReference<*>> {
+        val preloadedIcons = model.iconWall.snapshot()
+        val loadRequestsAtPermissions = model.demoIconLoadRequests
+        onAdvanceToDemo()
+        compose.onNodeWithText("99+ apps. One button.").assertIsDisplayed()
+        compose.waitForIdle()
+        val demoIcons = model.iconWall.snapshot()
+        assertEquals(
+            "Advancing PERMISSIONS -> DEMO must reuse preloaded icons without requesting another load",
+            loadRequestsAtPermissions,
+            model.demoIconLoadRequests,
+        )
+        assertEquals(preloadedIcons.size, demoIcons.size)
+        assertTrue(
+            "DEMO must reuse the exact ImageBitmap instances preloaded on PERMISSIONS",
+            preloadedIcons.zip(demoIcons).all { (a, b) -> a === b },
+        )
+        assertIconWallRenderedNonUniformPixels(backgroundColor)
+        assertIconWallRenderedLoadedIcons(demoIcons, fallbackBaseline)
+        return captureWeakIcons(model)
     }
 
     @Test

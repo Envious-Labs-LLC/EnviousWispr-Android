@@ -392,6 +392,20 @@ class OnboardingBitmapHygieneTest {
         assertEquals(sceneCountBefore + 1, scenes.size)
         assertNull(host.current)
 
+        // If playback fails while Reduce Motion user wanted Play, tapping a scene dot retries video playback.
+        host.updatePlayback(foregrounded = true, paused = false)
+        val failingClip = host.current!!
+        failingClip.surfaceListener!!.onSurfaceTextureAvailable(SurfaceTexture(0), 640, 360)
+        host.onClipError(failingClip, failingClip.player!!)
+        assertTrue(host.failed)
+        assertFalse(host.playing)
+        assertNull(host.current)
+        host.select(1)
+        assertFalse(host.failed)
+        assertTrue(host.playing)
+        assertEquals(1, host.index)
+        assertNotNull(host.current)
+
         host.explicitPause = false
         host.updatePlayback(foregrounded = true, paused = false)
         assertNotNull(host.current)

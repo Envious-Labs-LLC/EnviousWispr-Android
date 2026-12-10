@@ -394,10 +394,12 @@ internal class WelcomeVideoHost(
     internal var savedPositionMs = 0
         private set
     private var restorePausedClipOnForeground = false
+    private var requestedPaused = !animate
 
     fun updatePlayback(foregrounded: Boolean, paused: Boolean) {
         if (released) return
         activeForeground = foregrounded
+        requestedPaused = paused
         if (!foregrounded) {
             val active = current
             if (active != null) {
@@ -453,7 +455,7 @@ internal class WelcomeVideoHost(
 
     fun select(scene: Int) {
         if (released || !activeForeground) return
-        if (!animate && !playing) {
+        if (!animate && requestedPaused) {
             restorePausedClipOnForeground = false
             savedPositionMs = 0
             failed = false
@@ -463,6 +465,7 @@ internal class WelcomeVideoHost(
             releaseClips()
             return
         }
+        playing = !requestedPaused
         selectInternal(scene, resetPosition = true)
     }
 

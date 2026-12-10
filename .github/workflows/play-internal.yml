@@ -306,7 +306,6 @@ jobs:
               os.environ['SENTRY_PROJECT'],
               os.environ['SENTRY_AUTH_TOKEN'],
               os.environ['SENTRY_DSN_PROJECT_ID'],
-              allow_deferred_dsym_check=True,
           )
           PY
             curl --fail --location --silent --show-error --connect-timeout 10 --max-time 35 --retry 2 --retry-delay 2 https://downloads.sentry-cdn.com/sentry-cli/3.5.1/sentry-cli-Linux-x86_64 -o "$RUNNER_TEMP/sentry-cli" &&

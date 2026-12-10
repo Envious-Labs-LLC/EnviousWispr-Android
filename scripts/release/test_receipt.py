@@ -695,6 +695,17 @@ class ReleaseBundleParityTests(unittest.TestCase):
                     expected_project_id='4512117176795136',
                 )
             )
+        with mock.patch.object(retry_sentry.urllib.request, 'urlopen', return_value=make_resp(right_project_release)):
+            self.assertTrue(
+                retry_sentry.is_sentry_release_finalized(
+                    None,
+                    'envious-labs-llc',
+                    'tok',
+                    'com.envi.wispr@0.4.0+42',
+                    project='4512117176795136',
+                    expected_project_id='4512117176795136',
+                )
+            )
 
         err_403 = retry_sentry.urllib.error.HTTPError('u', 403, 'Forbidden', {}, io.BytesIO(b''))
         with mock.patch.object(
@@ -705,7 +716,6 @@ class ReleaseBundleParityTests(unittest.TestCase):
             self.assertEqual(
                 retry_sentry.verify_sentry_project_matches_dsn(
                     None, 'envious-labs-llc', 'enviouswispr-android', 'tok', '4512117176795136',
-                    allow_deferred_dsym_check=True,
                 ),
                 '4512117176795136',
             )
@@ -718,22 +728,18 @@ class ReleaseBundleParityTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 retry_sentry.verify_sentry_project_matches_dsn(
                     None, 'envious-labs-llc', 'wrong-slug', 'tok', '4512117176795136',
-                    allow_deferred_dsym_check=True,
                 )
 
-        # First release ever with org:ci token (0 releases on both projects): deferred pre-upload, verified via dsyms
+        # org:ci token with 0 releases on both projects refuses to upload without pre-upload proof
         with mock.patch.object(
             retry_sentry.urllib.request,
             'urlopen',
-            side_effect=[err_403, make_resp([]), make_resp([]), make_resp([])],
+            side_effect=[err_403, make_resp([]), make_resp([])],
         ):
-            self.assertEqual(
+            with self.assertRaises(RuntimeError):
                 retry_sentry.verify_sentry_project_matches_dsn(
                     None, 'envious-labs-llc', 'enviouswispr-android', 'tok', '4512117176795136',
-                    allow_deferred_dsym_check=True,
-                ),
-                '',
-            )
+                )
 
         dsym_hit = make_resp([{'debugId': self.UUID, 'symbolType': 'proguard', 'size': 2048}])
         with mock.patch.object(
@@ -744,7 +750,7 @@ class ReleaseBundleParityTests(unittest.TestCase):
             self.assertEqual(
                 retry_sentry.verify_sentry_project_matches_dsn(
                     None, 'envious-labs-llc', 'enviouswispr-android', 'tok', '4512117176795136',
-                    debug_id=self.UUID, allow_deferred_dsym_check=False,
+                    debug_id=self.UUID,
                 ),
                 '4512117176795136',
             )

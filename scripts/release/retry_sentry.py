@@ -224,9 +224,8 @@ def verify_sentry_project_matches_dsn(
     token,
     expected_project_id,
     debug_id='',
-    allow_deferred_dsym_check=False,
 ):
-    """Verify SENTRY_ORG/SENTRY_PROJECT matches expected_project_id, supporting standard org:ci tokens."""
+    """Verify SENTRY_ORG/SENTRY_PROJECT matches expected_project_id before uploading or finalizing."""
     expected = str(expected_project_id or '').strip()
     if not re.fullmatch(r'[0-9]+', expected):
         raise RuntimeError(f'Invalid expected Sentry project ID: {expected!r}')
@@ -306,19 +305,10 @@ def verify_sentry_project_matches_dsn(
                     f'not DSN project id {expected}'
                 )
 
-        if allow_deferred_dsym_check:
-            try:
-                _find_proguard_mapping(sentry_url, org, expected, token, '00000000-0000-0000-0000-000000000000')
-            except urllib.error.HTTPError as probe_exc:
-                raise RuntimeError(
-                    f'Sentry org:ci token could not access DSN project {org}/{expected} files/dsyms '
-                    f'(HTTP {probe_exc.code})'
-                ) from probe_exc
-            return ''
-
         raise RuntimeError(
-            f'Cannot verify {org}/{project} matches DSN project id {expected} using org:ci token '
-            f'(no releases on project and mapping {debug_id or "<none>"} not verified on project {expected})'
+            f'Cannot verify {org}/{project} matches DSN project id {expected} before continuing: '
+            f'token returned HTTP 403 on project lookup and no prior release exists on {org}/{expected}. '
+            f'Grant project:read to SENTRY_AUTH_TOKEN or create an initial release on {org}/{expected}.'
         )
     actual = str(payload.get('id') or '').strip() if isinstance(payload, dict) else ''
     if actual != expected:
@@ -361,7 +351,10 @@ def is_sentry_release_finalized(
             return False
         if not any(
             isinstance(item, dict)
-            and (not project or item.get('slug') == project)
+            and (
+                not project
+                or (str(item.get('id') or '').strip() == str(project) if re.fullmatch(r'[0-9]+', str(project)) else item.get('slug') == project)
+            )
             and (not expected_id or str(item.get('id') or '').strip() == expected_id)
             for item in projects
         ):
@@ -600,7 +593,6 @@ def main():
             os.environ['SENTRY_PROJECT'],
             os.environ['SENTRY_AUTH_TOKEN'],
             expected_project_id,
-            allow_deferred_dsym_check=True,
         )
         mapping_file = str(dist_path / 'proguard-mapping.txt')
         run_cli([sentry_cli, 'upload-proguard', '--uuid', meta['sentry_proguard_uuid'], mapping_file])

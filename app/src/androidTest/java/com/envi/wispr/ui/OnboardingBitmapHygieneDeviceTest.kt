@@ -128,6 +128,28 @@ class OnboardingBitmapHygieneDeviceTest {
         return { captured }
     }
 
+    private fun assertTextureViewHasRenderedNonSolidFrame(view: android.view.TextureView) {
+        val frame = view.getBitmap(64, 36)
+        assertNotNull("Expected TextureView bitmap to be readable after frame reveal", frame)
+        val bmp = frame!!
+        try {
+            val base = bmp.getPixel(0, 0)
+            var distinct = false
+            for (y in 0 until bmp.height step 4) {
+                for (x in 0 until bmp.width step 4) {
+                    if (bmp.getPixel(x, y) != base) {
+                        distinct = true
+                        break
+                    }
+                }
+                if (distinct) break
+            }
+            assertTrue("Expected non-blank video frame pixels in TextureView", distinct)
+        } finally {
+            bmp.recycle()
+        }
+    }
+
     @Test
     fun demoIconsAreClearedAndGarbageCollectibleWhileActivityIsStoppedBeforeRestart() {
         val stageStep = mutableStateOf(OnboardingStage.DEMO.ordinal)
@@ -261,6 +283,7 @@ class OnboardingBitmapHygieneDeviceTest {
             val resumedPlayer = resumedClip.player
             assertFalse("Resumed clip under manual Pause must stay paused", resumedPlayer?.isPlaying ?: true)
             assertEquals("Restored paused frame must be visible (alpha 1f)", 1f, resumedClip.view.alpha, 0.01f)
+            assertTextureViewHasRenderedNonSolidFrame(resumedClip.view)
             assertTrue(
                 "Expected resumed clip position near $pausedPositionMs ms, got ${resumedPlayer?.currentPosition}",
                 (resumedPlayer?.currentPosition ?: 0) >= (pausedPositionMs - 250).coerceAtLeast(1),
@@ -320,24 +343,23 @@ class OnboardingBitmapHygieneDeviceTest {
             assertNull("Reduced motion must not allocate a video clip before Play is tapped", host.current)
         }
 
-        // Tap Play under reduced == true and wait until playback reaches a known nonzero position on scene 0.
+        // Tap Play under reduced == true, move to scene 1 (longer clip) with ample headroom before auto-advance,
+        // wait until playback passes 250 ms, then background and verify same-scene nonzero position resumption.
         compose.onNodeWithText("Play").assertIsDisplayed().performClick()
         compose.onNodeWithText("Pause").assertIsDisplayed()
+        compose.runOnUiThread { host.select(1) }
         compose.waitUntil(timeoutMillis = 10_000) {
             val active = host.current
-            active != null && active.prepared && active.started && active.firstFrameRendered && (active.player?.currentPosition ?: 0) > 250
+            val pos = active?.player?.currentPosition ?: 0
+            val dur = active?.player?.duration ?: 0
+            host.index == 1 && active != null && active.prepared && active.started && active.firstFrameRendered && pos > 250 && dur > pos + 1_000
         }
-        var playingPosMs = 0
-        compose.runOnIdle {
-            playingPosMs = host.current?.player?.currentPosition ?: 0
-            assertTrue("Expected nonzero playing position before ON_STOP", playingPosMs > 250)
-        }
-
-        // Background while actively playing on scene 0, then return and verify it resumes near playingPosMs.
         val readOnPlayingStart = observeNextOnStart { videoHost }
         compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        val sceneAtStop = host.index
+        val savedAtStop = host.savedPositionMs
         assertNull(host.current)
-        assertTrue("Expected savedPositionMs >= ${playingPosMs - 100}, got ${host.savedPositionMs}", host.savedPositionMs >= playingPosMs - 100)
+        assertTrue("Expected nonzero savedPositionMs at ON_STOP, got $savedAtStop", savedAtStop > 250)
 
         compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
         val playingStartSnap = readOnPlayingStart()
@@ -348,14 +370,16 @@ class OnboardingBitmapHygieneDeviceTest {
             active != null && active.prepared && active.started && active.seekCompleted && active.firstFrameRendered && active.view.alpha >= 0.99f && active.player?.isPlaying == true
         }
         compose.runOnIdle {
-            assertEquals("Expected same scene 0 after ON_STOP -> ON_START", 0, host.index)
-            val resumedPos = host.current?.player?.currentPosition ?: 0
-            assertTrue("Expected playing clip to resume near $playingPosMs ms, got $resumedPos", resumedPos >= (playingPosMs - 250).coerceAtLeast(1))
+            assertEquals("Expected same scene $sceneAtStop after ON_STOP -> ON_START", sceneAtStop, host.index)
+            val active = host.current!!
+            assertTextureViewHasRenderedNonSolidFrame(active.view)
+            val resumedPos = active.player?.currentPosition ?: 0
+            assertTrue("Expected playing clip to resume near $savedAtStop ms, got $resumedPos", resumedPos >= (savedAtStop - 250).coerceAtLeast(1))
         }
 
-        // Select scene 1, identify the targeted clip, run real prepareAsync(), and ON_STOP before onPrepared delivers.
+        // Select scene 2, identify the targeted clip, run real prepareAsync(), and ON_STOP before onPrepared delivers.
         compose.runOnUiThread {
-            host.select(1)
+            host.select(2)
             targetedClipRef.set(host.current)
         }
         val preStopClip = targetedClipRef.get()!!

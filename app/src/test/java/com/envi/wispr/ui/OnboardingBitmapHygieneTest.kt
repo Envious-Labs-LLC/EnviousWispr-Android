@@ -8,6 +8,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.ImageBitmapConfig
 import androidx.compose.ui.graphics.colorspace.ColorSpace
 import androidx.compose.ui.graphics.colorspace.ColorSpaces
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -65,6 +66,7 @@ class OnboardingBitmapHygieneTest {
         val firstGate = CompletableDeferred<Unit>()
         val secondBatch = listOf(stubImageBitmap(4), stubImageBitmap(4))
         var calls = 0
+        var firstFetchCancelled = false
 
         val loader = DemoIconLoader(
             scope = scope,
@@ -75,8 +77,13 @@ class OnboardingBitmapHygieneTest {
         ) {
             calls++
             if (calls == 1) {
-                firstGate.await()
-                listOf(stubImageBitmap(8))
+                try {
+                    firstGate.await()
+                    listOf(stubImageBitmap(8))
+                } catch (cancelled: CancellationException) {
+                    firstFetchCancelled = true
+                    throw cancelled
+                }
             } else {
                 secondBatch
             }
@@ -88,10 +95,10 @@ class OnboardingBitmapHygieneTest {
         scope.testScheduler.runCurrent()
         assertEquals(1, calls)
 
-        // Clearing while IO is mid-flight cancels it and prevents late completion from repopulating.
+        // Clearing while IO is mid-flight cancels the fetch coroutine itself (even with gate kept closed).
         loader.clear()
-        firstGate.complete(Unit)
         scope.advanceUntilIdle()
+        assertTrue("Expected clear() to cancel the in-flight fetch coroutine", firstFetchCancelled)
         assertTrue(wall.snapshot().isEmpty())
         assertTrue(flow.value.isEmpty())
 
@@ -307,6 +314,9 @@ class OnboardingBitmapHygieneTest {
         clip2.surfaceListener!!.onSurfaceTextureAvailable(SurfaceTexture(0), 640, 360)
         host.onClipPrepared(clip2, clip2.player!!)
         // Simulate NuPlayer surface frame update completing seek while paused (without MEDIA_INFO_VIDEO_RENDERING_START).
+        // Calling onClipSurfaceUpdated BEFORE seekCompleted must keep firstFrameRendered false.
+        clip2.surfaceListener!!.onSurfaceTextureUpdated(SurfaceTexture(0))
+        assertFalse(clip2.firstFrameRendered)
         val seekDone = WelcomeVideoHost.Clip::class.java.getDeclaredField("seekCompleted").apply { isAccessible = true }
         seekDone.setBoolean(clip2, true)
         clip2.surfaceListener!!.onSurfaceTextureUpdated(SurfaceTexture(0))

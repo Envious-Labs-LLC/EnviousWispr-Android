@@ -419,7 +419,7 @@ internal class WelcomeVideoHost(
             expectedPlayer.setOnSeekCompleteListener {
                 if (!released && !clip.retired && activeForeground && current === clip && clip.player === expectedPlayer) {
                     clip.seekCompleted = true
-                    if (!playing) {
+                    if (!playing && clip.surfaceUpdatedAfterPrepare) {
                         revealClip(clip, expectedPlayer)
                     }
                 }

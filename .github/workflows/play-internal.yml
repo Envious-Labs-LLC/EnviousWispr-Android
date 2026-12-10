@@ -11,7 +11,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: play-internal
+  group: ${{ github.event_name == 'workflow_dispatch' && format('play-internal-symbols-{0}', inputs.source_run_id) || 'play-internal' }}
   cancel-in-progress: false
 jobs:
   build:
@@ -120,6 +120,7 @@ jobs:
           print(f'SENTRY_PROGUARD_UUID={shlex.quote(uuid_val)}')
           print(f'VERSION_NAME={shlex.quote(receipt["version_name"])}')
           print(f'VERSION_CODE={shlex.quote(str(receipt["version_code"]))}')
+          print(f'BUILD_COMMIT={shlex.quote(receipt["commit"])}')
           PY
           )"
           eval "$sentry_env"
@@ -131,7 +132,12 @@ jobs:
           if ! (
             timeout 120 "$RUNNER_TEMP/sentry-cli" upload-proguard --uuid "$SENTRY_PROGUARD_UUID" dist/proguard-mapping.txt &&
             timeout 60 "$RUNNER_TEMP/sentry-cli" releases new "$SENTRY_RELEASE" &&
-            (timeout 60 "$RUNNER_TEMP/sentry-cli" releases set-commits "$SENTRY_RELEASE" --auto --ignore-missing || true) &&
+            (if git cat-file -e "${BUILD_COMMIT}^{commit}" 2>/dev/null; then
+               git -c advice.detachedHead=false checkout --detach "$BUILD_COMMIT" &&
+               timeout 60 "$RUNNER_TEMP/sentry-cli" releases set-commits "$SENTRY_RELEASE" --auto --ignore-missing
+             else
+               echo "::warning::Build commit $BUILD_COMMIT unavailable; skipping commit association"
+             fi || true) &&
             timeout 60 "$RUNNER_TEMP/sentry-cli" releases finalize "$SENTRY_RELEASE"
           ); then
             echo '::warning::Sentry symbol upload failed or timed out; Play publication continues'

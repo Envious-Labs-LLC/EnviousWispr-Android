@@ -101,7 +101,10 @@ class R8ProguardContractTest {
             "Must keep app Parcelable AIDL types",
             rulesText.contains("-keep class com.envi.wispr.** implements android.os.Parcelable { *; }"),
         )
-        assertFalse("Must not over-keep entire app package", rulesText.contains("-keep class com.envi.wispr.**"))
+        assertFalse(
+            "Must not over-keep entire app package",
+            Regex("""-keep\s+class\s+com\.envi\.wispr\.\*\*\s*\{""").containsMatchIn(rulesText),
+        )
         assertFalse("Must not add -dontwarn suppressions", rulesText.contains("-dontwarn"))
     }
 

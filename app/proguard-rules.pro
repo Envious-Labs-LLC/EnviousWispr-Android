@@ -82,6 +82,8 @@
 -keep class com.envi.wispr.models.ModelDescriptor$* { *; }
 -keep class kotlin.jvm.internal.DefaultConstructorMarker
 -keep interface kotlin.enums.EnumEntries
+-keep interface kotlin.jvm.functions.Function0 { *; }
+-keep interface kotlin.jvm.functions.Function1 { *; }
 -keep class com.envi.wispr.polish.LocalPolishDiagnostics { *; }
 -keep class com.envi.wispr.polish.LocalPolishDiagnostics$* { *; }
 -keep class com.envi.wispr.polish.S1LoadTiming { *; }

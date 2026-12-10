@@ -35,3 +35,28 @@
 -keep class com.envi.wispr.ui.SettingsActivity { *; }
 -keep class com.envi.wispr.vocabulary.BuiltinVocabulary { *; }
 -keep class com.envi.wispr.vocabulary.CustomTerm { *; }
+
+# Keep shared runtime libraries whose APIs are called by the separately compiled
+# releaseAndroidTest APK (which omits classes already packaged in the target app APK).
+-keep class kotlin.** { *; }
+-keep interface kotlin.** { *; }
+-keep class kotlinx.coroutines.** { *; }
+-keep interface kotlinx.coroutines.** { *; }
+-keep class kotlinx.serialization.** { *; }
+-keep interface kotlinx.serialization.** { *; }
+-keep class androidx.room.** { *; }
+-keep interface androidx.room.** { *; }
+-keep class androidx.sqlite.** { *; }
+-keep interface androidx.sqlite.** { *; }
+-keep class androidx.compose.** { *; }
+-keep interface androidx.compose.** { *; }
+-keep class androidx.lifecycle.** { *; }
+-keep interface androidx.lifecycle.** { *; }
+-keep class androidx.arch.core.** { *; }
+-keep class androidx.core.** { *; }
+-keep interface androidx.core.** { *; }
+-keep class androidx.activity.** { *; }
+-keep class androidx.collection.** { *; }
+-keep class androidx.concurrent.** { *; }
+-keep class androidx.tracing.** { *; }
+-keep class com.google.common.util.concurrent.ListenableFuture { *; }

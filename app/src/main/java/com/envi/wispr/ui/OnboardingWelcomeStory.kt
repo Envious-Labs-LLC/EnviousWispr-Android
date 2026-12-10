@@ -81,17 +81,18 @@ internal fun decodeWelcomePoster(
     reqWidth: Int,
     reqHeight: Int,
     isDecodeActive: () -> Boolean = { true },
+    decodeStream: (InputStream, BitmapFactory.Options) -> Bitmap? = { s, o -> BitmapFactory.decodeStream(s, null, o) },
 ): Bitmap? {
     if (reqWidth <= 0 || reqHeight <= 0 || !isDecodeActive()) return null
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    openStream().use { BitmapFactory.decodeStream(it, null, bounds) }
+    openStream().use { decodeStream(it, bounds) }
     if (bounds.outWidth <= 0 || bounds.outHeight <= 0 || !isDecodeActive()) return null
     val sampleSize = calculatePosterInSampleSize(bounds.outWidth, bounds.outHeight, reqWidth, reqHeight)
     val options = BitmapFactory.Options().apply {
         inSampleSize = sampleSize
         inPreferredConfig = Bitmap.Config.RGB_565
     }
-    return openStream().use { BitmapFactory.decodeStream(it, null, options) }
+    return openStream().use { decodeStream(it, options) }
 }
 
 /**
@@ -118,8 +119,7 @@ internal class ClearablePosterHolder {
     }
 }
 
-@Composable
-internal fun OnboardingWelcomeStory(surface: Color, foreground: Color, muted: Color, accent: Color) {
+@Composable internal fun OnboardingWelcomeStory(surface: Color, foreground: Color, muted: Color, accent: Color) {
     val posterHolder = remember { ClearablePosterHolder() }
     OnboardingWelcomeStoryContent(surface, foreground, muted, accent, posterHolder, onHost = {})
 }
@@ -132,6 +132,7 @@ internal fun OnboardingWelcomeStoryContent(
     accent: Color,
     posterHolder: ClearablePosterHolder,
     openPosterAsset: (Context, String) -> InputStream = { ctx, path -> ctx.assets.open(path) },
+    onPosterDecodeSettled: () -> Unit = {},
     prepareMedia: (MediaPlayer, Context, Int, () -> Unit) -> Unit = { player, appContext, videoRes, onPrepared ->
         player.setOnPreparedListener { onPrepared() }
         player.setDataSource(appContext, Uri.parse("android.resource://${appContext.packageName}/$videoRes"))
@@ -190,14 +191,18 @@ internal fun OnboardingWelcomeStoryContent(
         posterJobRef.set(currentJob)
         val posterPath = "onboarding/${welcomeScenes[index].poster}"
         val decoded = withContext(Dispatchers.IO) {
-            runCatching {
-                decodeWelcomePoster(
-                    openStream = { openPosterAsset(context, posterPath) },
-                    reqWidth = containerSize.width,
-                    reqHeight = containerSize.height,
-                    isDecodeActive = { foregroundedRef.get() && isActive && posterJobRef.get() === currentJob },
-                )
-            }.getOrNull()
+            try {
+                runCatching {
+                    decodeWelcomePoster(
+                        openStream = { openPosterAsset(context, posterPath) },
+                        reqWidth = containerSize.width,
+                        reqHeight = containerSize.height,
+                        isDecodeActive = { foregroundedRef.get() && isActive && posterJobRef.get() === currentJob },
+                    )
+                }.getOrNull()
+            } finally {
+                onPosterDecodeSettled()
+            }
         }
         withContext(Dispatchers.Main.immediate) {
             if (foregrounded && isActive && posterJobRef.get() === currentJob) {

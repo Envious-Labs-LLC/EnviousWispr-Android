@@ -743,6 +743,9 @@ class OnboardingBitmapHygieneDeviceTest {
             val host = videoHost!!
             // Subcase A: Reduce Motion enabled BEFORE ON_STOP must keep welcome poster static after stop/start.
             runShell("settings put global animator_duration_scale 0")
+            compose.waitUntil(timeoutMillis = 5_000) {
+                compose.onAllNodesWithText("Play").fetchSemanticsNodes().isNotEmpty()
+            }
             compose.onNodeWithText("Play").assertIsDisplayed()
             compose.runOnIdle {
                 assertFalse("Enabling Reduce Motion before ON_STOP must clear host.playing", host.playing)
@@ -800,6 +803,9 @@ class OnboardingBitmapHygieneDeviceTest {
                 compose.mainClock.autoAdvance = true
             }
 
+            compose.waitUntil(timeoutMillis = 5_000) {
+                compose.onAllNodesWithText("Play").fetchSemanticsNodes().isNotEmpty()
+            }
             compose.onNodeWithText("Play").assertIsDisplayed()
             compose.waitUntil(timeoutMillis = 10_000) { posterHolder.snapshot() != null }
             compose.waitForIdle()
@@ -996,6 +1002,7 @@ class OnboardingBitmapHygieneDeviceTest {
         val reloadGateRef = AtomicReference<CountDownLatch?>(null)
         val boundsHoldEnteredRef = AtomicReference<CountDownLatch?>(null)
         val boundsHoldReleaseRef = AtomicReference<CountDownLatch?>(null)
+        val boundsDecodeSettledRef = AtomicReference<CountDownLatch?>(null)
         val boundsHoldOpens = AtomicInteger(0)
         compose.setContent {
             MaterialTheme {
@@ -1017,6 +1024,7 @@ class OnboardingBitmapHygieneDeviceTest {
                             }
                             ctx.assets.open(path)
                         },
+                        onPosterDecodeSettled = { boundsDecodeSettledRef.get()?.countDown() },
                         onHost = { videoHost = it },
                     )
                 }
@@ -1049,14 +1057,17 @@ class OnboardingBitmapHygieneDeviceTest {
         // Hold bounds pass across ON_STOP: pixel-decode pass #2 must never open a stream or allocate a Bitmap.
         val boundsEntered = CountDownLatch(1)
         val boundsRelease = CountDownLatch(1)
+        val boundsSettled = CountDownLatch(1)
         boundsHoldOpens.set(0)
         boundsHoldEnteredRef.set(boundsEntered)
         boundsHoldReleaseRef.set(boundsRelease)
         compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        boundsDecodeSettledRef.set(boundsSettled)
         compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
         assertTrue("Expected decode bounds pass to begin on ON_START", boundsEntered.await(5, TimeUnit.SECONDS))
         compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
         boundsRelease.countDown()
+        assertTrue("Expected Dispatchers.IO decode worker to finish after ON_STOP", boundsSettled.await(5, TimeUnit.SECONDS))
         compose.waitForIdle()
         assertEquals("Pixel decode pass must not open stream after ON_STOP during bounds pass", 1, boundsHoldOpens.get())
         assertNull("Stopped decode must not publish a poster bitmap", posterHolder.snapshot())

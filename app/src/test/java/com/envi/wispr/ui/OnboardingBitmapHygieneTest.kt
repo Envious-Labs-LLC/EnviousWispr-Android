@@ -217,12 +217,19 @@ class OnboardingBitmapHygieneTest {
         val result = decodeWelcomePoster(
             openStream = {
                 openCount++
-                active = false
                 ByteArrayInputStream(ByteArray(0))
             },
             reqWidth = 300,
             reqHeight = 169,
             isDecodeActive = { active },
+            decodeStream = { _, opts ->
+                if (opts.inJustDecodeBounds) {
+                    opts.outWidth = 1280
+                    opts.outHeight = 720
+                    active = false
+                }
+                null
+            },
         )
         assertNull(result)
         assertEquals(1, openCount)

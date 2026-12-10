@@ -429,10 +429,31 @@ class ReleaseBundleParityTests(unittest.TestCase):
             plan, commit, code, _ = retry_sentry.verify_source_run('owner/repo', '10', 'tok', '701')
             self.assertEqual(commit, 'e' * 40)
             self.assertEqual(code, 150)
-            self.assertEqual(plan, 'published_bundle')
+            self.assertEqual(plan, 'unsigned_with_confirmed_uuid')
             for bad_id in ('999', '702', '703'):
                 with self.assertRaises(RuntimeError):
                     retry_sentry.verify_source_run('owner/repo', '10', 'tok', bad_id)
+
+        # When published-play-receipt is retained alongside --artifact-id, preserve published_receipt plan
+        artifacts_with_receipt = {
+            'artifacts': artifacts_payload['artifacts'] + [{'id': 704, 'name': 'published-play-receipt', 'expired': False}]
+        }
+
+        def fake_get_with_receipt(url, token):
+            return artifacts_with_receipt if '/artifacts' in url else fake_get(url, token)
+
+        with mock.patch.object(retry_sentry, 'github_get_json', side_effect=fake_get_with_receipt):
+            plan, _, _, _ = retry_sentry.verify_source_run('owner/repo', '10', 'tok', '701')
+            self.assertEqual(plan, 'published_receipt')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dl_calls = []
+            with mock.patch.object(retry_sentry.subprocess, 'run', side_effect=lambda cmd, **kw: dl_calls.append(cmd)), \
+                 mock.patch.object(retry_sentry, 'download_artifact_by_id', side_effect=lambda r, aid, t, d: dl_calls.append(('id', aid))):
+                retry_sentry.download_artifacts('owner/repo', '10', 'published_receipt', tmp, token='tok', artifact_id='701')
+            self.assertEqual(dl_calls[0][0:6], ['gh', 'run', 'download', '10', '-R', 'owner/repo'])
+            self.assertIn('published-play-receipt', dl_calls[0])
+            self.assertEqual(dl_calls[1], ('id', '701'))
 
 
 if __name__ == '__main__':

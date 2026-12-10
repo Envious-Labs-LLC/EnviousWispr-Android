@@ -42,12 +42,12 @@ def github_get_json(url, token):
         return json.loads(resp.read().decode('utf-8'))
 
 
-def select_recovery_plan(jobs, artifacts):
+def select_recovery_plan(jobs, artifacts, prefer_unsigned_artifact_id=False):
     """Pick recovery mode: published_bundle > published_receipt > unsigned_with_confirmed_uuid."""
     if not any(j.get('name') == 'build' and j.get('conclusion') == 'success' for j in jobs):
         raise RuntimeError('Source run lacks a successful build job')
     live = {a.get('name') for a in artifacts if not a.get('expired')}
-    if 'published-play-bundle' in live:
+    if not prefer_unsigned_artifact_id and 'published-play-bundle' in live:
         return 'published_bundle'
     if 'published-play-receipt' in live and 'unsigned-play-bundle' in live:
         return 'published_receipt'
@@ -77,7 +77,7 @@ def verify_source_run(repo, run_id, token, artifact_id=''):
             raise RuntimeError(
                 f'Artifact {artifact_id} is not a non-expired unsigned-play-bundle belonging to source run {run_id}'
             )
-    plan = select_recovery_plan(jobs, artifacts)
+    plan = select_recovery_plan(jobs, artifacts, prefer_unsigned_artifact_id=bool(artifact_id))
     publish_job = next((j for j in jobs if j.get('name') == 'publish'), {})
     fallback_released_at = publish_job.get('completed_at') or run.get('updated_at') or ''
     return plan, run['head_sha'], int(run['run_number']) + 100, fallback_released_at
@@ -270,10 +270,15 @@ def download_artifact_by_id(repo, artifact_id, token, dist_dir):
 
 
 def download_artifacts(repo, run_id, plan, dist_dir, token='', artifact_id=''):
-    """Download the artifacts required by plan via exact artifact ID or gh run download."""
+    """Download the artifacts required by plan via exact artifact ID (preserving receipt if present) or gh run download."""
     dist = Path(dist_dir).resolve()
     dist.mkdir(parents=True, exist_ok=True)
     if artifact_id:
+        if plan == 'published_receipt':
+            subprocess.run(
+                ['gh', 'run', 'download', str(run_id), '-R', repo, '-n', 'published-play-receipt', '-D', str(dist)],
+                check=True,
+            )
         download_artifact_by_id(repo, artifact_id, token, dist)
         return
     if plan == 'published_bundle':
@@ -330,8 +335,6 @@ def main():
     plan, expected_commit, expected_version_code, fallback_released_at = verify_source_run(
         args.repo, args.run_id, token, args.artifact_id
     )
-    if args.artifact_id:
-        plan = 'unsigned_with_confirmed_uuid'
     if plan == 'unsigned_with_confirmed_uuid' and not args.confirmed_proguard_uuid.strip():
         raise SystemExit(
             'Neither published-play-bundle nor published-play-receipt was found; pass --confirmed-proguard-uuid from '

@@ -209,6 +209,70 @@ class ReleaseBundleParityTests(unittest.TestCase):
         }
         self.assertFalse(publish.verify_track_release_published_editless(FakeSession(draft_only), 999, commit))
 
+    def test_recovery_plan_selection_prefers_receipt_over_unsigned_only(self):
+        release_dir = str(Path(__file__).resolve().parent)
+        if release_dir not in sys.path:
+            sys.path.insert(0, release_dir)
+        import retry_sentry
+
+        jobs_ok = [{'name': 'build', 'conclusion': 'success'}, {'name': 'publish', 'conclusion': 'success'}]
+        jobs_pub_failed = [{'name': 'build', 'conclusion': 'success'}, {'name': 'publish', 'conclusion': 'failure'}]
+        self.assertEqual(
+            retry_sentry.select_recovery_plan(jobs_ok, [{'name': 'published-play-bundle', 'expired': False}]),
+            'published_bundle',
+        )
+        # Even if publish failed uploading signed.aab (or newer builds superseded the track), published-play-receipt recovers via unsigned.aab
+        self.assertEqual(
+            retry_sentry.select_recovery_plan(
+                jobs_pub_failed,
+                [{'name': 'published-play-receipt', 'expired': False}, {'name': 'unsigned-play-bundle', 'expired': False}],
+            ),
+            'published_receipt',
+        )
+        self.assertEqual(
+            retry_sentry.select_recovery_plan(jobs_pub_failed, [{'name': 'unsigned-play-bundle', 'expired': False}]),
+            'unsigned_only',
+        )
+        with self.assertRaises(RuntimeError):
+            retry_sentry.select_recovery_plan([{'name': 'build', 'conclusion': 'failure'}], [{'name': 'unsigned-play-bundle', 'expired': False}])
+
+    def test_validate_and_extract_mapping_via_published_receipt_and_unsigned_aab(self):
+        import json
+        release_dir = str(Path(__file__).resolve().parent)
+        if release_dir not in sys.path:
+            sys.path.insert(0, release_dir)
+        import retry_sentry
+
+        map_sha = hashlib.sha256(self.MAP_BYTES).hexdigest()
+        commit = 'b' * 40
+        with tempfile.TemporaryDirectory() as tmp:
+            dist = Path(tmp)
+            unsigned = dist / 'unsigned.aab'
+            self._write_aab(unsigned, {
+                'base/assets/sentry-debug-meta.properties': f'io.sentry.ProguardUuids={self.UUID}\n'.encode('utf-8'),
+                'BUNDLE-METADATA/com.android.tools.build.obfuscation/proguard.map': self.MAP_BYTES,
+            })
+            unsigned_sha = hashlib.sha256(unsigned.read_bytes()).hexdigest()
+            (dist / 'published.json').write_text(json.dumps({
+                'status': 'completed',
+                'commit': commit,
+                'version_code': 1099,
+                'version_name': '0.4.0',
+                'sha256': unsigned_sha,
+                'sentry_proguard_uuid': self.UUID,
+                'proguard_mapping_sha256': map_sha,
+                'published_at': '2026-12-10T01:02:03Z',
+            }), encoding='utf-8')
+            meta = retry_sentry.validate_and_extract_mapping(dist, 'published_receipt', commit, 1099)
+            self.assertEqual(meta['sentry_proguard_uuid'], self.UUID)
+            self.assertEqual(meta['released_at'], '2026-12-10T01:02:03Z')
+            self.assertEqual((dist / 'proguard-mapping.txt').read_bytes(), self.MAP_BYTES)
+
+            # Tampered unsigned.aab must be rejected against published.json sha256
+            unsigned.write_bytes(b'corrupted')
+            with self.assertRaises(RuntimeError):
+                retry_sentry.validate_and_extract_mapping(dist, 'published_receipt', commit, 1099)
+
 
 if __name__ == '__main__':
     if '--unit-test' in sys.argv:

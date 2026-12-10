@@ -401,7 +401,9 @@ def main():
                 published_at=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
                 status='completed',
             )
-            (DIST / 'published.json').write_text(json.dumps(published, indent=2) + '\n')
+            tmp_receipt = DIST / 'published.json.tmp'
+            tmp_receipt.write_text(json.dumps(published, indent=2) + '\n')
+            os.replace(tmp_receipt, DIST / 'published.json')
 
         committed = verify_track_release_confirmed(session, version, notes, on_confirmed=write_published_receipt)
         if not committed:

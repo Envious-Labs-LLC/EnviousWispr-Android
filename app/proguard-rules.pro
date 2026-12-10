@@ -57,7 +57,9 @@
 -keep class com.envi.wispr.polish.LocalPolishModel { *; }
 -keep class com.envi.wispr.polish.LocalPolishModel$* { *; }
 -keep class com.envi.wispr.polish.S1RuntimeKind { *; }
+-keep class com.envi.wispr.polish.S1RuntimeKind$* { *; }
 -keep class com.envi.wispr.models.ModelDescriptor { *; }
+-keep class com.envi.wispr.models.ModelDescriptor$* { *; }
 -keep class kotlin.jvm.internal.DefaultConstructorMarker
 -keep interface kotlin.enums.EnumEntries
 -keep class com.envi.wispr.polish.LocalPolishDiagnostics { *; }

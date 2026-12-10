@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaDataSource
 import android.media.MediaPlayer
+import android.media.PlaybackParams
 import android.net.Uri
 import android.view.View
 import androidx.activity.ComponentActivity
@@ -535,26 +536,36 @@ class OnboardingBitmapHygieneDeviceTest {
 
     private fun seekPlayingClipToPosition(host: WelcomeVideoHost, targetMs: Int = 1_000) {
         val seekDone = CountDownLatch(1)
-        var targetPlayer: MediaPlayer? = null
+        val stagedPos = AtomicInteger(-1)
+        val clipDur = AtomicInteger(-1)
         compose.runOnUiThread {
             val active = host.current
             val player = active?.player
             assertNotNull("Expected active MediaPlayer before staging position", player)
-            targetPlayer = player
-            player!!.setOnSeekCompleteListener {
-                player.setOnSeekCompleteListener(null)
+            val targetPlayer = player!!
+            targetPlayer.setOnSeekCompleteListener {
+                stagedPos.compareAndSet(-1, runCatching { targetPlayer.currentPosition }.getOrDefault(-1))
+                clipDur.compareAndSet(-1, runCatching { targetPlayer.duration }.getOrDefault(-1))
+                targetPlayer.setOnSeekCompleteListener(null)
                 seekDone.countDown()
             }
-            player.seekTo(targetMs.toLong(), MediaPlayer.SEEK_CLOSEST)
+            // Hold the Offline clip at ~1,000 ms (0.1x speed + completion intercept) until Pause or ON_STOP fires.
+            targetPlayer.playbackParams = PlaybackParams().setSpeed(0.1f)
+            targetPlayer.setOnCompletionListener {
+                if (host.playing && host.current?.player === targetPlayer && !host.released) {
+                    runCatching {
+                        targetPlayer.seekTo(targetMs.toLong(), MediaPlayer.SEEK_CLOSEST)
+                        targetPlayer.start()
+                    }
+                }
+            }
+            targetPlayer.seekTo(targetMs.toLong(), MediaPlayer.SEEK_CLOSEST)
         }
         assertTrue("Timed out staging MediaPlayer at ${targetMs}ms", seekDone.await(5, TimeUnit.SECONDS))
-        compose.runOnUiThread {
-            val player = targetPlayer!!
-            val pos = player.currentPosition
-            val dur = player.duration
-            assertTrue("Expected staged playback position > 800ms, got $pos", pos > 800)
-            assertTrue("Expected >= 2,000ms remaining after staging at $pos / $dur", dur - pos >= 2_000)
-        }
+        val pos = stagedPos.get()
+        val dur = clipDur.get()
+        assertTrue("Expected staged playback position > 800ms inside seek callback, got $pos", pos > 800)
+        assertTrue("Expected clip duration >= ${pos + 2_000}ms inside seek callback, got $pos / $dur", dur - pos >= 2_000)
     }
 
     private fun verifyScene1PosterAndCaptureWeak(

@@ -372,7 +372,6 @@ internal class WelcomeVideoHost(
         var postFrameCheckScheduled: Boolean = false,
         var firstFrameRendered: Boolean = false,
         @Volatile var retired: Boolean = false,
-        val retiredLatch: java.util.concurrent.CountDownLatch = java.util.concurrent.CountDownLatch(1),
         var surfaceListener: TextureView.SurfaceTextureListener? = null,
     )
 
@@ -721,7 +720,6 @@ internal class WelcomeVideoHost(
     private fun releaseClip(clip: Clip?, detachView: Boolean = true) {
         if (clip == null || clip.retired) return
         clip.retired = true
-        clip.retiredLatch.countDown()
         val wasStarted = clip.started
         clip.prepared = false
         clip.started = false

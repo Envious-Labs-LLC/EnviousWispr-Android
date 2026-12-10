@@ -8,16 +8,20 @@ import android.net.Uri
 import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -536,27 +540,52 @@ class OnboardingBitmapHygieneDeviceTest {
         downsampled.recycle()
 
         withNormalizedAnimatorScale {
-            val showStory = mutableStateOf(true)
-        val reducedOverride = mutableStateOf(false)
-        val posterHolder = ClearablePosterHolder()
-        var videoHost: WelcomeVideoHost? = null
-        compose.setContent {
-            MaterialTheme {
-                // Override reduced motion off initially so this test deterministically exercises manual Pause regardless of device settings.
-                CompositionLocalProvider(LocalReducedMotionOverride provides reducedOverride.value) {
-                    if (showStory.value) {
-                        OnboardingWelcomeStoryContent(
-                            surface = MaterialTheme.colorScheme.surface,
-                            foreground = MaterialTheme.colorScheme.onBackground,
-                            muted = MaterialTheme.colorScheme.onSurfaceVariant,
-                            accent = MaterialTheme.colorScheme.primary,
-                            posterHolder = posterHolder,
-                            onHost = { videoHost = it },
-                        )
+            val showCompactProbe = mutableStateOf(true)
+            val compactPosterHolder = ClearablePosterHolder()
+            val showStory = mutableStateOf(false)
+            val reducedOverride = mutableStateOf(false)
+            val posterHolder = ClearablePosterHolder()
+            var videoHost: WelcomeVideoHost? = null
+            compose.setContent {
+                MaterialTheme {
+                    // Override reduced motion off initially so this test deterministically exercises manual Pause regardless of device settings.
+                    CompositionLocalProvider(LocalReducedMotionOverride provides reducedOverride.value) {
+                        if (showCompactProbe.value) {
+                            val compactWidth = with(LocalDensity.current) { 300.toDp() }
+                            Box(Modifier.width(compactWidth)) {
+                                OnboardingWelcomeStoryContent(
+                                    surface = MaterialTheme.colorScheme.surface,
+                                    foreground = MaterialTheme.colorScheme.onBackground,
+                                    muted = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    accent = MaterialTheme.colorScheme.primary,
+                                    posterHolder = compactPosterHolder,
+                                    onHost = {},
+                                )
+                            }
+                        } else if (showStory.value) {
+                            OnboardingWelcomeStoryContent(
+                                surface = MaterialTheme.colorScheme.surface,
+                                foreground = MaterialTheme.colorScheme.onBackground,
+                                muted = MaterialTheme.colorScheme.onSurfaceVariant,
+                                accent = MaterialTheme.colorScheme.primary,
+                                posterHolder = posterHolder,
+                                onHost = { videoHost = it },
+                            )
+                        }
                     }
                 }
             }
-        }
+
+            // Verify actual mounted welcome story measures the 300px compact container and holds the downsampled 320x180 RGB_565 poster.
+            compose.waitUntil(timeoutMillis = 10_000) { compactPosterHolder.snapshot() != null }
+            compose.runOnIdle {
+                val mountedPoster = compactPosterHolder.snapshot()!!
+                assertEquals(Bitmap.Config.RGB_565, mountedPoster.config)
+                assertEquals(320, mountedPoster.width)
+                assertEquals(180, mountedPoster.height)
+                showCompactProbe.value = false
+                showStory.value = true
+            }
 
         // Register ON_START observer before waiting on playback so stop runs immediately once checkpoint lands.
         compose.waitUntil(timeoutMillis = 10_000) { videoHost != null }
@@ -676,6 +705,7 @@ class OnboardingBitmapHygieneDeviceTest {
         val inFlightNativePrepared = AtomicBoolean(false)
         val inFlightReadBlocked = AtomicBoolean(false)
         val inFlightRetiredWhileBlocked = AtomicBoolean(false)
+        val inFlightClosedByTeardown = AtomicBoolean(false)
         val inFlightGateTimedOut = AtomicBoolean(false)
 
         var surfaceColor = Color.Unspecified
@@ -709,11 +739,11 @@ class OnboardingBitmapHygieneDeviceTest {
                                             inFlightReadBlocked.set(true)
                                             inFlightReadingStarted.countDown()
                                             try {
-                                                // Hold native prepareAsync mid-read until the ON_STOP releaser opens the gate; timeout fails test.
-                                                val unblocked = inFlightHoldGate.await(15, TimeUnit.SECONDS)
+                                                // Hold native prepareAsync mid-read until native MediaPlayer.release() closes MediaDataSource; timeout prevents deadlock.
+                                                val unblocked = inFlightHoldGate.await(5, TimeUnit.SECONDS)
                                                 if (!unblocked) {
                                                     inFlightGateTimedOut.set(true)
-                                                } else if (inFlightTarget.retired) {
+                                                } else if (inFlightTarget.retired && inFlightClosedByTeardown.get()) {
                                                     inFlightRetiredWhileBlocked.set(true)
                                                 }
                                                 return -1
@@ -730,6 +760,7 @@ class OnboardingBitmapHygieneDeviceTest {
 
                                     override fun getSize(): Long = videoBytes.size.toLong()
                                     override fun close() {
+                                        inFlightClosedByTeardown.set(true)
                                         inFlightAbortReads.set(true)
                                         inFlightHoldGate.countDown()
                                     }
@@ -951,36 +982,14 @@ class OnboardingBitmapHygieneDeviceTest {
 
         compose.runOnUiThread {
             assertTrue("Native MediaDataSource read must still be blocked before ON_STOP", inFlightReadBlocked.get())
+            assertFalse("MediaDataSource must not be closed before ON_STOP", inFlightClosedByTeardown.get())
         }
         assertFalse("Mid-prepare clip must not be retired before ON_STOP", inFlightClip.retired)
-        val clipRetirementSignaled = AtomicBoolean(false)
-        val onStopLifecycleStarted = CountDownLatch(1)
-        val stopObserver = object : LifecycleEventObserver {
-            override fun onStateChanged(source: androidx.lifecycle.LifecycleOwner, event: Lifecycle.Event) {
-                if (event == Lifecycle.Event.ON_STOP) {
-                    onStopLifecycleStarted.countDown()
-                    source.lifecycle.removeObserver(this)
-                }
-            }
-        }
-        compose.runOnUiThread { compose.activity.lifecycle.addObserver(stopObserver) }
-        val releaser = Thread {
-            try {
-                clipRetirementSignaled.set(inFlightClip.retiredLatch.await(5, TimeUnit.SECONDS))
-            } finally {
-                // Always open the read gate on timeout so moveToState(CREATED) cannot stall on the 15s MediaDataSource read timeout.
-                inFlightAbortReads.set(true)
-                inFlightHoldGate.countDown()
-            }
-        }.apply { isDaemon = true; start() }
         try {
             compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
-            releaser.join(5_000)
-            assertFalse("Releaser thread timed out waiting for ON_STOP retirement", releaser.isAlive)
-            assertTrue("Missing ON_STOP lifecycle dispatch during moveToState(CREATED)", onStopLifecycleStarted.await(0, TimeUnit.MILLISECONDS))
-            assertTrue("Timed out waiting for ON_STOP to signal mid-prepare clip retirement", clipRetirementSignaled.get())
-            assertTrue("Expected blocked MediaDataSource read to exit after ON_STOP", inFlightReadExited.await(5, TimeUnit.SECONDS))
-            assertFalse("MediaDataSource hold gate timed out instead of being released independently at ON_STOP", inFlightGateTimedOut.get())
+            assertTrue("Native MediaPlayer.release() must close MediaDataSource during ON_STOP", inFlightClosedByTeardown.get())
+            assertTrue("Expected blocked MediaDataSource read to exit after native teardown", inFlightReadExited.await(5, TimeUnit.SECONDS))
+            assertFalse("MediaDataSource hold gate timed out instead of being closed by native teardown", inFlightGateTimedOut.get())
             assertTrue("ON_STOP must retire clip while MediaDataSource read was still blocked", inFlightRetiredWhileBlocked.get())
             assertTrue("Mid-prepare clip must be marked retired on ON_STOP", inFlightClip.retired)
             assertFalse("Native prepareAsync must not complete into retired clip", inFlightClip.prepared)
@@ -991,7 +1000,6 @@ class OnboardingBitmapHygieneDeviceTest {
         } finally {
             inFlightAbortReads.set(true)
             inFlightHoldGate.countDown()
-            compose.runOnUiThread { compose.activity.lifecycle.removeObserver(stopObserver) }
         }
 
         compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)

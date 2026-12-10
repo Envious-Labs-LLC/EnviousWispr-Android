@@ -88,7 +88,6 @@ jobs:
           {
             echo "EXPECTED_COMMIT=$GITHUB_SHA"
             echo "EXPECTED_VERSION_CODE=$((GITHUB_RUN_NUMBER + 100))"
-            echo "RELEASE_TIMESTAMP="
           } >> "$GITHUB_ENV"
       - if: github.event_name == 'push'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -114,13 +113,12 @@ jobs:
           run = get_json(f'https://api.github.com/repos/{repo}/actions/runs/{run_id}')
           if run.get('path') != '.github/workflows/play-internal.yml' or run.get('event') != 'push' or run.get('head_branch') != 'internal-testing':
               raise SystemExit(f"Invalid source run {run_id}: path={run.get('path')} event={run.get('event')} branch={run.get('head_branch')}")
-          jobs = get_json(f'https://api.github.com/repos/{repo}/actions/runs/{run_id}/jobs').get('jobs', [])
+          jobs = get_json(f'https://api.github.com/repos/{repo}/actions/runs/{run_id}/jobs?filter=all&per_page=100').get('jobs', [])
           if not any(j.get('name') == 'build' and j.get('conclusion') == 'success' for j in jobs):
               raise SystemExit(f"Source run {run_id} lacks a successful build job")
           with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as env_file:
               env_file.write(f"EXPECTED_COMMIT={run['head_sha']}\n")
               env_file.write(f"EXPECTED_VERSION_CODE={int(run['run_number']) + 100}\n")
-              env_file.write(f"RELEASE_TIMESTAMP={run['created_at']}\n")
           PY
       - if: github.event_name == 'workflow_dispatch'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -155,9 +153,6 @@ jobs:
           mapping_sha = hashlib.sha256(Path('dist/proguard-mapping.txt').read_bytes()).hexdigest()
           publish.read_aab_sentry_metadata(Path('dist/unsigned.aab'), uuid_val, mapping_sha)
           print(f'SENTRY_PROGUARD_UUID={shlex.quote(uuid_val)}')
-          print(f'VERSION_NAME={shlex.quote(receipt["version_name"])}')
-          print(f'VERSION_CODE={shlex.quote(str(receipt["version_code"]))}')
-          print(f'BUILD_COMMIT={shlex.quote(receipt["commit"])}')
           PY
           )"
           eval "$sentry_env"
@@ -165,23 +160,8 @@ jobs:
             echo '::warning::Missing SENTRY_AUTH_TOKEN, SENTRY_ORG, or SENTRY_PROJECT; Play publication continues without Sentry symbols'
             exit 1
           fi
-          SENTRY_RELEASE="com.envi.wispr@${VERSION_NAME}+${VERSION_CODE}"
-          finalize_args=(releases finalize "$SENTRY_RELEASE")
-          if [[ -n "${RELEASE_TIMESTAMP:-}" ]]; then
-            finalize_args+=(--released "$RELEASE_TIMESTAMP")
-          fi
-          if ! (
-            timeout 120 "$RUNNER_TEMP/sentry-cli" upload-proguard --uuid "$SENTRY_PROGUARD_UUID" dist/proguard-mapping.txt &&
-            timeout 60 "$RUNNER_TEMP/sentry-cli" releases new "$SENTRY_RELEASE" &&
-            (if git cat-file -e "${BUILD_COMMIT}^{commit}" 2>/dev/null; then
-               git -c advice.detachedHead=false checkout --detach "$BUILD_COMMIT" &&
-               timeout 60 "$RUNNER_TEMP/sentry-cli" releases set-commits "$SENTRY_RELEASE" --auto --ignore-missing
-             else
-               echo "::warning::Build commit $BUILD_COMMIT unavailable; skipping commit association"
-             fi || true) &&
-            timeout 60 "$RUNNER_TEMP/sentry-cli" "${finalize_args[@]}"
-          ); then
-            echo '::warning::Sentry symbol upload failed or timed out; Play publication continues'
+          if ! timeout 120 "$RUNNER_TEMP/sentry-cli" upload-proguard --uuid "$SENTRY_PROGUARD_UUID" dist/proguard-mapping.txt; then
+            echo '::warning::Sentry mapping upload failed or timed out; Play publication continues'
             exit 1
           fi
   publish:
@@ -226,3 +206,61 @@ jobs:
             dist/published.json
           if-no-files-found: error
           retention-days: 14
+  finalize-sentry-release:
+    needs: [build, publish]
+    if: ${{ github.event_name == 'push' && needs.publish.result == 'success' && github.repository == 'Envious-Labs-LLC/EnviousWispr-Android' && github.ref == 'refs/heads/internal-testing' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: play-internal
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: published-play-bundle
+          path: dist
+      - name: Install pinned sentry-cli
+        run: |
+          curl --fail --location --silent --show-error --retry 3 https://downloads.sentry-cdn.com/sentry-cli/3.5.1/sentry-cli-Linux-x86_64 -o "$RUNNER_TEMP/sentry-cli"
+          printf '%s  %s\n' 50a1618336cdbb908e5559d6b941f3aa0ef5f341abeca08de40ed8c0070450b4 "$RUNNER_TEMP/sentry-cli" | sha256sum --check
+          chmod +x "$RUNNER_TEMP/sentry-cli"
+      - name: Create and finalize Sentry release after confirmed Play publish
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_ORG: ${{ secrets.SENTRY_ORG || vars.SENTRY_ORG }}
+          SENTRY_PROJECT: ${{ secrets.SENTRY_PROJECT || vars.SENTRY_PROJECT }}
+        run: |
+          sentry_env="$(python3 - <<'PY'
+          import json, os, shlex
+          from pathlib import Path
+          published = json.loads(Path('dist/published.json').read_text(encoding='utf-8'))
+          if published.get('commit') != os.environ['GITHUB_SHA'] or int(published['version_code']) != int(os.environ['GITHUB_RUN_NUMBER']) + 100:
+              raise SystemExit('Published receipt provenance mismatch')
+          print(f'VERSION_NAME={shlex.quote(published["version_name"])}')
+          print(f'VERSION_CODE={shlex.quote(str(published["version_code"]))}')
+          print(f'BUILD_COMMIT={shlex.quote(published["commit"])}')
+          PY
+          )"
+          eval "$sentry_env"
+          if [[ -z "${SENTRY_AUTH_TOKEN:-}" || -z "${SENTRY_ORG:-}" || -z "${SENTRY_PROJECT:-}" ]]; then
+            echo '::warning::Missing SENTRY_AUTH_TOKEN, SENTRY_ORG, or SENTRY_PROJECT; skipping Sentry release finalization'
+            exit 1
+          fi
+          SENTRY_RELEASE="com.envi.wispr@${VERSION_NAME}+${VERSION_CODE}"
+          if ! (
+            timeout 60 "$RUNNER_TEMP/sentry-cli" releases new "$SENTRY_RELEASE" &&
+            (if git cat-file -e "${BUILD_COMMIT}^{commit}" 2>/dev/null; then
+               git -c advice.detachedHead=false checkout --detach "$BUILD_COMMIT" &&
+               timeout 60 "$RUNNER_TEMP/sentry-cli" releases set-commits "$SENTRY_RELEASE" --auto --ignore-missing
+             else
+               echo "::warning::Build commit $BUILD_COMMIT unavailable; skipping commit association"
+             fi || true) &&
+            timeout 60 "$RUNNER_TEMP/sentry-cli" releases finalize "$SENTRY_RELEASE"
+          ); then
+            echo '::warning::Sentry release finalization failed or timed out'
+            exit 1
+          fi

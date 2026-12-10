@@ -13,9 +13,6 @@ from urllib.parse import quote
 import xml.etree.ElementTree as ET
 import zipfile
 
-import google.auth
-from google.auth.transport.requests import AuthorizedSession
-
 PACKAGE = 'com.envi.wispr'
 TRACK = 'internal'
 PROJECT = 'ageless-domain-493017-j8'
@@ -292,7 +289,7 @@ def record_pre_commit_identity(version, version_name, commit, sentry_proguard_uu
         f'sentry_proguard_uuid={sentry_proguard_uuid} proguard_mapping_sha256={proguard_mapping_sha256} '
         f'unsigned_aab_sha256={unsigned_aab_sha256} signed_aab_sha256={signed_aab_sha256}'
     )
-    print(summary_lines)
+    print(summary_lines, flush=True)
     summary_path = os.environ.get('GITHUB_STEP_SUMMARY')
     if summary_path:
         with open(summary_path, 'a', encoding='utf-8') as summary:
@@ -305,6 +302,7 @@ def record_pre_commit_identity(version, version_name, commit, sentry_proguard_uu
                 f'- `unsigned_aab_sha256`: `{unsigned_aab_sha256}`\n'
                 f'- `signed_aab_sha256`: `{signed_aab_sha256}`\n\n'
             )
+            summary.flush()
 
 
 def verify_track_release_confirmed(session, version, notes):
@@ -330,6 +328,8 @@ def main():
         os.environ['GITHUB_SHA'], int(os.environ['GITHUB_RUN_NUMBER']) + 100
     )
     signed = DIST / 'signed.aab'
+    import google.auth
+    from google.auth.transport.requests import AuthorizedSession
     credentials, _ = google.auth.default(scopes=['https://www.googleapis.com/auth/cloud-platform', 'https://www.googleapis.com/auth/androidpublisher'])
     session = AuthorizedSession(credentials)
     edit = api(session, 'POST', ROOT, json={})['id']

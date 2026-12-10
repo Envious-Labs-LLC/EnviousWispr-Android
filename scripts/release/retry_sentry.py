@@ -11,7 +11,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import types
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -27,13 +26,7 @@ UUID_RE = re.compile(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 
 
 def load_publish_module():
-    """Import scripts/release/publish.py, stubbing google.auth since Sentry retry never calls Play."""
-    try:
-        import google.auth  # noqa: F401
-    except ImportError:
-        for name in ('google', 'google.auth', 'google.auth.transport', 'google.auth.transport.requests'):
-            sys.modules.setdefault(name, types.ModuleType(name))
-        sys.modules['google.auth.transport.requests'].AuthorizedSession = object
+    """Import scripts/release/publish.py cleanly (Play auth imports are inside main())."""
     release_dir = str(Path(__file__).resolve().parent)
     if release_dir not in sys.path:
         sys.path.insert(0, release_dir)
@@ -54,8 +47,7 @@ def select_recovery_plan(jobs, artifacts):
     if not any(j.get('name') == 'build' and j.get('conclusion') == 'success' for j in jobs):
         raise RuntimeError('Source run lacks a successful build job')
     live = {a.get('name') for a in artifacts if not a.get('expired')}
-    publish_ok = any(j.get('name') == 'publish' and j.get('conclusion') == 'success' for j in jobs)
-    if publish_ok and 'published-play-bundle' in live:
+    if 'published-play-bundle' in live:
         return 'published_bundle'
     if 'published-play-receipt' in live and 'unsigned-play-bundle' in live:
         return 'published_receipt'

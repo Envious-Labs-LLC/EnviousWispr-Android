@@ -375,6 +375,23 @@ class ReleaseBundleParityTests(unittest.TestCase):
             self.assertNotIn('Authorization', seen_requests[1][1])
             self.assertTrue((out_dir / 'build.json').is_file())
 
+    def test_publish_import_and_retry_sentry_work_without_google_auth_or_requests(self):
+        import subprocess
+        release_dir = str(Path(__file__).resolve().parent)
+        probe = (
+            'import sys, types; '
+            'sys.modules["google"] = types.ModuleType("google"); '
+            'sys.modules["google.auth"] = types.ModuleType("google.auth"); '
+            'sys.modules["requests"] = None; '
+            'sys.modules["google.auth.transport"] = None; '
+            f'sys.path.insert(0, {release_dir!r}); '
+            'import retry_sentry; '
+            'p = retry_sentry.load_publish_module(); '
+            'assert hasattr(p, "read_aab_sentry_metadata")'
+        )
+        res = subprocess.run([sys.executable, '-c', probe], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+
 
 if __name__ == '__main__':
     if '--unit-test' in sys.argv:

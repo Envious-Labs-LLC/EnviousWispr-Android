@@ -274,6 +274,7 @@ jobs:
       id-token: write
     outputs:
       receipt_uploaded: ${{ steps.save_receipt.outcome == 'success' && 'true' || 'false' }}
+      bundle_uploaded: ${{ steps.save_bundle.outcome == 'success' && 'true' || 'false' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -297,9 +298,12 @@ jobs:
           service_account: ${{ vars.PLAY_SERVICE_ACCOUNT }}
           project_id: ageless-domain-493017-j8
       - name: Sign and publish to internal testing
+        id: play_publish
         run: python3 scripts/release/publish.py
       - name: Save publication receipt
         id: save_receipt
+        if: ${{ !cancelled() && steps.play_publish.outcome == 'success' }}
+        continue-on-error: true
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: published-play-receipt
@@ -307,6 +311,9 @@ jobs:
           if-no-files-found: error
           retention-days: 90
       - name: Save signed bundle and publication receipt
+        id: save_bundle
+        if: ${{ !cancelled() && steps.play_publish.outcome == 'success' }}
+        continue-on-error: true
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: published-play-bundle
@@ -315,9 +322,19 @@ jobs:
             dist/published.json
           if-no-files-found: error
           retention-days: 14
+      - name: Fail if both publication receipt and signed bundle uploads failed
+        if: ${{ !cancelled() && steps.play_publish.outcome == 'success' && steps.save_receipt.outcome != 'success' && steps.save_bundle.outcome != 'success' }}
+        run: |
+          echo "::error::Play publication succeeded, but saving both published-play-receipt and published-play-bundle failed."
+          exit 1
+      - name: Warn if one publication artifact upload failed
+        if: ${{ !cancelled() && steps.play_publish.outcome == 'success' && (steps.save_receipt.outcome != 'success' || steps.save_bundle.outcome != 'success') && (steps.save_receipt.outcome == 'success' || steps.save_bundle.outcome == 'success') }}
+        run: |
+          echo "::warning::One publication artifact upload failed (receipt=${{ steps.save_receipt.outcome }}, bundle=${{ steps.save_bundle.outcome }}); keeping publish green because Play already accepted this version."
+          echo "One publication artifact upload failed (receipt=${{ steps.save_receipt.outcome }}, bundle=${{ steps.save_bundle.outcome }}); check artifacts before production promotion." >> "$GITHUB_STEP_SUMMARY"
   finalize-sentry-release:
     needs: [build, upload-sentry-symbols, publish]
-    if: ${{ !cancelled() && github.repository == 'Envious-Labs-LLC/EnviousWispr-Android' && github.ref == 'refs/heads/internal-testing' && ((github.event_name == 'push' && (needs.publish.result == 'success' || needs.publish.outputs.receipt_uploaded == 'true')) || (github.event_name == 'workflow_dispatch' && needs.upload-sentry-symbols.result == 'success' && needs.upload-sentry-symbols.outputs.can_finalize == 'true')) }}
+    if: ${{ !cancelled() && github.repository == 'Envious-Labs-LLC/EnviousWispr-Android' && github.ref == 'refs/heads/internal-testing' && ((github.event_name == 'push' && (needs.publish.result == 'success' || needs.publish.outputs.receipt_uploaded == 'true' || needs.publish.outputs.bundle_uploaded == 'true')) || (github.event_name == 'workflow_dispatch' && needs.upload-sentry-symbols.result == 'success' && needs.upload-sentry-symbols.outputs.can_finalize == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: play-internal
@@ -328,10 +345,15 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - if: github.event_name == 'push'
+      - if: github.event_name == 'push' && needs.publish.outputs.receipt_uploaded == 'true'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: published-play-receipt
+          path: dist
+      - if: github.event_name == 'push' && needs.publish.outputs.receipt_uploaded != 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: published-play-bundle
           path: dist
       - name: Create and finalize Sentry release after confirmed Play publish
         timeout-minutes: 5

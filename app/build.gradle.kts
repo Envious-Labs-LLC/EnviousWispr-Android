@@ -88,6 +88,9 @@ android {
             getDefaultProguardFile("proguard-android-optimize.txt"),
             "proguard-rules.pro",
         )
+        if (recoveryQualification) {
+            proguardFile("recovery-qualification-proguard-rules.pro")
+        }
     }
 
     androidResources {
@@ -245,6 +248,7 @@ tasks.withType<Test>().configureEach {
     inputs.file("build.gradle.kts").withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.file("proguard-rules.pro").withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.file("test-proguard-rules.pro").withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.file("recovery-qualification-proguard-rules.pro").withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.file("../gradle.properties").withPathSensitivity(PathSensitivity.RELATIVE)
 }
 

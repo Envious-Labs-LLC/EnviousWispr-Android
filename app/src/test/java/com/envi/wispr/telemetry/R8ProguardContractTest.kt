@@ -47,6 +47,10 @@ class R8ProguardContractTest {
             "Expected recoveryQualification testProguardFiles",
             gradle.contains("""testProguardFiles("test-proguard-rules.pro")"""),
         )
+        assertTrue(
+            "Expected qualification-only ProGuard rules gated on recoveryQualification",
+            Regex("""if\s*\(\s*recoveryQualification\s*\)\s*\{\s*proguardFile\("recovery-qualification-proguard-rules\.pro"\)""").containsMatchIn(gradle),
+        )
     }
 
     @Test

@@ -70,6 +70,8 @@ jobs:
           if-no-files-found: error
           retention-days: 14
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        continue-on-error: true
+        timeout-minutes: 2
         with:
           name: build-receipt
           path: dist/build.json
@@ -621,13 +623,23 @@ jobs:
               os.environ['GITHUB_REPOSITORY'], os.environ['ARTIFACT_ID'], os.environ['GH_TOKEN'], 'dist'
           )
           PY
+      - name: Fallback to unsigned-play-bundle receipt if standalone receipts unavailable
+        if: github.event_name == 'push' || needs.upload-sentry-symbols.outputs.resolved_artifact_id == ''
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RETRY_RUN_ID: ${{ github.event_name == 'workflow_dispatch' && inputs.source_run_id || github.run_id }}
+        run: |
+          if [[ ! -f dist/published.json && ! -f dist/build.json ]]; then
+            gh run download "$RETRY_RUN_ID" -R "$GITHUB_REPOSITORY" -n unsigned-play-bundle -D dist
+          fi
       - name: Create and finalize Sentry release after confirmed Play publish
         timeout-minutes: 5
         env:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
           SENTRY_ORG: ${{ secrets.SENTRY_ORG || vars.SENTRY_ORG }}
           SENTRY_PROJECT: ${{ secrets.SENTRY_PROJECT || vars.SENTRY_PROJECT }}
-          TELEMETRY_SENTRY_DSN: ${{ vars.TELEMETRY_SENTRY_DSN }}
           RETRY_RUN_ID: ${{ github.event_name == 'workflow_dispatch' && inputs.source_run_id || github.run_id }}
           RECOVERY_PLAN: ${{ needs.upload-sentry-symbols.outputs.recovery_plan }}
           ARTIFACT_ID: ${{ needs.upload-sentry-symbols.outputs.resolved_artifact_id }}
@@ -647,10 +659,8 @@ jobs:
           PUSH_BUNDLE_UPLOADED: ${{ needs.publish.outputs.bundle_uploaded }}
         run: |
           sentry_env="$(python3 - <<'PY'
-          import json, os, re, shlex, sys
+          import json, os, re, shlex
           from pathlib import Path
-          sys.path.insert(0, 'scripts/release')
-          import retry_sentry
           if os.environ['GITHUB_EVENT_NAME'] == 'workflow_dispatch':
               proguard_uuid = os.environ['DISPATCH_PROGUARD_UUID'].strip()
               version_name = os.environ['DISPATCH_VERSION_NAME'].strip()
@@ -677,7 +687,10 @@ jobs:
                           dsn_project_id = cand_id
                           break
           if not dsn_project_id:
-              dsn_project_id = retry_sentry.parse_sentry_dsn_project_id(os.environ.get('TELEMETRY_SENTRY_DSN', ''))
+              raise SystemExit(
+                  'Missing verified sentry_dsn_project_id in dist/published.json or dist/build.json; '
+                  'refusing to guess Sentry project from live TELEMETRY_SENTRY_DSN.'
+              )
           if not re.fullmatch(r'[0-9]+', dsn_project_id):
               raise SystemExit(f'Malformed Sentry DSN project ID: {dsn_project_id!r}')
           if released_at and not re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z', released_at):

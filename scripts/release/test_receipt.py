@@ -663,6 +663,39 @@ class ReleaseBundleParityTests(unittest.TestCase):
                 )
             self.assertEqual(meta_env['sentry_dsn_project_id'], '4512117176795136')
 
+        wrong_project_release = {
+            'version': 'com.envi.wispr@0.4.0+42',
+            'dateReleased': '2026-12-10T01:00:00Z',
+            'projects': [{'id': 9999999, 'slug': 'other-project'}],
+        }
+        right_project_release = {
+            'version': 'com.envi.wispr@0.4.0+42',
+            'dateReleased': '2026-12-10T01:00:00Z',
+            'projects': [{'id': 4512117176795136, 'slug': 'enviouswispr-android'}],
+        }
+        with mock.patch.object(retry_sentry.urllib.request, 'urlopen', return_value=make_resp(wrong_project_release)):
+            self.assertFalse(
+                retry_sentry.is_sentry_release_finalized(
+                    None,
+                    'envious-labs-llc',
+                    'tok',
+                    'com.envi.wispr@0.4.0+42',
+                    project='enviouswispr-android',
+                    expected_project_id='4512117176795136',
+                )
+            )
+        with mock.patch.object(retry_sentry.urllib.request, 'urlopen', return_value=make_resp(right_project_release)):
+            self.assertTrue(
+                retry_sentry.is_sentry_release_finalized(
+                    None,
+                    'envious-labs-llc',
+                    'tok',
+                    'com.envi.wispr@0.4.0+42',
+                    project='enviouswispr-android',
+                    expected_project_id='4512117176795136',
+                )
+            )
+
 
 if __name__ == '__main__':
     if '--unit-test' in sys.argv:

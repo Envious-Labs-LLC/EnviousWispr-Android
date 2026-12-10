@@ -91,6 +91,7 @@ jobs:
     outputs:
       secrets_configured: ${{ steps.sentry_config.outputs.secrets_configured }}
       symbols_verified: ${{ steps.sentry_upload.outputs.symbols_verified }}
+      sentry_dsn_project_id: ${{ steps.sentry_upload.outputs.sentry_dsn_project_id }}
       version_name: ${{ steps.sentry_upload.outputs.version_name }}
       version_code: ${{ steps.sentry_upload.outputs.version_code }}
       build_commit: ${{ steps.sentry_upload.outputs.build_commit }}
@@ -265,6 +266,7 @@ jobs:
               if not dsn_project_id:
                   raise SystemExit('Missing Sentry DSN project ID in artifact receipt and TELEMETRY_SENTRY_DSN env')
               with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out_file:
+                  out_file.write(f"sentry_dsn_project_id={dsn_project_id}\n")
                   out_file.write(f"version_name={meta['version_name']}\n")
                   out_file.write(f"version_code={meta['version_code']}\n")
                   out_file.write(f"build_commit={meta['build_commit']}\n")
@@ -279,6 +281,8 @@ jobs:
               dsn_project_id = str(receipt.get('sentry_dsn_project_id') or '').strip()
               if not dsn_project_id:
                   dsn_project_id = retry_sentry.parse_sentry_dsn_project_id(os.environ.get('TELEMETRY_SENTRY_DSN', ''))
+              with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out_file:
+                  out_file.write(f"sentry_dsn_project_id={dsn_project_id}\n")
               mapping_sha = hashlib.sha256(Path('dist/proguard-mapping.txt').read_bytes()).hexdigest()
               publish.read_aab_sentry_metadata(Path('dist/unsigned.aab'), uuid_val, mapping_sha)
           print(f'SENTRY_PROGUARD_UUID={shlex.quote(uuid_val)}')
@@ -332,6 +336,7 @@ jobs:
       id-token: write
     outputs:
       play_confirmed: ${{ steps.play_meta.outputs.play_confirmed }}
+      sentry_dsn_project_id: ${{ steps.play_meta.outputs.sentry_dsn_project_id }}
       version_name: ${{ steps.play_meta.outputs.version_name }}
       version_code: ${{ steps.play_meta.outputs.version_code }}
       build_commit: ${{ steps.play_meta.outputs.build_commit }}
@@ -394,6 +399,7 @@ jobs:
               print(f"::warning::publish.py exited with {os.environ.get('PLAY_STEP_OUTCOME')} after Play already confirmed; continuing via verified dist/published.json.")
           with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out_file:
               out_file.write('play_confirmed=true\n')
+              out_file.write(f"sentry_dsn_project_id={published.get('sentry_dsn_project_id', '')}\n")
               out_file.write(f"version_name={published['version_name']}\n")
               out_file.write(f"version_code={published['version_code']}\n")
               out_file.write(f"build_commit={published['commit']}\n")
@@ -490,18 +496,23 @@ jobs:
           SENTRY_PROJECT: ${{ secrets.SENTRY_PROJECT || vars.SENTRY_PROJECT }}
           TELEMETRY_SENTRY_DSN: ${{ vars.TELEMETRY_SENTRY_DSN }}
           RETRY_RUN_ID: ${{ github.event_name == 'workflow_dispatch' && inputs.source_run_id || github.run_id }}
+          DISPATCH_DSN_PROJECT_ID: ${{ needs.upload-sentry-symbols.outputs.sentry_dsn_project_id }}
           DISPATCH_VERSION_NAME: ${{ needs.upload-sentry-symbols.outputs.version_name }}
           DISPATCH_VERSION_CODE: ${{ needs.upload-sentry-symbols.outputs.version_code }}
           DISPATCH_BUILD_COMMIT: ${{ needs.upload-sentry-symbols.outputs.build_commit }}
           DISPATCH_RELEASED_AT: ${{ needs.upload-sentry-symbols.outputs.released_at }}
+          PUSH_DSN_PROJECT_ID: ${{ needs.publish.outputs.sentry_dsn_project_id }}
           PUSH_VERSION_NAME: ${{ needs.publish.outputs.version_name }}
           PUSH_VERSION_CODE: ${{ needs.publish.outputs.version_code }}
           PUSH_BUILD_COMMIT: ${{ needs.publish.outputs.build_commit }}
           PUSH_RELEASED_AT: ${{ needs.publish.outputs.released_at }}
         run: |
           sentry_env="$(python3 - <<'PY'
-          import os, re, shlex
+          import os, re, shlex, sys
+          sys.path.insert(0, 'scripts/release')
+          import retry_sentry
           if os.environ['GITHUB_EVENT_NAME'] == 'workflow_dispatch':
+              dsn_project_id = os.environ['DISPATCH_DSN_PROJECT_ID'].strip()
               version_name = os.environ['DISPATCH_VERSION_NAME'].strip()
               version_code = os.environ['DISPATCH_VERSION_CODE'].strip()
               build_commit = os.environ['DISPATCH_BUILD_COMMIT'].strip()
@@ -509,14 +520,20 @@ jobs:
               if not version_name or not re.fullmatch(r'[0-9]+', version_code) or not re.fullmatch(r'[0-9a-f]{40}', build_commit):
                   raise SystemExit('Verified Sentry recovery outputs missing or malformed')
           else:
+              dsn_project_id = os.environ['PUSH_DSN_PROJECT_ID'].strip()
               version_name = os.environ['PUSH_VERSION_NAME'].strip()
               version_code = os.environ['PUSH_VERSION_CODE'].strip()
               build_commit = os.environ['PUSH_BUILD_COMMIT'].strip()
               released_at = os.environ['PUSH_RELEASED_AT'].strip()
               if not version_name or build_commit != os.environ['GITHUB_SHA'] or int(version_code) != int(os.environ['GITHUB_RUN_NUMBER']) + 100:
                   raise SystemExit('Confirmed Play publication outputs mismatch')
+          if not dsn_project_id:
+              dsn_project_id = retry_sentry.parse_sentry_dsn_project_id(os.environ.get('TELEMETRY_SENTRY_DSN', ''))
+          if not re.fullmatch(r'[0-9]+', dsn_project_id):
+              raise SystemExit(f'Malformed Sentry DSN project ID: {dsn_project_id!r}')
           if released_at and not re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z', released_at):
               raise SystemExit(f'Malformed release timestamp: {released_at}')
+          print(f'SENTRY_DSN_PROJECT_ID={shlex.quote(dsn_project_id)}')
           print(f'VERSION_NAME={shlex.quote(version_name)}')
           print(f'VERSION_CODE={shlex.quote(version_code)}')
           print(f'BUILD_COMMIT={shlex.quote(build_commit)}')
@@ -538,13 +555,30 @@ jobs:
           if [[ -z "${SENTRY_AUTH_TOKEN:-}" || -z "${SENTRY_ORG:-}" || -z "${SENTRY_PROJECT:-}" ]]; then
             warn_finalize "Missing SENTRY_AUTH_TOKEN, SENTRY_ORG, or SENTRY_PROJECT; skipping Sentry release finalization."
           fi
+          SENTRY_DSN_PROJECT_ID="$SENTRY_DSN_PROJECT_ID" python3 - <<'PY' || warn_finalize "Configured Sentry project does not match app TELEMETRY_SENTRY_DSN; refusing to finalize release in the wrong Sentry project."
+          import os, sys
+          sys.path.insert(0, 'scripts/release')
+          import retry_sentry
+          retry_sentry.verify_sentry_project_matches_dsn(
+              os.environ.get('SENTRY_URL'),
+              os.environ['SENTRY_ORG'],
+              os.environ['SENTRY_PROJECT'],
+              os.environ['SENTRY_AUTH_TOKEN'],
+              os.environ['SENTRY_DSN_PROJECT_ID'],
+          )
+          PY
           SENTRY_RELEASE="com.envi.wispr@${VERSION_NAME}+${VERSION_CODE}"
-          ALREADY_FINALIZED="$(SENTRY_RELEASE="$SENTRY_RELEASE" python3 - <<'PY'
+          ALREADY_FINALIZED="$(SENTRY_RELEASE="$SENTRY_RELEASE" SENTRY_DSN_PROJECT_ID="$SENTRY_DSN_PROJECT_ID" python3 - <<'PY'
           import os, sys
           sys.path.insert(0, 'scripts/release')
           import retry_sentry
           finalized = retry_sentry.is_sentry_release_finalized(
-              os.environ.get('SENTRY_URL'), os.environ['SENTRY_ORG'], os.environ['SENTRY_AUTH_TOKEN'], os.environ['SENTRY_RELEASE']
+              os.environ.get('SENTRY_URL'),
+              os.environ['SENTRY_ORG'],
+              os.environ['SENTRY_AUTH_TOKEN'],
+              os.environ['SENTRY_RELEASE'],
+              project=os.environ['SENTRY_PROJECT'],
+              expected_project_id=os.environ['SENTRY_DSN_PROJECT_ID'],
           )
           print('true' if finalized else 'false')
           PY

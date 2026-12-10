@@ -217,8 +217,15 @@ def verify_sentry_project_matches_dsn(sentry_url, org, project, token, expected_
     return actual
 
 
-def is_sentry_release_finalized(sentry_url, org, token, release):
-    """Query Sentry REST API to determine whether dateReleased is already recorded for release."""
+def is_sentry_release_finalized(
+    sentry_url,
+    org,
+    token,
+    release,
+    project=None,
+    expected_project_id=None,
+):
+    """Query Sentry REST API to determine whether dateReleased is already recorded for release on the target project."""
     base = (sentry_url or 'https://sentry.io').rstrip('/')
     quoted_org = urllib.parse.quote(org, safe='')
     quoted_rel = urllib.parse.quote(release, safe='')
@@ -229,11 +236,25 @@ def is_sentry_release_finalized(sentry_url, org, token, release):
     try:
         with urllib.request.urlopen(req, timeout=15) as resp:
             payload = json.loads(resp.read().decode('utf-8'))
-            return bool(payload.get('dateReleased'))
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
             return False
         raise RuntimeError(f'Sentry release lookup failed with HTTP {exc.code}') from exc
+    if not isinstance(payload, dict) or not payload.get('dateReleased'):
+        return False
+    if project or expected_project_id:
+        expected_id = str(expected_project_id or '').strip()
+        projects = payload.get('projects')
+        if not isinstance(projects, list):
+            return False
+        if not any(
+            isinstance(item, dict)
+            and (not project or item.get('slug') == project)
+            and (not expected_id or str(item.get('id') or '').strip() == expected_id)
+            for item in projects
+        ):
+            return False
+    return True
 
 
 def verify_proguard_mapping_available(
@@ -495,7 +516,14 @@ def main():
                 '<UTC_TIMESTAMP> after verifying publication in Play Console).'
             )
             return
-        if is_sentry_release_finalized(os.environ.get('SENTRY_URL'), os.environ['SENTRY_ORG'], os.environ['SENTRY_AUTH_TOKEN'], release_name):
+        if is_sentry_release_finalized(
+            os.environ.get('SENTRY_URL'),
+            os.environ['SENTRY_ORG'],
+            os.environ['SENTRY_AUTH_TOKEN'],
+            release_name,
+            project=os.environ['SENTRY_PROJECT'],
+            expected_project_id=expected_project_id,
+        ):
             print(f'Sentry release {release_name} already finalized; preserving existing release date')
             return
 

@@ -152,6 +152,7 @@ internal fun OnboardingWelcomeStoryContent(
         if (reduced && manualPause == false) {
             manualPauseRef.set(null)
             manualPause = null
+            host?.updatePlayback(foregrounded = foregrounded, paused = true)
         }
     }
     LaunchedEffect(index, foregrounded, foregroundGeneration, containerSize) {
@@ -247,8 +248,11 @@ internal fun OnboardingWelcomeStoryContent(
                     }
                 },
                 update = {
+                    // Read Compose `paused` so AndroidView.update re-runs on reduced-motion resets, while preferring
+                    // manualPauseRef.get() so a synchronous Pause tap before recomposition cannot be overwritten.
+                    val effectivePaused = manualPauseRef.get() ?: paused
                     it.animate = !reduced
-                    it.updatePlayback(foregrounded = foregrounded, paused = manualPauseRef.get() ?: reducedRef.get())
+                    it.updatePlayback(foregrounded = foregrounded, paused = effectivePaused)
                 },
                 modifier = Modifier.fillMaxSize(),
             )

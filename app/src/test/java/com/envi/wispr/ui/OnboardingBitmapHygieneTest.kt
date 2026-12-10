@@ -348,9 +348,8 @@ class OnboardingBitmapHygieneTest {
         assertNull(host.current)
         assertTrue(host.onClipSurfaceDestroyed(clip3))
 
-        // Terminal release() removes all child views and permanently prevents further select/updatePlayback.
+        // Terminal release() permanently prevents further select/updatePlayback.
         host.release()
-        assertEquals(0, host.childCount)
         assertTrue(host.released)
         assertFalse(host.activeForeground)
         host.updatePlayback(foregrounded = true, paused = false)

@@ -216,12 +216,13 @@ class OnboardingBitmapHygieneDeviceTest {
         downsampled.recycle()
 
         val showStory = mutableStateOf(true)
+        val reducedOverride = mutableStateOf(false)
         val posterHolder = ClearablePosterHolder()
         var videoHost: WelcomeVideoHost? = null
         compose.setContent {
             MaterialTheme {
-                // Override reduced motion off so this test deterministically exercises manual Pause regardless of device settings.
-                CompositionLocalProvider(LocalReducedMotionOverride provides false) {
+                // Override reduced motion off initially so this test deterministically exercises manual Pause regardless of device settings.
+                CompositionLocalProvider(LocalReducedMotionOverride provides reducedOverride.value) {
                     if (showStory.value) {
                         OnboardingWelcomeStoryContent(
                             surface = MaterialTheme.colorScheme.surface,
@@ -274,7 +275,10 @@ class OnboardingBitmapHygieneDeviceTest {
             compose.onNodeWithText("Pause").performClick()
             compose.runOnUiThread {
                 pausedScene = host.index
-                val player = host.current?.player
+                val activeClip = host.current!!
+                assertEquals("Expected attached TextureView child before ON_STOP", 1, host.childCount)
+                assertTrue(activeClip.view.parent === host && activeClip.view.isAttachedToWindow)
+                val player = activeClip.player
                 assertFalse("Pause click must pause player synchronously before Compose frame", player?.isPlaying ?: true)
                 pausedPositionMs = player?.currentPosition ?: 0
                 assertTrue("Expected playback position > 800 before Pause, got $pausedPositionMs", pausedPositionMs > 800)
@@ -286,6 +290,9 @@ class OnboardingBitmapHygieneDeviceTest {
             assertNull("Poster must be cleared synchronously on ON_STOP", posterHolder.snapshot())
             assertNull("Current clip must be null on ON_STOP", host.current)
             assertNull("Outgoing clip must be null on ON_STOP", host.outgoing)
+            compose.runOnUiThread {
+                assertEquals("Host must remove all TextureView children on ON_STOP", 0, host.childCount)
+            }
             assertFalse("Host must remain recoverable on ON_STOP", host.released)
             assertTrue("Clip position should be saved across backgrounding", host.savedPositionMs >= pausedPositionMs - 100)
             awaitCollectionWithCanary(listOf(weakPoster))
@@ -328,10 +335,22 @@ class OnboardingBitmapHygieneDeviceTest {
         }
         compose.onNodeWithText("Play").assertIsDisplayed()
 
-        // Detaching OnboardingWelcomeStory (simulating Get Started! -> DOWNLOADS) must not crash.
+        // Tapping Play then enabling Reduce Motion must pause the video along with the Play button.
+        compose.onNodeWithText("Play").performClick()
+        compose.onNodeWithText("Pause").assertIsDisplayed()
+        compose.runOnIdle { assertTrue(host.playing) }
+        compose.runOnIdle { reducedOverride.value = true }
+        compose.onNodeWithText("Play").assertIsDisplayed()
+        compose.runOnIdle {
+            assertFalse("Enabling Reduce Motion must pause active playback", host.playing)
+            assertFalse("MediaPlayer must pause when Reduce Motion turns on", host.current?.player?.isPlaying ?: false)
+        }
+
+        // Detaching OnboardingWelcomeStory (simulating Get Started! -> DOWNLOADS) must not crash and leaves no children.
         compose.runOnIdle { showStory.value = false }
         compose.waitForIdle()
         assertTrue(host.released)
+        compose.runOnUiThread { assertEquals(0, host.childCount) }
     }
 
     @Test

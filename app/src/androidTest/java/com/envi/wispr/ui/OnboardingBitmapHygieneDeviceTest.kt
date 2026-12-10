@@ -336,7 +336,7 @@ class OnboardingBitmapHygieneDeviceTest {
             compose.runOnUiThread {
                 val clip = host.current
                 val player = clip?.player
-                if (host.index == 1 && posterHolder.snapshot() != null && clip != null && clip.prepared && clip.started && player != null) {
+                if (host.index == 1 && posterHolder.snapshot() != null && clip != null && clip.prepared && clip.started && clip.firstFrameRendered && host.outgoing == null && host.childCount == 1 && player != null) {
                     val pos = player.currentPosition
                     val dur = player.duration
                     ready = pos > 800 && dur > pos + 2_200
@@ -788,10 +788,12 @@ class OnboardingBitmapHygieneDeviceTest {
             compose.runOnUiThread {
                 val active = videoHost?.current
                 val player = active?.player
-                val dur = player?.duration ?: 0
-                if (videoHost != null && active != null && active.prepared && active.firstFrameRendered && player != null && dur > 1_000) {
-                    clipDurationMs = dur
-                    ready = true
+                if (videoHost != null && active != null && active.prepared && active.firstFrameRendered && player != null) {
+                    val dur = player.duration
+                    if (dur > 1_000) {
+                        clipDurationMs = dur
+                        ready = true
+                    }
                 }
             }
             ready

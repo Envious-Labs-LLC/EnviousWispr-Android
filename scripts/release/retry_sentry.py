@@ -191,23 +191,135 @@ def parse_sentry_dsn_project_id(dsn):
     return project_id
 
 
-def verify_sentry_project_matches_dsn(sentry_url, org, project, token, expected_project_id):
-    """Verify SENTRY_ORG/SENTRY_PROJECT resolves to the same numeric project ID as TELEMETRY_SENTRY_DSN."""
+def _sentry_get_json(url, token, timeout=15):
+    req = urllib.request.Request(
+        url,
+        headers={'Authorization': f'Bearer {token}', 'Accept': 'application/json'},
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode('utf-8'))
+
+
+def _find_proguard_mapping(sentry_url, org, project_id_or_slug, token, expected_uuid):
+    base = (sentry_url or 'https://sentry.io').rstrip('/')
+    quoted_org = urllib.parse.quote(org, safe='')
+    quoted_proj = urllib.parse.quote(str(project_id_or_slug), safe='')
+    quoted_uuid = urllib.parse.quote(expected_uuid, safe='')
+    url = f'{base}/api/0/projects/{quoted_org}/{quoted_proj}/files/dsyms/?debug_id={quoted_uuid}&file_formats=proguard'
+    payload = _sentry_get_json(url, token, timeout=15)
+    target = expected_uuid.lower()
+    return isinstance(payload, list) and any(
+        isinstance(item, dict)
+        and (item.get('debugId') or item.get('uuid') or '').lower() == target
+        and item.get('symbolType') == 'proguard'
+        and int(item.get('size', 1)) > 0
+        for item in payload
+    )
+
+
+def verify_sentry_project_matches_dsn(
+    sentry_url,
+    org,
+    project,
+    token,
+    expected_project_id,
+    debug_id='',
+    allow_deferred_dsym_check=False,
+):
+    """Verify SENTRY_ORG/SENTRY_PROJECT matches expected_project_id, supporting standard org:ci tokens."""
     expected = str(expected_project_id or '').strip()
     if not re.fullmatch(r'[0-9]+', expected):
         raise RuntimeError(f'Invalid expected Sentry project ID: {expected!r}')
     base = (sentry_url or 'https://sentry.io').rstrip('/')
     quoted_org = urllib.parse.quote(org, safe='')
     quoted_proj = urllib.parse.quote(project, safe='')
-    req = urllib.request.Request(
-        f'{base}/api/0/projects/{quoted_org}/{quoted_proj}/',
-        headers={'Authorization': f'Bearer {token}', 'Accept': 'application/json'},
-    )
     try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            payload = json.loads(resp.read().decode('utf-8'))
+        payload = _sentry_get_json(f'{base}/api/0/projects/{quoted_org}/{quoted_proj}/', token, timeout=15)
     except urllib.error.HTTPError as exc:
-        raise RuntimeError(f'Sentry project lookup failed for {org}/{project} with HTTP {exc.code}') from exc
+        if exc.code != 403:
+            raise RuntimeError(f'Sentry project lookup failed for {org}/{project} with HTTP {exc.code}') from exc
+        # Standard CI tokens scoped to `org:ci` lack `project:read` on `/projects/{org}/{project}/`.
+        # Fall back to `org:ci`-compatible `/projects/{org}/{id_or_slug}/releases/` and `/files/dsyms/`.
+        quoted_expected = urllib.parse.quote(expected, safe='')
+        try:
+            expected_releases = _sentry_get_json(
+                f'{base}/api/0/projects/{quoted_org}/{quoted_expected}/releases/?per_page=5',
+                token,
+                timeout=15,
+            )
+        except urllib.error.HTTPError as rel_exc:
+            raise RuntimeError(
+                f'Sentry DSN project lookup failed for {org}/{expected} with HTTP {rel_exc.code}'
+            ) from rel_exc
+        if isinstance(expected_releases, list):
+            for release in expected_releases:
+                for item in (release.get('projects') or []) if isinstance(release, dict) else []:
+                    if isinstance(item, dict) and str(item.get('id') or '').strip() == expected:
+                        actual_slug = str(item.get('slug') or '').strip()
+                        if project != expected and actual_slug and actual_slug != project:
+                            raise RuntimeError(
+                                f'Sentry project mismatch: DSN project id {expected} has slug {actual_slug!r}, '
+                                f'not SENTRY_PROJECT={project!r}'
+                            )
+                        return expected
+
+        try:
+            proj_releases = _sentry_get_json(
+                f'{base}/api/0/projects/{quoted_org}/{quoted_proj}/releases/?per_page=5',
+                token,
+                timeout=15,
+            )
+        except urllib.error.HTTPError as proj_rel_exc:
+            raise RuntimeError(
+                f'Sentry project releases lookup failed for {org}/{project} with HTTP {proj_rel_exc.code}'
+            ) from proj_rel_exc
+        if isinstance(proj_releases, list):
+            for release in proj_releases:
+                for item in (release.get('projects') or []) if isinstance(release, dict) else []:
+                    if isinstance(item, dict) and (item.get('slug') == project or project == expected):
+                        actual_id = str(item.get('id') or '').strip()
+                        if actual_id and actual_id != expected:
+                            raise RuntimeError(
+                                f'Sentry project mismatch: {org}/{project} has project id {actual_id}, '
+                                f'but app TELEMETRY_SENTRY_DSN targets project id {expected}'
+                            )
+                        if actual_id == expected:
+                            return expected
+
+        if debug_id:
+            try:
+                on_expected = _find_proguard_mapping(sentry_url, org, expected, token, debug_id)
+                on_project = (
+                    on_expected
+                    if project == expected
+                    else _find_proguard_mapping(sentry_url, org, project, token, debug_id)
+                )
+            except urllib.error.HTTPError as dsym_exc:
+                raise RuntimeError(
+                    f'Sentry debug-file check failed during project verification with HTTP {dsym_exc.code}'
+                ) from dsym_exc
+            if on_expected and on_project:
+                return expected
+            if on_project and not on_expected:
+                raise RuntimeError(
+                    f'Sentry project mismatch: ProGuard mapping {debug_id} is on {org}/{project}, '
+                    f'not DSN project id {expected}'
+                )
+
+        if allow_deferred_dsym_check:
+            try:
+                _find_proguard_mapping(sentry_url, org, expected, token, '00000000-0000-0000-0000-000000000000')
+            except urllib.error.HTTPError as probe_exc:
+                raise RuntimeError(
+                    f'Sentry org:ci token could not access DSN project {org}/{expected} files/dsyms '
+                    f'(HTTP {probe_exc.code})'
+                ) from probe_exc
+            return ''
+
+        raise RuntimeError(
+            f'Cannot verify {org}/{project} matches DSN project id {expected} using org:ci token '
+            f'(no releases on project and mapping {debug_id or "<none>"} not verified on project {expected})'
+        )
     actual = str(payload.get('id') or '').strip() if isinstance(payload, dict) else ''
     if actual != expected:
         raise RuntimeError(
@@ -265,31 +377,22 @@ def verify_proguard_mapping_available(
     expected_uuid,
     timeout_seconds=45,
     poll_interval=3,
+    expected_project_id='',
 ):
-    """Poll Sentry's project debug files endpoint until expected_uuid is available as proguard."""
-    base = (sentry_url or 'https://sentry.io').rstrip('/')
-    quoted_org = urllib.parse.quote(org, safe='')
-    quoted_proj = urllib.parse.quote(project, safe='')
-    quoted_uuid = urllib.parse.quote(expected_uuid, safe='')
-    url = f'{base}/api/0/projects/{quoted_org}/{quoted_proj}/files/dsyms/?debug_id={quoted_uuid}&file_formats=proguard'
-    target = expected_uuid.lower()
+    """Poll Sentry's project debug files endpoint until expected_uuid is available as proguard on the target project."""
+    target_project = str(expected_project_id or '').strip() or project
     deadline = time.monotonic() + max(0, timeout_seconds)
     last_error = ''
     while True:
-        req = urllib.request.Request(
-            url,
-            headers={'Authorization': f'Bearer {token}', 'Accept': 'application/json'},
-        )
         try:
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                payload = json.loads(resp.read().decode('utf-8'))
-            if isinstance(payload, list) and any(
-                (item.get('debugId') or item.get('uuid') or '').lower() == target
-                and item.get('symbolType') == 'proguard'
-                and int(item.get('size', 1)) > 0
-                for item in payload
-            ):
+            if _find_proguard_mapping(sentry_url, org, target_project, token, expected_uuid):
                 return True
+            if expected_project_id and project and project != target_project:
+                if _find_proguard_mapping(sentry_url, org, project, token, expected_uuid):
+                    raise RuntimeError(
+                        f'Sentry project mismatch: ProGuard mapping {expected_uuid} was uploaded to '
+                        f'{org}/{project}, not DSN project id {target_project}'
+                    )
             last_error = 'mapping not yet indexed by Sentry'
         except urllib.error.HTTPError as exc:
             if exc.code in (401, 403, 404):
@@ -497,6 +600,7 @@ def main():
             os.environ['SENTRY_PROJECT'],
             os.environ['SENTRY_AUTH_TOKEN'],
             expected_project_id,
+            allow_deferred_dsym_check=True,
         )
         mapping_file = str(dist_path / 'proguard-mapping.txt')
         run_cli([sentry_cli, 'upload-proguard', '--uuid', meta['sentry_proguard_uuid'], mapping_file])
@@ -506,6 +610,7 @@ def main():
             os.environ['SENTRY_PROJECT'],
             os.environ['SENTRY_AUTH_TOKEN'],
             meta['sentry_proguard_uuid'],
+            expected_project_id=expected_project_id,
         )
 
         release_name = f"com.envi.wispr@{meta['version_name']}+{meta['version_code']}"

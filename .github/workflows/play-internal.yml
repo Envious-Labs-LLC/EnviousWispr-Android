@@ -91,6 +91,7 @@ jobs:
     outputs:
       secrets_configured: ${{ steps.sentry_config.outputs.secrets_configured }}
       symbols_verified: ${{ steps.sentry_upload.outputs.symbols_verified }}
+      sentry_proguard_uuid: ${{ steps.sentry_upload.outputs.sentry_proguard_uuid }}
       sentry_dsn_project_id: ${{ steps.sentry_upload.outputs.sentry_dsn_project_id }}
       version_name: ${{ steps.sentry_upload.outputs.version_name }}
       version_code: ${{ steps.sentry_upload.outputs.version_code }}
@@ -266,6 +267,7 @@ jobs:
               if not dsn_project_id:
                   raise SystemExit('Missing Sentry DSN project ID in artifact receipt and TELEMETRY_SENTRY_DSN env')
               with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out_file:
+                  out_file.write(f"sentry_proguard_uuid={uuid_val}\n")
                   out_file.write(f"sentry_dsn_project_id={dsn_project_id}\n")
                   out_file.write(f"version_name={meta['version_name']}\n")
                   out_file.write(f"version_code={meta['version_code']}\n")
@@ -282,6 +284,7 @@ jobs:
               if not dsn_project_id:
                   dsn_project_id = retry_sentry.parse_sentry_dsn_project_id(os.environ.get('TELEMETRY_SENTRY_DSN', ''))
               with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out_file:
+                  out_file.write(f"sentry_proguard_uuid={uuid_val}\n")
                   out_file.write(f"sentry_dsn_project_id={dsn_project_id}\n")
               mapping_sha = hashlib.sha256(Path('dist/proguard-mapping.txt').read_bytes()).hexdigest()
               publish.read_aab_sentry_metadata(Path('dist/unsigned.aab'), uuid_val, mapping_sha)
@@ -303,13 +306,14 @@ jobs:
               os.environ['SENTRY_PROJECT'],
               os.environ['SENTRY_AUTH_TOKEN'],
               os.environ['SENTRY_DSN_PROJECT_ID'],
+              allow_deferred_dsym_check=True,
           )
           PY
             curl --fail --location --silent --show-error --connect-timeout 10 --max-time 35 --retry 2 --retry-delay 2 https://downloads.sentry-cdn.com/sentry-cli/3.5.1/sentry-cli-Linux-x86_64 -o "$RUNNER_TEMP/sentry-cli" &&
             printf '%s  %s\n' 50a1618336cdbb908e5559d6b941f3aa0ef5f341abeca08de40ed8c0070450b4 "$RUNNER_TEMP/sentry-cli" | sha256sum --check &&
             chmod +x "$RUNNER_TEMP/sentry-cli" &&
             timeout 90 "$RUNNER_TEMP/sentry-cli" upload-proguard --uuid "$SENTRY_PROGUARD_UUID" dist/proguard-mapping.txt &&
-            SENTRY_PROGUARD_UUID="$SENTRY_PROGUARD_UUID" python3 - <<'PY'
+            SENTRY_PROGUARD_UUID="$SENTRY_PROGUARD_UUID" SENTRY_DSN_PROJECT_ID="$SENTRY_DSN_PROJECT_ID" python3 - <<'PY'
           import os, sys
           sys.path.insert(0, 'scripts/release')
           import retry_sentry
@@ -319,6 +323,7 @@ jobs:
               os.environ['SENTRY_PROJECT'],
               os.environ['SENTRY_AUTH_TOKEN'],
               os.environ['SENTRY_PROGUARD_UUID'],
+              expected_project_id=os.environ['SENTRY_DSN_PROJECT_ID'],
           )
           PY
           ); then
@@ -336,6 +341,7 @@ jobs:
       id-token: write
     outputs:
       play_confirmed: ${{ steps.play_meta.outputs.play_confirmed }}
+      sentry_proguard_uuid: ${{ steps.play_meta.outputs.sentry_proguard_uuid }}
       sentry_dsn_project_id: ${{ steps.play_meta.outputs.sentry_dsn_project_id }}
       version_name: ${{ steps.play_meta.outputs.version_name }}
       version_code: ${{ steps.play_meta.outputs.version_code }}
@@ -399,6 +405,7 @@ jobs:
               print(f"::warning::publish.py exited with {os.environ.get('PLAY_STEP_OUTCOME')} after Play already confirmed; continuing via verified dist/published.json.")
           with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out_file:
               out_file.write('play_confirmed=true\n')
+              out_file.write(f"sentry_proguard_uuid={published.get('sentry_proguard_uuid', '')}\n")
               out_file.write(f"sentry_dsn_project_id={published.get('sentry_dsn_project_id', '')}\n")
               out_file.write(f"version_name={published['version_name']}\n")
               out_file.write(f"version_code={published['version_code']}\n")
@@ -496,11 +503,13 @@ jobs:
           SENTRY_PROJECT: ${{ secrets.SENTRY_PROJECT || vars.SENTRY_PROJECT }}
           TELEMETRY_SENTRY_DSN: ${{ vars.TELEMETRY_SENTRY_DSN }}
           RETRY_RUN_ID: ${{ github.event_name == 'workflow_dispatch' && inputs.source_run_id || github.run_id }}
+          DISPATCH_PROGUARD_UUID: ${{ needs.upload-sentry-symbols.outputs.sentry_proguard_uuid }}
           DISPATCH_DSN_PROJECT_ID: ${{ needs.upload-sentry-symbols.outputs.sentry_dsn_project_id }}
           DISPATCH_VERSION_NAME: ${{ needs.upload-sentry-symbols.outputs.version_name }}
           DISPATCH_VERSION_CODE: ${{ needs.upload-sentry-symbols.outputs.version_code }}
           DISPATCH_BUILD_COMMIT: ${{ needs.upload-sentry-symbols.outputs.build_commit }}
           DISPATCH_RELEASED_AT: ${{ needs.upload-sentry-symbols.outputs.released_at }}
+          PUSH_PROGUARD_UUID: ${{ needs.publish.outputs.sentry_proguard_uuid }}
           PUSH_DSN_PROJECT_ID: ${{ needs.publish.outputs.sentry_dsn_project_id }}
           PUSH_VERSION_NAME: ${{ needs.publish.outputs.version_name }}
           PUSH_VERSION_CODE: ${{ needs.publish.outputs.version_code }}
@@ -512,6 +521,7 @@ jobs:
           sys.path.insert(0, 'scripts/release')
           import retry_sentry
           if os.environ['GITHUB_EVENT_NAME'] == 'workflow_dispatch':
+              proguard_uuid = os.environ['DISPATCH_PROGUARD_UUID'].strip()
               dsn_project_id = os.environ['DISPATCH_DSN_PROJECT_ID'].strip()
               version_name = os.environ['DISPATCH_VERSION_NAME'].strip()
               version_code = os.environ['DISPATCH_VERSION_CODE'].strip()
@@ -520,6 +530,7 @@ jobs:
               if not version_name or not re.fullmatch(r'[0-9]+', version_code) or not re.fullmatch(r'[0-9a-f]{40}', build_commit):
                   raise SystemExit('Verified Sentry recovery outputs missing or malformed')
           else:
+              proguard_uuid = os.environ['PUSH_PROGUARD_UUID'].strip()
               dsn_project_id = os.environ['PUSH_DSN_PROJECT_ID'].strip()
               version_name = os.environ['PUSH_VERSION_NAME'].strip()
               version_code = os.environ['PUSH_VERSION_CODE'].strip()
@@ -533,6 +544,7 @@ jobs:
               raise SystemExit(f'Malformed Sentry DSN project ID: {dsn_project_id!r}')
           if released_at and not re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z', released_at):
               raise SystemExit(f'Malformed release timestamp: {released_at}')
+          print(f'SENTRY_PROGUARD_UUID={shlex.quote(proguard_uuid)}')
           print(f'SENTRY_DSN_PROJECT_ID={shlex.quote(dsn_project_id)}')
           print(f'VERSION_NAME={shlex.quote(version_name)}')
           print(f'VERSION_CODE={shlex.quote(version_code)}')
@@ -555,7 +567,7 @@ jobs:
           if [[ -z "${SENTRY_AUTH_TOKEN:-}" || -z "${SENTRY_ORG:-}" || -z "${SENTRY_PROJECT:-}" ]]; then
             warn_finalize "Missing SENTRY_AUTH_TOKEN, SENTRY_ORG, or SENTRY_PROJECT; skipping Sentry release finalization."
           fi
-          SENTRY_DSN_PROJECT_ID="$SENTRY_DSN_PROJECT_ID" python3 - <<'PY' || warn_finalize "Configured Sentry project does not match app TELEMETRY_SENTRY_DSN; refusing to finalize release in the wrong Sentry project."
+          SENTRY_DSN_PROJECT_ID="$SENTRY_DSN_PROJECT_ID" SENTRY_PROGUARD_UUID="$SENTRY_PROGUARD_UUID" python3 - <<'PY' || warn_finalize "Configured Sentry project does not match app TELEMETRY_SENTRY_DSN; refusing to finalize release in the wrong Sentry project."
           import os, sys
           sys.path.insert(0, 'scripts/release')
           import retry_sentry
@@ -565,6 +577,7 @@ jobs:
               os.environ['SENTRY_PROJECT'],
               os.environ['SENTRY_AUTH_TOKEN'],
               os.environ['SENTRY_DSN_PROJECT_ID'],
+              debug_id=os.environ.get('SENTRY_PROGUARD_UUID', ''),
           )
           PY
           SENTRY_RELEASE="com.envi.wispr@${VERSION_NAME}+${VERSION_CODE}"

@@ -696,6 +696,70 @@ class ReleaseBundleParityTests(unittest.TestCase):
                 )
             )
 
+        err_403 = retry_sentry.urllib.error.HTTPError('u', 403, 'Forbidden', {}, io.BytesIO(b''))
+        with mock.patch.object(
+            retry_sentry.urllib.request,
+            'urlopen',
+            side_effect=[err_403, make_resp([right_project_release])],
+        ):
+            self.assertEqual(
+                retry_sentry.verify_sentry_project_matches_dsn(
+                    None, 'envious-labs-llc', 'enviouswispr-android', 'tok', '4512117176795136',
+                    allow_deferred_dsym_check=True,
+                ),
+                '4512117176795136',
+            )
+
+        with mock.patch.object(
+            retry_sentry.urllib.request,
+            'urlopen',
+            side_effect=[err_403, make_resp([right_project_release])],
+        ):
+            with self.assertRaises(RuntimeError):
+                retry_sentry.verify_sentry_project_matches_dsn(
+                    None, 'envious-labs-llc', 'wrong-slug', 'tok', '4512117176795136',
+                    allow_deferred_dsym_check=True,
+                )
+
+        # First release ever with org:ci token (0 releases on both projects): deferred pre-upload, verified via dsyms
+        with mock.patch.object(
+            retry_sentry.urllib.request,
+            'urlopen',
+            side_effect=[err_403, make_resp([]), make_resp([]), make_resp([])],
+        ):
+            self.assertEqual(
+                retry_sentry.verify_sentry_project_matches_dsn(
+                    None, 'envious-labs-llc', 'enviouswispr-android', 'tok', '4512117176795136',
+                    allow_deferred_dsym_check=True,
+                ),
+                '',
+            )
+
+        dsym_hit = make_resp([{'debugId': self.UUID, 'symbolType': 'proguard', 'size': 2048}])
+        with mock.patch.object(
+            retry_sentry.urllib.request,
+            'urlopen',
+            side_effect=[err_403, make_resp([]), make_resp([]), dsym_hit, dsym_hit],
+        ):
+            self.assertEqual(
+                retry_sentry.verify_sentry_project_matches_dsn(
+                    None, 'envious-labs-llc', 'enviouswispr-android', 'tok', '4512117176795136',
+                    debug_id=self.UUID, allow_deferred_dsym_check=False,
+                ),
+                '4512117176795136',
+            )
+
+        with mock.patch.object(
+            retry_sentry.urllib.request,
+            'urlopen',
+            side_effect=[make_resp([]), dsym_hit],
+        ):
+            with self.assertRaises(RuntimeError):
+                retry_sentry.verify_proguard_mapping_available(
+                    None, 'envious-labs-llc', 'wrong-proj', 'tok', self.UUID,
+                    timeout_seconds=10, poll_interval=1, expected_project_id='4512117176795136',
+                )
+
 
 if __name__ == '__main__':
     if '--unit-test' in sys.argv:

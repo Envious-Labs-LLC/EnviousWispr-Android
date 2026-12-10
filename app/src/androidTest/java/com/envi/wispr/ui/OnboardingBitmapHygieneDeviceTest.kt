@@ -1,5 +1,6 @@
 package com.envi.wispr.ui
 
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaDataSource
@@ -178,7 +179,39 @@ class OnboardingBitmapHygieneDeviceTest {
         }
     }
 
-    private fun assertIconWallRenderedLoadedIcons(icons: List<ImageBitmap>, fallbackBaselinePixels: List<Color>) {
+    private val fixtureIconColor = Color(0xFF00E57A)
+
+    private fun withLauncherIconFixture(block: () -> Unit) {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val testPackage = instrumentation.context.packageName
+        val appContext = instrumentation.targetContext
+        val activityClass = "com.envi.wispr.LauncherIconFixtureActivity"
+        val component = "$testPackage/$activityClass"
+        val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        runShell("pm enable $component")
+        try {
+            compose.waitUntil(timeoutMillis = 5_000) {
+                appContext.packageManager.queryIntentActivities(launcherIntent, 0)
+                    .filter { it.activityInfo.packageName != appContext.packageName }
+                    .take(OnboardingViewModel.DEMO_ICON_LIMIT)
+                    .any { it.activityInfo.name == activityClass }
+            }
+            val visible = appContext.packageManager.queryIntentActivities(launcherIntent, 0)
+                .filter { it.activityInfo.packageName != appContext.packageName }
+                .take(OnboardingViewModel.DEMO_ICON_LIMIT)
+                .any { it.activityInfo.name == activityClass }
+            assertTrue("Expected launcher fixture $component to be visible to target app via PackageManager", visible)
+            block()
+        } finally {
+            runShell("pm disable $component")
+        }
+    }
+
+    private fun assertIconWallRenderedLoadedIcons(
+        icons: List<ImageBitmap>,
+        fallbackBaselinePixels: List<Color>,
+        expectedFixtureColor: Color = fixtureIconColor,
+    ) {
         assertTrue("Expected non-empty loaded launcher icons", icons.isNotEmpty())
         assertTrue("Expected non-empty fallback baseline pixels", fallbackBaselinePixels.isNotEmpty())
         val seenArgb = HashSet<Int>()
@@ -202,6 +235,10 @@ class OnboardingBitmapHygieneDeviceTest {
             }
         }
         assertTrue("Expected loaded launcher icons to contain non-fallback colors", realIconColors.isNotEmpty())
+        assertTrue(
+            "Expected loaded launcher icons to include staged fixture icon color $expectedFixtureColor",
+            realIconColors.any { colorsClose(it, expectedFixtureColor) },
+        )
         val sampled = sampleOverlayFreeIconWallPixels()
         assertTrue(
             "Expected rendered icon-wall Canvas pixels to differ from empty fallback wall baseline",
@@ -382,7 +419,7 @@ class OnboardingBitmapHygieneDeviceTest {
     }
 
     @Test
-    fun demoIconsAreClearedAndGarbageCollectibleWhileActivityIsStoppedBeforeRestart() {
+    fun demoIconsAreClearedAndGarbageCollectibleWhileActivityIsStoppedBeforeRestart() = withLauncherIconFixture {
         val stageStep = mutableStateOf(OnboardingStage.PERMISSIONS.ordinal)
         val showBaselineOnly = mutableStateOf(true)
         val readiness = mutableStateOf(AppReadiness(speechModelReady = true, polishModelReady = true, onboardingPolishModelReady = true, microphoneGranted = false))
@@ -1361,11 +1398,11 @@ class OnboardingBitmapHygieneDeviceTest {
     }
 
     @Test
-    fun animatedDemoFallbackWallDrawsWithoutIconsAndMotionEnabledStopStartReloadsIcons() {
+    fun animatedDemoFallbackWallDrawsWithoutIconsAndMotionEnabledStopStartReloadsIcons() = withLauncherIconFixture {
         var bgColor = Color.Unspecified
         val showFallbackOnly = mutableStateOf(true)
         val fixtureWall = ClearableIconWall()
-        val fixtureColor = Color(0xFF00E57A)
+        val fixtureColor = fixtureIconColor
         val fixtureBitmap = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply {
             eraseColor(0xFF00E57A.toInt())
         }.asImageBitmap()

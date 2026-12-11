@@ -344,7 +344,7 @@ the alternative, a reader inside `PasteAccessibilityService`, would put telemetr
 ## 6. Consumer matrix
 | Delta | Consumer | Now | Required | Change | Verified by |
 |---|---|---|---|---|---|
-| nine keys | `PayloadSanitizer` / `PostHogSchema` | dropped | kept, closed | yes | `PostHogSchemaTest` |
+| nine keys | `PayloadSanitizer` / `PostHogSchema` | dropped | kept, closed | yes | `PostHogSchemaTest`: every producer token accepted, a stray word rejected, each fact sent only when set (exact allowed sets not pinned; booleans have no type rule) |
 | nine keys | PostHog queries | absent | new columns | no | post-release read (§13) |
 | bounded wait | `Telemetry.startMainProcessWork` later jobs | run after `app.launched` | the marker wait adds at most two seconds; other launch reads are outside this bound | no | stalled-marker tests over `awaitMarker` / `afterMarker` (their wiring into `read` is not tested) |
 | card sentences | `AutoPasteNoticeCard` | current body | plus the two-sentence addition | yes | copy check: both exact bodies from `autoPasteNotice` in `PermissionsPageCopyTest` (the rendered card is not unit-tested) |
@@ -392,21 +392,21 @@ absence.
   is and why it repeats, both mechanisms, one FACT).
 
 ## 11. Testing
-1. **Classes.** The mapping, token, tri-state and wait tests are Observability Contracts ("when this fails, the
-   PostHog column lies about why auto-paste went off"); the wait tests verify that the marker-wait helpers end at
-   two seconds, not that `read` uses them or that the startup jobs after it run (code review r8, r9); the schema
-   row is an Observability Contract and its key-count asserts are drift guards; the Samsung key-list test is a
-   drift guard;
-   copy rows are product outcome ("the user is not told the notice is expected"), covering the copy and the
-   battery flag through the overload the Permissions page calls, not the rendered button.
+1. **Classes.** The mapping, token, tri-state and wait tests are Observability Contracts over pure helpers: token
+   mapping, the main-process pick from a supplied list, the shortcut tri-state over supplied read results, and the
+   marker-wait helpers ending at two seconds. They do not show what a phone reports, that `read` uses them, or that
+   the startup jobs after it run (code review r8 to r11). The schema row is an Observability Contract and its
+   key-count asserts are drift guards; the Samsung key-list test is a drift guard. Copy rows are product outcome
+   over the copy helpers: the whole returned notice (copy and battery flag) from `autoPasteNotice` and from the
+   three-argument `calmAutoPasteNotice` the Permissions page calls; not the rendered card or button.
 2. **Reverts.** Mapping `SWITCHED_OFF_UNEXPECTEDLY` to `off`; turning a permission read failure into `off`;
    dropping the process-name filter (a fake `:asr` record must not be chosen); treating an unreadable shortcut
    key as `false`; removing the wait bound; removing a key from the allowlist; deleting the card addition.
 3. **Not tested.** Samsung's own kill paths and Android's notice timing (no emulator equivalent; read from
    production data and the S26 after release). Not unit-tested, but seen working on the Android 16 emulator
    (§11.1 receipts): `AutoPasteLaunchFacts.read` on its success paths (PostHog rows for first launch, force-stop,
-   orderly turn-off, re-enable and update); `assignedToUs` / `assignment(context)` through `keys()` on a non-Samsung
-   device; `ReadinessViewModel`'s battery read (the tip leaves after Unrestricted); the App info button rendering and
+   orderly turn-off, re-enable and update); the shortcut read on a non-Samsung device (which cannot show that both
+   readers go through `keys()`, since the base keys are the same); `ReadinessViewModel`'s battery read (the tip leaves after Unrestricted); the App info button rendering and
    opening App info. Not tested anywhere: `read`'s failure paths (`runCatching` to null) and the
    `accessibility_granted` fallback; `ReadinessViewModel`'s battery failure to null; the Samsung shortcut key on a
    Samsung device (left to the S26 phone pass).

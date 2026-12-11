@@ -243,9 +243,12 @@ class PostHogSchemaTest {
     }
 
     /**
-     * Observability Contract (#622): every token the real auto-paste producers can return leaves, a stray word does not,
-     * and a null fact is absent from the row rather than defaulted; that `read` turns a failed read into null is not
-     * tested here. REVERT: drop a key from the allowlist or a value from its rule.
+     * Observability Contract (#622). The token loop checks that the sanitizer accepts every token the pure producers
+     * return under its key and rejects a stray word; it calls `sanitizeValue` directly, not the launch row. The row
+     * fixtures check the launch row for one fully read set, an empty set, and each fact set alone (the others null), so
+     * no fact is sent unless it was read. The exact allowed sets are not pinned, the four booleans have no type rule,
+     * and that `read` turns a failed read into null is not tested here. REVERT: drop a key from the allowlist or a
+     * value from its rule, or default one fact when another is present.
      */
     @Test
     fun theAutoPasteFactsLeaveWhenReadAndAreAbsentWhenNot() {
@@ -280,13 +283,22 @@ class PostHogSchemaTest {
             row.filterKeys { it in AutoPasteLaunchFacts.KEYS },
         )
         assertEquals("nothing read, nothing sent", emptySet<String>(), launched(AutoPasteLaunchFacts()).keys intersect AutoPasteLaunchFacts.KEYS.toSet())
-        // REVERT: default one null fact from another (an age when the reason is `none`, a bucket when battery is read).
-        val mixed = launched(AutoPasteLaunchFacts(autoPasteState = "on", previousExitReason = "none", batteryUnrestricted = true))
-        assertEquals(
-            "each null fact is omitted on its own",
-            mapOf("auto_paste_state" to "on", "previous_exit_reason" to "none", "battery_unrestricted" to true),
-            mixed.filterKeys { it in AutoPasteLaunchFacts.KEYS },
+        // Literal expectations, independent of `properties()` (a derived expectation let a defaulting mutation pass).
+        val alone = listOf(
+            AutoPasteLaunchFacts(autoPasteState = "switched_off") to ("auto_paste_state" to "switched_off"),
+            AutoPasteLaunchFacts(serviceBound = false) to ("service_bound" to false),
+            AutoPasteLaunchFacts(lastServiceStop = "unclean") to ("last_service_stop" to "unclean"),
+            AutoPasteLaunchFacts(previousExitReason = "none") to ("previous_exit_reason" to "none"),
+            AutoPasteLaunchFacts(previousExitAge = "lt1") to ("previous_exit_age_h" to "lt1"),
+            AutoPasteLaunchFacts(shortcutOn = true) to ("a11y_shortcut_on" to true),
+            AutoPasteLaunchFacts(batteryUnrestricted = false) to ("battery_unrestricted" to false),
+            AutoPasteLaunchFacts(backgroundRestricted = true) to ("background_restricted" to true),
+            AutoPasteLaunchFacts(standbyBucket = "rare") to ("standby_bucket" to "rare"),
         )
+        for ((facts, only) in alone) {
+            assertEquals("only ${only.first} is sent", mapOf(only), launched(facts).filterKeys { it in AutoPasteLaunchFacts.KEYS })
+        }
+        assertEquals(AutoPasteLaunchFacts.KEYS.toSet(), alone.map { it.second.first }.toSet())
     }
 
     @Test

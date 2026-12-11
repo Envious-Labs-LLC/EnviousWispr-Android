@@ -15,10 +15,10 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 /**
- * Observability Contract (#622). When this fails, the PostHog columns that say why auto-paste went off lie: a
- * granted phone reads as switched off, a failed read reads as off, or a helper process's death is blamed. The timing
- * tests bound `awaitMarker` and `afterMarker`, the helpers `read` calls, to two seconds; that `read` calls them is not
- * tested, nor that the later startup jobs (crash-report conversion, interrupted-take recovery) run.
+ * Observability Contract (#622). These tests check the pure helpers behind the PostHog auto-paste columns: the state,
+ * stop and exit-reason token mappings, the main-process pick from a supplied list, the shortcut tri-state over supplied
+ * read results, and the marker-wait helpers (`awaitMarker`, `afterMarker`) bounded to two seconds. They do not check
+ * what a phone reports, that `read` calls these helpers, or that the later startup jobs run.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class AutoPasteLaunchFactsTest {
@@ -53,10 +53,12 @@ class AutoPasteLaunchFactsTest {
         assertNull(AutoPasteLaunchFacts.stop(PasteLifecycle(false, loading)))
         assertNull(AutoPasteLaunchFacts.stop(PasteLifecycle(false, StopMarkerState.Unavailable)))
         assertEquals("unclean", AutoPasteLaunchFacts.stop(PasteLifecycle(false, available(LastServiceStop.UNCLEAN))))
+        assertEquals("clean", AutoPasteLaunchFacts.stop(PasteLifecycle(false, available(LastServiceStop.CLEAN))))
+        assertEquals("never", AutoPasteLaunchFacts.stop(PasteLifecycle(false, available(LastServiceStop.NEVER))))
         assertEquals(AutoPasteLaunchFacts.STOPS, producedStops())
     }
 
-    /** REVERT: drop the process-name filter, and the helper process's newer death is chosen. */
+    /** REVERT: drop the process-name filter from `newestMain`, and the helper process's record in the supplied list is chosen. */
     @Test
     fun onlyTheMainProcessesNewestExitCounts() {
         val records = listOf("com.envi.wispr:asr" to 4, "com.envi.wispr" to 10, "com.envi.wispr" to 16)
@@ -84,11 +86,11 @@ class AutoPasteLaunchFactsTest {
     @Test
     fun ageAndBucketTokens() {
         assertEquals(listOf("lt1", "lt1", "lt24", "lt168", "older"), listOf(0L, 3_599_999L, 3_600_000L, 86_400_000L, 604_800_000L).map { AutoPasteLaunchFacts.ageBucket(it) })
-        assertEquals("a clock change is sent as unknown, so a missing age stays a violation", "unknown", AutoPasteLaunchFacts.ageBucket(-1))
+        assertEquals("the helper returns unknown for a negative age (a clock change); the event assembly is not checked here", "unknown", AutoPasteLaunchFacts.ageBucket(-1))
         assertEquals(listOf("active", "working_set", "frequent", "rare", "restricted", "other"), listOf(10, 20, 30, 40, 45, 50).map { AutoPasteLaunchFacts.bucket(it) })
     }
 
-    /** REVERT: treat a key that threw as not assigned, and an unreadable phone reports `false`. */
+    /** REVERT: treat a supplied read that threw as not assigned in `assignment(reads, ours)`, and it returns `false`. */
     @Test
     fun aShortcutReadThatThrowsCannotRuleOutAssignment() {
         val ours = setOf("com.envi.wispr/.paste.PasteAccessibilityService")
@@ -105,8 +107,8 @@ class AutoPasteLaunchFactsTest {
         val staged = PasteLifecycle(true, loading)
         val stalled = MutableStateFlow(staged)
         val result = AutoPasteLaunchFacts.awaitMarker(stalled, AutoPasteLaunchFacts.MARKER_WAIT_MS)
-        // An independent literal (code review r2): raising the production bound fails here, because crash-report
-        // conversion and interrupted-take recovery run after the launch row in the same coroutine.
+        // An independent literal (code review r2): raising the production bound fails here. Why the bound matters:
+        // crash-report conversion and interrupted-take recovery run after the launch row; this test does not run them.
         assertEquals(2_000L, currentTime)
         assertEquals("the staged snapshot itself, binding kept", staged, result)
 
@@ -146,8 +148,8 @@ class AutoPasteLaunchFactsTest {
         assertEquals("on", AutoPasteLaunchFacts.state(grantedNow, latest!!))
         assertEquals(true, latest.bound)
 
-        // REVERT: drop load() from afterMarker. A cold start that only opens the tile starts no other read, so the
-        // recorded switch-off would wait out the bound and report unknown.
+        // REVERT: drop load() from afterMarker, and a marker that only the supplied loader publishes waits out the
+        // bound and maps to unknown. That a tile cold start relies on this load is the reason, not checked here.
         val cold = MutableStateFlow(PasteLifecycle(false, loading))
         val loadStart = currentTime
         val (coldGranted, coldSnapshot) = AutoPasteLaunchFacts.afterMarker(

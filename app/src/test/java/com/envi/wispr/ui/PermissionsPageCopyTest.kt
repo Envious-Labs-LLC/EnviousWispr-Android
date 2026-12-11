@@ -7,10 +7,11 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 /**
- * PRODUCT OUTCOME. When this fails, the Permissions page tells a user whose auto-paste Android switched
- * off to finish first-time setup, or claims a cause it cannot know (#131), or (#622) a user is not told Android's
- * notice is expected, or is told to change battery use when it was not read. Literals rather than the code that
- * renders them: the #131 rows are the founder's approved wording (Gate 2, 2026-10-01); the #622 notice and battery
+ * PRODUCT OUTCOME. These tests check the copy helpers the Permissions page renders from (`autoPasteNotice`,
+ * `calmAutoPasteNotice`, the readiness row subtitle), not the rendered screen. When this fails, those helpers return
+ * copy that tells a user whose auto-paste Android switched off to finish first-time setup, or claims a cause it cannot
+ * know (#131), or (#622) omits that Android's notice is expected, or adds the battery tip when battery use was not
+ * read. Literals rather than the code that renders them: the #131 rows are the founder's approved wording (Gate 2, 2026-10-01); the #622 notice and battery
  * rows are the plan's copy approved at Gate 2 on 2026-12-10, and the ready-row suffix was added in code review.
  */
 class PermissionsPageCopyTest {
@@ -37,7 +38,7 @@ class PermissionsPageCopyTest {
         cards.forEach { (autoPaste, card) -> assertEquals("card for $autoPaste", card, autoPasteNotice(autoPaste, shortcutOn = false)) }
 
         val rows = mapOf(
-            // REVERT the #622 suffix: a user who opens the app after Android's later notice finds no explanation.
+            // REVERT the #622 suffix and the LIVE row subtitle returned here loses the explanation of Android's notice.
             AutoPasteAvailability.LIVE to "Ready for side-button dictation. If Android tells you EnviousWispr has full " +
                 "device access, that is its standard check for accessibility apps.",
             AutoPasteAvailability.NOT_PERMITTED to "Needs accessibility permission",
@@ -85,8 +86,9 @@ class PermissionsPageCopyTest {
     /**
      * #622 (founder 2026-12-10, Granola's approach): both calm cards add the battery sentence and set the flag that
      * shows the App info button only after battery use was READ as not Unrestricted; a null fact (unread;
-     * ReadinessViewModel also maps a failed read to null, not tested here) or true leaves the card as it was. This covers the copy and the flag through the overload the Permissions page calls,
-     * not the rendered button. REVERT: show it on `null` too, drop it from one state, leave the fact out of
+     * ReadinessViewModel also maps a failed read to null, not tested here) or true leaves the card as it was. It
+     * compares the whole returned notice (copy and flag) from `autoPasteNotice` and from the three-argument
+     * `calmAutoPasteNotice` the Permissions page calls, for both shortcut states; not the rendered button. REVERT: show it on `null` too, drop it from one state, leave the fact out of
      * `withPermissionFacts`, or drop `batteryUnrestricted` from the `autoPasteNotice` call inside the
      * three-argument `calmAutoPasteNotice`. The Permissions page dropping the notice or its flag before rendering is
      * not tested.
@@ -121,12 +123,19 @@ class PermissionsPageCopyTest {
             } else {
                 com.envi.wispr.paste.AccessibilityPermissionCheck.GRANTED
             }
-            val page = ready.withPermissionFacts(true, false, revoked, false, false)
-            assertEquals("$state on the page path", true, calmAutoPasteNotice(page, state, offline)?.batteryHelp)
-            assertEquals("$state unread on the page path", false, calmAutoPasteNotice(ready.withPermissionFacts(true, false, revoked, false, null), state, offline)?.batteryHelp)
+            for (shortcut in listOf(false, true)) {
+                for (battery in listOf(false, true, null)) {
+                    val page = ready.withPermissionFacts(true, false, revoked, shortcut, battery)
+                    assertEquals(
+                        "$state/$shortcut/$battery on the page path",
+                        autoPasteNotice(state, shortcut, batteryUnrestricted = battery),
+                        calmAutoPasteNotice(page, state, offline),
+                    )
+                }
+            }
         }
         assertEquals(
-            "the Android notice copy is the switched-off card's alone",
+            "the not-connected body with the shortcut off does not carry the Android notice phrase",
             false,
             autoPasteNotice(AutoPasteAvailability.PERMITTED_NOT_RUNNING, false)!!.body.contains("full device access"),
         )

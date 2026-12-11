@@ -113,12 +113,18 @@ abstract class DictionaryToolchainIdentity : ValueSource<String, DictionaryToolc
         pathEnv: String,
         pinnedChannel: String,
     ): String {
-        val candidates = listOf(
-            "rustup",
+        // The client's PATH, not the daemon's: a bare "rustup" would resolve on whatever PATH started the daemon,
+        // while build-dictionary-tokenizer.sh resolves it on the invoking shell's PATH first.
+        val fromClientPath = pathEnv.split(File.pathSeparatorChar)
+            .filter { it.isNotBlank() }
+            .map { File(it, "rustup") }
+            .filter { it.isFile && it.canExecute() }
+            .map { it.absolutePath }
+        val candidates = (fromClientPath + listOf(
             "/opt/homebrew/opt/rustup/bin/rustup",
             "/opt/homebrew/bin/rustup",
             "$effectiveHome/.cargo/bin/rustup",
-        )
+        )).distinct()
         val rustupEnv = mapOf("HOME" to effectiveHome, "RUSTUP_HOME" to effectiveRustupHome)
         for (rustup in candidates) {
             val toolchains = runCommandWithEnv(rustupEnv, rustup, "toolchain", "list") ?: continue

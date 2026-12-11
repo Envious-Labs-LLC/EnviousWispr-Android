@@ -43,7 +43,8 @@ jobs:
   # branch protection can require exactly this one check.
   build-check:
     needs: classify
-    if: ${{ !cancelled() && (needs.classify.result == 'success' || needs.classify.result == 'failure') }}
+    # Any classify outcome except a cancelled WORKFLOW runs this job; a timed-out or cancelled classify job fails closed below.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     concurrency:

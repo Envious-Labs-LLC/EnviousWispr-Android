@@ -213,6 +213,8 @@ otherwise, and covers only the marker, not the other launch reads.
 - Every fact is a clue, not a cause: `user_requested` also meant updates before Android 14; shortcut
   assignment does not prove it was tapped; battery readings at launch do not prove Samsung sleep-list
   membership.
+- `a11y_shortcut_on` also reads Samsung's Side + Volume Up key (`accessibility_direct_access_target_service`,
+  Samsung framework sources) on Samsung phones only; the card's shortcut wording gains the same coverage (code review r3).
 - `standby_bucket` is read before the marker wait, but on a launcher start Android may already have promoted
   the app for this launch: a launch-time snapshot, never evidence of the bucket before the loss (code review r1).
 - The permission is read AFTER the marker wait, with the latest snapshot, so a toggle during the wait cannot

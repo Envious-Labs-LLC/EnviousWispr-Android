@@ -2,11 +2,12 @@ package com.envi.wispr.paste
 
 import android.content.ComponentName
 import android.content.Context
+import android.os.Build
 import android.provider.Settings
 
 /**
  * Whether one of Android's accessibility shortcuts is assigned to our service (#475): the floating accessibility
- * button, the volume-key shortcut, or the gesture. Using any of them toggles the service, so auto-paste goes off on
+ * button, the volume-key shortcut, the gesture, or on Samsung the Side + Volume Up shortcut. Using any of them toggles the service, so auto-paste goes off on
  * every other use; a customer S22+ turned one on during setup by mistake.
  *
  * The three keys are hidden settings, but an app can read them: measured from the app's own process on Android 16,
@@ -17,9 +18,20 @@ internal object AccessibilityShortcut {
     /** Software (floating button), hardware (volume keys) and gesture shortcut targets, each a `:`-separated list. */
     val KEYS = listOf("accessibility_button_targets", "accessibility_shortcut_target_service", "accessibility_gesture_targets")
 
+    /**
+     * Samsung's Side + Volume Up shortcut (#622 code review r3), stored apart from AOSP's three: One UI's
+     * `SideAndVolumeUpSwitchPreferenceFragment` and `AccessibilityManagerService` read this key (Samsung framework
+     * sources). It exists only on Samsung, so it is read only there; elsewhere a read could throw and blur the answer.
+     */
+    const val SAMSUNG_SIDE_KEY = "accessibility_direct_access_target_service"
+
+    /** The keys to read on a phone made by [manufacturer]. */
+    fun keys(manufacturer: String = Build.MANUFACTURER): List<String> =
+        if (manufacturer.equals("samsung", ignoreCase = true)) KEYS + SAMSUNG_SIDE_KEY else KEYS
+
     fun assignedToUs(context: Context): Boolean {
         val ours = ours(context)
-        return KEYS.any { key -> names(runCatching { Settings.Secure.getString(context.contentResolver, key) }.getOrNull(), ours) }
+        return keys().any { key -> names(runCatching { Settings.Secure.getString(context.contentResolver, key) }.getOrNull(), ours) }
     }
 
     /**
@@ -28,7 +40,7 @@ internal object AccessibilityShortcut {
      */
     fun assignment(context: Context): Boolean? {
         val ours = ours(context)
-        return assignment(KEYS.map { key -> runCatching { Settings.Secure.getString(context.contentResolver, key) } }, ours)
+        return assignment(keys().map { key -> runCatching { Settings.Secure.getString(context.contentResolver, key) } }, ours)
     }
 
     /** Pure core of [assignment]: one read result per key. */

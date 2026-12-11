@@ -94,9 +94,11 @@ internal data class AutoPasteLaunchFacts(
          */
         suspend fun read(context: Context): Reading {
             val standby = runCatching { bucket(context.getSystemService(UsageStatsManager::class.java).appStandbyBucket) }.getOrNull()
-            runCatching { awaitLifecycle(context) }
-            val granted = runCatching { AccessibilityPermission.isGranted(context) }.getOrNull()
-            val lifecycle = runCatching { PasteAccessibilityService.lifecycle.current.value }.getOrNull()
+            val (granted, lifecycle) = afterMarker(
+                load = { PasteAccessibilityService.loadStopMarker(context) },
+                current = PasteAccessibilityService.lifecycle.current,
+                readGranted = { AccessibilityPermission.isGranted(context) },
+            )
             val exit = runCatching { newestMainExit(context) }
             val now = System.currentTimeMillis()
             val facts = AutoPasteLaunchFacts(
@@ -118,9 +120,18 @@ internal data class AutoPasteLaunchFacts(
             return Reading(granted, facts)
         }
 
-        private suspend fun awaitLifecycle(context: Context): PasteLifecycle {
-            PasteAccessibilityService.loadStopMarker(context)
-            return awaitMarker(PasteAccessibilityService.lifecycle.current, MARKER_WAIT_MS)
+        /**
+         * The launch row's ordering (code review r1, r3): start the marker load, wait at most [MARKER_WAIT_MS], THEN read
+         * the switch and take the latest snapshot together. Each step fails alone (null), never the others.
+         */
+        suspend fun afterMarker(
+            load: () -> Unit,
+            current: StateFlow<PasteLifecycle>,
+            readGranted: () -> Boolean,
+        ): Pair<Boolean?, PasteLifecycle?> {
+            runCatching { load(); awaitMarker(current, MARKER_WAIT_MS) }
+            val granted = runCatching { readGranted() }.getOrNull()
+            return granted to runCatching { current.value }.getOrNull()
         }
 
         /**

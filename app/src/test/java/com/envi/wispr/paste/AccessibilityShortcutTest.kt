@@ -35,4 +35,11 @@ class AccessibilityShortcutTest {
             AccessibilityShortcut.KEYS,
         )
     }
+
+    /** REVERT: drop the Samsung key, and a Fold assigned only to Side + Volume Up reads as not assigned (#622). */
+    @Test fun samsungAlsoReadsItsSideAndVolumeUpShortcut() {
+        assertEquals(AccessibilityShortcut.KEYS + "accessibility_direct_access_target_service", AccessibilityShortcut.keys("samsung"))
+        assertEquals(AccessibilityShortcut.KEYS + "accessibility_direct_access_target_service", AccessibilityShortcut.keys("SAMSUNG"))
+        assertEquals(AccessibilityShortcut.KEYS, AccessibilityShortcut.keys("Google"))
+    }
 }

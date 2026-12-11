@@ -110,6 +110,36 @@ class AutoPasteLaunchFactsTest {
         assertEquals(500L, currentTime - start)
     }
 
+    /**
+     * REVERT: read the switch before the wait, or drop the bound from the launch ordering, and these fail. The second
+     * case is the r1 race: a re-enable during the wait must not pair the old switch with the new binding.
+     */
+    @Test
+    fun theLaunchOrderingWaitsAtMostTwoSecondsThenReadsTheSwitchWithTheLatestSnapshot() = runTest {
+        val stalled = MutableStateFlow(PasteLifecycle(false, loading))
+        var readAt = -1L
+        val (granted, snapshot) = AutoPasteLaunchFacts.afterMarker({}, stalled) { readAt = currentTime; false }
+        assertEquals(2_000L, readAt)
+        assertEquals(false, granted)
+        assertEquals(PasteLifecycle(false, loading), snapshot)
+
+        val toggling = MutableStateFlow(PasteLifecycle(false, loading))
+        var switch = false
+        val start = currentTime
+        val waiting = async { AutoPasteLaunchFacts.afterMarker({}, toggling) { switch } }
+        advanceTimeBy(300)
+        switch = true
+        toggling.value = PasteLifecycle(true, available(LastServiceStop.UNCLEAN))
+        val (grantedNow, latest) = waiting.await()
+        assertEquals(300L, currentTime - start)
+        assertEquals("on", AutoPasteLaunchFacts.state(grantedNow, latest!!))
+        assertEquals(true, latest.bound)
+
+        val (threw, kept) = AutoPasteLaunchFacts.afterMarker({ error("load failed") }, stalled) { error("read failed") }
+        assertNull("a failed switch read is absent", threw)
+        assertEquals("the snapshot survives a failed load and read", PasteLifecycle(false, loading), kept)
+    }
+
     companion object {
         /** Every state the producer returns over the snapshot space; the schema test reuses it. */
         fun producedStates(): Set<String> {

@@ -530,6 +530,8 @@ run {
 // bridge. Declared here so an edit to any of them ALONE re-runs the unit tests instead of replaying a
 // cached green (revert receipt R12 found the cache, 2026-09-22; code review round 1 added the debug set).
 tasks.withType<Test>().configureEach {
+    // Keep test execution out of the Gradle build cache so non-classpath file checks never replay stale passes.
+    outputs.cacheIf { false }
     inputs.dir("src/debug/java").withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.dir("src/androidTest/java").withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.dir("src/recoveryQualification").withPathSensitivity(PathSensitivity.RELATIVE)
@@ -537,6 +539,16 @@ tasks.withType<Test>().configureEach {
     inputs.file("../llama-android/src/main/cpp/s1_jni.cpp").withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.file("../mnn-android/src/main/cpp/mnn_jni.cpp").withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.file("../native/jni_utf8.hpp").withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.files(
+        "../THIRD-PARTY-NOTICES.txt",
+        "../third_party/llama.cpp/LICENSE",
+        "../native/dictionary-tokenizer/Cargo.lock",
+        "../scripts/check-visibility.py",
+        "../scripts/visibility-allowlist.txt",
+        "../scripts/generate-brand-palette.py",
+        "../docs/play-listing/store-listing.md",
+    ).withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.dir("../scripts/license-texts").withPathSensitivity(PathSensitivity.RELATIVE)
 }
 
 dependencies {

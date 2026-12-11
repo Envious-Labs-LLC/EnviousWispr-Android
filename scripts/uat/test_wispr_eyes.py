@@ -552,12 +552,16 @@ def test_pick_one_groups():
             # A lost tap (selection unchanged) must expire the deadline and refuse instead of spinning forever.
             lost_presses = []
             eyes._adb = chip_phone(state, lost_presses, ignore=["Casual"])
+            lost_start = eyes.time.monotonic()
             try:
                 choose("Casual", where="AI Polish")
-                check("a lost tap in a pick-one group refuses when the deadline expires", False, state)
+                check("a lost tap in a pick-one group attempts the tap and waits out the deadline", False, state)
             except eyes.Blocked as refusal:
-                check("a lost tap in a pick-one group refuses when the deadline expires",
-                      "Casual" in str(refusal) and not state["Casual"], (refusal, state))
+                lost_elapsed = eyes.time.monotonic() - lost_start
+                check("a lost tap in a pick-one group attempts the tap and waits out the deadline",
+                      lost_presses == ["Casual"] and lost_elapsed >= 1.2
+                      and "Casual" in str(refusal) and not state["Casual"],
+                      (lost_presses, lost_elapsed, refusal, state))
             clear_book()
             state.update(CHIP_START)
             eyes._adb = chip_phone(state, presses, hidden=view)

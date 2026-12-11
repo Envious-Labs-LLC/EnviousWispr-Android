@@ -264,25 +264,49 @@ class RoomSchemaArgProvider(
 }
 
 abstract class RoomSchemaSyncService : BuildService<BuildServiceParameters.None> {
-    private val syncedSchemas = mutableMapOf<String, Pair<String, ByteArray>>()
+    private val exportedSchemas = mutableMapOf<String, Pair<String, ByteArray>>()
 
     @Synchronized
-    fun recordAndSync(producerName: String, srcRoot: File, dstRoot: File) {
+    fun recordAndSync(
+        producerName: String,
+        isAppProducer: Boolean,
+        srcRoot: File,
+        dstRoot: File,
+    ) {
         if (!srcRoot.isDirectory) return
+        val seedFile = File(srcRoot, ".room-seed-hashes.txt")
+        val seedHashes = if (seedFile.isFile) {
+            seedFile.readLines().mapNotNull { line ->
+                val idx = line.indexOf('=')
+                if (idx > 0) line.substring(0, idx) to line.substring(idx + 1) else null
+            }.toMap()
+        } else {
+            emptyMap()
+        }
+        val digest = MessageDigest.getInstance("SHA-256")
         srcRoot.walkTopDown().filter { it.isFile && it.name.endsWith(".json") }.forEach { src ->
-            val rel = src.relativeTo(srcRoot).path
+            val rel = src.relativeTo(srcRoot).path.replace(File.separatorChar, '/')
             val srcBytes = src.readBytes()
-            val prev = syncedSchemas[rel]
-            if (prev != null) {
-                if (!prev.second.contentEquals(srcBytes)) {
-                    throw GradleException(
-                        "Conflicting Room schemas exported in this build for $rel: ${prev.first} vs $producerName"
-                    )
-                }
-            } else {
-                syncedSchemas[rel] = producerName to srcBytes
-            }
+            val srcHash = digest.also { it.reset() }.digest(srcBytes).joinToString("") { "%02x".format(it) }
+            val actualExport = seedHashes[rel] != srcHash
             val dst = File(dstRoot, rel)
+
+            if (actualExport) {
+                val prev = exportedSchemas[rel]
+                if (prev != null) {
+                    if (!prev.second.contentEquals(srcBytes)) {
+                        throw GradleException(
+                            "Conflicting Room schemas exported in this build for $rel: ${prev.first} vs $producerName"
+                        )
+                    }
+                } else {
+                    exportedSchemas[rel] = producerName to srcBytes
+                }
+            } else if (!isAppProducer || dst.isFile) {
+                // Unchanged copied seed inputs are not processor exports; never overwrite newer exports or flag false conflicts.
+                return@forEach
+            }
+
             if (!dst.isFile || !dst.readBytes().contentEquals(srcBytes)) {
                 dst.parentFile.mkdirs()
                 val tmp = File(dst.parentFile, ".${dst.name}.tmp-${ProcessHandle.current().pid()}")
@@ -301,6 +325,9 @@ abstract class RoomSchemaSyncService : BuildService<BuildServiceParameters.None>
 abstract class SyncRoomSchemasTask : DefaultTask() {
     @get:Input
     abstract val producerName: Property<String>
+
+    @get:Input
+    abstract val appProducer: Property<Boolean>
 
     @get:Input
     abstract val producerPath: Property<String>
@@ -330,6 +357,7 @@ abstract class SyncRoomSchemasTask : DefaultTask() {
         }
         syncService.get().recordAndSync(
             producerName.get(),
+            appProducer.get(),
             generatedSchemaDir.get().asFile,
             projectSchemaDir.get().asFile,
         )
@@ -547,6 +575,7 @@ run {
                 val taskSchemaDir = allRoomSchemasDir.map { it.dir(kspName) }
                 val syncTask = tasks.register<SyncRoomSchemasTask>("syncRoomSchemas$cap") {
                     producerName.set(kspName)
+                    appProducer.set(component === variant)
                     producerPath.set(":app:$kspName")
                     producerScheduled.set(false)
                     generatedSchemaDir.set(taskSchemaDir)
@@ -572,9 +601,17 @@ run {
             val dst = dstDirProvider.get().asFile
             dst.deleteRecursively()
             dst.mkdirs()
+            val seedEntries = mutableListOf<String>()
             if (srcDirFile.isDirectory) {
                 srcDirFile.copyRecursively(dst, overwrite = true)
+                val digest = MessageDigest.getInstance("SHA-256")
+                dst.walkTopDown().filter { it.isFile && it.name.endsWith(".json") }.sortedBy { it.path }.forEach { f ->
+                    val rel = f.relativeTo(dst).path.replace(File.separatorChar, '/')
+                    val hash = digest.also { it.reset() }.digest(f.readBytes()).joinToString("") { "%02x".format(it) }
+                    seedEntries.add("$rel=$hash")
+                }
             }
+            File(dst, ".room-seed-hashes.txt").writeText(seedEntries.joinToString("\n"))
         }
         val syncTask = syncTasksByKspName[name]
             ?: throw GradleException("No SyncRoomSchemasTask registered for $name")

@@ -62,11 +62,11 @@ abstract class DictionaryToolchainIdentity : ValueSource<String, DictionaryToolc
             pathEnv = parameters.pathEnv.orNull.orEmpty(),
         )
         val projectRootFile = parameters.projectRoot.get().asFile
-        val cargoConfigDigest = hashCargoConfigs(projectRootFile, effectiveHome, parameters.cargoHomeEnv.orNull)
-        return "os=$osName|linker=$hostLinker|rust=$rustVersion|cargoConfig=$cargoConfigDigest"
+        val (cargoConfigDigest, hasCargoConfig) = hashCargoConfigs(projectRootFile, effectiveHome, parameters.cargoHomeEnv.orNull)
+        return "os=$osName|linker=$hostLinker|rust=$rustVersion|cargoConfig=$cargoConfigDigest|localOverrides=$hasCargoConfig"
     }
 
-    private fun hashCargoConfigs(projectRoot: File, effectiveHome: String, cargoHomeEnv: String?): String {
+    private fun hashCargoConfigs(projectRoot: File, effectiveHome: String, cargoHomeEnv: String?): Pair<String, Boolean> {
         // Cargo walks parent directories up to `/` for `.cargo/config{.toml}`, so include any ancestor
         // config files alongside the effective Cargo home in the cache key.
         val digest = MessageDigest.getInstance("SHA-256")
@@ -83,15 +83,17 @@ abstract class DictionaryToolchainIdentity : ValueSource<String, DictionaryToolc
             candidates.add(File(dir, ".cargo/config"))
             dir = dir.parentFile
         }
+        var anyConfig = false
         candidates.forEach { file ->
             if (file.isFile) {
+                anyConfig = true
                 digest.update(file.canonicalPath.toByteArray())
                 digest.update(0)
                 digest.update(file.readBytes())
                 digest.update(0)
             }
         }
-        return digest.digest().joinToString("") { "%02x".format(it) }
+        return (digest.digest().joinToString("") { "%02x".format(it) }) to anyConfig
     }
 
     private fun resolvePinnedRustVersion(effectiveHome: String, effectiveRustupHome: String, pathEnv: String): String {
@@ -203,6 +205,14 @@ abstract class BuildDictionaryTokenizerTask : DefaultTask() {
 
     @get:OutputDirectory
     abstract val jniOutputDirectory: DirectoryProperty
+
+    init {
+        // When ambient Cargo config files exist (e.g., local `paths` or `[patch]` overrides whose crate
+        // sources live outside Gradle's inputs), let Cargo evaluate freshness instead of caching stale output.
+        val identityProvider = toolchainIdentity
+        outputs.upToDateWhen { !identityProvider.get().endsWith("|localOverrides=true") }
+        outputs.cacheIf { !identityProvider.get().endsWith("|localOverrides=true") }
+    }
 
     @TaskAction
     fun build() {

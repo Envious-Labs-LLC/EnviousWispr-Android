@@ -330,9 +330,9 @@ STORAGE_PAGE_SAYING_MICROPHONE = MICROPHONE_PAGE.replace(
     '[168,214][536,295]" package="com.envi.wispr" class="android.widget.TextView" checkable="false" clickable="false" enabled="true" text="Storage"')
 
 
-def _virtual_time(orig_time):
+def _virtual_time(orig_time, origin=1000.0):
     import types
-    clock = {"t": orig_time.monotonic()}
+    clock = {"t": float(origin)}
 
     def _sleep(seconds):
         clock["t"] += max(0.0, float(seconds))
@@ -550,33 +550,40 @@ def test_pick_one_groups():
             state.update(CHIP_START)
 
             # A lost tap (selection unchanged) must expire the deadline and refuse instead of spinning forever.
-            # Bound virtual sleeps independently so a broken deadline check fails this case immediately, and
-            # measure `_group_settled()` directly so `tap()` settling cannot mask a shifted polling deadline.
+            # Bound polls via BOTH monotonic and sleep so a waiter that drops sleep or ignores its deadline
+            # fails immediately instead of hanging, and measure `_group_settled()` directly from a fixed clock origin.
             lost_presses = []
             eyes._adb = chip_phone(state, lost_presses, ignore=["Casual"])
             lost_saved_time = eyes.time
             lost_saved_settled = eyes._group_settled
-            lost_sleeps = {"count": 0}
-            lost_clock = {"t": lost_saved_time.monotonic()}
+            lost_polls = {"count": 0}
+            lost_clock = {"t": 1000.0}
             settle_durations = []
 
+            def _tick_poll():
+                lost_polls["count"] += 1
+                if lost_polls["count"] > 200:
+                    raise AssertionError("lost-tap waiter exceeded 200 polls without honoring deadline")
+
             def _bounded_lost_sleep(seconds):
-                lost_sleeps["count"] += 1
-                if lost_sleeps["count"] > 100:
-                    raise AssertionError("lost-tap waiter exceeded 100 polls without honoring deadline")
+                _tick_poll()
                 lost_clock["t"] += max(0.0, float(seconds))
 
+            def _bounded_lost_monotonic():
+                _tick_poll()
+                return lost_clock["t"]
+
             def _timed_group_settled(*args, **kwargs):
-                t0 = eyes.time.monotonic()
+                t0 = lost_clock["t"]
                 try:
                     return lost_saved_settled(*args, **kwargs)
                 finally:
-                    settle_durations.append(eyes.time.monotonic() - t0)
+                    settle_durations.append(lost_clock["t"] - t0)
 
             import types as _lost_types
             eyes.time = _lost_types.SimpleNamespace(
                 sleep=_bounded_lost_sleep,
-                monotonic=lambda: lost_clock["t"],
+                monotonic=_bounded_lost_monotonic,
                 time=lost_saved_time.time,
             )
             eyes._group_settled = _timed_group_settled
@@ -588,7 +595,7 @@ def test_pick_one_groups():
             except eyes.Blocked as refusal:
                 check("a lost tap in a pick-one group attempts the tap and hits the exact polling deadline",
                       lost_presses == ["Casual"] and len(settle_durations) == 1
-                      and 1.2 <= settle_durations[0] <= 1.35
+                      and (1.2 - 1e-6) <= settle_durations[0] <= 1.35
                       and "Casual" in str(refusal) and not state["Casual"],
                       (lost_presses, settle_durations, refusal, state))
             finally:
@@ -3806,15 +3813,24 @@ def test_issue_440_uat_reliability():
             practice["landed"], practice["finish_enabled"], practice["completed"] = False, False, False
             eyes.debug_insert = lambda sentence, target_package=None, expected_final=None: ["VERIFIED: inserted into practice box"]
             missing_saved_sleep = eyes.time.sleep
-            missing_sleeps = {"count": 0}
+            missing_saved_monotonic = eyes.time.monotonic
+            missing_polls = {"count": 0}
+
+            def _tick_missing_poll():
+                missing_polls["count"] += 1
+                if missing_polls["count"] > 200:
+                    raise AssertionError("missing-banner waiter exceeded 200 polls without honoring deadline")
 
             def _bounded_missing_sleep(seconds):
-                missing_sleeps["count"] += 1
-                if missing_sleeps["count"] > 100:
-                    raise AssertionError("missing-banner waiter exceeded 100 polls without honoring deadline")
+                _tick_missing_poll()
                 return missing_saved_sleep(seconds)
 
+            def _bounded_missing_monotonic():
+                _tick_missing_poll()
+                return missing_saved_monotonic()
+
             eyes.time.sleep = _bounded_missing_sleep
+            eyes.time.monotonic = _bounded_missing_monotonic
             try:
                 prac_missing = eyes.check_practice("hello world", expected_final="hello world", finish=False, use_debug_insert=True, wait_s=0.5)
                 check("check_practice fails promptly after check_downloads when banner stays absent",
@@ -3825,6 +3841,7 @@ def test_issue_440_uat_reliability():
                 check("check_practice fails promptly after check_downloads when banner stays absent", False, str(why))
             finally:
                 eyes.time.sleep = missing_saved_sleep
+                eyes.time.monotonic = missing_saved_monotonic
                 eyes.debug_insert = fake_debug_insert
 
             # ---- 4c. check_clipboard configures Clipboard switches, keeps target open until read, then restores ----

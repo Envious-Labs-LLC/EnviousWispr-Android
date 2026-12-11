@@ -140,10 +140,12 @@ abstract class DictionaryToolchainIdentity : ValueSource<String, DictionaryToolc
             }
         }
         val toolchainRoot = File(effectiveRustupHome, "toolchains")
-        val directRustc = toolchainRoot.listFiles()
-            ?.firstOrNull { it.isDirectory && (it.name == pinnedChannel || it.name.startsWith("$pinnedChannel-")) }
+        // Same order and test as the script's fallback: the exact channel first, then a host-suffixed one, with both
+        // cargo and rustc present.
+        val directRustc = (listOf(File(toolchainRoot, pinnedChannel)) +
+            (toolchainRoot.listFiles()?.filter { it.name.startsWith("$pinnedChannel-") }?.sortedBy { it.name } ?: emptyList()))
+            .firstOrNull { File(it, "bin/cargo").canExecute() && File(it, "bin/rustc").canExecute() }
             ?.let { File(it, "bin/rustc") }
-            ?.takeIf { it.canExecute() }
         if (directRustc != null) {
             return runCommandWithEnv(rustupEnv, directRustc.absolutePath, "--version")?.lineSequence()?.firstOrNull() ?: "unknown"
         }

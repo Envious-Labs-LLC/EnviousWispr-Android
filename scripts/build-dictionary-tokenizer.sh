@@ -65,7 +65,9 @@ if command -v rustup >/dev/null 2>&1; then
     export PATH="$(dirname "$cargo_path"):$(dirname "$rustc_path"):$PATH"
 else
     found_toolchain_bin=""
-    for candidate in "$HOME"/.rustup/toolchains/"$pinned_rust" "$HOME"/.rustup/toolchains/"$pinned_rust"-*; do
+    # Same root Gradle's DictionaryToolchainIdentity fingerprints: RUSTUP_HOME when set, else ~/.rustup.
+    rustup_home="${RUSTUP_HOME:-$HOME/.rustup}"
+    for candidate in "$rustup_home"/toolchains/"$pinned_rust" "$rustup_home"/toolchains/"$pinned_rust"-*; do
         if [[ -x "$candidate/bin/cargo" && -x "$candidate/bin/rustc" ]]; then
             found_toolchain_bin="$candidate/bin"
             break

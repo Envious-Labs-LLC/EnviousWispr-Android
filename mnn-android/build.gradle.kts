@@ -317,18 +317,25 @@ val prepareMnnSource by tasks.registering(PrepareMnnSourceTask::class) {
     outputDirectory.set(stagedMnnDir)
 }
 
+val cleanMnnNativeMetadata by tasks.registering(Delete::class) {
+    delete(layout.projectDirectory.dir(".cxx"))
+}
+
 // Keep native metadata in sync with `build/mnn-src` so `:mnn-android:clean` followed by clean or configure
-// in the same or next build never runs Ninja against a deleted `MNN_SRC` tree.
+// in the same or next build never runs Ninja against a deleted or partially missing `MNN_SRC` tree.
 tasks.named<Delete>("clean").configure {
+    dependsOn(cleanMnnNativeMetadata)
     delete(layout.projectDirectory.dir(".cxx"))
 }
 
 tasks.configureEach {
     if (name.startsWith("externalNativeBuildClean")) {
+        mustRunAfter(cleanMnnNativeMetadata)
         val cxxDir = layout.projectDirectory.dir(".cxx").asFile
         val mnnSrcDir = stagedMnnDir.get().asFile
         doFirst {
             val complete = File(mnnSrcDir, "CMakeLists.txt").isFile &&
+                File(mnnSrcDir, "transformers/llm/engine/CMakeLists.txt").isFile &&
                 File(mnnSrcDir, ".mnn-stage-stamp").isFile
             if (!complete) {
                 cxxDir.deleteRecursively()

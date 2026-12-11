@@ -3848,11 +3848,15 @@ def test_issue_440_uat_reliability():
             eyes.time.sleep = _bounded_missing_sleep
             eyes.time.monotonic = _bounded_missing_monotonic
             try:
+                t_before = missing_saved_monotonic()
                 prac_missing = eyes.check_practice("hello world", expected_final="hello world", finish=False, use_debug_insert=True, wait_s=0.5)
+                waited = missing_saved_monotonic() - t_before
                 check("check_practice fails promptly after check_downloads when banner stays absent",
-                      "ISSUE: onboarding practice did not show 'Nice, that worked!'" in prac_missing
+                      waited >= 0.5 - 1e-6
+                      and waited <= 1.0
+                      and "ISSUE: onboarding practice did not show 'Nice, that worked!'" in prac_missing
                       and "ISSUE: 'Finish setup' stayed disabled after practice dictation" in prac_missing,
-                      prac_missing)
+                      (waited, prac_missing))
             except AssertionError as why:
                 check("check_practice fails promptly after check_downloads when banner stays absent", False, str(why))
             finally:

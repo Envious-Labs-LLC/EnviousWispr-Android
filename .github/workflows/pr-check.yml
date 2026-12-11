@@ -10,6 +10,14 @@ on:
     types: [opened, synchronize, reopened, edited]
 permissions:
   contents: read
+concurrency:
+  # Cancel superseded PR runs before classification so an older classify job cannot overtake and cancel a newer commit.
+  # Defer main-push concurrency grouping until build-check (after classification) so docs-only pushes never evict queued main builds.
+  group: >-
+    ${{ github.event_name == 'pull_request'
+        && format('pr-check-{0}', github.event.pull_request.number)
+        || format('pr-check-workflow-{0}-{1}', github.ref, github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   # Classify before joining the main cache-populating concurrency group so docs-only pushes
   # never evict a pending main code build (GitHub replaces queued runs even with cancel-in-progress: false).
@@ -31,22 +39,28 @@ jobs:
           echo "Change class: $CLASS"
 
   # The single required status. It ALWAYS reports (docs-only PRs report a skip and
-  # pass), so branch protection can require exactly this one check.
+  # pass, and classifier failures fail loudly instead of skipping build-check), so
+  # branch protection can require exactly this one check.
   build-check:
     needs: classify
+    if: ${{ !cancelled() && (needs.classify.result == 'success' || needs.classify.result == 'failure') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     concurrency:
-      # One run per PR; a new push cancels the superseded run. Pushes to main populate the Gradle cache cleanly,
-      # with docs-only pushes routed to run-unique groups so they cannot evict queued main builds.
+      # PRs already serialize at workflow level; main pushes serialize only for build runs so docs-only pushes cannot evict queued builds.
       group: >-
         ${{ github.event_name == 'pull_request'
-            && format('pr-check-{0}', github.event.pull_request.number)
-            || (needs.classify.outputs.class == 'build'
+            && format('pr-check-job-{0}-{1}', github.event.pull_request.number, github.run_id)
+            || (needs.classify.result == 'success' && needs.classify.outputs.class == 'build'
                 && format('pr-check-{0}-build', github.ref)
-                || format('pr-check-{0}-skip-{1}', github.ref, github.run_id)) }}
-      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+                || format('pr-check-{0}-nonbuild-{1}', github.ref, github.run_id)) }}
+      cancel-in-progress: false
     steps:
+      - name: Verify change classification
+        if: needs.classify.result != 'success' || (needs.classify.outputs.class != 'build' && needs.classify.outputs.class != 'skip')
+        run: |
+          echo "Classification failed (result=${{ needs.classify.result }}, class=${{ needs.classify.outputs.class }})." >&2
+          exit 1
       - if: needs.classify.outputs.class == 'build'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:

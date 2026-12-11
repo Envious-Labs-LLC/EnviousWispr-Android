@@ -830,8 +830,8 @@ private fun AutoPasteNoticeCard(
                 }
                 // Stacked under the first, never beside it, for the same wrapping reason (#622).
                 if (notice.batteryHelp) {
-                    // The card's own text color: the default primary label was unreadable on the dark theme's
-                    // tertiary container (S26 phone pass, build 365, 2026-12-11).
+                    // The card's own text color: the default label had poor contrast on the dark card
+                    // (S26 phone pass, build 365, 2026-12-11).
                     OutlinedButton(
                         onClick = onOpenAppInfo,
                         colors = ButtonDefaults.outlinedButtonColors(

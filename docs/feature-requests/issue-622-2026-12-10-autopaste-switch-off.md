@@ -259,8 +259,8 @@ The S26 phone pass on build 365 found two things, both fixed in this PR before t
   That is normal for accessibility apps."), then, only on a read `false`, the battery step ("To help keep it on,
   set battery use to Unrestricted in App info."). The ready row's suffix is shortened to "A “full device access”
   notice from Android is normal for accessibility apps." The exact copy is owned by `PermissionsPageCopyTest`.
-- The App info button's label was unreadable on the dark theme (default primary on `tertiaryContainer`, 1.15:1);
-  it now uses `onTertiaryContainer` (6.07:1 dark, 6.08:1 light).
+- The App info button's label had poor contrast on the dark card (the default label color on `tertiaryContainer`,
+  1.03:1 dark, 4.57:1 light); it now uses `onTertiaryContainer` (6.07:1 dark, 6.08:1 light).
 
 ### 3.4 Battery: founder chose Granola's approach (2026-12-10)
 Research (2026-12-10, sources in §15): Samsung documents three lists (Sleeping, Deep sleeping, Never sleeping)

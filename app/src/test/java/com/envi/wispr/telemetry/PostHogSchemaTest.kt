@@ -28,8 +28,8 @@ import org.junit.Test
 
 /**
  * Product-outcome test (#307): when this fails, either a stray word can ride under a PostHog field, or a value the
- * app really sends is dropped from its row. Token-loop values are made by their REAL producer, then sanitized; row
- * fixtures supply values by hand. The #622 test below is an Observability Contract.
+ * app really sends is dropped from its row. Token checks use producer outputs and directly supplied tokens, then
+ * sanitize them; row fixtures supply values by hand. The #622 test below is an Observability Contract.
  */
 class PostHogSchemaTest {
 

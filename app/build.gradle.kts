@@ -1,4 +1,5 @@
 import org.gradle.api.DefaultTask
+import org.gradle.api.GradleException
 import org.gradle.api.file.Directory
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.file.RegularFileProperty
@@ -6,6 +7,8 @@ import org.gradle.api.provider.Property
 import org.gradle.api.provider.Provider
 import org.gradle.api.provider.ValueSource
 import org.gradle.api.provider.ValueSourceParameters
+import org.gradle.api.services.BuildService
+import org.gradle.api.services.BuildServiceParameters
 import org.gradle.api.tasks.CacheableTask
 import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputDirectory
@@ -160,7 +163,7 @@ abstract class BuildDictionaryTokenizerTask : DefaultTask() {
     @TaskAction
     fun build() {
         execOperations.exec {
-            // Strip ambient Cargo/Rust overrides so cached and fresh builds always share identical settings.
+            // Strip ambient Cargo/Rust overrides and wrappers so cached and fresh builds always share identical settings.
             environment.keys.removeAll {
                 it == "RUSTFLAGS" ||
                     it == "CARGO_ENCODED_RUSTFLAGS" ||
@@ -168,6 +171,9 @@ abstract class BuildDictionaryTokenizerTask : DefaultTask() {
                     it == "RUSTC" ||
                     it == "RUSTC_WRAPPER" ||
                     it == "RUSTC_WORKSPACE_WRAPPER" ||
+                    it == "CARGO_BUILD_RUSTC" ||
+                    it == "CARGO_BUILD_RUSTC_WRAPPER" ||
+                    it == "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER" ||
                     it == "CARGO_INCREMENTAL" ||
                     it.startsWith("CARGO_PROFILE_RELEASE_") ||
                     it.endsWith("_RUSTFLAGS")
@@ -194,12 +200,53 @@ class RoomSchemaArgProvider(
         listOf("room.schemaLocation=${generatedSchemaDir.get().asFile.absolutePath}")
 }
 
+abstract class RoomSchemaSyncService : BuildService<BuildServiceParameters.None> {
+    private val syncedSchemas = mutableMapOf<String, Pair<String, ByteArray>>()
+
+    @Synchronized
+    fun recordAndSync(producerName: String, srcRoot: File, dstRoot: File) {
+        if (!srcRoot.isDirectory) return
+        srcRoot.walkTopDown().filter { it.isFile && it.name.endsWith(".json") }.forEach { src ->
+            val rel = src.relativeTo(srcRoot).path
+            val srcBytes = src.readBytes()
+            val prev = syncedSchemas[rel]
+            if (prev != null) {
+                if (!prev.second.contentEquals(srcBytes)) {
+                    throw GradleException(
+                        "Conflicting Room schemas exported in this build for $rel: ${prev.first} vs $producerName"
+                    )
+                }
+            } else {
+                syncedSchemas[rel] = producerName to srcBytes
+            }
+            val dst = File(dstRoot, rel)
+            if (!dst.isFile || !dst.readBytes().contentEquals(srcBytes)) {
+                dst.parentFile.mkdirs()
+                val tmp = File(dst.parentFile, ".${dst.name}.tmp-${ProcessHandle.current().pid()}")
+                tmp.writeBytes(srcBytes)
+                Files.move(
+                    tmp.toPath(),
+                    dst.toPath(),
+                    StandardCopyOption.ATOMIC_MOVE,
+                    StandardCopyOption.REPLACE_EXISTING,
+                )
+            }
+        }
+    }
+}
+
 abstract class SyncRoomSchemasTask : DefaultTask() {
+    @get:Input
+    abstract val producerName: Property<String>
+
     @get:Internal
-    abstract val generatedSchemasRoot: DirectoryProperty
+    abstract val generatedSchemaDir: DirectoryProperty
 
     @get:Internal
     abstract val projectSchemaDir: DirectoryProperty
+
+    @get:Internal
+    abstract val syncService: Property<RoomSchemaSyncService>
 
     init {
         outputs.upToDateWhen { false }
@@ -207,27 +254,11 @@ abstract class SyncRoomSchemasTask : DefaultTask() {
 
     @TaskAction
     fun sync() {
-        val root = generatedSchemasRoot.get().asFile
-        val dstRoot = projectSchemaDir.get().asFile
-        if (!root.isDirectory) return
-        root.listFiles()?.filter { it.isDirectory }?.forEach { taskDir ->
-            taskDir.walkTopDown().filter { it.isFile && it.name.endsWith(".json") }.forEach { src ->
-                val rel = src.relativeTo(taskDir).path
-                val dst = File(dstRoot, rel)
-                val srcBytes = src.readBytes()
-                if (!dst.isFile || !dst.readBytes().contentEquals(srcBytes)) {
-                    dst.parentFile.mkdirs()
-                    val tmp = File(dst.parentFile, ".${dst.name}.tmp-${ProcessHandle.current().pid()}")
-                    tmp.writeBytes(srcBytes)
-                    Files.move(
-                        tmp.toPath(),
-                        dst.toPath(),
-                        StandardCopyOption.ATOMIC_MOVE,
-                        StandardCopyOption.REPLACE_EXISTING,
-                    )
-                }
-            }
-        }
+        syncService.get().recordAndSync(
+            producerName.get(),
+            generatedSchemaDir.get().asFile,
+            projectSchemaDir.get().asFile,
+        )
     }
 }
 
@@ -412,10 +443,30 @@ run {
 run {
     val projectSchemasDir = layout.projectDirectory.dir("schemas")
     val allRoomSchemasDir = layout.buildDirectory.dir("generated/room-schemas")
-    val syncRoomSchemas = tasks.register<SyncRoomSchemasTask>("syncRoomSchemas") {
-        generatedSchemasRoot.set(allRoomSchemasDir)
-        projectSchemaDir.set(projectSchemasDir)
+    val schemaSyncService = gradle.sharedServices.registerIfAbsent("roomSchemaSync", RoomSchemaSyncService::class.java) {
+        maxParallelUsages.set(1)
     }
+    val syncTasksByKspName = mutableMapOf<String, TaskProvider<SyncRoomSchemasTask>>()
+
+    androidComponents {
+        onVariants { variant ->
+            val components = listOfNotNull(variant, variant.unitTest, variant.androidTest)
+            components.forEach { component ->
+                val cap = component.name.replaceFirstChar { it.uppercase() }
+                val kspName = "ksp${cap}Kotlin"
+                val taskSchemaDir = allRoomSchemasDir.map { it.dir(kspName) }
+                val syncTask = tasks.register<SyncRoomSchemasTask>("syncRoomSchemas$cap") {
+                    producerName.set(kspName)
+                    generatedSchemaDir.set(taskSchemaDir)
+                    projectSchemaDir.set(projectSchemasDir)
+                    syncService.set(schemaSyncService)
+                    usesService(schemaSyncService)
+                }
+                syncTasksByKspName[kspName] = syncTask
+            }
+        }
+    }
+
     tasks.withType<com.google.devtools.ksp.gradle.KspAATask>().configureEach {
         val taskSchemaDir = allRoomSchemasDir.map { it.dir(name) }
         commandLineArgumentProviders.add(RoomSchemaArgProvider(projectSchemasDir, taskSchemaDir))
@@ -429,7 +480,9 @@ run {
                 srcDirFile.copyRecursively(dst, overwrite = true)
             }
         }
-        finalizedBy(syncRoomSchemas)
+        val syncTask = syncTasksByKspName[name]
+            ?: throw GradleException("No SyncRoomSchemasTask registered for $name")
+        finalizedBy(syncTask)
     }
 }
 

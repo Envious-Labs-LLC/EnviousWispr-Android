@@ -210,14 +210,7 @@ abstract class PrepareMnnSourceTask : DefaultTask() {
         if (resolvedPatches.size != expected.size || resolvedPatches.any { !it.isFile }) {
             throw GradleException("mnn-android/patches must hold exactly $expected")
         }
-        val expectedStamp = MnnStager.computeStageStamp(commit, patchesDirFile, expected)
-        val stampFile = File(stagedDir, ".mnn-stage-stamp")
-        val defineFile = File(stagedDir, "include/MNN/MNNDefine.h")
-        // Avoid restaging a 265 MB tree when configuration-time fallback already staged this exact commit+patch stamp.
-        if (defineFile.isFile && stampFile.isFile && stampFile.readText().trim() == expectedStamp) {
-            logger.info("Staged MNN ($commit) already matches stamp in ${stagedDir.absolutePath}")
-            return
-        }
+        // Always rebuild the clean staged tree when Gradle executes this task; Gradle's @OutputDirectory tracking skips intact trees.
         MnnStager.stageCleanTree(
             mnnRepo = mnnRepoDirectory.get().asFile,
             stagedDir = stagedDir,
@@ -299,14 +292,20 @@ val pinnedMnnCommit = providers.exec {
     commandLine("git", "-C", rootProject.projectDir.absolutePath, "rev-parse", ":0:third_party/MNN")
 }.standardOutput.asText.map { it.trim() }
 
-// Trigger configuration-time staging when `build/mnn-src` is absent or stale (supports IDE native sync).
-providers.of(EnsureMnnSourceStagedValueSource::class) {
-    parameters.rootDir.set(rootProject.layout.projectDirectory)
-    parameters.patchesDir.set(layout.projectDirectory.dir("patches"))
-    parameters.mnnRepoDir.set(rootProject.layout.projectDirectory.dir("third_party/MNN"))
-    parameters.stagedDir.set(stagedMnnDir)
-    parameters.expectedPatches.set(requiredMnnPatches)
-}.get()
+// Trigger configuration-time staging ONLY for IDE/model sync requests that invoke CMake without running tasks,
+// so cold CLI builds stage the 265 MiB MNN tree only once via `prepareMnnSource`.
+val isModelSyncOnly = gradle.startParameter.taskNames.isEmpty() ||
+    System.getProperty("idea.sync.active") == "true" ||
+    gradle.startParameter.taskNames.any { it.contains("BuildScriptModel") }
+if (isModelSyncOnly) {
+    providers.of(EnsureMnnSourceStagedValueSource::class) {
+        parameters.rootDir.set(rootProject.layout.projectDirectory)
+        parameters.patchesDir.set(layout.projectDirectory.dir("patches"))
+        parameters.mnnRepoDir.set(rootProject.layout.projectDirectory.dir("third_party/MNN"))
+        parameters.stagedDir.set(stagedMnnDir)
+        parameters.expectedPatches.set(requiredMnnPatches)
+    }.get()
+}
 
 val prepareMnnSource by tasks.registering(PrepareMnnSourceTask::class) {
     pinnedCommit.set(pinnedMnnCommit)

@@ -41,11 +41,11 @@ private object MnnStager {
     }
 
     fun computeStageStamp(commit: String, patchesDir: File, expectedPatches: List<String>): String {
-        val present = patchesDir.listFiles()
-            ?.filter { it.isFile && it.name.endsWith(".patch") }
-            ?.map { it.name }
-            ?.sorted()
-            ?: emptyList()
+        val present = patchesDir.walkTopDown()
+            .filter { it.isFile && it.name.endsWith(".patch") }
+            .map { it.relativeTo(patchesDir).path.replace(File.separatorChar, '/') }
+            .sorted()
+            .toList()
         val orderedPatches = expectedPatches.map { File(patchesDir, it) }
         if (present != expectedPatches.sorted() || orderedPatches.any { !it.isFile }) {
             throw GradleException("mnn-android/patches must hold exactly $expectedPatches, found $present")

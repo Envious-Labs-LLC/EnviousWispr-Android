@@ -55,6 +55,8 @@ internal sealed class AnalyticsEvent(val name: String) {
         val testLab: Boolean,
         /** Persisted settings as projections; a failed read is the `unknown` token, never a UI default. */
         val settings: Map<String, Any>,
+        /** Why auto-paste may have gone off (#622); each fact absent when it was not read. */
+        val autoPaste: AutoPasteLaunchFacts = AutoPasteLaunchFacts(),
     ) : AnalyticsEvent("app.launched") {
         override fun properties(): Map<String, Any?> = mapOf(
             "device_model" to deviceModel,
@@ -67,7 +69,7 @@ internal sealed class AnalyticsEvent(val name: String) {
             "custom_words_count" to customWordsCount,
             "install_source" to installSource.wire,
             "test_lab" to testLab,
-        ) + settings
+        ) + settings + autoPaste.properties()
     }
 
     /** Referral snapshot, not an installation count: existing installations can report once after an update. */

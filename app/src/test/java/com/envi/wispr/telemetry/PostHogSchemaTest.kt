@@ -28,15 +28,19 @@ import org.junit.Test
 
 /**
  * Product-outcome test (#307): when this fails, either a stray word can ride under a PostHog field, or a value the
- * app really sends is dropped from its row. Each value is made by its REAL producer, then sanitized.
+ * app really sends is dropped from its row. Token-loop values are made by their REAL producer, then sanitized; row
+ * fixtures supply values by hand. The #622 test below is an Observability Contract.
  */
 class PostHogSchemaTest {
 
     private fun kept(key: String, value: String): Boolean = PayloadSanitizer.sanitizeValue(key, value) == value
 
-    private fun assertKept(key: String, value: String) = assertTrue("$key=$value must leave", kept(key, value))
+    private fun assertKept(key: String, value: String) = assertTrue("$key=$value must be accepted by the sanitizer", kept(key, value))
 
-    /** The keys that only ever carry a number or a boolean: no string rule, so no string at all. */
+    /**
+     * Keys meant for numbers or booleans. The tests check that they have no string rule and that a sample string is
+     * rejected; they do not enforce the field types.
+     */
     private val numberOrBooleanKeys = setOf(
         "app_build", "telemetry_policy_version",
         "live_after_ms", "recording_s", "asr_ms", "asr_chars", "peak_amplitude", "polish_ms", "polish_status",
@@ -45,18 +49,19 @@ class PostHogSchemaTest {
         "polish_queue_ms", "polish_generation_ms", "polish_last_load_ms", "polish_last_load_age_ms",
         "polish_last_load_major_faults", "polish_wait_ms",
         "is_fresh_install", "models_ready", "accessibility_granted", "mic_granted", "onboarding_complete",
-        "custom_words_count", "test_lab", "elapsed_s", "duration_s", "first_run", "referral_click_s", "referral_install_s",
+        "custom_words_count", "test_lab", "service_bound", "a11y_shortcut_on", "battery_unrestricted", "background_restricted",
+        "elapsed_s", "duration_s", "first_run", "referral_click_s", "referral_install_s",
         "\$is_emulator", "\$process_person_profile", "\$sample_threshold",
     )
 
     @Test
-    fun everyAllowedKeyIsEitherNumberOnlyOrHasAStringRule() {
+    fun everyAllowedKeyIsEitherInTheNoStringRuleListOrHasAStringRule() {
         val ruled = PostHogSchema.values.keys
         assertEquals("the two lists are disjoint", emptySet<String>(), numberOrBooleanKeys intersect ruled)
         assertEquals("every rule is for an allowed key", emptySet<String>(), ruled - PayloadSanitizer.allowedKeys)
         assertEquals("every allowed key is one or the other", PayloadSanitizer.allowedKeys, numberOrBooleanKeys + ruled)
-        assertEquals(108, PayloadSanitizer.allowedKeys.size)
-        assertEquals(39, numberOrBooleanKeys.size)
+        assertEquals(117, PayloadSanitizer.allowedKeys.size)
+        assertEquals(43, numberOrBooleanKeys.size)
     }
 
     @Test
@@ -238,6 +243,75 @@ class PostHogSchemaTest {
         )
         assertEquals("play", row["install_source"])
         assertEquals(true, row["test_lab"])
+    }
+
+    /**
+     * Observability Contract (#622). The token loop checks that the sanitizer keeps every token the pure producers
+     * return for the listed fixture inputs (all states and stops; exit codes 0..20; five ages; seven standby values)
+     * and rejects a stray word; it calls `sanitizeValue` directly, not the launch row. The row
+     * fixtures check the launch row for two fully populated sets with opposite booleans, an empty set, and each fact set
+     * alone (the others null); other combinations are not checked. The exact allowed sets are not pinned, the four booleans have no type rule,
+     * and that `read` turns a failed read into null is not tested here. REVERT: drop a key from the allowlist or a
+     * value from its rule, flip a measured boolean, or default a fact when exactly one other fact is present.
+     */
+    @Test
+    fun theAutoPasteFactsAreKeptWhenSetAndOmittedWhenNull() {
+        val tokens = mapOf(
+            AutoPasteLaunchFacts.AUTO_PASTE_STATE to AutoPasteLaunchFactsTest.producedStates(),
+            AutoPasteLaunchFacts.LAST_SERVICE_STOP to AutoPasteLaunchFactsTest.producedStops(),
+            AutoPasteLaunchFacts.PREVIOUS_EXIT_REASON to (0..20).map { ExitReason.token(it) }.toSet() + AutoPasteLaunchFacts.EXIT_NONE,
+            AutoPasteLaunchFacts.PREVIOUS_EXIT_AGE to listOf(0L, 3_600_000L, 86_400_000L, 604_800_000L, -1L).map { AutoPasteLaunchFacts.ageBucket(it) }.toSet(),
+            AutoPasteLaunchFacts.STANDBY_BUCKET to listOf(5, 10, 20, 30, 40, 45, 50).map { AutoPasteLaunchFacts.bucket(it) }.toSet(),
+        )
+        for ((key, values) in tokens) {
+            for (value in values) assertKept(key, value)
+            assertNull("hello under $key", PayloadSanitizer.sanitizeValue(key, "hello"))
+        }
+        assertEquals(AutoPasteLaunchFacts.STATES, tokens[AutoPasteLaunchFacts.AUTO_PASTE_STATE])
+        assertEquals(AutoPasteLaunchFacts.AGES, tokens[AutoPasteLaunchFacts.PREVIOUS_EXIT_AGE])
+        assertEquals(AutoPasteLaunchFacts.BUCKETS, tokens[AutoPasteLaunchFacts.STANDBY_BUCKET])
+
+        val read = AutoPasteLaunchFacts("switched_off", false, "unclean", "user_requested", "lt1", true, false, true, "rare")
+        val launched = { facts: AutoPasteLaunchFacts ->
+            PayloadSanitizer.sanitizeProperties(
+                AnalyticsEvent.AppLaunched("m", "16", false, true, false, true, true, 0, InstallSource.PLAY, false, emptyMap(), facts).properties(),
+            )
+        }
+        val row = launched(read)
+        assertEquals(
+            mapOf(
+                "auto_paste_state" to "switched_off", "service_bound" to false, "last_service_stop" to "unclean",
+                "previous_exit_reason" to "user_requested", "previous_exit_age_h" to "lt1", "a11y_shortcut_on" to true,
+                "battery_unrestricted" to false, "background_restricted" to true, "standby_bucket" to "rare",
+            ),
+            row.filterKeys { it in AutoPasteLaunchFacts.KEYS },
+        )
+        val flipped = AutoPasteLaunchFacts("off", true, "clean", "package_updated", "older", false, true, false, "active")
+        assertEquals(
+            mapOf(
+                "auto_paste_state" to "off", "service_bound" to true, "last_service_stop" to "clean",
+                "previous_exit_reason" to "package_updated", "previous_exit_age_h" to "older", "a11y_shortcut_on" to false,
+                "battery_unrestricted" to true, "background_restricted" to false, "standby_bucket" to "active",
+            ),
+            launched(flipped).filterKeys { it in AutoPasteLaunchFacts.KEYS },
+        )
+        assertEquals("an empty set omits every key", emptySet<String>(), launched(AutoPasteLaunchFacts()).keys intersect AutoPasteLaunchFacts.KEYS.toSet())
+        // Literal expectations, independent of `properties()` (a derived expectation let a defaulting mutation pass).
+        val alone = listOf(
+            AutoPasteLaunchFacts(autoPasteState = "switched_off") to ("auto_paste_state" to "switched_off"),
+            AutoPasteLaunchFacts(serviceBound = false) to ("service_bound" to false),
+            AutoPasteLaunchFacts(lastServiceStop = "unclean") to ("last_service_stop" to "unclean"),
+            AutoPasteLaunchFacts(previousExitReason = "none") to ("previous_exit_reason" to "none"),
+            AutoPasteLaunchFacts(previousExitAge = "lt1") to ("previous_exit_age_h" to "lt1"),
+            AutoPasteLaunchFacts(shortcutOn = true) to ("a11y_shortcut_on" to true),
+            AutoPasteLaunchFacts(batteryUnrestricted = false) to ("battery_unrestricted" to false),
+            AutoPasteLaunchFacts(backgroundRestricted = true) to ("background_restricted" to true),
+            AutoPasteLaunchFacts(standbyBucket = "rare") to ("standby_bucket" to "rare"),
+        )
+        for ((facts, only) in alone) {
+            assertEquals("only ${only.first} is kept", mapOf(only), launched(facts).filterKeys { it in AutoPasteLaunchFacts.KEYS })
+        }
+        assertEquals(AutoPasteLaunchFacts.KEYS.toSet(), alone.map { it.second.first }.toSet())
     }
 
     @Test

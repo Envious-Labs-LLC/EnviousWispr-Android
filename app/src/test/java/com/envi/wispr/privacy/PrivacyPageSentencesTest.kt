@@ -4,9 +4,11 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 /**
- * The Privacy page's offline promise (#308), literally: audio never leaves the phone, and the words stay unless the
- * user connects their own provider. It replaces the deleted per-provider table's OFFLINE row and binds the Play Data
- * Safety answer about audio. MUTATION m7.
+ * Product Outcome: the constants the Privacy page renders (`PrivacyDisclosures`); the rendered page is not checked.
+ * The offline constant is compared whole; the telemetry constant is checked for one exact clause. The offline promise (#308): audio never leaves the phone,
+ * and the words stay unless the user connects their own provider; it replaces the deleted per-provider table's OFFLINE
+ * row and pins the copy the Play Data Safety audio answer relies on (MUTATION m7); whether that answer is true is not
+ * checked here. What usage reports name (#622).
  */
 class PrivacyPageSentencesTest {
     @Test fun theOnDeviceSentenceIsTodays() {
@@ -15,5 +17,12 @@ class PrivacyPageSentencesTest {
                 "connect your own AI provider for cloud polish; then the selected text goes straight to that provider under your key.",
             PrivacyDisclosures.ON_DEVICE_SUMMARY,
         )
+    }
+
+    /** #622: `TELEMETRY_SUMMARY` contains this exact clause naming the launch row's new auto-paste and battery facts. */
+    @Test fun theTelemetrySummaryNamesTheAutoPasteFacts() {
+        val expected = "whether auto-paste is on and connected, its recorded stop status, the app’s most recent recorded exit reason " +
+            "and approximate age, whether the accessibility shortcut is assigned, and the app’s battery and background status"
+        assertEquals(true, PrivacyDisclosures.TELEMETRY_SUMMARY.contains(expected))
     }
 }

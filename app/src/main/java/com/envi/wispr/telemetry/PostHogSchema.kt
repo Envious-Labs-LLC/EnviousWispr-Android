@@ -128,6 +128,11 @@ internal object PostHogSchema {
 
         // app.launched
         "install_source" to ValueRule.Closed(InstallSource.entries.map { it.wire }.toSet()),
+        AutoPasteLaunchFacts.AUTO_PASTE_STATE to ValueRule.Closed(AutoPasteLaunchFacts.STATES),
+        AutoPasteLaunchFacts.LAST_SERVICE_STOP to ValueRule.Closed(AutoPasteLaunchFacts.STOPS),
+        AutoPasteLaunchFacts.PREVIOUS_EXIT_REASON to ValueRule.Closed(AutoPasteLaunchFacts.EXIT_REASONS),
+        AutoPasteLaunchFacts.PREVIOUS_EXIT_AGE to ValueRule.Closed(AutoPasteLaunchFacts.AGES),
+        AutoPasteLaunchFacts.STANDBY_BUCKET to ValueRule.Closed(AutoPasteLaunchFacts.BUCKETS),
         "referral_status" to ValueRule.Closed(InstallReferral.Status.entries.map { it.wire }.toSet()),
         "referral_source" to ValueRule.Shaped(InstallReferral.LABEL),
         "referral_medium" to ValueRule.Shaped(InstallReferral.LABEL),

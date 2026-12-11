@@ -189,6 +189,7 @@ class SettingsActivity : ComponentActivity() {
                             onOpenAccessibility = {
                                 startActivity(Intent(this, AccessibilityGuideActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                             },
+                            onOpenAppInfo = ::openAppInfo,
                         ),
                         onboarding = OnboardingActions(
                             onStep = shellViewModel::setOnboardingStep,
@@ -316,11 +317,16 @@ class SettingsActivity : ComponentActivity() {
         refreshReadiness()
     }
 
+    /** Our App info page: permission recovery and the battery help (#622). */
+    private fun openAppInfo() {
+        startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:$packageName")))
+    }
+
     private fun requestPermissionWithRecovery(permission: String, request: (String) -> Unit) {
         val requested = getSharedPreferences("permission_requests", MODE_PRIVATE)
         val denied = androidx.core.content.ContextCompat.checkSelfPermission(this, permission) != android.content.pm.PackageManager.PERMISSION_GRANTED
         if (denied && requested.getBoolean(permission, false) && !shouldShowRequestPermissionRationale(permission)) {
-            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:$packageName")))
+            openAppInfo()
         } else {
             requested.edit().putBoolean(permission, true).apply()
             request(permission)

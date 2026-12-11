@@ -36,6 +36,7 @@ plugins {
 abstract class DictionaryToolchainIdentity : ValueSource<String, DictionaryToolchainIdentity.Params> {
     interface Params : ValueSourceParameters {
         val projectRoot: DirectoryProperty
+        val cargoHomeEnv: Property<String>
     }
 
     override fun obtain(): String {
@@ -49,17 +50,20 @@ abstract class DictionaryToolchainIdentity : ValueSource<String, DictionaryToolc
             runCommand("cc", "--version")?.lineSequence()?.firstOrNull().orEmpty()
         }
         val rustVersion = resolvePinnedRustVersion()
-        val cargoConfigDigest = hashCargoConfigs(parameters.projectRoot.get().asFile)
+        val projectRootFile = parameters.projectRoot.get().asFile
+        val cargoConfigDigest = hashCargoConfigs(projectRootFile, parameters.cargoHomeEnv.orNull)
         return "os=$osName|linker=$hostLinker|rust=$rustVersion|cargoConfig=$cargoConfigDigest"
     }
 
-    private fun hashCargoConfigs(projectRoot: File): String {
+    private fun hashCargoConfigs(projectRoot: File, cargoHomeEnv: String?): String {
         // Cargo walks parent directories up to `/` for `.cargo/config{.toml}`, so include any ancestor
         // config files alongside `$CARGO_HOME` in the cache key.
         val digest = MessageDigest.getInstance("SHA-256")
         val candidates = linkedSetOf<File>()
-        val cargoHome = System.getenv("CARGO_HOME")?.takeIf { it.isNotBlank() }?.let { File(it) }
-            ?: File(System.getProperty("user.home").orEmpty(), ".cargo")
+        val cargoHome = cargoHomeEnv?.takeIf { it.isNotBlank() }?.let {
+            val raw = File(it)
+            if (raw.isAbsolute) raw else File(projectRoot, it)
+        } ?: File(System.getProperty("user.home").orEmpty(), ".cargo")
         candidates.add(File(cargoHome, "config.toml"))
         candidates.add(File(cargoHome, "config"))
         var dir: File? = File(projectRoot, "native/dictionary-tokenizer")
@@ -70,7 +74,7 @@ abstract class DictionaryToolchainIdentity : ValueSource<String, DictionaryToolc
         }
         candidates.forEach { file ->
             if (file.isFile) {
-                digest.update(file.absolutePath.toByteArray())
+                digest.update(file.canonicalPath.toByteArray())
                 digest.update(0)
                 digest.update(file.readBytes())
                 digest.update(0)
@@ -157,6 +161,12 @@ abstract class BuildDictionaryTokenizerTask : DefaultTask() {
     @get:Internal
     abstract val cargoTargetDirectory: DirectoryProperty
 
+    @get:Internal
+    abstract val rootProjectDirectory: DirectoryProperty
+
+    @get:Internal
+    abstract val cargoHomeEnv: Property<String>
+
     @get:OutputDirectory
     abstract val jniOutputDirectory: DirectoryProperty
 
@@ -177,6 +187,11 @@ abstract class BuildDictionaryTokenizerTask : DefaultTask() {
                     it == "CARGO_INCREMENTAL" ||
                     it.startsWith("CARGO_PROFILE_RELEASE_") ||
                     it.endsWith("_RUSTFLAGS")
+            }
+            cargoHomeEnv.orNull?.takeIf { it.isNotBlank() }?.let { raw ->
+                val f = File(raw)
+                val resolved = if (f.isAbsolute) f.canonicalPath else File(rootProjectDirectory.get().asFile, raw).canonicalPath
+                environment("CARGO_HOME", resolved)
             }
             commandLine(
                 "bash",
@@ -412,8 +427,10 @@ run {
     val tokenizerDir = rootProject.layout.projectDirectory.dir("native/dictionary-tokenizer")
     val tokenizerNdk = androidComponents.sdkComponents.ndkDirectory
     val tokenizerCargoTarget = layout.buildDirectory.dir("dictionary-cargo-target")
+    val cargoHomeProvider = providers.environmentVariable("CARGO_HOME")
     val tokenizerId = providers.of(DictionaryToolchainIdentity::class) {
         parameters.projectRoot.set(rootProject.layout.projectDirectory)
+        parameters.cargoHomeEnv.set(cargoHomeProvider)
     }
     val pinnedNdkVersion = android.ndkVersion
 
@@ -431,6 +448,8 @@ run {
                 toolchainIdentity.set(tokenizerId)
                 ndkDirectory.set(tokenizerNdk)
                 cargoTargetDirectory.set(tokenizerCargoTarget)
+                rootProjectDirectory.set(rootProject.layout.projectDirectory)
+                cargoHomeEnv.set(cargoHomeProvider)
             }
             variant.sources.jniLibs?.addGeneratedSourceDirectory(
                 tokenizerTask,
@@ -447,9 +466,12 @@ run {
         maxParallelUsages.set(1)
     }
     val syncTasksByKspName = mutableMapOf<String, TaskProvider<SyncRoomSchemasTask>>()
+    val appKspSyncByVariant = mutableMapOf<String, Pair<String, TaskProvider<SyncRoomSchemasTask>>>()
 
     androidComponents {
         onVariants { variant ->
+            val variantCap = variant.name.replaceFirstChar { it.uppercase() }
+            val appKspName = "ksp${variantCap}Kotlin"
             val components = listOfNotNull(variant, variant.unitTest, variant.androidTest)
             components.forEach { component ->
                 val cap = component.name.replaceFirstChar { it.uppercase() }
@@ -461,8 +483,12 @@ run {
                     projectSchemaDir.set(projectSchemasDir)
                     syncService.set(schemaSyncService)
                     usesService(schemaSyncService)
+                    mustRunAfter(kspName)
                 }
                 syncTasksByKspName[kspName] = syncTask
+                if (component === variant) {
+                    appKspSyncByVariant[variantCap] = appKspName to syncTask
+                }
             }
         }
     }
@@ -483,6 +509,19 @@ run {
         val syncTask = syncTasksByKspName[name]
             ?: throw GradleException("No SyncRoomSchemasTask registered for $name")
         finalizedBy(syncTask)
+    }
+
+    // Wire androidTest asset merges after the app variant's Room schema export + sync so newly
+    // generated schemas are packaged in the same build rather than missing until a second run.
+    tasks.configureEach {
+        if (name.startsWith("merge") && name.endsWith("AndroidTestAssets")) {
+            val variantCap = name.removePrefix("merge").removeSuffix("AndroidTestAssets")
+            val producer = appKspSyncByVariant[variantCap]
+            if (producer != null) {
+                val (kspName, syncTask) = producer
+                dependsOn(kspName, syncTask)
+            }
+        }
     }
 }
 

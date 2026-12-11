@@ -55,6 +55,7 @@ jobs:
                 && format('pr-check-{0}-build', github.ref)
                 || format('pr-check-{0}-nonbuild-{1}', github.ref, github.run_id)) }}
       cancel-in-progress: false
+      queue: max
     steps:
       - name: Verify change classification
         if: needs.classify.result != 'success' || (needs.classify.outputs.class != 'build' && needs.classify.outputs.class != 'skip')

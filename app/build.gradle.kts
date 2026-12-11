@@ -692,6 +692,15 @@ run {
     }
 }
 
+abstract class UnitTestReleaseNotesLockService : BuildService<BuildServiceParameters.None>
+
+val unitTestReleaseNotesLock = gradle.sharedServices.registerIfAbsent(
+    "unitTestReleaseNotesLock",
+    UnitTestReleaseNotesLockService::class.java,
+) {
+    maxParallelUsages.set(1)
+}
+
 // `DiagnosticsShapeTest` (#194) reads sources that are not otherwise inputs of every JVM test task: the
 // debug sources (not an input of the release unit tests), the instrumentation sources and the llama.cpp
 // bridge. Declared here so an edit to any of them ALONE re-runs the unit tests instead of replaying a
@@ -699,6 +708,12 @@ run {
 tasks.withType<Test>().configureEach {
     // Keep test execution out of the Gradle build cache so non-classpath file checks never replay stale passes.
     outputs.cacheIf { false }
+    // `ReleaseNotesTest` writes `app/build/release-notes/release-notes.json`; serialize variant test
+    // tasks (and run release last when both are scheduled) so parallel variants never race on it.
+    usesService(unitTestReleaseNotesLock)
+    if (name == "testReleaseUnitTest") {
+        mustRunAfter(tasks.matching { it.name == "testDebugUnitTest" })
+    }
     inputs.dir("src/debug/java").withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.dir("src/androidTest/java").withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.dir("src/recoveryQualification").withPathSensitivity(PathSensitivity.RELATIVE)

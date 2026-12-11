@@ -384,17 +384,18 @@ absence.
 - `privacy/PrivacyDisclosure.kt`: the summary.
 - Tests: extend `TelemetryContractsTest` and `PostHogSchemaTest` (populated and omitted), a pure mapping test for
   `ExitReason`, the state and stop tokens and the tri-state shortcut read, a stalled-marker test over the
-  launch work, both exact card bodies in `PermissionsPageCopyTest` with the two-sentence addition, copy fixtures for the battery help covering both calm states, both shortcut branches, and false / true /
+  launch ordering helper, both exact card bodies in `PermissionsPageCopyTest` with the two-sentence addition, copy fixtures for the battery help covering both calm states, both shortcut branches, and false / true /
   unknown (shown only on false), a telemetry-summary assertion in
   `PrivacyPageSentencesTest`.
 - Knowledge: `telemetry.md` FACT: the-rows (`app.launched` keys), `device-testing.md` (what Android's notice
   is and why it repeats, both mechanisms, one FACT).
 
 ## 11. Testing
-1. **Classes.** The mapping, token and tri-state tests are product outcome for us ("when this fails, the
-   PostHog column lies about why auto-paste went off"); schema rows are drift guards; the stalled-marker test
-   is a product outcome ("crash reports and interrupted takes stop being reported"); copy rows are product
-   outcome ("the user is not told the notice is expected").
+1. **Classes.** The mapping, token, tri-state and wait tests are Observability Contracts ("when this fails, the
+   PostHog column lies about why auto-paste went off"); the wait tests verify that the launch row's marker wait
+   ends at two seconds, not that the startup jobs after it run (code review r8); schema rows are drift guards;
+   copy rows are product outcome ("the user is not told the notice is expected"), covering the copy and the
+   battery flag through the overload the Permissions page calls, not the rendered button.
 2. **Reverts.** Mapping `SWITCHED_OFF_UNEXPECTEDLY` to `off`; turning a permission read failure into `off`;
    dropping the process-name filter (a fake `:asr` record must not be chosen); treating an unreadable shortcut
    key as `false`; removing the wait bound; removing a key from the allowlist; deleting the card addition.

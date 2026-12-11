@@ -1,6 +1,8 @@
 package com.envi.wispr.ui
 
 import com.envi.wispr.paste.AutoPasteAvailability
+import com.envi.wispr.providers.PolishMode
+import com.envi.wispr.providers.ui.ProviderSettingsUiState
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -79,9 +81,11 @@ class PermissionsPageCopyTest {
     }
 
     /**
-     * #622 (founder 2026-12-10, Granola's approach): both calm cards add the battery help and its App info button
-     * only after battery use was READ as not Unrestricted; unread, failed or Unrestricted leaves the card as it was.
-     * REVERT: show it on `null` too, drop it from one state, or leave the fact out of `withPermissionFacts`.
+     * #622 (founder 2026-12-10, Granola's approach): both calm cards add the battery sentence and set the flag that
+     * shows the App info button only after battery use was READ as not Unrestricted; unread, failed or Unrestricted
+     * leaves the card as it was. This covers the copy and the flag through the overload the Permissions page calls,
+     * not the rendered button. REVERT: show it on `null` too, drop it from one state, leave the fact out of
+     * `withPermissionFacts`, or drop `batteryUnrestricted` from the page's `calmAutoPasteNotice` call.
      */
     @Test
     fun batteryHelpShowsOnBothCalmCardsOnlyOnAReadFalse() {
@@ -105,6 +109,18 @@ class PermissionsPageCopyTest {
         val ready = AppReadiness(microphoneGranted = true, speechModelReady = true, polishModelReady = true, modelsChecked = true)
         val refreshed = ready.withPermissionFacts(true, false, com.envi.wispr.paste.AccessibilityPermissionCheck.GRANTED, false, false)
         assertEquals(true, calmAutoPasteNotice(refreshed, AutoPasteAvailability.PERMITTED_NOT_RUNNING)?.batteryHelp)
+        // The overload PermissionsPage calls (SettingsPages: calmAutoPasteNotice(readiness, autoPaste, providerSettings)).
+        val offline = ProviderSettingsUiState(loading = false, mode = PolishMode.OFF)
+        for (state in calm) {
+            val revoked = if (state == AutoPasteAvailability.SWITCHED_OFF_UNEXPECTEDLY) {
+                com.envi.wispr.paste.AccessibilityPermissionCheck.REVOKED
+            } else {
+                com.envi.wispr.paste.AccessibilityPermissionCheck.GRANTED
+            }
+            val page = ready.withPermissionFacts(true, false, revoked, false, false)
+            assertEquals("$state on the page path", true, calmAutoPasteNotice(page, state, offline)?.batteryHelp)
+            assertEquals("$state unread on the page path", false, calmAutoPasteNotice(ready.withPermissionFacts(true, false, revoked, false, null), state, offline)?.batteryHelp)
+        }
         assertEquals(
             "the Android notice copy is the switched-off card's alone",
             false,

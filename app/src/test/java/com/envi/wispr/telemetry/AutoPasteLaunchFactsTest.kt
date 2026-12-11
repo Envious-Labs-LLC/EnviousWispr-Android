@@ -90,7 +90,7 @@ class AutoPasteLaunchFactsTest {
         assertEquals(false, AccessibilityShortcut.assignment(listOf(ok(null), ok("other/.Svc"), ok("")), ours))
     }
 
-    /** REVERT: remove the bound, and the launch row (and the jobs after it) waits on a marker that never loads. */
+    /** REVERT: remove the bound from `awaitMarker`, and it waits on a marker that never loads. */
     @Test
     fun aStalledMarkerAddsAtMostTheBound() = runTest {
         val staged = PasteLifecycle(true, loading)
@@ -112,8 +112,9 @@ class AutoPasteLaunchFactsTest {
     }
 
     /**
-     * REVERT: read the switch before the wait, or drop the bound from the launch ordering, and these fail. The second
-     * case is the r1 race: a re-enable during the wait must not pair the old switch with the new binding.
+     * REVERT inside `afterMarker`: read the switch before the wait, or drop the bound, and these fail. The second case
+     * is the r1 race: a re-enable during the wait must not pair the old switch with the new binding. That `read` calls
+     * `afterMarker` is not tested here.
      */
     @Test
     fun theLaunchOrderingWaitsAtMostTwoSecondsThenReadsTheSwitchWithTheLatestSnapshot() = runTest {

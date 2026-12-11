@@ -3739,13 +3739,16 @@ def test_issue_440_uat_reliability():
                     return 0, "Starting: Intent {}"
                 return 0, ""
             eyes._adb = fake_adb_two_cards
+            prev_monotonic = eyes.time.monotonic
             mono_clock = {"t": 0.0}
             def _advancing_monotonic():
                 mono_clock["t"] += 0.3
                 return mono_clock["t"]
             eyes.time.monotonic = _advancing_monotonic
-            stuck_two_cards = eyes.check_downloads(screen="Transcription", wait_s=0.5)
-            eyes.time.monotonic = real_time.monotonic
+            try:
+                stuck_two_cards = eyes.check_downloads(screen="Transcription", wait_s=0.5)
+            finally:
+                eyes.time.monotonic = prev_monotonic
             check("check_downloads binds reads to clicked model card so second card's Downloaded/Remove never masks stuck Pause",
                   any(l.startswith("ISSUE:") and "Pause did not transition" in l for l in stuck_two_cards)
                   and not any("NOTE: download reached" in l for l in stuck_two_cards),
@@ -3797,6 +3800,16 @@ def test_issue_440_uat_reliability():
             check("check_practice taps 'Finish setup' when finish=True and confirms completion",
                   any("'Finish setup' completed onboarding" in l for l in prac_done) and practice["completed"] is True,
                   (prac_done, practice))
+
+            # Regression control: after `check_downloads` restores `monotonic`, `check_practice` must still advance
+            # its deadline when the banner never appears instead of hanging on a frozen clock.
+            practice["landed"], practice["finish_enabled"], practice["completed"] = False, False, False
+            eyes.debug_insert = lambda sentence, target_package=None, expected_final=None: ["VERIFIED: inserted into practice box"]
+            prac_missing = eyes.check_practice("hello world", expected_final="hello world", finish=False, use_debug_insert=True, wait_s=0.5)
+            check("check_practice fails promptly after check_downloads when banner stays absent",
+                  any(l.startswith("ISSUE:") for l in prac_missing),
+                  prac_missing)
+            eyes.debug_insert = fake_debug_insert
 
             # ---- 4c. check_clipboard configures Clipboard switches, keeps target open until read, then restores ----
             clip_state = {

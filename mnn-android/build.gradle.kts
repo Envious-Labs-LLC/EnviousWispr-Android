@@ -308,6 +308,7 @@ if (isModelSyncOnly) {
 }
 
 val prepareMnnSource by tasks.registering(PrepareMnnSourceTask::class) {
+    mustRunAfter("clean")
     pinnedCommit.set(pinnedMnnCommit)
     requiredPatches.set(requiredMnnPatches)
     patchFiles.from(requiredMnnPatches.map { layout.projectDirectory.file("patches/$it") })
@@ -316,12 +317,23 @@ val prepareMnnSource by tasks.registering(PrepareMnnSourceTask::class) {
     outputDirectory.set(stagedMnnDir)
 }
 
+// Keep native metadata in sync with `build/mnn-src` so `:mnn-android:clean` followed by clean or configure
+// in the same or next build never runs Ninja against a deleted `MNN_SRC` tree.
+tasks.named<Delete>("clean").configure {
+    delete(layout.projectDirectory.dir(".cxx"))
+}
+
 tasks.configureEach {
-    if (
-        name.startsWith("configureCMake") ||
-        name.startsWith("buildCMake") ||
-        name.startsWith("externalNativeBuildClean")
-    ) {
+    if (name.startsWith("externalNativeBuildClean")) {
+        val cxxDir = layout.projectDirectory.dir(".cxx").asFile
+        val mnnSrcDir = stagedMnnDir.get().asFile
+        doFirst {
+            if (!mnnSrcDir.exists()) {
+                cxxDir.deleteRecursively()
+            }
+        }
+    }
+    if (name.startsWith("configureCMake") || name.startsWith("buildCMake")) {
         dependsOn(prepareMnnSource)
     }
 }

@@ -19,6 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
@@ -808,7 +809,14 @@ private fun AutoPasteNoticeCard(
                 }
                 // Stacked under the first, never beside it, for the same wrapping reason (#622).
                 if (notice.batteryHelp) {
-                    OutlinedButton(onClick = onOpenAppInfo) {
+                    // The card's own text color: the default primary label was unreadable on the dark theme's
+                    // tertiary container (S26 phone pass, build 365, 2026-12-11).
+                    OutlinedButton(
+                        onClick = onOpenAppInfo,
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                        ),
+                    ) {
                         Text("App info")
                     }
                 }

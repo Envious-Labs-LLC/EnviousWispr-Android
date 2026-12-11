@@ -316,8 +316,8 @@ Consolidation: none. Readiness keeps its one owner (`AutoPasteReadiness`) and th
 existing card, so no second answer to any question is created and none exists to fold in.
 
 ### 3.6 Phone-pass amendment (founder, 2026-12-11)
-The S26 phone pass on build 365 (old one-paragraph layout) found two things, both fixed in this PR; the revised
-layout is verified on the next internal build, not on 365:
+The S26 phone pass on build 365 (old one-paragraph layout) found two things, both fixed in this PR; verification of the
+revised layout is pending on the next internal build:
 - The cards were one long paragraph. The founder asked for bullets people would read. Each calm card is now a
   title, one line on what happened (the #131 "can happen" wording, no cause claimed), and short steps shown as
   bullets: the recovery steps; on the switched-off card only, Android's notice ("After you turn EnviousWispr back

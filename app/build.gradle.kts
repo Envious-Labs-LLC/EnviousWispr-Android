@@ -36,7 +36,9 @@ plugins {
 abstract class DictionaryToolchainIdentity : ValueSource<String, DictionaryToolchainIdentity.Params> {
     interface Params : ValueSourceParameters {
         val projectRoot: DirectoryProperty
+        val homeEnv: Property<String>
         val cargoHomeEnv: Property<String>
+        val rustupHomeEnv: Property<String>
         val pathEnv: Property<String>
     }
 
@@ -50,21 +52,29 @@ abstract class DictionaryToolchainIdentity : ValueSource<String, DictionaryToolc
         } else {
             runCommand("cc", "--version")?.lineSequence()?.firstOrNull().orEmpty()
         }
-        val rustVersion = resolvePinnedRustVersion(parameters.pathEnv.orNull.orEmpty())
+        val effectiveHome = parameters.homeEnv.orNull?.takeIf { it.isNotBlank() }
+            ?: System.getProperty("user.home").orEmpty()
+        val effectiveRustupHome = parameters.rustupHomeEnv.orNull?.takeIf { it.isNotBlank() }
+            ?: "$effectiveHome/.rustup"
+        val rustVersion = resolvePinnedRustVersion(
+            effectiveHome = effectiveHome,
+            effectiveRustupHome = effectiveRustupHome,
+            pathEnv = parameters.pathEnv.orNull.orEmpty(),
+        )
         val projectRootFile = parameters.projectRoot.get().asFile
-        val cargoConfigDigest = hashCargoConfigs(projectRootFile, parameters.cargoHomeEnv.orNull)
+        val cargoConfigDigest = hashCargoConfigs(projectRootFile, effectiveHome, parameters.cargoHomeEnv.orNull)
         return "os=$osName|linker=$hostLinker|rust=$rustVersion|cargoConfig=$cargoConfigDigest"
     }
 
-    private fun hashCargoConfigs(projectRoot: File, cargoHomeEnv: String?): String {
+    private fun hashCargoConfigs(projectRoot: File, effectiveHome: String, cargoHomeEnv: String?): String {
         // Cargo walks parent directories up to `/` for `.cargo/config{.toml}`, so include any ancestor
-        // config files alongside `$CARGO_HOME` in the cache key.
+        // config files alongside the effective Cargo home in the cache key.
         val digest = MessageDigest.getInstance("SHA-256")
         val candidates = linkedSetOf<File>()
         val cargoHome = cargoHomeEnv?.takeIf { it.isNotBlank() }?.let {
             val raw = File(it)
             if (raw.isAbsolute) raw else File(projectRoot, it)
-        } ?: File(System.getProperty("user.home").orEmpty(), ".cargo")
+        } ?: File(effectiveHome, ".cargo")
         candidates.add(File(cargoHome, "config.toml"))
         candidates.add(File(cargoHome, "config"))
         var dir: File? = File(projectRoot, "native/dictionary-tokenizer")
@@ -84,44 +94,50 @@ abstract class DictionaryToolchainIdentity : ValueSource<String, DictionaryToolc
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
-    private fun resolvePinnedRustVersion(pathEnv: String): String {
-        val home = System.getProperty("user.home").orEmpty()
+    private fun resolvePinnedRustVersion(effectiveHome: String, effectiveRustupHome: String, pathEnv: String): String {
         val candidates = listOf(
             "rustup",
             "/opt/homebrew/opt/rustup/bin/rustup",
             "/opt/homebrew/bin/rustup",
-            "$home/.cargo/bin/rustup",
+            "$effectiveHome/.cargo/bin/rustup",
         )
+        val rustupEnv = mapOf("HOME" to effectiveHome, "RUSTUP_HOME" to effectiveRustupHome)
         for (rustup in candidates) {
-            val toolchains = runCommand(rustup, "toolchain", "list") ?: continue
+            val toolchains = runCommandWithEnv(rustupEnv, rustup, "toolchain", "list") ?: continue
             if (toolchains.lineSequence().any { it.startsWith("1.91.1") }) {
-                val rustcPath = runCommand(rustup, "which", "rustc", "--toolchain", "1.91.1")
+                val rustcPath = runCommandWithEnv(rustupEnv, rustup, "which", "rustc", "--toolchain", "1.91.1")
                 if (!rustcPath.isNullOrBlank()) {
-                    return runCommand(rustcPath, "--version")?.lineSequence()?.firstOrNull() ?: "unknown"
+                    return runCommandWithEnv(rustupEnv, rustcPath, "--version")?.lineSequence()?.firstOrNull() ?: "unknown"
                 }
             }
         }
-        val toolchainRoot = File("$home/.rustup/toolchains")
+        val toolchainRoot = File(effectiveRustupHome, "toolchains")
         val directRustc = toolchainRoot.listFiles()
             ?.firstOrNull { it.isDirectory && it.name.startsWith("1.91.1-") }
             ?.let { File(it, "bin/rustc") }
             ?.takeIf { it.canExecute() }
         if (directRustc != null) {
-            return runCommand(directRustc.absolutePath, "--version")?.lineSequence()?.firstOrNull() ?: "unknown"
+            return runCommandWithEnv(rustupEnv, directRustc.absolutePath, "--version")?.lineSequence()?.firstOrNull() ?: "unknown"
         }
         // Match scripts/build-dictionary-tokenizer.sh fallback: fingerprint standalone cargo/rustc on PATH.
         val pathDirs = pathEnv.split(File.pathSeparatorChar).filter { it.isNotBlank() }
         val standaloneCargo = pathDirs.map { File(it, "cargo") }.firstOrNull { it.isFile && it.canExecute() }
         val standaloneRustc = pathDirs.map { File(it, "rustc") }.firstOrNull { it.isFile && it.canExecute() }
         if (standaloneCargo != null && standaloneRustc != null) {
-            val ver = runCommand(standaloneRustc.absolutePath, "--version")?.lineSequence()?.firstOrNull() ?: "unknown"
+            val ver = runCommandWithEnv(rustupEnv, standaloneRustc.absolutePath, "--version")?.lineSequence()?.firstOrNull() ?: "unknown"
             return "${standaloneRustc.canonicalPath}|$ver"
         }
         return "missing"
     }
 
-    private fun runCommand(vararg cmd: String): String? = try {
-        val proc = ProcessBuilder(*cmd).redirectErrorStream(true).start()
+    private fun runCommand(vararg cmd: String): String? = runCommandWithEnv(emptyMap(), *cmd)
+
+    private fun runCommandWithEnv(extraEnv: Map<String, String>, vararg cmd: String): String? = try {
+        val pb = ProcessBuilder(*cmd).redirectErrorStream(true)
+        if (extraEnv.isNotEmpty()) {
+            pb.environment().putAll(extraEnv)
+        }
+        val proc = pb.start()
         val out = proc.inputStream.bufferedReader().readText().trim()
         if (proc.waitFor() == 0) out else null
     } catch (_: Exception) {
@@ -174,7 +190,16 @@ abstract class BuildDictionaryTokenizerTask : DefaultTask() {
     abstract val rootProjectDirectory: DirectoryProperty
 
     @get:Internal
+    abstract val homeEnv: Property<String>
+
+    @get:Internal
     abstract val cargoHomeEnv: Property<String>
+
+    @get:Internal
+    abstract val rustupHomeEnv: Property<String>
+
+    @get:Internal
+    abstract val pathEnv: Property<String>
 
     @get:OutputDirectory
     abstract val jniOutputDirectory: DirectoryProperty
@@ -197,6 +222,10 @@ abstract class BuildDictionaryTokenizerTask : DefaultTask() {
                     it.startsWith("CARGO_PROFILE_RELEASE_") ||
                     it.endsWith("_RUSTFLAGS")
             }
+            // Forward the client's effective HOME/CARGO_HOME/RUSTUP_HOME/PATH so daemon and cache key agree.
+            homeEnv.orNull?.takeIf { it.isNotBlank() }?.let { environment("HOME", it) }
+            rustupHomeEnv.orNull?.takeIf { it.isNotBlank() }?.let { environment("RUSTUP_HOME", it) }
+            pathEnv.orNull?.takeIf { it.isNotBlank() }?.let { environment("PATH", it) }
             cargoHomeEnv.orNull?.takeIf { it.isNotBlank() }?.let { raw ->
                 val f = File(raw)
                 val resolved = if (f.isAbsolute) f.canonicalPath else File(rootProjectDirectory.get().asFile, raw).canonicalPath
@@ -263,6 +292,12 @@ abstract class SyncRoomSchemasTask : DefaultTask() {
     @get:Input
     abstract val producerName: Property<String>
 
+    @get:Input
+    abstract val producerPath: Property<String>
+
+    @get:Input
+    abstract val producerScheduled: Property<Boolean>
+
     @get:Internal
     abstract val generatedSchemaDir: DirectoryProperty
 
@@ -278,6 +313,11 @@ abstract class SyncRoomSchemasTask : DefaultTask() {
 
     @TaskAction
     fun sync() {
+        if (!producerScheduled.get()) {
+            throw GradleException(
+                "$name cannot sync stale Room schemas without ${producerPath.get()} in the same build; run ${producerPath.get()} instead."
+            )
+        }
         syncService.get().recordAndSync(
             producerName.get(),
             generatedSchemaDir.get().asFile,
@@ -436,11 +476,16 @@ run {
     val tokenizerDir = rootProject.layout.projectDirectory.dir("native/dictionary-tokenizer")
     val tokenizerNdk = androidComponents.sdkComponents.ndkDirectory
     val tokenizerCargoTarget = layout.buildDirectory.dir("dictionary-cargo-target")
+    val homeProvider = providers.environmentVariable("HOME")
     val cargoHomeProvider = providers.environmentVariable("CARGO_HOME")
+    val rustupHomeProvider = providers.environmentVariable("RUSTUP_HOME")
+    val pathProvider = providers.environmentVariable("PATH")
     val tokenizerId = providers.of(DictionaryToolchainIdentity::class) {
         parameters.projectRoot.set(rootProject.layout.projectDirectory)
+        parameters.homeEnv.set(homeProvider)
         parameters.cargoHomeEnv.set(cargoHomeProvider)
-        parameters.pathEnv.set(providers.environmentVariable("PATH"))
+        parameters.rustupHomeEnv.set(rustupHomeProvider)
+        parameters.pathEnv.set(pathProvider)
     }
     val pinnedNdkVersion = android.ndkVersion
 
@@ -459,7 +504,10 @@ run {
                 ndkDirectory.set(tokenizerNdk)
                 cargoTargetDirectory.set(tokenizerCargoTarget)
                 rootProjectDirectory.set(rootProject.layout.projectDirectory)
+                homeEnv.set(homeProvider)
                 cargoHomeEnv.set(cargoHomeProvider)
+                rustupHomeEnv.set(rustupHomeProvider)
+                pathEnv.set(pathProvider)
             }
             variant.sources.jniLibs?.addGeneratedSourceDirectory(
                 tokenizerTask,
@@ -489,6 +537,8 @@ run {
                 val taskSchemaDir = allRoomSchemasDir.map { it.dir(kspName) }
                 val syncTask = tasks.register<SyncRoomSchemasTask>("syncRoomSchemas$cap") {
                     producerName.set(kspName)
+                    producerPath.set(":app:$kspName")
+                    producerScheduled.set(false)
                     generatedSchemaDir.set(taskSchemaDir)
                     projectSchemaDir.set(projectSchemasDir)
                     syncService.set(schemaSyncService)
@@ -530,6 +580,17 @@ run {
             if (producer != null) {
                 val (kspName, syncTask) = producer
                 dependsOn(kspName, syncTask)
+            }
+        }
+    }
+
+    gradle.taskGraph.whenReady {
+        val scheduledPaths = allTasks.associateBy { it.path }
+        syncTasksByKspName.forEach { (kspName, _) ->
+            val cap = kspName.removePrefix("ksp").removeSuffix("Kotlin")
+            val syncTask = scheduledPaths[":app:syncRoomSchemas$cap"] as? SyncRoomSchemasTask
+            if (syncTask != null && hasTask(":app:$kspName")) {
+                syncTask.producerScheduled.set(true)
             }
         }
     }

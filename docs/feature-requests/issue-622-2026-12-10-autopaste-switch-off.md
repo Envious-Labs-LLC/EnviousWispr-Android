@@ -184,7 +184,7 @@ If 1 or 2 fails, the design returns to review.
 | `service_bound` (proposed) | boolean | the same snapshot's binding |
 | `last_service_stop` (proposed) | `never`, `clean`, `unclean` | the same snapshot's `LastServiceStop`, omitted while bound (a live service arms `UNCLEAN`) and while the marker is not `Available`; reported as the marker, not a cause |
 | `previous_exit_reason` (proposed) | the 17 public reason constants of the pinned API 36 SDK as lowercase tokens (`user_requested` (proposed), `package_updated` (proposed), `low_memory`, `freezer` (proposed)...), `other_code` (proposed) for an unrecognised integer, `none` when no main-process record exists | `getHistoricalProcessExitReasons(packageName, 0, 0)` (all retained history; a positive limit applies before our filter), first record whose process name equals the package name (results are newest first) of `ApplicationExitInfo` (external) |
-| `previous_exit_age_h` (proposed) | `lt1`, `lt24` (proposed), `lt168` (proposed), `older` | that record's timestamp against now; omitted with `none` |
+| `previous_exit_age_h` (proposed) | `lt1`, `lt24` (proposed), `lt168` (proposed), `older`, `unknown` | that record's timestamp against now; `unknown` when the clock moved back (code review r4); omitted with `none` |
 | `a11y_shortcut_on` (proposed) | boolean | a tri-state read beside `AccessibilityShortcut.assignedToUs` reusing its keys and matcher: a match → `true`; a throw without a match → key omitted; otherwise `false` (a returned null cannot be told from an unset key). The existing boolean stays for the card |
 | `battery_unrestricted` (proposed) | boolean | `PowerManager.isIgnoringBatteryOptimizations(packageName)` |
 | `background_restricted` (proposed) | boolean | `ActivityManager.isBackgroundRestricted()` (external) |
@@ -240,6 +240,11 @@ unchanged; the card's button keeps using it, so prominent disclosure and consent
 Safety: `docs/play-data-safety-answers.md` already declares Diagnostics (collected, required, analytics);
 these are diagnostics, so no new data type. Re-read the declaration before release and record the check in
 the PR.
+
+Production gate (code review r4): the public privacy policy (Mac repo `website/src/pages/privacy-policy.astro`,
+published at enviouswispr.com/privacy-policy, Section 12) does not yet name the app's last exit reason and age or
+its background status. Update it to match `TELEMETRY_SUMMARY` before any build carrying these fields is promoted to
+production. Internal testing is not blocked; the PR lists this as an open release gate.
 
 ### 3.4 Battery: founder chose Granola's approach (2026-12-10)
 Research (2026-12-10, sources in §15): Samsung documents three lists (Sleeping, Deep sleeping, Never sleeping)

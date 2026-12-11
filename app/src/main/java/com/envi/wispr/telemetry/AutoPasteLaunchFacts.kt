@@ -74,7 +74,10 @@ internal data class AutoPasteLaunchFacts(
         const val EXIT_OTHER_CODE = "other_code"
         val EXIT_REASONS: Set<String> = ExitReason.entries.map { it.wire }.toSet() + EXIT_NONE + EXIT_OTHER_CODE
 
-        val AGES: Set<String> = setOf("lt1", "lt24", "lt168", "older")
+        val AGES: Set<String> = setOf("lt1", "lt24", "lt168", "older", AGE_UNKNOWN)
+
+        /** A record was selected but its age cannot be measured (the clock moved back): sent, never omitted. */
+        const val AGE_UNKNOWN = "unknown"
 
         val BUCKETS: Set<String> = setOf("active", "working_set", "frequent", "rare", "restricted", "other")
 
@@ -175,9 +178,9 @@ internal data class AutoPasteLaunchFacts(
             return marker.stop.name.lowercase()
         }
 
-        /** Hours since the exit, bucketed; a negative age (a clock change) is not measured. */
-        fun ageBucket(ageMs: Long): String? = when {
-            ageMs < 0 -> null
+        /** Hours since the exit, bucketed; a negative age (a clock change) is [AGE_UNKNOWN] (code review r4). */
+        fun ageBucket(ageMs: Long): String = when {
+            ageMs < 0 -> AGE_UNKNOWN
             ageMs < HOUR_MS -> "lt1"
             ageMs < 24 * HOUR_MS -> "lt24"
             ageMs < 168 * HOUR_MS -> "lt168"

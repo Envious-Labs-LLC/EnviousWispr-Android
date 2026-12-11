@@ -251,7 +251,7 @@ class PostHogSchemaTest {
             AutoPasteLaunchFacts.AUTO_PASTE_STATE to AutoPasteLaunchFactsTest.producedStates(),
             AutoPasteLaunchFacts.LAST_SERVICE_STOP to AutoPasteLaunchFactsTest.producedStops(),
             AutoPasteLaunchFacts.PREVIOUS_EXIT_REASON to (0..20).map { ExitReason.token(it) }.toSet() + AutoPasteLaunchFacts.EXIT_NONE,
-            AutoPasteLaunchFacts.PREVIOUS_EXIT_AGE to listOf(0L, 3_600_000L, 86_400_000L, 604_800_000L).mapNotNull { AutoPasteLaunchFacts.ageBucket(it) }.toSet(),
+            AutoPasteLaunchFacts.PREVIOUS_EXIT_AGE to listOf(0L, 3_600_000L, 86_400_000L, 604_800_000L, -1L).map { AutoPasteLaunchFacts.ageBucket(it) }.toSet(),
             AutoPasteLaunchFacts.STANDBY_BUCKET to listOf(5, 10, 20, 30, 40, 45, 50).map { AutoPasteLaunchFacts.bucket(it) }.toSet(),
         )
         for ((key, values) in tokens) {

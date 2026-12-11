@@ -74,7 +74,7 @@ class AutoPasteLaunchFactsTest {
     @Test
     fun ageAndBucketTokens() {
         assertEquals(listOf("lt1", "lt1", "lt24", "lt168", "older"), listOf(0L, 3_599_999L, 3_600_000L, 86_400_000L, 604_800_000L).map { AutoPasteLaunchFacts.ageBucket(it) })
-        assertNull("a clock change is not measured", AutoPasteLaunchFacts.ageBucket(-1))
+        assertEquals("a clock change is sent as unknown, so a missing age stays a violation", "unknown", AutoPasteLaunchFacts.ageBucket(-1))
         assertEquals(listOf("active", "working_set", "frequent", "rare", "restricted", "other"), listOf(10, 20, 30, 40, 45, 50).map { AutoPasteLaunchFacts.bucket(it) })
     }
 

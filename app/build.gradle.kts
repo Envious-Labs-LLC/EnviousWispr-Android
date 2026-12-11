@@ -37,6 +37,7 @@ abstract class DictionaryToolchainIdentity : ValueSource<String, DictionaryToolc
     interface Params : ValueSourceParameters {
         val projectRoot: DirectoryProperty
         val cargoHomeEnv: Property<String>
+        val pathEnv: Property<String>
     }
 
     override fun obtain(): String {
@@ -49,7 +50,7 @@ abstract class DictionaryToolchainIdentity : ValueSource<String, DictionaryToolc
         } else {
             runCommand("cc", "--version")?.lineSequence()?.firstOrNull().orEmpty()
         }
-        val rustVersion = resolvePinnedRustVersion()
+        val rustVersion = resolvePinnedRustVersion(parameters.pathEnv.orNull.orEmpty())
         val projectRootFile = parameters.projectRoot.get().asFile
         val cargoConfigDigest = hashCargoConfigs(projectRootFile, parameters.cargoHomeEnv.orNull)
         return "os=$osName|linker=$hostLinker|rust=$rustVersion|cargoConfig=$cargoConfigDigest"
@@ -83,7 +84,7 @@ abstract class DictionaryToolchainIdentity : ValueSource<String, DictionaryToolc
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
-    private fun resolvePinnedRustVersion(): String {
+    private fun resolvePinnedRustVersion(pathEnv: String): String {
         val home = System.getProperty("user.home").orEmpty()
         val candidates = listOf(
             "rustup",
@@ -107,6 +108,14 @@ abstract class DictionaryToolchainIdentity : ValueSource<String, DictionaryToolc
             ?.takeIf { it.canExecute() }
         if (directRustc != null) {
             return runCommand(directRustc.absolutePath, "--version")?.lineSequence()?.firstOrNull() ?: "unknown"
+        }
+        // Match scripts/build-dictionary-tokenizer.sh fallback: fingerprint standalone cargo/rustc on PATH.
+        val pathDirs = pathEnv.split(File.pathSeparatorChar).filter { it.isNotBlank() }
+        val standaloneCargo = pathDirs.map { File(it, "cargo") }.firstOrNull { it.isFile && it.canExecute() }
+        val standaloneRustc = pathDirs.map { File(it, "rustc") }.firstOrNull { it.isFile && it.canExecute() }
+        if (standaloneCargo != null && standaloneRustc != null) {
+            val ver = runCommand(standaloneRustc.absolutePath, "--version")?.lineSequence()?.firstOrNull() ?: "unknown"
+            return "${standaloneRustc.canonicalPath}|$ver"
         }
         return "missing"
     }
@@ -431,6 +440,7 @@ run {
     val tokenizerId = providers.of(DictionaryToolchainIdentity::class) {
         parameters.projectRoot.set(rootProject.layout.projectDirectory)
         parameters.cargoHomeEnv.set(cargoHomeProvider)
+        parameters.pathEnv.set(providers.environmentVariable("PATH"))
     }
     val pinnedNdkVersion = android.ndkVersion
 

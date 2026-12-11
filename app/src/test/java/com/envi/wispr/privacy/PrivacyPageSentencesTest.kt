@@ -4,9 +4,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 /**
- * The Privacy page's offline promise (#308), literally: audio never leaves the phone, and the words stay unless the
- * user connects their own provider. It replaces the deleted per-provider table's OFFLINE row and binds the Play Data
- * Safety answer about audio. MUTATION m7.
+ * Product Outcome: the Privacy page's promises, literally. The offline promise (#308): audio never leaves the phone,
+ * and the words stay unless the user connects their own provider; it replaces the deleted per-provider table's OFFLINE
+ * row and binds the Play Data Safety answer about audio (MUTATION m7). What usage reports name (#622).
  */
 class PrivacyPageSentencesTest {
     @Test fun theOnDeviceSentenceIsTodays() {

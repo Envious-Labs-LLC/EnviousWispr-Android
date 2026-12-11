@@ -17,8 +17,8 @@ import org.junit.Test
 /**
  * Observability Contract (#622). When this fails, the PostHog columns that say why auto-paste went off lie: a
  * granted phone reads as switched off, a failed read reads as off, or a helper process's death is blamed. The timing
- * tests bound the launch row's marker wait to two seconds; they do not prove the later startup jobs (crash-report
- * conversion, interrupted-take recovery) run.
+ * tests bound `awaitMarker` and `afterMarker`, the helpers `read` calls, to two seconds; that `read` calls them is not
+ * tested, nor that the later startup jobs (crash-report conversion, interrupted-take recovery) run.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class AutoPasteLaunchFactsTest {
@@ -26,9 +26,12 @@ class AutoPasteLaunchFactsTest {
     private val loading = StopMarkerState.Loading
     private fun available(stop: LastServiceStop) = StopMarkerState.Available(stop)
 
-    /** REVERT: map a granted unbound snapshot to anything but `on`, or a failed read to `off`. */
+    /**
+     * REVERT: map a granted unbound snapshot to anything but `on`, or a failed read to `off`. This checks `state` only;
+     * that `read` builds state, binding and stop from one snapshot is not tested here.
+     */
     @Test
-    fun theStateComesFromOneSnapshotAndNeverGuesses() {
+    fun theStateTokenNeverGuesses() {
         assertNull("a permission read that threw is absent, never off", AutoPasteLaunchFacts.state(null, PasteLifecycle()))
         for (marker in listOf(loading, StopMarkerState.Unavailable, available(LastServiceStop.UNCLEAN))) {
             assertEquals("granted, unbound, $marker", "on", AutoPasteLaunchFacts.state(true, PasteLifecycle(false, marker)))
@@ -65,9 +68,15 @@ class AutoPasteLaunchFactsTest {
     fun everyPublicReasonHasItsTokenAndAnUnknownCodeIsVisible() {
         assertEquals(17, ExitReason.entries.size)
         assertEquals((0..16).toList(), ExitReason.entries.map { it.code })
-        assertEquals("user_requested", ExitReason.token(10))
-        assertEquals("package_updated", ExitReason.token(16))
-        assertEquals("freezer", ExitReason.token(14))
+        // Literal tokens in SDK code order, so a mispaired entry fails (code review r9).
+        assertEquals(
+            listOf(
+                "unknown", "exit_self", "signaled", "low_memory", "crash", "crash_native", "anr", "initialization_failure",
+                "permission_change", "excessive_resource_usage", "user_requested", "user_stopped", "dependency_died", "other",
+                "freezer", "package_state_change", "package_updated",
+            ),
+            (0..16).map { ExitReason.token(it) },
+        )
         assertEquals("other_code", ExitReason.token(17))
         assertEquals("other_code", ExitReason.token(-1))
     }

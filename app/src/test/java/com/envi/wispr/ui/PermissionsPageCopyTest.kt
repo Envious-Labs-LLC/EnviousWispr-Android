@@ -8,8 +8,10 @@ import org.junit.Test
 
 /**
  * PRODUCT OUTCOME. When this fails, the Permissions page tells a user whose auto-paste Android switched
- * off to finish first-time setup, or claims a cause it cannot know (#131). Literals, so the founder's
- * approved wording (Gate 2, 2026-10-01) is the oracle rather than the code that renders it.
+ * off to finish first-time setup, or claims a cause it cannot know (#131), or (#622) a user is not told Android's
+ * notice is expected, or is told to change battery use when it was not read. Literals rather than the code that
+ * renders them: the #131 rows are the founder's approved wording (Gate 2, 2026-10-01); the #622 notice and battery
+ * rows are the plan's copy approved at Gate 2 on 2026-12-10, and the ready-row suffix was added in code review.
  */
 class PermissionsPageCopyTest {
 
@@ -82,13 +84,13 @@ class PermissionsPageCopyTest {
 
     /**
      * #622 (founder 2026-12-10, Granola's approach): both calm cards add the battery sentence and set the flag that
-     * shows the App info button only after battery use was READ as not Unrestricted; unread, failed or Unrestricted
-     * leaves the card as it was. This covers the copy and the flag through the overload the Permissions page calls,
+     * shows the App info button only after battery use was READ as not Unrestricted; a null fact (unread;
+     * ReadinessViewModel also maps a failed read to null, not tested here) or true leaves the card as it was. This covers the copy and the flag through the overload the Permissions page calls,
      * not the rendered button. REVERT: show it on `null` too, drop it from one state, leave the fact out of
      * `withPermissionFacts`, or drop `batteryUnrestricted` from the page's `calmAutoPasteNotice` call.
      */
     @Test
-    fun batteryHelpShowsOnBothCalmCardsOnlyOnAReadFalse() {
+    fun batteryHelpIsAddedToBothCalmCardsOnlyOnAReadFalse() {
         val help = "To help keep auto-paste on, set EnviousWispr’s battery use to Unrestricted in App info."
         val calm = listOf(AutoPasteAvailability.PERMITTED_NOT_RUNNING, AutoPasteAvailability.SWITCHED_OFF_UNEXPECTEDLY)
         for (state in calm) {

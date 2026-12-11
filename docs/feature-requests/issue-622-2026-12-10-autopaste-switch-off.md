@@ -1,6 +1,6 @@
 # Issue #622 — Learn why auto-paste keeps switching off, and help users who lose it — 2026-12-10
 
-GitHub issue: `#622`. Tier: MEDIUM (telemetry and copy on a permission state; new runtime reads). Status: AWAITING GATE 2 BUILD GO-AHEAD (founder chose Granola battery approach 2026-12-10; Codex grounded PROCEED-AS-PLANNED, round 7).
+GitHub issue: `#622`. Tier: MEDIUM (telemetry and copy on a permission state; new runtime reads). Status: GATE 2 APPROVED 2026-12-10 (founder chose Granola's battery approach, then "yes build"; Codex grounded PROCEED-AS-PLANNED, round 7). The ready-row sentence (§3.3) was added in code review r5, after Gate 2.
 
 ## Preface — Lane + Hardware UAT declaration
 
@@ -56,7 +56,7 @@ existing `app.launched` row so the next release gives clues to why auto-paste go
 existing switched-off card telling the user the Android notice is expected after turning it back on, and
 (3) follows Granola's published approach: the calm cards tell the user to set battery use to Unrestricted and
 open App info, with no special permission. Tier MEDIUM. Evidence: unit rows over the
-new facts and copy, an emulator force-stop that produces `switched_off` (proposed) + `user_requested` (proposed), the S26 UAT, then a
+facts' pure mappings and the copy, an emulator force-stop that produced `switched_off` + `user_requested` in PostHog (2026-12-10, Android 16), the S26 UAT, then a
 PostHog read two weeks after release.
 
 ## 1. Problem
@@ -203,9 +203,10 @@ marker load (`PasteAccessibilityService.loadStopMarker`, one-shot, cannot overwr
 and awaits the first snapshot whose marker is not `Loading` inside `withTimeoutOrNull(2_000)`; on timeout
 it takes `lifecycle.current.value` without waiting again, without cancelling the launch coroutine. That single
 snapshot feeds all three state fields: granted stays `on`; revoked with `Loading` or `Unavailable` is
-`unknown`; revoked with `UNCLEAN` is `switched_off` only when unbound. A test stalls the marker and asserts the
-launch row's marker wait ends at two seconds (an Observability Contract test, code review r7); it does not
-prove the later startup jobs run, and covers only the marker, not the other launch reads.
+`unknown`; revoked with `UNCLEAN` is `switched_off` only when unbound. A test stalls the marker and asserts that
+`awaitMarker` and `afterMarker`, the helpers `read` calls, end the wait at two seconds (an Observability Contract
+test, code review r7); that `read` and `startMainProcessWork` use them is not tested, nor that the later startup
+jobs run, and it covers only the marker, not the other launch reads.
 
 **Limits, stated so the analysis does not overclaim.**
 - One sample per main-process run: a shortcut toggle off and on while the process lives is invisible; a toggle
@@ -337,15 +338,15 @@ the alternative, a reader inside `PasteAccessibilityService`, would put telemetr
 | Marker states at read time | `Loading` (waited up to the bound, then `unknown` if revoked), `Unavailable` (`unknown` if revoked), `Available` (evaluated); granted is `on` in all three |
 | Exit records | none (fresh install, or OS cleared history: `none`), main process (used), other processes (skipped), undocumented reason (`other_code`) |
 | Permission at launch | read throws (key omitted), granted (`on`, bound or not), revoked and unbound with marker `UNCLEAN` (`switched_off`), revoked with `NEVER` or `CLEAN` (`off`), revoked with marker `Loading` or `Unavailable` (`unknown`) |
-| How the switch goes off | force-stop (measured: `switched_off` + `unclean`), shortcut tap with the process alive (`off` + `clean` + shortcut assigned at the next launch; a warm off-and-on is invisible), user turn-off (`off` + `clean`), deep sleep (keeps the setting: `on`, possibly `service_bound = false`, indistinguishable from a cold start), upgrade (keeps the setting, #131 §2.5.4) |
+| How the switch goes off | force-stop (measured on the emulator 2026-12-10: `switched_off` + `unclean`), shortcut tap with the process alive (`off` + `clean` + shortcut assigned at the next launch; a warm off-and-on is invisible), user turn-off (`off` + `clean`), deep sleep (keeps the setting: `on`, possibly `service_bound = false`, indistinguishable from a cold start), upgrade (keeps the setting, #131 §2.5.4) |
 | Android versions | API 33 (`user_requested` may be an update), API 34+ (`package_updated` separate); analysis splits on `os_version` |
 
 ## 6. Consumer matrix
 | Delta | Consumer | Now | Required | Change | Verified by |
 |---|---|---|---|---|---|
-| nine keys | `PayloadSanitizer` / `PostHogSchema` | dropped | kept, closed | yes | `PostHogSchemaTest`, `TelemetryContractsTest` |
+| nine keys | `PayloadSanitizer` / `PostHogSchema` | dropped | kept, closed | yes | `PostHogSchemaTest` |
 | nine keys | PostHog queries | absent | new columns | no | post-release read (§13) |
-| bounded wait | `Telemetry.startMainProcessWork` later jobs | run after `app.launched` | the marker wait adds at most two seconds; other launch reads are outside this bound | no | stalled-marker test |
+| bounded wait | `Telemetry.startMainProcessWork` later jobs | run after `app.launched` | the marker wait adds at most two seconds; other launch reads are outside this bound | no | stalled-marker tests over `awaitMarker` / `afterMarker` (their wiring into `read` is not tested) |
 | card sentences | `AutoPasteNoticeCard` | current body | plus the two-sentence addition | yes | both exact bodies in `PermissionsPageCopyTest` |
 | privacy sentence | Privacy page | lists usage facts | names the new ones | yes | new telemetry-summary assertion in `PrivacyPageSentencesTest` |
 
@@ -382,25 +383,31 @@ absence.
   through `PermissionActions`, `AppShell`, `PermissionsPage` and `AutoPasteNoticeCard`; leave
   `onOpenAccessibility` unchanged.
 - `privacy/PrivacyDisclosure.kt`: the summary.
-- Tests: extend `TelemetryContractsTest` and `PostHogSchemaTest` (populated and omitted), a pure mapping test for
+- Tests: extend `PostHogSchemaTest` (populated and omitted), a pure mapping test for
   `ExitReason`, the state and stop tokens and the tri-state shortcut read, a stalled-marker test over the
   launch ordering helper, both exact card bodies in `PermissionsPageCopyTest` with the two-sentence addition, copy fixtures for the battery help covering both calm states, both shortcut branches, and false / true /
-  unknown (shown only on false), a telemetry-summary assertion in
+  unknown (flag set only on false), a telemetry-summary assertion in
   `PrivacyPageSentencesTest`.
 - Knowledge: `telemetry.md` FACT: the-rows (`app.launched` keys), `device-testing.md` (what Android's notice
   is and why it repeats, both mechanisms, one FACT).
 
 ## 11. Testing
 1. **Classes.** The mapping, token, tri-state and wait tests are Observability Contracts ("when this fails, the
-   PostHog column lies about why auto-paste went off"); the wait tests verify that the launch row's marker wait
-   ends at two seconds, not that the startup jobs after it run (code review r8); schema rows are drift guards;
+   PostHog column lies about why auto-paste went off"); the wait tests verify that the marker-wait helpers end at
+   two seconds, not that `read` uses them or that the startup jobs after it run (code review r8, r9); the schema
+   row is an Observability Contract and its key-count asserts are drift guards; the Samsung key-list test is a
+   drift guard;
    copy rows are product outcome ("the user is not told the notice is expected"), covering the copy and the
    battery flag through the overload the Permissions page calls, not the rendered button.
 2. **Reverts.** Mapping `SWITCHED_OFF_UNEXPECTEDLY` to `off`; turning a permission read failure into `off`;
    dropping the process-name filter (a fake `:asr` record must not be chosen); treating an unreadable shortcut
    key as `false`; removing the wait bound; removing a key from the allowlist; deleting the card addition.
 3. **Not tested.** Samsung's own kill paths and Android's notice timing (no emulator equivalent; read from
-   production data and the S26 after release).
+   production data and the S26 after release). Also not unit-tested, only exercised by the emulator UAT (§11.1):
+   `AutoPasteLaunchFacts.read` itself (which helpers it calls, one snapshot for state, binding and stop,
+   `runCatching` to null, the `accessibility_granted` fallback); `assignedToUs` / `assignment(context)` reading
+   through `keys()`; `ReadinessViewModel`'s battery read and its failure to null; the App info button rendering and
+   the `onOpenAppInfo` wiring from `SettingsActivity` through `AppShell` and `PermissionsPage` to the card.
 
 ### 11.1 Hardware UAT
 - Subsystem: limb (Permissions page and telemetry).

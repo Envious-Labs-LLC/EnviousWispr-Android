@@ -242,8 +242,9 @@ class PostHogSchemaTest {
     }
 
     /**
-     * #622: every token the real auto-paste producers can return leaves, a stray word does not, and an unread fact is
-     * absent from the row rather than defaulted. REVERT: drop a key from the allowlist or a value from its rule.
+     * Observability Contract (#622): every token the real auto-paste producers can return leaves, a stray word does not,
+     * and a null fact is absent from the row rather than defaulted; that `read` turns a failed read into null is not
+     * tested here. REVERT: drop a key from the allowlist or a value from its rule.
      */
     @Test
     fun theAutoPasteFactsLeaveWhenReadAndAreAbsentWhenNot() {

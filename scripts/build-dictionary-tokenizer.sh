@@ -51,8 +51,10 @@ fi
 if command -v rustup >/dev/null 2>&1; then
     if ! rustup toolchain list | awk -v tc="$pinned_rust" '($1 == tc || index($1, tc "-") == 1) {found=1} END{exit !found}' ||
        ! rustup target list --installed --toolchain "$pinned_rust" 2>/dev/null | grep -q '^aarch64-linux-android$'; then
-        echo "Pinned Rust toolchain $pinned_rust with target aarch64-linux-android is required. Install with: rustup toolchain install $pinned_rust --target aarch64-linux-android" >&2
-        exit 1
+        if ! rustup toolchain install "$pinned_rust" --profile minimal --target aarch64-linux-android --no-self-update; then
+            echo "Pinned Rust toolchain $pinned_rust with target aarch64-linux-android is required. Install with: rustup toolchain install $pinned_rust --target aarch64-linux-android" >&2
+            exit 1
+        fi
     fi
     export RUSTUP_TOOLCHAIN="$pinned_rust"
     if ! rustc_path="$(rustup which rustc --toolchain "$pinned_rust" 2>/dev/null)" ||

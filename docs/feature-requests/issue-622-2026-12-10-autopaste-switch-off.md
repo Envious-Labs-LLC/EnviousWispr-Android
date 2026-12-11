@@ -344,7 +344,7 @@ the alternative, a reader inside `PasteAccessibilityService`, would put telemetr
 ## 6. Consumer matrix
 | Delta | Consumer | Now | Required | Change | Verified by |
 |---|---|---|---|---|---|
-| nine keys | `PayloadSanitizer` / `PostHogSchema` | dropped | kept, closed | yes | `PostHogSchemaTest`: every producer token accepted, a stray word rejected, launch rows for two full sets with opposite booleans, an empty set and each fact alone (other combinations not checked; exact allowed sets not pinned; booleans have no type rule) |
+| nine keys | `PayloadSanitizer` / `PostHogSchema` | dropped | kept, closed | yes | `PostHogSchemaTest`: every token the producers return for the listed fixture inputs kept, a stray word rejected, launch rows for two full sets with opposite booleans, an empty set and each fact alone (other combinations not checked; exact allowed sets not pinned; booleans have no type rule) |
 | nine keys | PostHog queries | absent | new columns | no | post-release read (§13) |
 | bounded wait | `Telemetry.startMainProcessWork` later jobs | run after `app.launched` | the marker wait adds at most two seconds; other launch reads are outside this bound | no | stalled-marker tests over `awaitMarker` / `afterMarker` (their wiring into `read` is not tested) |
 | card sentences | `AutoPasteNoticeCard` | current body | plus the two-sentence addition | yes | copy check: both exact bodies from `autoPasteNotice` in `PermissionsPageCopyTest` (the rendered card is not unit-tested) |
@@ -394,8 +394,10 @@ absence.
 ## 11. Testing
 1. **Classes.** The mapping, token, tri-state and wait tests are Observability Contracts over pure helpers: token
    mapping, the main-process pick from a supplied list, the shortcut tri-state over supplied read results, and the
-   marker wait: on a stalled marker `awaitMarker` returns at two seconds of virtual time, and `afterMarker` calls
-   the switch reader at two seconds and returns the snapshot read after it. They do not show what a phone reports, that `read` uses them, or that
+   marker wait, as separate checks: on a stalled marker `awaitMarker` returns at two seconds of virtual time;
+   `afterMarker` calls the switch reader at two seconds; a separate fixture changes the snapshot during the switch
+   read and asserts `afterMarker` returns the newer one; and a failed load still reads the switch. The `state` and
+   `stop` tests cover their whole input space against literal tables. They do not show what a phone reports, that `read` uses them, or that
    the startup jobs after it run (code review r8 to r11). The schema row is an Observability Contract and its
    key-count asserts are drift guards; the Samsung key-list test is a drift guard. Copy rows are product outcome
    over the copy helpers: the whole returned notice (copy and battery flag) from `autoPasteNotice` and from the
@@ -406,10 +408,15 @@ absence.
    dropping the process-name filter (a fake `:asr` record must not be chosen); treating an unreadable shortcut
    key as `false`; removing the wait bound; removing a key from the allowlist; deleting the card addition.
 3. **Not tested.** Samsung's own kill paths and Android's notice timing (no emulator equivalent; read from
-   production data and the S26 after release). Not unit-tested, but seen working on the Android 16 emulator
-   (§11.1 receipts): `AutoPasteLaunchFacts.read` on its success paths (PostHog rows for first launch, force-stop,
-   orderly turn-off, re-enable and update); `ReadinessViewModel`'s battery read (the tip leaves after Unrestricted); the App info button rendering and
-   opening App info. Not tested anywhere: `read`'s failure paths (`runCatching` to null) and the
+   production data and the S26 after release). Not unit-tested, but observed on the Android 16 emulator
+   (2026-12-10, `EnviousWispr_Android_16`; PostHog rows read back): first launch `on` / bound / `user_requested` /
+   `lt1`, bucket `restricted`; after a force-stop `switched_off` / `unclean` / `user_requested` / `lt1`; orderly
+   turn-off then kill `off` / `clean`, battery unrestricted `true`; re-enable launch `on` / unbound / `clean` /
+   `package_updated`; update over the connected service `on` / bound / `package_updated` / `lt1`. Only these
+   paths of `read` were seen; on Android 13 the update kept the setting and rebound, but its rows never reached
+   PostHog, so that exit token is unverified. Also observed: the switched-off card showing the Android notice sentence, the battery tip and the App info button; App info
+   opening from it; the tip and button gone after setting Unrestricted (`ReadinessViewModel`'s battery read); the
+   ready-row text. Not tested anywhere: `read`'s failure paths (`runCatching` to null) and the
    `accessibility_granted` fallback; `ReadinessViewModel`'s battery failure to null; the shortcut read itself (no emulator
    step asserted an `a11y_shortcut_on` value) and the Samsung key on a Samsung device (left to the S26 phone pass).
 

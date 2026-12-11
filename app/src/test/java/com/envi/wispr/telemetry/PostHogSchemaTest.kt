@@ -52,7 +52,7 @@ class PostHogSchemaTest {
     )
 
     @Test
-    fun everyAllowedKeyIsEitherNumberOrBooleanOrHasAStringRule() {
+    fun everyAllowedKeyIsEitherInTheNoStringRuleListOrHasAStringRule() {
         val ruled = PostHogSchema.values.keys
         assertEquals("the two lists are disjoint", emptySet<String>(), numberOrBooleanKeys intersect ruled)
         assertEquals("every rule is for an allowed key", emptySet<String>(), ruled - PayloadSanitizer.allowedKeys)
@@ -243,15 +243,16 @@ class PostHogSchemaTest {
     }
 
     /**
-     * Observability Contract (#622). The token loop checks that the sanitizer accepts every token the pure producers
-     * return under its key and rejects a stray word; it calls `sanitizeValue` directly, not the launch row. The row
+     * Observability Contract (#622). The token loop checks that the sanitizer keeps every token the pure producers
+     * return for the listed fixture inputs (all states and stops; exit codes 0..20; five ages; seven standby values)
+     * and rejects a stray word; it calls `sanitizeValue` directly, not the launch row. The row
      * fixtures check the launch row for two fully read sets with opposite booleans, an empty set, and each fact set
      * alone (the others null); other combinations are not checked. The exact allowed sets are not pinned, the four booleans have no type rule,
      * and that `read` turns a failed read into null is not tested here. REVERT: drop a key from the allowlist or a
      * value from its rule, flip a measured boolean, or default a fact when exactly one other fact is present.
      */
     @Test
-    fun theAutoPasteFactsLeaveWhenReadAndAreAbsentWhenNot() {
+    fun theAutoPasteFactsAreKeptWhenSetAndOmittedWhenNull() {
         val tokens = mapOf(
             AutoPasteLaunchFacts.AUTO_PASTE_STATE to AutoPasteLaunchFactsTest.producedStates(),
             AutoPasteLaunchFacts.LAST_SERVICE_STOP to AutoPasteLaunchFactsTest.producedStops(),
@@ -291,7 +292,7 @@ class PostHogSchemaTest {
             ),
             launched(flipped).filterKeys { it in AutoPasteLaunchFacts.KEYS },
         )
-        assertEquals("nothing read, nothing sent", emptySet<String>(), launched(AutoPasteLaunchFacts()).keys intersect AutoPasteLaunchFacts.KEYS.toSet())
+        assertEquals("an empty set omits every key", emptySet<String>(), launched(AutoPasteLaunchFacts()).keys intersect AutoPasteLaunchFacts.KEYS.toSet())
         // Literal expectations, independent of `properties()` (a derived expectation let a defaulting mutation pass).
         val alone = listOf(
             AutoPasteLaunchFacts(autoPasteState = "switched_off") to ("auto_paste_state" to "switched_off"),
@@ -305,7 +306,7 @@ class PostHogSchemaTest {
             AutoPasteLaunchFacts(standbyBucket = "rare") to ("standby_bucket" to "rare"),
         )
         for ((facts, only) in alone) {
-            assertEquals("only ${only.first} is sent", mapOf(only), launched(facts).filterKeys { it in AutoPasteLaunchFacts.KEYS })
+            assertEquals("only ${only.first} is kept", mapOf(only), launched(facts).filterKeys { it in AutoPasteLaunchFacts.KEYS })
         }
         assertEquals(AutoPasteLaunchFacts.KEYS.toSet(), alone.map { it.second.first }.toSet())
     }

@@ -27,48 +27,64 @@ class AutoPasteLaunchFactsTest {
     private fun available(stop: LastServiceStop) = StopMarkerState.Available(stop)
 
     /**
-     * REVERT: map a granted unbound snapshot to anything but `on`, or a failed read to `off`. This checks `state` only;
-     * that `read` builds state, binding and stop from one snapshot is not tested here.
+     * The whole input space of `state`, 3 permission reads x 2 bindings x 5 markers, against a literal table (code review
+     * r13: a partial table let single cells regress). This checks `state` only; that `read` builds state, binding and
+     * stop from one snapshot is not tested here. REVERT: change any cell, e.g. a failed read to `off` or a granted
+     * snapshot to anything but `on`.
      */
     @Test
     fun theStateTokenNeverGuesses() {
-        val markers = listOf(loading, StopMarkerState.Unavailable) + LastServiceStop.entries.map { available(it) }
+        val unavailable = StopMarkerState.Unavailable
+        val never = available(LastServiceStop.NEVER)
+        val clean = available(LastServiceStop.CLEAN)
+        val unclean = available(LastServiceStop.UNCLEAN)
+        val markers = listOf(loading, unavailable, never, clean, unclean)
+        val revoked = mapOf(
+            PasteLifecycle(false, loading) to "unknown", PasteLifecycle(false, unavailable) to "unknown",
+            PasteLifecycle(false, never) to "off", PasteLifecycle(false, clean) to "off", PasteLifecycle(false, unclean) to "switched_off",
+            PasteLifecycle(true, loading) to "unknown", PasteLifecycle(true, unavailable) to "unknown",
+            PasteLifecycle(true, never) to "off", PasteLifecycle(true, clean) to "off", PasteLifecycle(true, unclean) to "off",
+        )
+        assertEquals(10, revoked.size)
         for (bound in listOf(false, true)) {
             for (marker in markers) {
-                assertNull("a permission read that threw is absent, never off ($bound, $marker)", AutoPasteLaunchFacts.state(null, PasteLifecycle(bound, marker)))
+                val snapshot = PasteLifecycle(bound, marker)
+                assertNull("a permission read that threw is absent ($snapshot)", AutoPasteLaunchFacts.state(null, snapshot))
+                assertEquals("granted ($snapshot)", "on", AutoPasteLaunchFacts.state(true, snapshot))
+                assertEquals("revoked ($snapshot)", revoked.getValue(snapshot), AutoPasteLaunchFacts.state(false, snapshot))
             }
         }
-        for (marker in listOf(loading, StopMarkerState.Unavailable, available(LastServiceStop.UNCLEAN))) {
-            assertEquals("granted, unbound, $marker", "on", AutoPasteLaunchFacts.state(true, PasteLifecycle(false, marker)))
-            assertEquals("granted, bound, $marker", "on", AutoPasteLaunchFacts.state(true, PasteLifecycle(true, marker)))
-        }
-        assertEquals("unknown", AutoPasteLaunchFacts.state(false, PasteLifecycle(false, loading)))
-        assertEquals("unknown", AutoPasteLaunchFacts.state(false, PasteLifecycle(false, StopMarkerState.Unavailable)))
-        assertEquals("switched_off", AutoPasteLaunchFacts.state(false, PasteLifecycle(false, available(LastServiceStop.UNCLEAN))))
-        assertEquals("off", AutoPasteLaunchFacts.state(false, PasteLifecycle(false, available(LastServiceStop.CLEAN))))
-        assertEquals("off", AutoPasteLaunchFacts.state(false, PasteLifecycle(false, available(LastServiceStop.NEVER))))
-        assertEquals("a bound service is not switched off", "off", AutoPasteLaunchFacts.state(false, PasteLifecycle(true, available(LastServiceStop.UNCLEAN))))
         assertEquals(AutoPasteLaunchFacts.STATES, producedStates())
     }
 
     /**
-     * REVERT: report the marker while bound. Every marker value can be seen while bound (connecting sets the binding
-     * before the marker is armed), so all three are checked.
+     * The whole input space of `stop`, 2 bindings x 5 markers, against a literal table. Every marker value can be seen
+     * while bound (connecting sets the binding before the marker is armed). REVERT: report any marker while bound, or
+     * report an unread marker.
      */
     @Test
     fun theStopIsReportedOnlyWhenUnboundAndRead() {
-        for (stop in LastServiceStop.entries) assertNull("bound, $stop", AutoPasteLaunchFacts.stop(PasteLifecycle(true, available(stop))))
-        assertNull(AutoPasteLaunchFacts.stop(PasteLifecycle(false, loading)))
-        assertNull(AutoPasteLaunchFacts.stop(PasteLifecycle(false, StopMarkerState.Unavailable)))
-        assertEquals("unclean", AutoPasteLaunchFacts.stop(PasteLifecycle(false, available(LastServiceStop.UNCLEAN))))
-        assertEquals("clean", AutoPasteLaunchFacts.stop(PasteLifecycle(false, available(LastServiceStop.CLEAN))))
-        assertEquals("never", AutoPasteLaunchFacts.stop(PasteLifecycle(false, available(LastServiceStop.NEVER))))
+        val expected = mapOf(
+            PasteLifecycle(false, loading) to null, PasteLifecycle(false, StopMarkerState.Unavailable) to null,
+            PasteLifecycle(false, available(LastServiceStop.NEVER)) to "never",
+            PasteLifecycle(false, available(LastServiceStop.CLEAN)) to "clean",
+            PasteLifecycle(false, available(LastServiceStop.UNCLEAN)) to "unclean",
+            PasteLifecycle(true, loading) to null, PasteLifecycle(true, StopMarkerState.Unavailable) to null,
+            PasteLifecycle(true, available(LastServiceStop.NEVER)) to null,
+            PasteLifecycle(true, available(LastServiceStop.CLEAN)) to null,
+            PasteLifecycle(true, available(LastServiceStop.UNCLEAN)) to null,
+        )
+        assertEquals(10, expected.size)
+        for ((snapshot, stop) in expected) assertEquals("$snapshot", stop, AutoPasteLaunchFacts.stop(snapshot))
         assertEquals(AutoPasteLaunchFacts.STOPS, producedStops())
     }
 
-    /** REVERT: drop the process-name filter from `newestMain`, and the helper process's record in the supplied list is chosen. */
+    /**
+     * `newestMain` returns the first exact main-process match in the supplied list (Android lists newest first; that
+     * order is not checked here). REVERT: drop the process-name filter, and the helper process's record is chosen.
+     */
     @Test
-    fun onlyTheMainProcessesNewestExitCounts() {
+    fun theFirstExactMainProcessRecordInTheListIsChosen() {
         val records = listOf("com.envi.wispr:asr" to 4, "com.envi.wispr" to 10, "com.envi.wispr" to 16)
         assertEquals("com.envi.wispr" to 10, AutoPasteLaunchFacts.newestMain(records, "com.envi.wispr") { it.first })
         assertNull(AutoPasteLaunchFacts.newestMain(listOf("com.envi.wispr:polish" to 3), "com.envi.wispr") { it.first })
@@ -172,9 +188,17 @@ class AutoPasteLaunchFactsTest {
         val (_, afterRead) = AutoPasteLaunchFacts.afterMarker({}, moving) { moving.value = newer; true }
         assertEquals("the whole snapshot is read after the switch", newer, afterRead)
 
-        val (threw, kept) = AutoPasteLaunchFacts.afterMarker({ error("load failed") }, stalled) { error("read failed") }
+        var readAfterFailedLoad = false
+        val (afterLoadFailure, keptAfterLoad) = AutoPasteLaunchFacts.afterMarker({ error("load failed") }, stalled) {
+            readAfterFailedLoad = true; true
+        }
+        assertEquals("a failed load still reads the switch", true, readAfterFailedLoad)
+        assertEquals(true, afterLoadFailure)
+        assertEquals("the snapshot survives a failed load", PasteLifecycle(false, loading), keptAfterLoad)
+
+        val (threw, keptAfterRead) = AutoPasteLaunchFacts.afterMarker({}, stalled) { error("read failed") }
         assertNull("a failed switch read is absent", threw)
-        assertEquals("the snapshot survives a failed load and read", PasteLifecycle(false, loading), kept)
+        assertEquals("the snapshot survives a failed read", PasteLifecycle(false, loading), keptAfterRead)
     }
 
     companion object {

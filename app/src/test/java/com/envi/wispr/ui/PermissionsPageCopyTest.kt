@@ -84,9 +84,10 @@ class PermissionsPageCopyTest {
     }
 
     /**
-     * #622 (founder 2026-12-10, Granola's approach): both calm cards add the battery sentence and set the flag that
-     * shows the App info button only after battery use was READ as not Unrestricted; a null fact (unread;
-     * ReadinessViewModel also maps a failed read to null, not tested here) or true leaves the card as it was. It
+     * #622 (founder 2026-12-10, Granola's approach): for both calm states, the returned notice adds the battery sentence
+     * and sets the flag that shows the App info button only when the supplied battery fact is `false`; a supplied
+     * `null` (ReadinessViewModel maps unread and failed reads to null, not tested here) or `true` returns the notice
+     * unchanged. It
      * compares the whole returned notice (copy and flag) from `autoPasteNotice` and from the three-argument
      * `calmAutoPasteNotice` the Permissions page calls, for both shortcut states, in one ready, AI Polish Off fixture
      * (cloud and on-device polish modes are not checked here); not the rendered button. REVERT: show it on `null` too, drop it from one state, leave the fact out of

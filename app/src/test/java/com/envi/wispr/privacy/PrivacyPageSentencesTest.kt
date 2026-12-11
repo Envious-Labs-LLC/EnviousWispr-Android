@@ -4,8 +4,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 /**
- * Product Outcome: the constants the Privacy page renders (`PrivacyDisclosures`), literally; the rendered page is not
- * checked. The offline promise (#308): audio never leaves the phone,
+ * Product Outcome: the constants the Privacy page renders (`PrivacyDisclosures`); the rendered page is not checked.
+ * The offline constant is compared whole; the telemetry constant is checked for one exact clause. The offline promise (#308): audio never leaves the phone,
  * and the words stay unless the user connects their own provider; it replaces the deleted per-provider table's OFFLINE
  * row and pins the copy the Play Data Safety audio answer relies on (MUTATION m7); whether that answer is true is not
  * checked here. What usage reports name (#622).

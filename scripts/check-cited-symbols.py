@@ -220,10 +220,14 @@ def main() -> int:
         except OSError:
             continue
     joined = "\n".join(corpus.values())
+    # Single-pass Unicode identifier tokenization preserves exact \b<name>\b membership
+    # (every cited name in `symbols` is [A-Za-z_]\w*, so its maximal \w+ span in `joined`
+    # matches \b...\b 1-to-1, including rejecting digits adjacent to letters like `2read`).
+    tokens = set(re.findall(r"\b\w+\b", joined))
 
     unresolved = []
     for name in sorted(symbols):
-        if not re.search(r"\b" + re.escape(name) + r"\b", joined):
+        if name not in tokens:
             unresolved.append(f"  UNRESOLVED  `{name}` does not appear in any configured source root")
 
     for filename, lineno in sorted(locations):

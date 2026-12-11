@@ -27,6 +27,56 @@ if [[ ! -x "$android_linker" ]]; then
     exit 1
 fi
 
+# Enforce pinned Rust 1.91.1 even inside non-interactive Gradle daemons without ~/.cargo/bin on PATH.
+if ! command -v rustup >/dev/null 2>&1; then
+    for rust_bin in /opt/homebrew/opt/rustup/bin /opt/homebrew/bin "$HOME/.cargo/bin"; do
+        if [[ -x "$rust_bin/rustup" ]]; then
+            export PATH="$rust_bin:$PATH"
+            break
+        fi
+    done
+fi
+
+if command -v rustup >/dev/null 2>&1; then
+    if ! rustup toolchain list | grep -q '^1\.91\.1\b' ||
+       ! rustup target list --installed --toolchain 1.91.1 2>/dev/null | grep -q '^aarch64-linux-android$'; then
+        echo 'Pinned Rust toolchain 1.91.1 with target aarch64-linux-android is required. Install with: rustup toolchain install 1.91.1 --target aarch64-linux-android' >&2
+        exit 1
+    fi
+    export RUSTUP_TOOLCHAIN=1.91.1
+    if ! rustc_path="$(rustup which rustc --toolchain 1.91.1 2>/dev/null)" ||
+       ! cargo_path="$(rustup which cargo --toolchain 1.91.1 2>/dev/null)"; then
+        echo 'Pinned Rust toolchain 1.91.1 cargo/rustc binaries missing.' >&2
+        exit 1
+    fi
+    export PATH="$(dirname "$cargo_path"):$(dirname "$rustc_path"):$PATH"
+else
+    found_toolchain_bin=""
+    for candidate in "$HOME"/.rustup/toolchains/1.91.1-*/bin; do
+        if [[ -x "$candidate/cargo" && -x "$candidate/rustc" ]]; then
+            found_toolchain_bin="$candidate"
+            break
+        fi
+    done
+    if [[ -n "$found_toolchain_bin" ]]; then
+        export PATH="$found_toolchain_bin:$PATH"
+    fi
+fi
+
+if ! command -v cargo >/dev/null 2>&1 || ! command -v rustc >/dev/null 2>&1; then
+    echo 'Pinned Rust 1.91.1 cargo/rustc unavailable. Install with: rustup toolchain install 1.91.1 --target aarch64-linux-android' >&2
+    exit 1
+fi
+
+rustc_version="$(rustc --version)"
+case "$rustc_version" in
+    "rustc 1.91.1"|"rustc 1.91.1 "*|"rustc 1.91.1-"*) ;;
+    *)
+        echo "Expected pinned Rust 1.91.1, found: $rustc_version" >&2
+        exit 1
+        ;;
+esac
+
 cd "$project_root/native/dictionary-tokenizer"
 CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$android_linker" \
     CC_aarch64_linux_android="$android_linker" \

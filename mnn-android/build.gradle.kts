@@ -1,7 +1,115 @@
+import org.gradle.api.DefaultTask
+import org.gradle.api.GradleException
+import org.gradle.api.file.ConfigurableFileCollection
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.file.FileSystemOperations
+import org.gradle.api.provider.ListProperty
+import org.gradle.api.provider.Property
+import org.gradle.api.tasks.Input
+import org.gradle.api.tasks.InputDirectory
+import org.gradle.api.tasks.InputFiles
+import org.gradle.api.tasks.Internal
+import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.PathSensitive
+import org.gradle.api.tasks.PathSensitivity
+import org.gradle.api.tasks.TaskAction
+import org.gradle.process.ExecOperations
+import java.io.File
+import javax.inject.Inject
+
 plugins {
     id("com.android.library")
     id("org.jetbrains.kotlin.android")
 }
+
+abstract class PrepareMnnSourceTask : DefaultTask() {
+    @get:Inject
+    abstract val execOperations: ExecOperations
+
+    @get:Inject
+    abstract val fileSystemOperations: FileSystemOperations
+
+    @get:Input
+    abstract val pinnedCommit: Property<String>
+
+    @get:Input
+    abstract val requiredPatches: ListProperty<String>
+
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val patchFiles: ConfigurableFileCollection
+
+    @get:InputDirectory
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val patchesDirectory: DirectoryProperty
+
+    @get:Internal
+    abstract val mnnRepoDirectory: DirectoryProperty
+
+    @get:OutputDirectory
+    abstract val outputDirectory: DirectoryProperty
+
+    @TaskAction
+    fun prepare() {
+        val patchesDirFile = patchesDirectory.get().asFile
+        val expected = requiredPatches.get()
+        val present = patchesDirFile.listFiles()
+            ?.filter { it.isFile && it.name.endsWith(".patch") }
+            ?.map { it.name }
+            ?.sorted()
+            ?: emptyList()
+        val resolvedPatches = patchFiles.files.toList()
+        if (present != expected.sorted() || resolvedPatches.size != expected.size || resolvedPatches.any { !it.isFile }) {
+            throw GradleException("mnn-android/patches must hold exactly $expected, found $present")
+        }
+
+        val stagedDir = outputDirectory.get().asFile
+        fileSystemOperations.delete {
+            delete(stagedDir)
+        }
+        stagedDir.mkdirs()
+
+        val commit = pinnedCommit.get().trim()
+        if (commit.isEmpty()) {
+            throw GradleException("Pinned commit for third_party/MNN is empty")
+        }
+
+        val mnnRepo = mnnRepoDirectory.get().asFile
+        val archiveTar = File(temporaryDir, "mnn-$commit.tar")
+        archiveTar.parentFile.mkdirs()
+        archiveTar.outputStream().use { out ->
+            execOperations.exec {
+                commandLine("git", "-C", mnnRepo.absolutePath, "archive", "--format=tar", commit)
+                standardOutput = out
+            }
+        }
+        execOperations.exec {
+            commandLine("tar", "-xf", archiveTar.absolutePath, "-C", stagedDir.absolutePath)
+        }
+        archiveTar.delete()
+
+        val orderedPatches = expected.map { File(patchesDirFile, it) }
+        orderedPatches.forEach { patchFile ->
+            execOperations.exec {
+                commandLine("patch", "-p1", "--batch", "-d", stagedDir.absolutePath, "-i", patchFile.absolutePath)
+            }
+            val rejectFiles = stagedDir.walkTopDown().filter { it.isFile && it.name.endsWith(".rej") }.toList()
+            if (rejectFiles.isNotEmpty()) {
+                throw GradleException("MNN patch ${patchFile.name} produced reject files: $rejectFiles")
+            }
+            val reverseCheck = execOperations.exec {
+                isIgnoreExitValue = true
+                commandLine("patch", "-p1", "--batch", "--dry-run", "--reverse", "-d", stagedDir.absolutePath, "-i", patchFile.absolutePath)
+            }
+            if (reverseCheck.exitValue != 0) {
+                throw GradleException("MNN patch ${patchFile.name} hunks failed reverse verification in ${stagedDir.absolutePath}")
+            }
+            logger.lifecycle("Staged and patched MNN ($commit) with ${patchFile.name}")
+        }
+    }
+}
+
+val stagedMnnDir = layout.buildDirectory.dir("mnn-src")
 
 // EG-1 Micro's engine (#531): Alibaba MNN built from the pinned `third_party/MNN` submodule. S1-mini stays on
 // GenieX and `:llama-android`; nothing here is shared with either.
@@ -20,7 +128,10 @@ android {
 
         externalNativeBuild {
             cmake {
-                arguments += listOf("-DCMAKE_BUILD_TYPE=Release")
+                arguments += listOf(
+                    "-DCMAKE_BUILD_TYPE=Release",
+                    "-DMNN_SRC=${stagedMnnDir.get().asFile.absolutePath}",
+                )
             }
         }
     }
@@ -60,30 +171,24 @@ dependencies {
     androidTestImplementation("junit:junit:4.13.2")
 }
 
-// MNN fixes this app carries on top of the pinned submodule (#531): each patch is applied once, before CMake
-// configures, and a patch that is already applied is recognised and left alone. A patch that neither applies nor is
-// already applied fails the build rather than building an engine without the fix.
-val mnnSource = rootProject.file("third_party/MNN")
-// The patches this build must carry, by name: a missing or extra file fails the build instead of shrinking the list.
+// MNN fixes this app carries on top of the pinned submodule (#531): stage `<pinnedCommit>` cleanly into
+// `build/mnn-src` via `git archive` and apply every required patch there so `third_party/MNN` stays clean.
 val requiredMnnPatches = listOf("0001-close-prefix-cache-file-handles.patch")
-val applyMnnPatches by tasks.registering {
-    val patches = requiredMnnPatches.map { file("patches/$it") }
-    inputs.files(patches)
-    doLast {
-        val present = fileTree("patches") { include("*.patch") }.map { it.name }.sorted()
-        if (present != requiredMnnPatches.sorted() || patches.any { !it.isFile }) {
-            throw GradleException("mnn-android/patches must hold exactly $requiredMnnPatches, found $present")
-        }
-        patches.forEach { patch ->
-            fun git(vararg args: String) = ProcessBuilder(listOf("git", "-C", mnnSource.path) + args).redirectErrorStream(true).start().waitFor()
-            when {
-                git("apply", "--reverse", "--check", patch.path) == 0 -> logger.info("MNN patch already applied: ${patch.name}")
-                git("apply", patch.path) == 0 -> logger.lifecycle("Applied MNN patch ${patch.name}")
-                else -> throw GradleException("MNN patch ${patch.name} neither applies nor is already applied to ${mnnSource.path}")
-            }
-        }
-    }
+val pinnedMnnCommit = providers.exec {
+    commandLine("git", "-C", rootProject.projectDir.absolutePath, "rev-parse", "HEAD:third_party/MNN")
+}.standardOutput.asText.map { it.trim() }
+
+val prepareMnnSource by tasks.registering(PrepareMnnSourceTask::class) {
+    pinnedCommit.set(pinnedMnnCommit)
+    requiredPatches.set(requiredMnnPatches)
+    patchFiles.from(requiredMnnPatches.map { layout.projectDirectory.file("patches/$it") })
+    patchesDirectory.set(layout.projectDirectory.dir("patches"))
+    mnnRepoDirectory.set(rootProject.layout.projectDirectory.dir("third_party/MNN"))
+    outputDirectory.set(stagedMnnDir)
 }
+
 tasks.configureEach {
-    if (name.startsWith("configureCMake") || name.startsWith("buildCMake")) dependsOn(applyMnnPatches)
+    if (name.startsWith("configureCMake") || name.startsWith("buildCMake")) {
+        dependsOn(prepareMnnSource)
+    }
 }

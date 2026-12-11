@@ -1,8 +1,146 @@
+import org.gradle.api.DefaultTask
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.file.RegularFileProperty
+import org.gradle.api.provider.Property
+import org.gradle.api.provider.ValueSource
+import org.gradle.api.provider.ValueSourceParameters
+import org.gradle.api.tasks.CacheableTask
+import org.gradle.api.tasks.Input
+import org.gradle.api.tasks.InputDirectory
+import org.gradle.api.tasks.InputFile
+import org.gradle.api.tasks.Internal
+import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.PathSensitive
+import org.gradle.api.tasks.PathSensitivity
+import org.gradle.api.tasks.TaskAction
+import org.gradle.process.CommandLineArgumentProvider
+import org.gradle.process.ExecOperations
+import java.io.File
+import javax.inject.Inject
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
     id("com.google.devtools.ksp")
+}
+
+abstract class DictionaryToolchainIdentity : ValueSource<String, ValueSourceParameters.None> {
+    override fun obtain(): String {
+        val osName = System.getProperty("os.name").orEmpty()
+        val hostLinker = if (osName.startsWith("Mac")) {
+            runCommand("xcrun", "--find", "clang")?.let { clangPath ->
+                val ver = runCommand(clangPath, "--version")?.lineSequence()?.firstOrNull().orEmpty()
+                "$clangPath|$ver"
+            } ?: "xcrun-missing"
+        } else {
+            runCommand("cc", "--version")?.lineSequence()?.firstOrNull().orEmpty()
+        }
+        val rustVersion = resolvePinnedRustVersion()
+        return "os=$osName|linker=$hostLinker|rust=$rustVersion"
+    }
+
+    private fun resolvePinnedRustVersion(): String {
+        val home = System.getProperty("user.home").orEmpty()
+        val candidates = listOf(
+            "rustup",
+            "/opt/homebrew/opt/rustup/bin/rustup",
+            "/opt/homebrew/bin/rustup",
+            "$home/.cargo/bin/rustup",
+        )
+        for (rustup in candidates) {
+            val toolchains = runCommand(rustup, "toolchain", "list") ?: continue
+            if (toolchains.lineSequence().any { it.startsWith("1.91.1") }) {
+                val rustcPath = runCommand(rustup, "which", "rustc", "--toolchain", "1.91.1")
+                if (!rustcPath.isNullOrBlank()) {
+                    return runCommand(rustcPath, "--version")?.lineSequence()?.firstOrNull() ?: "unknown"
+                }
+            }
+        }
+        val toolchainRoot = File("$home/.rustup/toolchains")
+        val directRustc = toolchainRoot.listFiles()
+            ?.firstOrNull { it.isDirectory && it.name.startsWith("1.91.1-") }
+            ?.let { File(it, "bin/rustc") }
+            ?.takeIf { it.canExecute() }
+        if (directRustc != null) {
+            return runCommand(directRustc.absolutePath, "--version")?.lineSequence()?.firstOrNull() ?: "unknown"
+        }
+        return "missing"
+    }
+
+    private fun runCommand(vararg cmd: String): String? = try {
+        val proc = ProcessBuilder(*cmd).redirectErrorStream(true).start()
+        val out = proc.inputStream.bufferedReader().readText().trim()
+        if (proc.waitFor() == 0) out else null
+    } catch (_: Exception) {
+        null
+    }
+}
+
+@CacheableTask
+abstract class BuildDictionaryTokenizerTask : DefaultTask() {
+    @get:Inject
+    abstract val execOperations: ExecOperations
+
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val buildScript: RegularFileProperty
+
+    @get:InputDirectory
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val rustSources: DirectoryProperty
+
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val cargoToml: RegularFileProperty
+
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val cargoLock: RegularFileProperty
+
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val rustToolchainFile: RegularFileProperty
+
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val ndkSourceProperties: RegularFileProperty
+
+    @get:Input
+    abstract val ndkVersion: Property<String>
+
+    @get:Input
+    abstract val toolchainIdentity: Property<String>
+
+    @get:Internal
+    abstract val ndkDirectory: DirectoryProperty
+
+    @get:Internal
+    abstract val cargoTargetDirectory: DirectoryProperty
+
+    @get:OutputDirectory
+    abstract val jniOutputDirectory: DirectoryProperty
+
+    @TaskAction
+    fun build() {
+        execOperations.exec {
+            commandLine(
+                "bash",
+                buildScript.get().asFile.absolutePath,
+                ndkDirectory.get().asFile.absolutePath,
+                cargoTargetDirectory.get().asFile.absolutePath,
+                jniOutputDirectory.get().asFile.absolutePath,
+            )
+        }
+    }
+}
+
+class RoomSchemaArgProvider(
+    @get:InputDirectory
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    val schemaDir: File,
+) : CommandLineArgumentProvider {
+    override fun asArguments(): Iterable<String> = listOf("room.schemaLocation=${schemaDir.path}")
 }
 
 // Opt-in component qualification. Lab helpers are excluded from ordinary debug/release builds.
@@ -22,7 +160,6 @@ val dictionaryLearning = providers.gradleProperty("dictionaryLearning").orNull?.
     require(it == "true" || it == "false") { "dictionaryLearning accepts only true or false" }
     it == "true"
 } ?: false
-val dictionaryJniLibs = layout.buildDirectory.dir("generated/dictionary-jni-libs")
 
 android {
     namespace = "com.envi.wispr"
@@ -133,8 +270,6 @@ android {
     sourceSets {
         getByName("test").resources.srcDir("src/main/assets")
         getByName("androidTest").assets.srcDir("$projectDir/schemas")
-        // The word reader ships in every variant (#574 Play route chunk 4): a bundle cannot be built without it.
-        getByName("main").jniLibs.srcDir(dictionaryJniLibs)
         if (dictionaryQualification) {
             getByName("androidTest").java.srcDir("src/dictionaryQualificationTest/java")
         }
@@ -154,28 +289,38 @@ android {
 }
 
 run {
-    val buildScript = rootProject.file("scripts/build-dictionary-tokenizer.sh")
-    val sources = rootProject.file("native/dictionary-tokenizer")
-    val ndk = androidComponents.sdkComponents.ndkDirectory
-    val buildDictionaryTokenizer = tasks.register<Exec>("buildDictionaryTokenizer") {
-        inputs.file(buildScript)
-        inputs.dir(sources)
-        inputs.file(ndk.map { it.file("source.properties") })
-        outputs.file(dictionaryJniLibs.map { it.file("arm64-v8a/libwispr_dictionary_tokenizer.so") })
-        outputs.upToDateWhen { false } // Cargo owns reuse across compiler environment changes.
-        commandLine(
-            "bash", buildScript.absolutePath, ndk.get().asFile.absolutePath,
-            layout.buildDirectory.dir("dictionary-cargo-target").get().asFile.absolutePath,
-            dictionaryJniLibs.get().asFile.absolutePath,
-        )
-    }
-    tasks.matching { it.name.startsWith("pre") && it.name.endsWith("Build") }.configureEach {
-        dependsOn(buildDictionaryTokenizer)
+    val tokenizerScript = rootProject.layout.projectDirectory.file("scripts/build-dictionary-tokenizer.sh")
+    val tokenizerDir = rootProject.layout.projectDirectory.dir("native/dictionary-tokenizer")
+    val tokenizerNdk = androidComponents.sdkComponents.ndkDirectory
+    val tokenizerCargoTarget = layout.buildDirectory.dir("dictionary-cargo-target")
+    val tokenizerId = providers.of(DictionaryToolchainIdentity::class) {}
+    val pinnedNdkVersion = android.ndkVersion
+
+    androidComponents {
+        onVariants { variant ->
+            val variantTaskName = "buildDictionaryTokenizer${variant.name.replaceFirstChar { it.uppercase() }}"
+            val tokenizerTask = tasks.register<BuildDictionaryTokenizerTask>(variantTaskName) {
+                buildScript.set(tokenizerScript)
+                rustSources.set(tokenizerDir.dir("src"))
+                cargoToml.set(tokenizerDir.file("Cargo.toml"))
+                cargoLock.set(tokenizerDir.file("Cargo.lock"))
+                rustToolchainFile.set(tokenizerDir.file("rust-toolchain.toml"))
+                ndkSourceProperties.set(tokenizerNdk.map { it.file("source.properties") })
+                ndkVersion.set(pinnedNdkVersion)
+                toolchainIdentity.set(tokenizerId)
+                ndkDirectory.set(tokenizerNdk)
+                cargoTargetDirectory.set(tokenizerCargoTarget)
+            }
+            variant.sources.jniLibs?.addGeneratedSourceDirectory(
+                tokenizerTask,
+                BuildDictionaryTokenizerTask::jniOutputDirectory,
+            )
+        }
     }
 }
 
 ksp {
-    arg("room.schemaLocation", "$projectDir/schemas")
+    arg(RoomSchemaArgProvider(file("schemas")))
 }
 
 // `DiagnosticsShapeTest` (#194) reads sources that are not otherwise inputs of every JVM test task: the

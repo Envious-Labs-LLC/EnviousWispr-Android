@@ -40,7 +40,9 @@ set(LLM_SUPPORT_HTTP_RESOURCE OFF CACHE BOOL "" FORCE)
 set(MNN_LLM_BUILD_DEMO OFF CACHE BOOL "" FORCE)
 set(LLM_LOG_TO_STRING OFF CACHE BOOL "" FORCE)
 
-set(MNN_SRC "${CMAKE_CURRENT_LIST_DIR}/../../../../third_party/MNN")
+if(NOT DEFINED MNN_SRC OR NOT EXISTS "${MNN_SRC}/include/MNN/MNNDefine.h")
+    message(FATAL_ERROR "MNN_SRC is required and must point to staged MNN source (got: '${MNN_SRC}')")
+endif()
 add_subdirectory("${MNN_SRC}" build-mnn)
 
 add_library(${CMAKE_PROJECT_NAME} SHARED mnn_jni.cpp)

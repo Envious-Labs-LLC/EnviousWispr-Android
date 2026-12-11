@@ -964,7 +964,18 @@ def test_agent():
 
 def main():
     import tempfile as _main_tempfile
-    _orig_journal, _orig_run = eyes._JOURNAL, eyes._run
+    import types as _main_types
+    _orig_journal, _orig_run, _orig_time = eyes._JOURNAL, eyes._run, eyes.time
+    _clock = {"t": _orig_time.monotonic()}
+
+    def _fake_sleep(seconds):
+        _clock["t"] += max(0.0, float(seconds))
+
+    eyes.time = _main_types.SimpleNamespace(
+        sleep=_fake_sleep,
+        monotonic=lambda: _clock["t"],
+        time=_orig_time.time,
+    )
     with _main_tempfile.TemporaryDirectory() as _main_tmp:
         eyes._JOURNAL = Path(_main_tmp) / "restore.json"
         eyes._run = lambda args, timeout=60: (
@@ -973,7 +984,7 @@ def main():
         try:
             return _run_all_tests()
         finally:
-            eyes._JOURNAL, eyes._run = _orig_journal, _orig_run
+            eyes._JOURNAL, eyes._run, eyes.time = _orig_journal, _orig_run, _orig_time
 
 
 def _run_all_tests():

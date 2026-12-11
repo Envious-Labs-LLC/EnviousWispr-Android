@@ -347,8 +347,8 @@ the alternative, a reader inside `PasteAccessibilityService`, would put telemetr
 | nine keys | `PayloadSanitizer` / `PostHogSchema` | dropped | kept, closed | yes | `PostHogSchemaTest` |
 | nine keys | PostHog queries | absent | new columns | no | post-release read (§13) |
 | bounded wait | `Telemetry.startMainProcessWork` later jobs | run after `app.launched` | the marker wait adds at most two seconds; other launch reads are outside this bound | no | stalled-marker tests over `awaitMarker` / `afterMarker` (their wiring into `read` is not tested) |
-| card sentences | `AutoPasteNoticeCard` | current body | plus the two-sentence addition | yes | both exact bodies in `PermissionsPageCopyTest` |
-| privacy sentence | Privacy page | lists usage facts | names the new ones | yes | new telemetry-summary assertion in `PrivacyPageSentencesTest` |
+| card sentences | `AutoPasteNoticeCard` | current body | plus the two-sentence addition | yes | copy check: both exact bodies from `autoPasteNotice` in `PermissionsPageCopyTest` (the rendered card is not unit-tested) |
+| privacy sentence | Privacy page | lists usage facts | names the new ones | yes | copy check: a substring of `TELEMETRY_SUMMARY` in `PrivacyPageSentencesTest` (the rendered page is not unit-tested) |
 
 ## 7. Failure modes
 | Failure | Origin | Caller | User sees | Persisted | Retry |
@@ -403,11 +403,13 @@ absence.
    dropping the process-name filter (a fake `:asr` record must not be chosen); treating an unreadable shortcut
    key as `false`; removing the wait bound; removing a key from the allowlist; deleting the card addition.
 3. **Not tested.** Samsung's own kill paths and Android's notice timing (no emulator equivalent; read from
-   production data and the S26 after release). Also not unit-tested, only exercised by the emulator UAT (§11.1):
-   `AutoPasteLaunchFacts.read` itself (which helpers it calls, one snapshot for state, binding and stop,
-   `runCatching` to null, the `accessibility_granted` fallback); `assignedToUs` / `assignment(context)` reading
-   through `keys()`; `ReadinessViewModel`'s battery read and its failure to null; the App info button rendering and
-   the `onOpenAppInfo` wiring from `SettingsActivity` through `AppShell` and `PermissionsPage` to the card.
+   production data and the S26 after release). Not unit-tested, but seen working on the Android 16 emulator
+   (§11.1 receipts): `AutoPasteLaunchFacts.read` on its success paths (PostHog rows for first launch, force-stop,
+   orderly turn-off, re-enable and update); `assignedToUs` / `assignment(context)` through `keys()` on a non-Samsung
+   device; `ReadinessViewModel`'s battery read (the tip leaves after Unrestricted); the App info button rendering and
+   opening App info. Not tested anywhere: `read`'s failure paths (`runCatching` to null) and the
+   `accessibility_granted` fallback; `ReadinessViewModel`'s battery failure to null; the Samsung shortcut key on a
+   Samsung device (left to the S26 phone pass).
 
 ### 11.1 Hardware UAT
 - Subsystem: limb (Permissions page and telemetry).

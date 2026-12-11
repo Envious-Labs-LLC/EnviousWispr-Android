@@ -28,7 +28,8 @@ import org.junit.Test
 
 /**
  * Product-outcome test (#307): when this fails, either a stray word can ride under a PostHog field, or a value the
- * app really sends is dropped from its row. Each value is made by its REAL producer, then sanitized.
+ * app really sends is dropped from its row. Each value is made by its REAL producer, then sanitized. The #622 test
+ * below is an Observability Contract.
  */
 class PostHogSchemaTest {
 
@@ -279,6 +280,13 @@ class PostHogSchemaTest {
             row.filterKeys { it in AutoPasteLaunchFacts.KEYS },
         )
         assertEquals("nothing read, nothing sent", emptySet<String>(), launched(AutoPasteLaunchFacts()).keys intersect AutoPasteLaunchFacts.KEYS.toSet())
+        // REVERT: default one null fact from another (an age when the reason is `none`, a bucket when battery is read).
+        val mixed = launched(AutoPasteLaunchFacts(autoPasteState = "on", previousExitReason = "none", batteryUnrestricted = true))
+        assertEquals(
+            "each null fact is omitted on its own",
+            mapOf("auto_paste_state" to "on", "previous_exit_reason" to "none", "battery_unrestricted" to true),
+            mixed.filterKeys { it in AutoPasteLaunchFacts.KEYS },
+        )
     }
 
     @Test

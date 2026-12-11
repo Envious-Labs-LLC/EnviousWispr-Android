@@ -156,6 +156,13 @@ class AutoPasteLaunchFactsTest {
         assertEquals("switched_off", AutoPasteLaunchFacts.state(coldGranted, coldSnapshot!!))
         assertEquals(0L, currentTime - loadStart)
 
+        // REVERT: return the snapshot the wait produced instead of reading it again after the switch read.
+        val moving = MutableStateFlow(PasteLifecycle(false, available(LastServiceStop.UNCLEAN)))
+        val (_, afterRead) = AutoPasteLaunchFacts.afterMarker({}, moving) {
+            moving.value = PasteLifecycle(true, available(LastServiceStop.UNCLEAN)); true
+        }
+        assertEquals("the snapshot is read after the switch", true, afterRead!!.bound)
+
         val (threw, kept) = AutoPasteLaunchFacts.afterMarker({ error("load failed") }, stalled) { error("read failed") }
         assertNull("a failed switch read is absent", threw)
         assertEquals("the snapshot survives a failed load and read", PasteLifecycle(false, loading), kept)

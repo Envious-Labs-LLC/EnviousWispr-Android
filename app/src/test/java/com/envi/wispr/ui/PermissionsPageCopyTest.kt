@@ -87,7 +87,9 @@ class PermissionsPageCopyTest {
      * shows the App info button only after battery use was READ as not Unrestricted; a null fact (unread;
      * ReadinessViewModel also maps a failed read to null, not tested here) or true leaves the card as it was. This covers the copy and the flag through the overload the Permissions page calls,
      * not the rendered button. REVERT: show it on `null` too, drop it from one state, leave the fact out of
-     * `withPermissionFacts`, or drop `batteryUnrestricted` from the page's `calmAutoPasteNotice` call.
+     * `withPermissionFacts`, or drop `batteryUnrestricted` from the `autoPasteNotice` call inside the
+     * three-argument `calmAutoPasteNotice`. The Permissions page dropping the notice or its flag before rendering is
+     * not tested.
      */
     @Test
     fun batteryHelpIsAddedToBothCalmCardsOnlyOnAReadFalse() {

@@ -33,7 +33,9 @@ class PermissionsPageCopyTest {
         cards.forEach { (autoPaste, card) -> assertEquals("card for $autoPaste", card, autoPasteNotice(autoPaste, shortcutOn = false)) }
 
         val rows = mapOf(
-            AutoPasteAvailability.LIVE to "Ready for side-button dictation",
+            // REVERT the #622 suffix: a user who opens the app after Android's later notice finds no explanation.
+            AutoPasteAvailability.LIVE to "Ready for side-button dictation. If Android tells you EnviousWispr has full " +
+                "device access, that is its standard check for accessibility apps.",
             AutoPasteAvailability.NOT_PERMITTED to "Needs accessibility permission",
             AutoPasteAvailability.PERMITTED_NOT_RUNNING to
                 "Turned on but not connected. Words will not go into the field until it reconnects.",

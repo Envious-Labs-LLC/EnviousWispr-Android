@@ -765,8 +765,13 @@ private fun baseAutoPasteNotice(autoPaste: AutoPasteAvailability, shortcutOn: Bo
 }
 
 /** The Permissions page's auto-paste row, per state. */
+/** The ready row's explanation of Android's later notice (#622). */
+internal const val AUTO_PASTE_READY_NOTICE =
+    ". If Android tells you EnviousWispr has full device access, that is its standard check for accessibility apps."
+
 internal fun autoPasteRowSubtitle(autoPaste: AutoPasteAvailability): String = when (autoPaste) {
-    AutoPasteAvailability.LIVE -> "Ready for side-button dictation"
+    // Android's notice can arrive hours after auto-paste is back on, when no card shows (#622 code review r5).
+    AutoPasteAvailability.LIVE -> "Ready for side-button dictation" + AUTO_PASTE_READY_NOTICE
     AutoPasteAvailability.PERMITTED_NOT_RUNNING ->
         "Turned on but not connected. Words will not go into the field until it reconnects."
     AutoPasteAvailability.NOT_PERMITTED -> "Needs accessibility permission"

@@ -243,8 +243,13 @@ the PR.
 
 Production gate (code review r4): the public privacy policy (Mac repo `website/src/pages/privacy-policy.astro`,
 published at enviouswispr.com/privacy-policy, Section 12) does not yet name the app's last exit reason and age or
-its background status. Update it to match `TELEMETRY_SUMMARY` before any build carrying these fields is promoted to
-production. Internal testing is not blocked; the PR lists this as an open release gate.
+its background status. Update it to match `TELEMETRY_SUMMARY` before the first Play build that sends these fields,
+internal testing included, because internal builds carry the PostHog key (code review r5). Publishing the website
+is public content: founder approval required; the PR lists this as an open release gate until it is published.
+
+The ready auto-paste row also explains Android's notice, because that notice can arrive hours after auto-paste is
+back on, when no card shows (code review r5): "Ready for side-button dictation. If Android tells you EnviousWispr
+has full device access, that is its standard check for accessibility apps." 
 
 ### 3.4 Battery: founder chose Granola's approach (2026-12-10)
 Research (2026-12-10, sources in §15): Samsung documents three lists (Sleeping, Deep sleeping, Never sleeping)

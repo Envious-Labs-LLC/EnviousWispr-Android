@@ -135,6 +135,16 @@ class AutoPasteLaunchFactsTest {
         assertEquals("on", AutoPasteLaunchFacts.state(grantedNow, latest!!))
         assertEquals(true, latest.bound)
 
+        // REVERT: drop load() from afterMarker. A cold start that only opens the tile starts no other read, so the
+        // recorded switch-off would wait out the bound and report unknown.
+        val cold = MutableStateFlow(PasteLifecycle(false, loading))
+        val loadStart = currentTime
+        val (coldGranted, coldSnapshot) = AutoPasteLaunchFacts.afterMarker(
+            { cold.value = PasteLifecycle(false, available(LastServiceStop.UNCLEAN)) }, cold,
+        ) { false }
+        assertEquals("switched_off", AutoPasteLaunchFacts.state(coldGranted, coldSnapshot!!))
+        assertEquals(0L, currentTime - loadStart)
+
         val (threw, kept) = AutoPasteLaunchFacts.afterMarker({ error("load failed") }, stalled) { error("read failed") }
         assertNull("a failed switch read is absent", threw)
         assertEquals("the snapshot survives a failed load and read", PasteLifecycle(false, loading), kept)

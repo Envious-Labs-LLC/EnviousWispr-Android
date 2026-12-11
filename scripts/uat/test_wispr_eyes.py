@@ -550,12 +550,15 @@ def test_pick_one_groups():
             state.update(CHIP_START)
 
             # A lost tap (selection unchanged) must expire the deadline and refuse instead of spinning forever.
-            # Bound virtual sleeps independently so a broken deadline check fails this case immediately.
+            # Bound virtual sleeps independently so a broken deadline check fails this case immediately, and
+            # measure `_group_settled()` directly so `tap()` settling cannot mask a shifted polling deadline.
             lost_presses = []
             eyes._adb = chip_phone(state, lost_presses, ignore=["Casual"])
             lost_saved_time = eyes.time
+            lost_saved_settled = eyes._group_settled
             lost_sleeps = {"count": 0}
             lost_clock = {"t": lost_saved_time.monotonic()}
+            settle_durations = []
 
             def _bounded_lost_sleep(seconds):
                 lost_sleeps["count"] += 1
@@ -563,25 +566,33 @@ def test_pick_one_groups():
                     raise AssertionError("lost-tap waiter exceeded 100 polls without honoring deadline")
                 lost_clock["t"] += max(0.0, float(seconds))
 
+            def _timed_group_settled(*args, **kwargs):
+                t0 = eyes.time.monotonic()
+                try:
+                    return lost_saved_settled(*args, **kwargs)
+                finally:
+                    settle_durations.append(eyes.time.monotonic() - t0)
+
             import types as _lost_types
             eyes.time = _lost_types.SimpleNamespace(
                 sleep=_bounded_lost_sleep,
                 monotonic=lambda: lost_clock["t"],
                 time=lost_saved_time.time,
             )
-            lost_start = eyes.time.monotonic()
+            eyes._group_settled = _timed_group_settled
             try:
                 choose("Casual", where="AI Polish")
-                check("a lost tap in a pick-one group attempts the tap and waits out the deadline", False, state)
+                check("a lost tap in a pick-one group attempts the tap and hits the exact polling deadline", False, state)
             except AssertionError as why:
-                check("a lost tap in a pick-one group attempts the tap and waits out the deadline", False, str(why))
+                check("a lost tap in a pick-one group attempts the tap and hits the exact polling deadline", False, str(why))
             except eyes.Blocked as refusal:
-                lost_elapsed = eyes.time.monotonic() - lost_start
-                check("a lost tap in a pick-one group attempts the tap and waits out the deadline",
-                      lost_presses == ["Casual"] and lost_elapsed >= 1.2
+                check("a lost tap in a pick-one group attempts the tap and hits the exact polling deadline",
+                      lost_presses == ["Casual"] and len(settle_durations) == 1
+                      and 1.2 <= settle_durations[0] <= 1.35
                       and "Casual" in str(refusal) and not state["Casual"],
-                      (lost_presses, lost_elapsed, refusal, state))
+                      (lost_presses, settle_durations, refusal, state))
             finally:
+                eyes._group_settled = lost_saved_settled
                 eyes.time = lost_saved_time
             clear_book()
             state.update(CHIP_START)

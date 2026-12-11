@@ -317,7 +317,11 @@ val prepareMnnSource by tasks.registering(PrepareMnnSourceTask::class) {
 }
 
 tasks.configureEach {
-    if (name.startsWith("configureCMake") || name.startsWith("buildCMake")) {
+    if (
+        name.startsWith("configureCMake") ||
+        name.startsWith("buildCMake") ||
+        name.startsWith("externalNativeBuildClean")
+    ) {
         dependsOn(prepareMnnSource)
     }
 }

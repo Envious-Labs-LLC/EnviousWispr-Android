@@ -95,7 +95,9 @@ class AutoPasteLaunchFactsTest {
         val staged = PasteLifecycle(true, loading)
         val stalled = MutableStateFlow(staged)
         val result = AutoPasteLaunchFacts.awaitMarker(stalled, AutoPasteLaunchFacts.MARKER_WAIT_MS)
-        assertEquals(AutoPasteLaunchFacts.MARKER_WAIT_MS, currentTime)
+        // An independent literal (code review r2): raising the production bound fails here, because crash-report
+        // conversion and interrupted-take recovery run after the launch row in the same coroutine.
+        assertEquals(2_000L, currentTime)
         assertEquals("the staged snapshot itself, binding kept", staged, result)
 
         val arriving = MutableStateFlow(PasteLifecycle(false, loading))

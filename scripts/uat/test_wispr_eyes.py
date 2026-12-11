@@ -3805,11 +3805,27 @@ def test_issue_440_uat_reliability():
             # its deadline when the banner never appears instead of hanging on a frozen clock.
             practice["landed"], practice["finish_enabled"], practice["completed"] = False, False, False
             eyes.debug_insert = lambda sentence, target_package=None, expected_final=None: ["VERIFIED: inserted into practice box"]
-            prac_missing = eyes.check_practice("hello world", expected_final="hello world", finish=False, use_debug_insert=True, wait_s=0.5)
-            check("check_practice fails promptly after check_downloads when banner stays absent",
-                  any(l.startswith("ISSUE:") for l in prac_missing),
-                  prac_missing)
-            eyes.debug_insert = fake_debug_insert
+            missing_saved_sleep = eyes.time.sleep
+            missing_sleeps = {"count": 0}
+
+            def _bounded_missing_sleep(seconds):
+                missing_sleeps["count"] += 1
+                if missing_sleeps["count"] > 100:
+                    raise AssertionError("missing-banner waiter exceeded 100 polls without honoring deadline")
+                return missing_saved_sleep(seconds)
+
+            eyes.time.sleep = _bounded_missing_sleep
+            try:
+                prac_missing = eyes.check_practice("hello world", expected_final="hello world", finish=False, use_debug_insert=True, wait_s=0.5)
+                check("check_practice fails promptly after check_downloads when banner stays absent",
+                      "ISSUE: onboarding practice did not show 'Nice, that worked!'" in prac_missing
+                      and "ISSUE: 'Finish setup' stayed disabled after practice dictation" in prac_missing,
+                      prac_missing)
+            except AssertionError as why:
+                check("check_practice fails promptly after check_downloads when banner stays absent", False, str(why))
+            finally:
+                eyes.time.sleep = missing_saved_sleep
+                eyes.debug_insert = fake_debug_insert
 
             # ---- 4c. check_clipboard configures Clipboard switches, keeps target open until read, then restores ----
             clip_state = {

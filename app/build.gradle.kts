@@ -124,6 +124,18 @@ abstract class BuildDictionaryTokenizerTask : DefaultTask() {
     @TaskAction
     fun build() {
         execOperations.exec {
+            // Strip ambient Cargo/Rust overrides so cached and fresh builds always share identical settings.
+            environment.keys.removeAll {
+                it == "RUSTFLAGS" ||
+                    it == "CARGO_ENCODED_RUSTFLAGS" ||
+                    it == "CARGO_BUILD_RUSTFLAGS" ||
+                    it == "RUSTC" ||
+                    it == "RUSTC_WRAPPER" ||
+                    it == "RUSTC_WORKSPACE_WRAPPER" ||
+                    it == "CARGO_INCREMENTAL" ||
+                    it.startsWith("CARGO_PROFILE_RELEASE_") ||
+                    it.endsWith("_RUSTFLAGS")
+            }
             commandLine(
                 "bash",
                 buildScript.get().asFile.absolutePath,

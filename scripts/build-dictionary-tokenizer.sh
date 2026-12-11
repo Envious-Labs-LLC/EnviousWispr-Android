@@ -78,6 +78,11 @@ case "$rustc_version" in
 esac
 
 cd "$project_root/native/dictionary-tokenizer"
+# Run Cargo under a controlled environment so ambient RUSTFLAGS/RUSTC wrappers cannot poison cached outputs.
+unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS \
+    CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS \
+    RUSTC RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER CARGO_INCREMENTAL \
+    CARGO_PROFILE_RELEASE_OPT_LEVEL CARGO_PROFILE_RELEASE_LTO CARGO_PROFILE_RELEASE_CODEGEN_UNITS
 CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$android_linker" \
     CC_aarch64_linux_android="$android_linker" \
     CARGO_TARGET_DIR="$cargo_output" \

@@ -1,5 +1,7 @@
 name: PR check
 on:
+  push:
+    branches: [main]
   pull_request:
     branches: [main]
     # `edited` so RETARGETING a PR onto main starts the check without needing a
@@ -9,9 +11,9 @@ on:
 permissions:
   contents: read
 concurrency:
-  # One run per PR; a new push cancels the superseded run.
-  group: pr-check-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  # One run per PR; a new push cancels the superseded run. Pushes to main populate the Gradle cache cleanly.
+  group: pr-check-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   # The single required status. It ALWAYS reports (docs-only PRs report a skip and
   # pass), so branch protection can require exactly this one check.
@@ -31,7 +33,7 @@ jobs:
       - name: Classify changes
         id: classify
         run: |
-          CLASS=$(bash scripts/ci/classify-changes.sh "${{ github.event.pull_request.base.sha }}")
+          CLASS=$(bash scripts/ci/classify-changes.sh "${{ github.event.pull_request.base.sha || github.event.before }}")
           echo "class=$CLASS" >> "$GITHUB_OUTPUT"
           echo "Change class: $CLASS"
       - if: steps.classify.outputs.class == 'build'

@@ -171,7 +171,7 @@ internal data class AutoPasteLaunchFacts(
             else -> STATE_OFF
         }
 
-        /** The recorded stop, absent while bound (a running service holds UNCLEAN) and while the marker is unread. */
+        /** The recorded stop, absent while bound (whatever the marker says) and while the marker is unread. */
         fun stop(lifecycle: PasteLifecycle): String? {
             if (lifecycle.bound) return null
             val marker = lifecycle.marker as? StopMarkerState.Available ?: return null

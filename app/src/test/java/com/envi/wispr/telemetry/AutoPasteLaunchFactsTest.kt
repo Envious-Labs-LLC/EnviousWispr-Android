@@ -32,7 +32,12 @@ class AutoPasteLaunchFactsTest {
      */
     @Test
     fun theStateTokenNeverGuesses() {
-        assertNull("a permission read that threw is absent, never off", AutoPasteLaunchFacts.state(null, PasteLifecycle()))
+        val markers = listOf(loading, StopMarkerState.Unavailable) + LastServiceStop.entries.map { available(it) }
+        for (bound in listOf(false, true)) {
+            for (marker in markers) {
+                assertNull("a permission read that threw is absent, never off ($bound, $marker)", AutoPasteLaunchFacts.state(null, PasteLifecycle(bound, marker)))
+            }
+        }
         for (marker in listOf(loading, StopMarkerState.Unavailable, available(LastServiceStop.UNCLEAN))) {
             assertEquals("granted, unbound, $marker", "on", AutoPasteLaunchFacts.state(true, PasteLifecycle(false, marker)))
             assertEquals("granted, bound, $marker", "on", AutoPasteLaunchFacts.state(true, PasteLifecycle(true, marker)))
@@ -46,10 +51,13 @@ class AutoPasteLaunchFactsTest {
         assertEquals(AutoPasteLaunchFacts.STATES, producedStates())
     }
 
-    /** REVERT: report the marker while bound (a running service always reads UNCLEAN). */
+    /**
+     * REVERT: report the marker while bound. Every marker value can be seen while bound (connecting sets the binding
+     * before the marker is armed), so all three are checked.
+     */
     @Test
     fun theStopIsReportedOnlyWhenUnboundAndRead() {
-        assertNull(AutoPasteLaunchFacts.stop(PasteLifecycle(true, available(LastServiceStop.UNCLEAN))))
+        for (stop in LastServiceStop.entries) assertNull("bound, $stop", AutoPasteLaunchFacts.stop(PasteLifecycle(true, available(stop))))
         assertNull(AutoPasteLaunchFacts.stop(PasteLifecycle(false, loading)))
         assertNull(AutoPasteLaunchFacts.stop(PasteLifecycle(false, StopMarkerState.Unavailable)))
         assertEquals("unclean", AutoPasteLaunchFacts.stop(PasteLifecycle(false, available(LastServiceStop.UNCLEAN))))
@@ -158,12 +166,11 @@ class AutoPasteLaunchFactsTest {
         assertEquals("switched_off", AutoPasteLaunchFacts.state(coldGranted, coldSnapshot!!))
         assertEquals(0L, currentTime - loadStart)
 
-        // REVERT: return the snapshot the wait produced instead of reading it again after the switch read.
-        val moving = MutableStateFlow(PasteLifecycle(false, available(LastServiceStop.UNCLEAN)))
-        val (_, afterRead) = AutoPasteLaunchFacts.afterMarker({}, moving) {
-            moving.value = PasteLifecycle(true, available(LastServiceStop.UNCLEAN)); true
-        }
-        assertEquals("the snapshot is read after the switch", true, afterRead!!.bound)
+        // REVERT: return the snapshot the wait produced (or any field of it) instead of reading it again after the switch.
+        val moving = MutableStateFlow(PasteLifecycle(false, available(LastServiceStop.CLEAN)))
+        val newer = PasteLifecycle(true, available(LastServiceStop.UNCLEAN))
+        val (_, afterRead) = AutoPasteLaunchFacts.afterMarker({}, moving) { moving.value = newer; true }
+        assertEquals("the whole snapshot is read after the switch", newer, afterRead)
 
         val (threw, kept) = AutoPasteLaunchFacts.afterMarker({ error("load failed") }, stalled) { error("read failed") }
         assertNull("a failed switch read is absent", threw)

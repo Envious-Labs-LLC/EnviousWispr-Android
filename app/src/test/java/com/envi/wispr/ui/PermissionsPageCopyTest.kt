@@ -88,7 +88,8 @@ class PermissionsPageCopyTest {
      * shows the App info button only after battery use was READ as not Unrestricted; a null fact (unread;
      * ReadinessViewModel also maps a failed read to null, not tested here) or true leaves the card as it was. It
      * compares the whole returned notice (copy and flag) from `autoPasteNotice` and from the three-argument
-     * `calmAutoPasteNotice` the Permissions page calls, for both shortcut states; not the rendered button. REVERT: show it on `null` too, drop it from one state, leave the fact out of
+     * `calmAutoPasteNotice` the Permissions page calls, for both shortcut states, in one ready, AI Polish Off fixture
+     * (cloud and on-device polish modes are not checked here); not the rendered button. REVERT: show it on `null` too, drop it from one state, leave the fact out of
      * `withPermissionFacts`, or drop `batteryUnrestricted` from the `autoPasteNotice` call inside the
      * three-argument `calmAutoPasteNotice`. The Permissions page dropping the notice or its flag before rendering is
      * not tested.

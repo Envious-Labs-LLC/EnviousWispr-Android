@@ -35,7 +35,7 @@ class PostHogSchemaTest {
 
     private fun kept(key: String, value: String): Boolean = PayloadSanitizer.sanitizeValue(key, value) == value
 
-    private fun assertKept(key: String, value: String) = assertTrue("$key=$value must leave", kept(key, value))
+    private fun assertKept(key: String, value: String) = assertTrue("$key=$value must be accepted by the sanitizer", kept(key, value))
 
     /** The keys that only ever carry a number or a boolean: no string rule, so no string at all. */
     private val numberOrBooleanKeys = setOf(
@@ -52,7 +52,7 @@ class PostHogSchemaTest {
     )
 
     @Test
-    fun everyAllowedKeyIsEitherNumberOnlyOrHasAStringRule() {
+    fun everyAllowedKeyIsEitherNumberOrBooleanOrHasAStringRule() {
         val ruled = PostHogSchema.values.keys
         assertEquals("the two lists are disjoint", emptySet<String>(), numberOrBooleanKeys intersect ruled)
         assertEquals("every rule is for an allowed key", emptySet<String>(), ruled - PayloadSanitizer.allowedKeys)
@@ -245,10 +245,10 @@ class PostHogSchemaTest {
     /**
      * Observability Contract (#622). The token loop checks that the sanitizer accepts every token the pure producers
      * return under its key and rejects a stray word; it calls `sanitizeValue` directly, not the launch row. The row
-     * fixtures check the launch row for one fully read set, an empty set, and each fact set alone (the others null), so
-     * no fact is sent unless it was read. The exact allowed sets are not pinned, the four booleans have no type rule,
+     * fixtures check the launch row for two fully read sets with opposite booleans, an empty set, and each fact set
+     * alone (the others null); other combinations are not checked. The exact allowed sets are not pinned, the four booleans have no type rule,
      * and that `read` turns a failed read into null is not tested here. REVERT: drop a key from the allowlist or a
-     * value from its rule, or default one fact when another is present.
+     * value from its rule, flip a measured boolean, or default a fact when exactly one other fact is present.
      */
     @Test
     fun theAutoPasteFactsLeaveWhenReadAndAreAbsentWhenNot() {
@@ -281,6 +281,15 @@ class PostHogSchemaTest {
                 "battery_unrestricted" to false, "background_restricted" to true, "standby_bucket" to "rare",
             ),
             row.filterKeys { it in AutoPasteLaunchFacts.KEYS },
+        )
+        val flipped = AutoPasteLaunchFacts("off", true, "clean", "package_updated", "older", false, true, false, "active")
+        assertEquals(
+            mapOf(
+                "auto_paste_state" to "off", "service_bound" to true, "last_service_stop" to "clean",
+                "previous_exit_reason" to "package_updated", "previous_exit_age_h" to "older", "a11y_shortcut_on" to false,
+                "battery_unrestricted" to true, "background_restricted" to false, "standby_bucket" to "active",
+            ),
+            launched(flipped).filterKeys { it in AutoPasteLaunchFacts.KEYS },
         )
         assertEquals("nothing read, nothing sent", emptySet<String>(), launched(AutoPasteLaunchFacts()).keys intersect AutoPasteLaunchFacts.KEYS.toSet())
         // Literal expectations, independent of `properties()` (a derived expectation let a defaulting mutation pass).

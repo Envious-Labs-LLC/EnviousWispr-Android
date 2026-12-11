@@ -28,8 +28,8 @@ import org.junit.Test
 
 /**
  * Product-outcome test (#307): when this fails, either a stray word can ride under a PostHog field, or a value the
- * app really sends is dropped from its row. Each value is made by its REAL producer, then sanitized. The #622 test
- * below is an Observability Contract.
+ * app really sends is dropped from its row. Token-loop values are made by their REAL producer, then sanitized; row
+ * fixtures supply values by hand. The #622 test below is an Observability Contract.
  */
 class PostHogSchemaTest {
 
@@ -37,7 +37,10 @@ class PostHogSchemaTest {
 
     private fun assertKept(key: String, value: String) = assertTrue("$key=$value must be accepted by the sanitizer", kept(key, value))
 
-    /** The keys that only ever carry a number or a boolean: no string rule, so no string at all. */
+    /**
+     * Keys meant for numbers or booleans. The tests check that they have no string rule and that a sample string is
+     * rejected; they do not enforce the field types.
+     */
     private val numberOrBooleanKeys = setOf(
         "app_build", "telemetry_policy_version",
         "live_after_ms", "recording_s", "asr_ms", "asr_chars", "peak_amplitude", "polish_ms", "polish_status",
@@ -246,7 +249,7 @@ class PostHogSchemaTest {
      * Observability Contract (#622). The token loop checks that the sanitizer keeps every token the pure producers
      * return for the listed fixture inputs (all states and stops; exit codes 0..20; five ages; seven standby values)
      * and rejects a stray word; it calls `sanitizeValue` directly, not the launch row. The row
-     * fixtures check the launch row for two fully read sets with opposite booleans, an empty set, and each fact set
+     * fixtures check the launch row for two fully populated sets with opposite booleans, an empty set, and each fact set
      * alone (the others null); other combinations are not checked. The exact allowed sets are not pinned, the four booleans have no type rule,
      * and that `read` turns a failed read into null is not tested here. REVERT: drop a key from the allowlist or a
      * value from its rule, flip a measured boolean, or default a fact when exactly one other fact is present.

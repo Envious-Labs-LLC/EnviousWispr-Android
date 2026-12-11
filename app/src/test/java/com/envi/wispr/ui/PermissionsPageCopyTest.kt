@@ -8,10 +8,11 @@ import org.junit.Test
 
 /**
  * PRODUCT OUTCOME. These tests check the copy helpers the Permissions page renders from (`autoPasteNotice`,
- * `calmAutoPasteNotice`, the readiness row subtitle), not the rendered screen. When this fails, those helpers return
- * copy that tells a user whose auto-paste Android switched off to finish first-time setup, or claims a cause it cannot
- * know (#131), or (#622) omits that Android's notice is expected, or adds the battery tip when battery use was not
- * read. Literals rather than the code that renders them: the #131 rows are the founder's approved wording (Gate 2, 2026-10-01); the #622 notice and battery
+ * `calmAutoPasteNotice`, the readiness row subtitle), not the rendered screen. These tests check the expected copy and battery
+ * flag the helpers return for the supplied facts. When this fails, for example, a helper tells a user whose
+ * auto-paste Android switched off to finish first-time setup, or claims a cause it cannot know (#131), or (#622)
+ * omits that Android's notice is expected, adds the battery tip or flag when the supplied fact is not `false`, or
+ * drops them when it is. Literals rather than the code that renders them: the #131 rows are the founder's approved wording (Gate 2, 2026-10-01); the #622 notice and battery
  * rows are the plan's copy approved at Gate 2 on 2026-12-10, and the ready-row suffix was added in code review.
  */
 class PermissionsPageCopyTest {

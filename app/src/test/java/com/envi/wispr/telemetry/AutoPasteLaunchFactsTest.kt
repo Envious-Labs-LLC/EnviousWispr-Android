@@ -154,9 +154,9 @@ class AutoPasteLaunchFactsTest {
     @Test
     fun theLaunchOrderingWaitsAtMostTwoSecondsThenReadsTheSwitchWithTheLatestSnapshot() = runTest {
         val stalled = MutableStateFlow(PasteLifecycle(false, loading))
-        var readAt = -1L
-        val (granted, snapshot) = AutoPasteLaunchFacts.afterMarker({}, stalled) { readAt = currentTime; false }
-        assertEquals(2_000L, readAt)
+        val readsAt = mutableListOf<Long>()
+        val (granted, snapshot) = AutoPasteLaunchFacts.afterMarker({}, stalled) { readsAt += currentTime; false }
+        assertEquals("one switch read, at the end of the wait", listOf(2_000L), readsAt)
         assertEquals(false, granted)
         assertEquals(PasteLifecycle(false, loading), snapshot)
 

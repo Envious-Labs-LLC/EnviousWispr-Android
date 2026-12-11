@@ -1,0 +1,121 @@
+package com.envi.wispr.telemetry
+
+import com.envi.wispr.paste.AccessibilityShortcut
+import com.envi.wispr.paste.LastServiceStop
+import com.envi.wispr.paste.PasteLifecycle
+import com.envi.wispr.paste.StopMarkerState
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.currentTime
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+/**
+ * PRODUCT OUTCOME (#622). When this fails, the PostHog columns that say why auto-paste went off lie: a granted
+ * phone reads as switched off, a failed read reads as off, a helper process's death is blamed, or the launch row
+ * stalls the crash and interrupted-take reports behind it.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class AutoPasteLaunchFactsTest {
+
+    private val loading = StopMarkerState.Loading
+    private fun available(stop: LastServiceStop) = StopMarkerState.Available(stop)
+
+    /** REVERT: map a granted unbound snapshot to anything but `on`, or a failed read to `off`. */
+    @Test
+    fun theStateComesFromOneSnapshotAndNeverGuesses() {
+        assertNull("a permission read that threw is absent, never off", AutoPasteLaunchFacts.state(null, PasteLifecycle()))
+        for (marker in listOf(loading, StopMarkerState.Unavailable, available(LastServiceStop.UNCLEAN))) {
+            assertEquals("granted, unbound, $marker", "on", AutoPasteLaunchFacts.state(true, PasteLifecycle(false, marker)))
+            assertEquals("granted, bound, $marker", "on", AutoPasteLaunchFacts.state(true, PasteLifecycle(true, marker)))
+        }
+        assertEquals("unknown", AutoPasteLaunchFacts.state(false, PasteLifecycle(false, loading)))
+        assertEquals("unknown", AutoPasteLaunchFacts.state(false, PasteLifecycle(false, StopMarkerState.Unavailable)))
+        assertEquals("switched_off", AutoPasteLaunchFacts.state(false, PasteLifecycle(false, available(LastServiceStop.UNCLEAN))))
+        assertEquals("off", AutoPasteLaunchFacts.state(false, PasteLifecycle(false, available(LastServiceStop.CLEAN))))
+        assertEquals("off", AutoPasteLaunchFacts.state(false, PasteLifecycle(false, available(LastServiceStop.NEVER))))
+        assertEquals("a bound service is not switched off", "off", AutoPasteLaunchFacts.state(false, PasteLifecycle(true, available(LastServiceStop.UNCLEAN))))
+        assertEquals(AutoPasteLaunchFacts.STATES, producedStates())
+    }
+
+    /** REVERT: report the marker while bound (a running service always reads UNCLEAN). */
+    @Test
+    fun theStopIsReportedOnlyWhenUnboundAndRead() {
+        assertNull(AutoPasteLaunchFacts.stop(PasteLifecycle(true, available(LastServiceStop.UNCLEAN))))
+        assertNull(AutoPasteLaunchFacts.stop(PasteLifecycle(false, loading)))
+        assertNull(AutoPasteLaunchFacts.stop(PasteLifecycle(false, StopMarkerState.Unavailable)))
+        assertEquals("unclean", AutoPasteLaunchFacts.stop(PasteLifecycle(false, available(LastServiceStop.UNCLEAN))))
+        assertEquals(AutoPasteLaunchFacts.STOPS, producedStops())
+    }
+
+    /** REVERT: drop the process-name filter, and the helper process's newer death is chosen. */
+    @Test
+    fun onlyTheMainProcessesNewestExitCounts() {
+        val records = listOf("com.envi.wispr:asr" to 4, "com.envi.wispr" to 10, "com.envi.wispr" to 16)
+        assertEquals("com.envi.wispr" to 10, AutoPasteLaunchFacts.newestMain(records, "com.envi.wispr") { it.first })
+        assertNull(AutoPasteLaunchFacts.newestMain(listOf("com.envi.wispr:polish" to 3), "com.envi.wispr") { it.first })
+    }
+
+    @Test
+    fun everyPublicReasonHasItsTokenAndAnUnknownCodeIsVisible() {
+        assertEquals(17, ExitReason.entries.size)
+        assertEquals((0..16).toList(), ExitReason.entries.map { it.code })
+        assertEquals("user_requested", ExitReason.token(10))
+        assertEquals("package_updated", ExitReason.token(16))
+        assertEquals("freezer", ExitReason.token(14))
+        assertEquals("other_code", ExitReason.token(17))
+        assertEquals("other_code", ExitReason.token(-1))
+    }
+
+    @Test
+    fun ageAndBucketTokens() {
+        assertEquals(listOf("lt1", "lt1", "lt24", "lt168", "older"), listOf(0L, 3_599_999L, 3_600_000L, 86_400_000L, 604_800_000L).map { AutoPasteLaunchFacts.ageBucket(it) })
+        assertNull("a clock change is not measured", AutoPasteLaunchFacts.ageBucket(-1))
+        assertEquals(listOf("active", "working_set", "frequent", "rare", "restricted", "other"), listOf(10, 20, 30, 40, 45, 50).map { AutoPasteLaunchFacts.bucket(it) })
+    }
+
+    /** REVERT: treat a key that threw as not assigned, and an unreadable phone reports `false`. */
+    @Test
+    fun aShortcutReadThatThrowsCannotRuleOutAssignment() {
+        val ours = setOf("com.envi.wispr/.paste.PasteAccessibilityService")
+        val ok = { value: String? -> Result.success(value) }
+        val threw = Result.failure<String?>(SecurityException())
+        assertEquals(true, AccessibilityShortcut.assignment(listOf(threw, ok("com.envi.wispr/.paste.PasteAccessibilityService"), ok(null)), ours))
+        assertNull(AccessibilityShortcut.assignment(listOf(threw, ok("other/.Svc"), ok(null)), ours))
+        assertEquals(false, AccessibilityShortcut.assignment(listOf(ok(null), ok("other/.Svc"), ok("")), ours))
+    }
+
+    /** REVERT: remove the bound, and the launch row (and the jobs after it) waits on a marker that never loads. */
+    @Test
+    fun aStalledMarkerAddsAtMostTheBound() = runTest {
+        val stalled = MutableStateFlow(PasteLifecycle(true, loading))
+        val result = AutoPasteLaunchFacts.awaitMarker(stalled, AutoPasteLaunchFacts.MARKER_WAIT_MS)
+        assertEquals(AutoPasteLaunchFacts.MARKER_WAIT_MS, currentTime)
+        assertEquals("the current snapshot, granted stays on", "on", AutoPasteLaunchFacts.state(true, result))
+
+        val arriving = MutableStateFlow(PasteLifecycle(false, loading))
+        val start = currentTime
+        val waiting = async { AutoPasteLaunchFacts.awaitMarker(arriving, AutoPasteLaunchFacts.MARKER_WAIT_MS) }
+        advanceTimeBy(500)
+        arriving.value = PasteLifecycle(false, available(LastServiceStop.UNCLEAN))
+        assertEquals("switched_off", AutoPasteLaunchFacts.state(false, waiting.await()))
+        assertEquals(500L, currentTime - start)
+    }
+
+    companion object {
+        /** Every state the producer returns over the snapshot space; the schema test reuses it. */
+        fun producedStates(): Set<String> {
+            val markers = listOf(StopMarkerState.Loading, StopMarkerState.Unavailable) + LastServiceStop.entries.map { StopMarkerState.Available(it) }
+            return listOf(true, false).flatMap { granted ->
+                listOf(true, false).flatMap { bound -> markers.mapNotNull { AutoPasteLaunchFacts.state(granted, PasteLifecycle(bound, it)) } }
+            }.toSet()
+        }
+
+        fun producedStops(): Set<String> =
+            LastServiceStop.entries.mapNotNull { AutoPasteLaunchFacts.stop(PasteLifecycle(false, StopMarkerState.Available(it))) }.toSet()
+    }
+}

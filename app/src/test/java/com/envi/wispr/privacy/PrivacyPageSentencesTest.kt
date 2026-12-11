@@ -16,4 +16,11 @@ class PrivacyPageSentencesTest {
             PrivacyDisclosures.ON_DEVICE_SUMMARY,
         )
     }
+
+    /** #622: the launch row's new auto-paste and battery facts are named where the user reads what leaves. */
+    @Test fun theTelemetrySummaryNamesTheAutoPasteFacts() {
+        val expected = "whether auto-paste is on and connected, its recorded stop status, the app’s most recent recorded exit reason " +
+            "and approximate age, whether the accessibility shortcut is assigned, and the app’s battery and background status"
+        assertEquals(true, PrivacyDisclosures.TELEMETRY_SUMMARY.contains(expected))
+    }
 }

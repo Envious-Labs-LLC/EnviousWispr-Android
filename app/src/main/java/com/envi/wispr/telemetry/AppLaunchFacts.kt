@@ -40,6 +40,8 @@ internal object AppLaunchFacts {
         }
         val localPolishModel = selectedLocalModel?.wire ?: UNKNOWN
         val customWords = runCatching { CustomTermRepository(context).list().size }.getOrNull()
+        // Read once (#622): the legacy field keeps its false fallback; the auto-paste facts see the failure.
+        val accessibilityRead = runCatching { AccessibilityPermission.isGranted(context) }.getOrNull()
         return AnalyticsEvent.AppLaunched(
             deviceModel = Build.MODEL.orEmpty(),
             osVersion = Build.VERSION.RELEASE.orEmpty(),
@@ -48,13 +50,14 @@ internal object AppLaunchFacts {
             modelsReady = runCatching {
                 isModelsReady(selectedLocalModel) { descriptor -> ModelStorage.usable(context, descriptor) != null }
             }.getOrDefault(false),
-            accessibilityGranted = runCatching { AccessibilityPermission.isGranted(context) }.getOrDefault(false),
+            accessibilityGranted = accessibilityRead ?: false,
             micGranted = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED,
             onboardingComplete = preferences?.onboardingComplete ?: false,
             customWordsCount = customWords,
             installSource = InstallSource.of(context),
             testLab = runCatching { Settings.System.getString(context.contentResolver, FIREBASE_TEST_LAB) == "true" }.getOrDefault(false),
             settings = settingsProjection(preferences, policy, localPolishModel),
+            autoPaste = AutoPasteLaunchFacts.read(context, accessibilityRead),
         )
     }
 

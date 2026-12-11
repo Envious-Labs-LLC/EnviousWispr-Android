@@ -18,9 +18,29 @@ internal object AccessibilityShortcut {
     val KEYS = listOf("accessibility_button_targets", "accessibility_shortcut_target_service", "accessibility_gesture_targets")
 
     fun assignedToUs(context: Context): Boolean {
-        val component = ComponentName(context, PasteAccessibilityService::class.java)
-        val ours = setOf(component.flattenToString(), component.flattenToShortString())
+        val ours = ours(context)
         return KEYS.any { key -> names(runCatching { Settings.Secure.getString(context.contentResolver, key) }.getOrNull(), ours) }
+    }
+
+    /**
+     * The same reads with the failure kept (#622): true when any key names us, null when a key threw and none named
+     * us (assignment cannot be ruled out), false otherwise. A returned null value cannot be told from an unset key.
+     */
+    fun assignment(context: Context): Boolean? {
+        val ours = ours(context)
+        return assignment(KEYS.map { key -> runCatching { Settings.Secure.getString(context.contentResolver, key) } }, ours)
+    }
+
+    /** Pure core of [assignment]: one read result per key. */
+    fun assignment(reads: List<Result<String?>>, ours: Set<String>): Boolean? = when {
+        reads.any { read -> read.getOrNull()?.let { names(it, ours) } == true } -> true
+        reads.any { it.isFailure } -> null
+        else -> false
+    }
+
+    private fun ours(context: Context): Set<String> {
+        val component = ComponentName(context, PasteAccessibilityService::class.java)
+        return setOf(component.flattenToString(), component.flattenToShortString())
     }
 
     /** Whether [value], a `:`-separated component list, names one of [ours]; parsed as `AccessibilityPermission` does. */

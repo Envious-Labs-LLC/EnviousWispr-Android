@@ -1,7 +1,9 @@
 import org.gradle.api.DefaultTask
+import org.gradle.api.file.Directory
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.provider.Property
+import org.gradle.api.provider.Provider
 import org.gradle.api.provider.ValueSource
 import org.gradle.api.provider.ValueSourceParameters
 import org.gradle.api.tasks.CacheableTask
@@ -16,6 +18,9 @@ import org.gradle.api.tasks.TaskAction
 import org.gradle.process.CommandLineArgumentProvider
 import org.gradle.process.ExecOperations
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
 import javax.inject.Inject
 
 plugins {
@@ -25,7 +30,11 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
-abstract class DictionaryToolchainIdentity : ValueSource<String, ValueSourceParameters.None> {
+abstract class DictionaryToolchainIdentity : ValueSource<String, DictionaryToolchainIdentity.Params> {
+    interface Params : ValueSourceParameters {
+        val projectRoot: DirectoryProperty
+    }
+
     override fun obtain(): String {
         val osName = System.getProperty("os.name").orEmpty()
         val hostLinker = if (osName.startsWith("Mac")) {
@@ -37,7 +46,34 @@ abstract class DictionaryToolchainIdentity : ValueSource<String, ValueSourcePara
             runCommand("cc", "--version")?.lineSequence()?.firstOrNull().orEmpty()
         }
         val rustVersion = resolvePinnedRustVersion()
-        return "os=$osName|linker=$hostLinker|rust=$rustVersion"
+        val cargoConfigDigest = hashCargoConfigs(parameters.projectRoot.get().asFile)
+        return "os=$osName|linker=$hostLinker|rust=$rustVersion|cargoConfig=$cargoConfigDigest"
+    }
+
+    private fun hashCargoConfigs(projectRoot: File): String {
+        // Cargo walks parent directories up to `/` for `.cargo/config{.toml}`, so include any ancestor
+        // config files alongside `$CARGO_HOME` in the cache key.
+        val digest = MessageDigest.getInstance("SHA-256")
+        val candidates = linkedSetOf<File>()
+        val cargoHome = System.getenv("CARGO_HOME")?.takeIf { it.isNotBlank() }?.let { File(it) }
+            ?: File(System.getProperty("user.home").orEmpty(), ".cargo")
+        candidates.add(File(cargoHome, "config.toml"))
+        candidates.add(File(cargoHome, "config"))
+        var dir: File? = File(projectRoot, "native/dictionary-tokenizer")
+        while (dir != null) {
+            candidates.add(File(dir, ".cargo/config.toml"))
+            candidates.add(File(dir, ".cargo/config"))
+            dir = dir.parentFile
+        }
+        candidates.forEach { file ->
+            if (file.isFile) {
+                digest.update(file.absolutePath.toByteArray())
+                digest.update(0)
+                digest.update(file.readBytes())
+                digest.update(0)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
     private fun resolvePinnedRustVersion(): String {
@@ -150,9 +186,49 @@ abstract class BuildDictionaryTokenizerTask : DefaultTask() {
 class RoomSchemaArgProvider(
     @get:InputDirectory
     @get:PathSensitive(PathSensitivity.RELATIVE)
-    val schemaDir: File,
+    val sourceSchemaDir: Directory,
+    @get:OutputDirectory
+    val generatedSchemaDir: Provider<Directory>,
 ) : CommandLineArgumentProvider {
-    override fun asArguments(): Iterable<String> = listOf("room.schemaLocation=${schemaDir.path}")
+    override fun asArguments(): Iterable<String> =
+        listOf("room.schemaLocation=${generatedSchemaDir.get().asFile.absolutePath}")
+}
+
+abstract class SyncRoomSchemasTask : DefaultTask() {
+    @get:Internal
+    abstract val generatedSchemasRoot: DirectoryProperty
+
+    @get:Internal
+    abstract val projectSchemaDir: DirectoryProperty
+
+    init {
+        outputs.upToDateWhen { false }
+    }
+
+    @TaskAction
+    fun sync() {
+        val root = generatedSchemasRoot.get().asFile
+        val dstRoot = projectSchemaDir.get().asFile
+        if (!root.isDirectory) return
+        root.listFiles()?.filter { it.isDirectory }?.forEach { taskDir ->
+            taskDir.walkTopDown().filter { it.isFile && it.name.endsWith(".json") }.forEach { src ->
+                val rel = src.relativeTo(taskDir).path
+                val dst = File(dstRoot, rel)
+                val srcBytes = src.readBytes()
+                if (!dst.isFile || !dst.readBytes().contentEquals(srcBytes)) {
+                    dst.parentFile.mkdirs()
+                    val tmp = File(dst.parentFile, ".${dst.name}.tmp-${ProcessHandle.current().pid()}")
+                    tmp.writeBytes(srcBytes)
+                    Files.move(
+                        tmp.toPath(),
+                        dst.toPath(),
+                        StandardCopyOption.ATOMIC_MOVE,
+                        StandardCopyOption.REPLACE_EXISTING,
+                    )
+                }
+            }
+        }
+    }
 }
 
 // Opt-in component qualification. Lab helpers are excluded from ordinary debug/release builds.
@@ -305,7 +381,9 @@ run {
     val tokenizerDir = rootProject.layout.projectDirectory.dir("native/dictionary-tokenizer")
     val tokenizerNdk = androidComponents.sdkComponents.ndkDirectory
     val tokenizerCargoTarget = layout.buildDirectory.dir("dictionary-cargo-target")
-    val tokenizerId = providers.of(DictionaryToolchainIdentity::class) {}
+    val tokenizerId = providers.of(DictionaryToolchainIdentity::class) {
+        parameters.projectRoot.set(rootProject.layout.projectDirectory)
+    }
     val pinnedNdkVersion = android.ndkVersion
 
     androidComponents {
@@ -331,8 +409,28 @@ run {
     }
 }
 
-ksp {
-    arg(RoomSchemaArgProvider(file("schemas")))
+run {
+    val projectSchemasDir = layout.projectDirectory.dir("schemas")
+    val allRoomSchemasDir = layout.buildDirectory.dir("generated/room-schemas")
+    val syncRoomSchemas = tasks.register<SyncRoomSchemasTask>("syncRoomSchemas") {
+        generatedSchemasRoot.set(allRoomSchemasDir)
+        projectSchemaDir.set(projectSchemasDir)
+    }
+    tasks.withType<com.google.devtools.ksp.gradle.KspAATask>().configureEach {
+        val taskSchemaDir = allRoomSchemasDir.map { it.dir(name) }
+        commandLineArgumentProviders.add(RoomSchemaArgProvider(projectSchemasDir, taskSchemaDir))
+        val srcDirFile = projectSchemasDir.asFile
+        val dstDirProvider = taskSchemaDir
+        doFirst {
+            val dst = dstDirProvider.get().asFile
+            dst.deleteRecursively()
+            dst.mkdirs()
+            if (srcDirFile.isDirectory) {
+                srcDirFile.copyRecursively(dst, overwrite = true)
+            }
+        }
+        finalizedBy(syncRoomSchemas)
+    }
 }
 
 // `DiagnosticsShapeTest` (#194) reads sources that are not otherwise inputs of every JVM test task: the

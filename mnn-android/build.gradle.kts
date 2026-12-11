@@ -28,6 +28,18 @@ plugins {
 private object MnnStager {
     val requiredPatches = listOf("0001-close-prefix-cache-file-handles.patch")
 
+    fun resolvePinnedCommit(rootDir: File): String {
+        // Read the stage-0 index entry (`:0:third_party/MNN`), matching `scripts/generate-notices.py`.
+        val proc = ProcessBuilder("git", "-C", rootDir.absolutePath, "rev-parse", ":0:third_party/MNN")
+            .redirectErrorStream(true)
+            .start()
+        val commit = proc.inputStream.bufferedReader().readText().trim()
+        if (proc.waitFor() != 0 || commit.isEmpty()) {
+            throw GradleException("Failed to resolve staged submodule commit (:0:third_party/MNN)")
+        }
+        return commit
+    }
+
     fun computeStageStamp(commit: String, patchesDir: File, expectedPatches: List<String>): String {
         val present = patchesDir.listFiles()
             ?.filter { it.isFile && it.name.endsWith(".patch") }
@@ -140,14 +152,7 @@ abstract class EnsureMnnSourceStagedValueSource : ValueSource<String, EnsureMnnS
 
     override fun obtain(): String {
         val root = parameters.rootDir.get().asFile
-        val revProc = ProcessBuilder("git", "-C", root.absolutePath, "rev-parse", "HEAD:third_party/MNN")
-            .redirectErrorStream(true)
-            .start()
-        val commit = revProc.inputStream.bufferedReader().readText().trim()
-        if (revProc.waitFor() != 0 || commit.isEmpty()) {
-            throw GradleException("Failed to resolve pinned commit for third_party/MNN")
-        }
-
+        val commit = MnnStager.resolvePinnedCommit(root)
         val patchesDir = parameters.patchesDir.get().asFile
         val expected = parameters.expectedPatches.get()
         val stagedDir = parameters.stagedDir.get().asFile
@@ -204,6 +209,14 @@ abstract class PrepareMnnSourceTask : DefaultTask() {
         val resolvedPatches = patchFiles.files.toList()
         if (resolvedPatches.size != expected.size || resolvedPatches.any { !it.isFile }) {
             throw GradleException("mnn-android/patches must hold exactly $expected")
+        }
+        val expectedStamp = MnnStager.computeStageStamp(commit, patchesDirFile, expected)
+        val stampFile = File(stagedDir, ".mnn-stage-stamp")
+        val defineFile = File(stagedDir, "include/MNN/MNNDefine.h")
+        // Avoid restaging a 265 MB tree when configuration-time fallback already staged this exact commit+patch stamp.
+        if (defineFile.isFile && stampFile.isFile && stampFile.readText().trim() == expectedStamp) {
+            logger.info("Staged MNN ($commit) already matches stamp in ${stagedDir.absolutePath}")
+            return
         }
         MnnStager.stageCleanTree(
             mnnRepo = mnnRepoDirectory.get().asFile,
@@ -283,7 +296,7 @@ dependencies {
 // MNN fixes this app carries on top of the pinned submodule (#531): stage `<pinnedCommit>` cleanly into
 // `build/mnn-src` via `git archive` and apply every required patch there so `third_party/MNN` stays clean.
 val pinnedMnnCommit = providers.exec {
-    commandLine("git", "-C", rootProject.projectDir.absolutePath, "rev-parse", "HEAD:third_party/MNN")
+    commandLine("git", "-C", rootProject.projectDir.absolutePath, "rev-parse", ":0:third_party/MNN")
 }.standardOutput.asText.map { it.trim() }
 
 // Trigger configuration-time staging when `build/mnn-src` is absent or stale (supports IDE native sync).

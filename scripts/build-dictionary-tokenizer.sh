@@ -78,12 +78,21 @@ case "$rustc_version" in
 esac
 
 cd "$project_root/native/dictionary-tokenizer"
-# Run Cargo under a controlled environment so ambient RUSTFLAGS/RUSTC wrappers cannot poison cached outputs.
+# Isolate CARGO_HOME (sharing only registry/git for Swatinem/rust-cache) and pin RUSTC so ambient
+# ~/.cargo/config.toml or RUSTFLAGS cannot alter cached or fresh compiler outputs.
+real_cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+isolated_cargo_home="$cargo_output/.cargo-home"
+mkdir -p "$real_cargo_home/registry" "$real_cargo_home/git" "$isolated_cargo_home"
+ln -sfn "$real_cargo_home/registry" "$isolated_cargo_home/registry"
+ln -sfn "$real_cargo_home/git" "$isolated_cargo_home/git"
+
 unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS \
     CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS \
     RUSTC RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER CARGO_INCREMENTAL \
     CARGO_PROFILE_RELEASE_OPT_LEVEL CARGO_PROFILE_RELEASE_LTO CARGO_PROFILE_RELEASE_CODEGEN_UNITS
-CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$android_linker" \
+CARGO_HOME="$isolated_cargo_home" \
+    RUSTC="$(command -v rustc)" \
+    CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$android_linker" \
     CC_aarch64_linux_android="$android_linker" \
     CARGO_TARGET_DIR="$cargo_output" \
     cargo build --locked --release --target aarch64-linux-android

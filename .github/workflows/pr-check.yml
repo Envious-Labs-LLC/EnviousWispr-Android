@@ -56,6 +56,7 @@ jobs:
       - name: Notices match the dependency set and Cargo.lock
         if: steps.classify.outputs.class == 'build'
         run: |
+          cargo fetch --manifest-path native/dictionary-tokenizer/Cargo.toml --locked --target aarch64-linux-android
           ./gradlew -I scripts/notices-deps.init.gradle :app:printNoticesDependencies --console=plain > "$RUNNER_TEMP/deps.txt"
           python3 scripts/generate-notices.py --check "$RUNNER_TEMP/deps.txt"
       - name: Documentation-only change

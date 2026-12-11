@@ -328,7 +328,9 @@ tasks.configureEach {
         val cxxDir = layout.projectDirectory.dir(".cxx").asFile
         val mnnSrcDir = stagedMnnDir.get().asFile
         doFirst {
-            if (!mnnSrcDir.exists()) {
+            val complete = File(mnnSrcDir, "CMakeLists.txt").isFile &&
+                File(mnnSrcDir, ".mnn-stage-stamp").isFile
+            if (!complete) {
                 cxxDir.deleteRecursively()
             }
         }

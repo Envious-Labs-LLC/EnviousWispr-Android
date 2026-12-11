@@ -27,7 +27,18 @@ if [[ ! -x "$android_linker" ]]; then
     exit 1
 fi
 
-# Enforce pinned Rust 1.91.1 even inside non-interactive Gradle daemons without ~/.cargo/bin on PATH.
+toolchain_toml="$project_root/native/dictionary-tokenizer/rust-toolchain.toml"
+if [[ ! -f "$toolchain_toml" ]]; then
+    echo "Missing Rust toolchain manifest: $toolchain_toml" >&2
+    exit 1
+fi
+pinned_rust="$(sed -n 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$toolchain_toml" | head -n1)"
+if [[ -z "$pinned_rust" ]]; then
+    echo "Could not parse toolchain channel from $toolchain_toml" >&2
+    exit 1
+fi
+
+# Enforce pinned Rust from rust-toolchain.toml even inside non-interactive Gradle daemons without ~/.cargo/bin on PATH.
 if ! command -v rustup >/dev/null 2>&1; then
     for rust_bin in /opt/homebrew/opt/rustup/bin /opt/homebrew/bin "$HOME/.cargo/bin"; do
         if [[ -x "$rust_bin/rustup" ]]; then
@@ -38,23 +49,23 @@ if ! command -v rustup >/dev/null 2>&1; then
 fi
 
 if command -v rustup >/dev/null 2>&1; then
-    if ! rustup toolchain list | grep -q '^1\.91\.1\b' ||
-       ! rustup target list --installed --toolchain 1.91.1 2>/dev/null | grep -q '^aarch64-linux-android$'; then
-        echo 'Pinned Rust toolchain 1.91.1 with target aarch64-linux-android is required. Install with: rustup toolchain install 1.91.1 --target aarch64-linux-android' >&2
+    if ! rustup toolchain list | awk -v tc="$pinned_rust" '($1 == tc || index($1, tc "-") == 1) {found=1} END{exit !found}' ||
+       ! rustup target list --installed --toolchain "$pinned_rust" 2>/dev/null | grep -q '^aarch64-linux-android$'; then
+        echo "Pinned Rust toolchain $pinned_rust with target aarch64-linux-android is required. Install with: rustup toolchain install $pinned_rust --target aarch64-linux-android" >&2
         exit 1
     fi
-    export RUSTUP_TOOLCHAIN=1.91.1
-    if ! rustc_path="$(rustup which rustc --toolchain 1.91.1 2>/dev/null)" ||
-       ! cargo_path="$(rustup which cargo --toolchain 1.91.1 2>/dev/null)"; then
-        echo 'Pinned Rust toolchain 1.91.1 cargo/rustc binaries missing.' >&2
+    export RUSTUP_TOOLCHAIN="$pinned_rust"
+    if ! rustc_path="$(rustup which rustc --toolchain "$pinned_rust" 2>/dev/null)" ||
+       ! cargo_path="$(rustup which cargo --toolchain "$pinned_rust" 2>/dev/null)"; then
+        echo "Pinned Rust toolchain $pinned_rust cargo/rustc binaries missing." >&2
         exit 1
     fi
     export PATH="$(dirname "$cargo_path"):$(dirname "$rustc_path"):$PATH"
 else
     found_toolchain_bin=""
-    for candidate in "$HOME"/.rustup/toolchains/1.91.1-*/bin; do
-        if [[ -x "$candidate/cargo" && -x "$candidate/rustc" ]]; then
-            found_toolchain_bin="$candidate"
+    for candidate in "$HOME"/.rustup/toolchains/"$pinned_rust" "$HOME"/.rustup/toolchains/"$pinned_rust"-*; do
+        if [[ -x "$candidate/bin/cargo" && -x "$candidate/bin/rustc" ]]; then
+            found_toolchain_bin="$candidate/bin"
             break
         fi
     done
@@ -64,15 +75,15 @@ else
 fi
 
 if ! command -v cargo >/dev/null 2>&1 || ! command -v rustc >/dev/null 2>&1; then
-    echo 'Pinned Rust 1.91.1 cargo/rustc unavailable. Install with: rustup toolchain install 1.91.1 --target aarch64-linux-android' >&2
+    echo "Pinned Rust $pinned_rust cargo/rustc unavailable. Install with: rustup toolchain install $pinned_rust --target aarch64-linux-android" >&2
     exit 1
 fi
 
 rustc_version="$(rustc --version)"
 case "$rustc_version" in
-    "rustc 1.91.1"|"rustc 1.91.1 "*|"rustc 1.91.1-"*) ;;
+    "rustc $pinned_rust"|"rustc $pinned_rust "*|"rustc $pinned_rust-"*) ;;
     *)
-        echo "Expected pinned Rust 1.91.1, found: $rustc_version" >&2
+        echo "Expected pinned Rust $pinned_rust (from $toolchain_toml), found: $rustc_version" >&2
         exit 1
         ;;
 esac

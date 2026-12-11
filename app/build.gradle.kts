@@ -56,14 +56,25 @@ abstract class DictionaryToolchainIdentity : ValueSource<String, DictionaryToolc
             ?: System.getProperty("user.home").orEmpty()
         val effectiveRustupHome = parameters.rustupHomeEnv.orNull?.takeIf { it.isNotBlank() }
             ?: "$effectiveHome/.rustup"
+        val projectRootFile = parameters.projectRoot.get().asFile
+        val pinnedRustChannel = parsePinnedRustChannel(projectRootFile)
         val rustVersion = resolvePinnedRustVersion(
             effectiveHome = effectiveHome,
             effectiveRustupHome = effectiveRustupHome,
             pathEnv = parameters.pathEnv.orNull.orEmpty(),
+            pinnedChannel = pinnedRustChannel,
         )
-        val projectRootFile = parameters.projectRoot.get().asFile
         val (cargoConfigDigest, hasCargoConfig) = hashCargoConfigs(projectRootFile, effectiveHome, parameters.cargoHomeEnv.orNull)
-        return "os=$osName|linker=$hostLinker|rust=$rustVersion|cargoConfig=$cargoConfigDigest|localOverrides=$hasCargoConfig"
+        return "os=$osName|linker=$hostLinker|pin=$pinnedRustChannel|rust=$rustVersion|cargoConfig=$cargoConfigDigest|localOverrides=$hasCargoConfig"
+    }
+
+    private fun parsePinnedRustChannel(projectRoot: File): String {
+        val toolchainToml = File(projectRoot, "native/dictionary-tokenizer/rust-toolchain.toml")
+        if (!toolchainToml.isFile) return "missing-toolchain-toml"
+        val channelRegex = Regex("""^\s*channel\s*=\s*"([^"]+)"""")
+        return toolchainToml.readLines()
+            .firstNotNullOfOrNull { line -> channelRegex.find(line)?.groupValues?.get(1) }
+            ?: "unpinned"
     }
 
     private fun hashCargoConfigs(projectRoot: File, effectiveHome: String, cargoHomeEnv: String?): Pair<String, Boolean> {
@@ -96,7 +107,12 @@ abstract class DictionaryToolchainIdentity : ValueSource<String, DictionaryToolc
         return (digest.digest().joinToString("") { "%02x".format(it) }) to anyConfig
     }
 
-    private fun resolvePinnedRustVersion(effectiveHome: String, effectiveRustupHome: String, pathEnv: String): String {
+    private fun resolvePinnedRustVersion(
+        effectiveHome: String,
+        effectiveRustupHome: String,
+        pathEnv: String,
+        pinnedChannel: String,
+    ): String {
         val candidates = listOf(
             "rustup",
             "/opt/homebrew/opt/rustup/bin/rustup",
@@ -106,8 +122,12 @@ abstract class DictionaryToolchainIdentity : ValueSource<String, DictionaryToolc
         val rustupEnv = mapOf("HOME" to effectiveHome, "RUSTUP_HOME" to effectiveRustupHome)
         for (rustup in candidates) {
             val toolchains = runCommandWithEnv(rustupEnv, rustup, "toolchain", "list") ?: continue
-            if (toolchains.lineSequence().any { it.startsWith("1.91.1") }) {
-                val rustcPath = runCommandWithEnv(rustupEnv, rustup, "which", "rustc", "--toolchain", "1.91.1")
+            val hasPinned = toolchains.lineSequence().any { line ->
+                val tc = line.trim().substringBefore(' ')
+                tc == pinnedChannel || tc.startsWith("$pinnedChannel-")
+            }
+            if (hasPinned) {
+                val rustcPath = runCommandWithEnv(rustupEnv, rustup, "which", "rustc", "--toolchain", pinnedChannel)
                 if (!rustcPath.isNullOrBlank()) {
                     return runCommandWithEnv(rustupEnv, rustcPath, "--version")?.lineSequence()?.firstOrNull() ?: "unknown"
                 }
@@ -115,7 +135,7 @@ abstract class DictionaryToolchainIdentity : ValueSource<String, DictionaryToolc
         }
         val toolchainRoot = File(effectiveRustupHome, "toolchains")
         val directRustc = toolchainRoot.listFiles()
-            ?.firstOrNull { it.isDirectory && it.name.startsWith("1.91.1-") }
+            ?.firstOrNull { it.isDirectory && (it.name == pinnedChannel || it.name.startsWith("$pinnedChannel-")) }
             ?.let { File(it, "bin/rustc") }
             ?.takeIf { it.canExecute() }
         if (directRustc != null) {
@@ -364,6 +384,36 @@ abstract class SyncRoomSchemasTask : DefaultTask() {
     }
 }
 
+@CacheableTask
+abstract class StageAndroidTestRoomSchemasTask : DefaultTask() {
+    @get:InputDirectory
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val projectSchemasDirectory: DirectoryProperty
+
+    @get:InputDirectory
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val generatedSchemasDirectory: DirectoryProperty
+
+    @get:OutputDirectory
+    abstract val stagedAssetsDirectory: DirectoryProperty
+
+    @TaskAction
+    fun stage() {
+        val dstRoot = stagedAssetsDirectory.get().asFile
+        dstRoot.deleteRecursively()
+        dstRoot.mkdirs()
+        listOf(projectSchemasDirectory.get().asFile, generatedSchemasDirectory.get().asFile).forEach { srcRoot ->
+            if (!srcRoot.isDirectory) return@forEach
+            srcRoot.walkTopDown().filter { it.isFile && it.name.endsWith(".json") }.forEach { src ->
+                val rel = src.relativeTo(srcRoot).path
+                val dst = File(dstRoot, rel)
+                dst.parentFile.mkdirs()
+                src.copyTo(dst, overwrite = true)
+            }
+        }
+    }
+}
+
 // Opt-in component qualification. Lab helpers are excluded from ordinary debug/release builds.
 val recoveryQualification = providers.gradleProperty("recoveryQualification").orNull?.let {
     require(it == "true") { "recoveryQualification accepts only true or an absent property" }
@@ -490,7 +540,6 @@ android {
 
     sourceSets {
         getByName("test").resources.srcDir("src/main/assets")
-        getByName("androidTest").assets.srcDir("$projectDir/schemas")
         if (dictionaryQualification) {
             getByName("androidTest").java.srcDir("src/dictionaryQualificationTest/java")
         }
@@ -562,12 +611,12 @@ run {
         maxParallelUsages.set(1)
     }
     val syncTasksByKspName = mutableMapOf<String, TaskProvider<SyncRoomSchemasTask>>()
-    val appKspSyncByVariant = mutableMapOf<String, Pair<String, TaskProvider<SyncRoomSchemasTask>>>()
 
     androidComponents {
         onVariants { variant ->
             val variantCap = variant.name.replaceFirstChar { it.uppercase() }
             val appKspName = "ksp${variantCap}Kotlin"
+            var appSyncTask: TaskProvider<SyncRoomSchemasTask>? = null
             val components = listOfNotNull(variant, variant.unitTest, variant.androidTest)
             components.forEach { component ->
                 val cap = component.name.replaceFirstChar { it.uppercase() }
@@ -586,8 +635,21 @@ run {
                 }
                 syncTasksByKspName[kspName] = syncTask
                 if (component === variant) {
-                    appKspSyncByVariant[variantCap] = appKspName to syncTask
+                    appSyncTask = syncTask
                 }
+            }
+            val androidTestComponent = variant.androidTest
+            val syncForApp = appSyncTask
+            if (androidTestComponent != null && syncForApp != null) {
+                val stageTask = tasks.register<StageAndroidTestRoomSchemasTask>("stageAndroidTestRoomSchemas$variantCap") {
+                    projectSchemasDirectory.set(projectSchemasDir)
+                    generatedSchemasDirectory.set(allRoomSchemasDir.map { it.dir(appKspName) })
+                    dependsOn(appKspName, syncForApp)
+                }
+                androidTestComponent.sources.assets?.addGeneratedSourceDirectory(
+                    stageTask,
+                    StageAndroidTestRoomSchemasTask::stagedAssetsDirectory,
+                )
             }
         }
     }
@@ -616,19 +678,6 @@ run {
         val syncTask = syncTasksByKspName[name]
             ?: throw GradleException("No SyncRoomSchemasTask registered for $name")
         finalizedBy(syncTask)
-    }
-
-    // Wire androidTest asset merges after the app variant's Room schema export + sync so newly
-    // generated schemas are packaged in the same build rather than missing until a second run.
-    tasks.configureEach {
-        if (name.startsWith("merge") && name.endsWith("AndroidTestAssets")) {
-            val variantCap = name.removePrefix("merge").removeSuffix("AndroidTestAssets")
-            val producer = appKspSyncByVariant[variantCap]
-            if (producer != null) {
-                val (kspName, syncTask) = producer
-                dependsOn(kspName, syncTask)
-            }
-        }
     }
 
     gradle.taskGraph.whenReady {

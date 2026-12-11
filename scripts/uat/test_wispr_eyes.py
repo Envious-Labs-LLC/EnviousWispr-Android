@@ -330,17 +330,29 @@ STORAGE_PAGE_SAYING_MICROPHONE = MICROPHONE_PAGE.replace(
     '[168,214][536,295]" package="com.envi.wispr" class="android.widget.TextView" checkable="false" clickable="false" enabled="true" text="Storage"')
 
 
+def _virtual_time(orig_time):
+    import types
+    clock = {"t": orig_time.monotonic()}
+
+    def _sleep(seconds):
+        clock["t"] += max(0.0, float(seconds))
+
+    return types.SimpleNamespace(
+        sleep=_sleep,
+        monotonic=lambda: clock["t"],
+        time=orig_time.time,
+    )
+
+
 def test_pick_one_groups():
     """Rows for the two #218 emulator-pass gaps: pick-one chips read as switches, and a doubled page name."""
     import tempfile
-    import types
     originals = {name: getattr(eyes, name) for name in ("_adb", "_JOURNAL", "ready", "time", "reveal")}
     eyes._JOURNAL = Path(tempfile.mkdtemp()) / "restore.json"
     eyes._STATE["serial"] = "fixture"
     eyes._STATE["tree"] = None
     eyes.ready = lambda: True
-    real_time = originals["time"]
-    eyes.time = types.SimpleNamespace(sleep=lambda s: None, monotonic=real_time.monotonic, time=real_time.time)
+    eyes.time = _virtual_time(originals["time"])
     state, presses = dict(CHIP_START), []
     eyes._adb = chip_phone(state, presses)
     try:
@@ -536,6 +548,19 @@ def test_pick_one_groups():
                   (state, eyes._owed()))
             clear_book()
             state.update(CHIP_START)
+
+            # A lost tap (selection unchanged) must expire the deadline and refuse instead of spinning forever.
+            lost_presses = []
+            eyes._adb = chip_phone(state, lost_presses, ignore=["Casual"])
+            try:
+                choose("Casual", where="AI Polish")
+                check("a lost tap in a pick-one group refuses when the deadline expires", False, state)
+            except eyes.Blocked as refusal:
+                check("a lost tap in a pick-one group refuses when the deadline expires",
+                      "Casual" in str(refusal) and not state["Casual"], (refusal, state))
+            clear_book()
+            state.update(CHIP_START)
+            eyes._adb = chip_phone(state, presses, hidden=view)
         view[:] = []
 
         # ---- scan's walker never leaves a several-on group changed as a harmless NOTE (Codex r4) -----
@@ -649,12 +674,10 @@ def test_pick_one_groups():
 def test_enable_auto_paste_cycles_only_ours():
     """#131: rebinding auto-paste must never switch off another accessibility service the founder runs."""
     import tempfile
-    import types
     originals = {name: getattr(eyes, name) for name in ("_adb", "_JOURNAL", "bound", "time")}
     eyes._JOURNAL = Path(tempfile.mkdtemp()) / "restore.json"
     eyes._STATE["serial"] = "fixture"
-    real_time = originals["time"]
-    eyes.time = types.SimpleNamespace(sleep=lambda s: None, monotonic=real_time.monotonic, time=real_time.time)
+    eyes.time = _virtual_time(originals["time"])
     reader = "com.google.android.marvin.talkback/com.google.android.marvin.talkback.TalkBackService"
     ours = eyes.ACCESSIBILITY_SERVICE
     settings = {"enabled_accessibility_services": f"{reader}:{ours}", "accessibility_enabled": "1"}
@@ -753,11 +776,11 @@ def test_agent():
     raw = []
     eyes._agent_call = lambda line: None
     eyes._adb = lambda command, timeout=60, check=True: (raw.append(command), (0, ""))[1]
-    real_sleep = eyes.time.sleep
-    eyes.time.sleep = lambda s: None
+    saved_agent_time = eyes.time
+    eyes.time = _virtual_time(saved_agent_time)
     eyes._agent = lambda: None
     eyes._press_at(10, 20, None)
-    eyes.time.sleep = real_sleep
+    eyes.time = saved_agent_time
     check("with no agent at all a press uses input tap", raw == ["input tap 10 20"], raw)
     eyes._agent_call, eyes._adb, eyes._agent = original_call, original_adb, original_agent
     eyes._STATE["tree"], eyes._STATE["eye"] = None, None
@@ -964,18 +987,8 @@ def test_agent():
 
 def main():
     import tempfile as _main_tempfile
-    import types as _main_types
     _orig_journal, _orig_run, _orig_time = eyes._JOURNAL, eyes._run, eyes.time
-    _clock = {"t": _orig_time.monotonic()}
-
-    def _fake_sleep(seconds):
-        _clock["t"] += max(0.0, float(seconds))
-
-    eyes.time = _main_types.SimpleNamespace(
-        sleep=_fake_sleep,
-        monotonic=lambda: _clock["t"],
-        time=_orig_time.time,
-    )
+    eyes.time = _virtual_time(_orig_time)
     with _main_tempfile.TemporaryDirectory() as _main_tmp:
         eyes._JOURNAL = Path(_main_tmp) / "restore.json"
         eyes._run = lambda args, timeout=60: (
@@ -2965,13 +2978,13 @@ def test_issue_525_emulator_gaps():
             "_adb": eyes._adb,
             "devices": eyes.devices,
             "_screen_size": eyes._screen_size,
-            "sleep": eyes.time.sleep,
+            "time": eyes.time,
         }
         try:
             eyes._JOURNAL = Path(tmp) / "restore.json"
             eyes._STATE["serial"] = "emulator-5554"
             eyes._STATE["tree"] = None
-            eyes.time.sleep = lambda _s: None
+            eyes.time = _virtual_time(saved["time"])
             state = {
                 "qemu": "1",
                 "disabled": "true",
@@ -3194,7 +3207,7 @@ def test_issue_525_emulator_gaps():
             eyes._adb = saved["_adb"]
             eyes.devices = saved["devices"]
             eyes._screen_size = saved["_screen_size"]
-            eyes.time.sleep = saved["sleep"]
+            eyes.time = saved["time"]
 
 
 def test_issue_440_uat_reliability():
@@ -3229,11 +3242,7 @@ def test_issue_440_uat_reliability():
 
         try:
             os.environ.pop("WISPR_AGENT", None)
-            eyes.time = types.SimpleNamespace(
-                sleep=lambda _: None,
-                monotonic=real_time.monotonic,
-                time=real_time.time,
-            )
+            eyes.time = _virtual_time(real_time)
 
             # ---- 1. Expired agent reader EOF raises OSError/ConnectionResetError, allowing read retry & reconnect ----
             class _MockSocket:

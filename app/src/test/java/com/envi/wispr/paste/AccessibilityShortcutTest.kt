@@ -35,4 +35,14 @@ class AccessibilityShortcutTest {
             AccessibilityShortcut.KEYS,
         )
     }
+
+    /**
+     * Drift guard (#622): two Samsung spellings and one Google control. REVERT: drop the Samsung key from `keys`. This checks the key list only; that `assignedToUs`
+     * (the card) and `assignment` (the launch row) read through `keys()` is not tested here.
+     */
+    @Test fun keysAddTheSamsungSideAndVolumeUpKeyForSamsungAndNotGoogle() {
+        assertEquals(AccessibilityShortcut.KEYS + "accessibility_direct_access_target_service", AccessibilityShortcut.keys("samsung"))
+        assertEquals(AccessibilityShortcut.KEYS + "accessibility_direct_access_target_service", AccessibilityShortcut.keys("SAMSUNG"))
+        assertEquals(AccessibilityShortcut.KEYS, AccessibilityShortcut.keys("Google"))
+    }
 }

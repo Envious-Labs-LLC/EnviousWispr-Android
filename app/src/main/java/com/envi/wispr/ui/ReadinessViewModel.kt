@@ -2,6 +2,7 @@ package com.envi.wispr.ui
 
 import android.Manifest
 import android.content.Context
+import android.os.PowerManager
 import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
@@ -40,6 +41,11 @@ internal data class AppReadiness(
     val modelsChecked: Boolean = false,
     /** An Android accessibility shortcut is assigned to our service (#475); using it switches auto-paste off. */
     val accessibilityShortcutOn: Boolean = false,
+    /**
+     * Whether Android lets the app ignore battery optimisation (#622): what choosing Unrestricted in App info sets.
+     * Null until read, or when the read failed; the battery help shows only on a read `false`.
+     */
+    val batteryUnrestricted: Boolean? = null,
 ) {
     val requiredModelsReady: Boolean
         get() = speechModelReady && polishModelReady
@@ -57,11 +63,13 @@ internal data class AppReadiness(
         notificationsGranted: Boolean,
         accessibility: AccessibilityPermissionCheck,
         accessibilityShortcutOn: Boolean,
+        batteryUnrestricted: Boolean?,
     ): AppReadiness = copy(
         microphoneGranted = microphoneGranted,
         notificationsGranted = notificationsGranted,
         accessibility = accessibility,
         accessibilityShortcutOn = accessibilityShortcutOn,
+        batteryUnrestricted = batteryUnrestricted,
     )
 }
 
@@ -116,6 +124,9 @@ internal class ReadinessViewModel(
             notificationsGranted = ContextCompat.checkSelfPermission(appContext, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED,
             accessibility = AccessibilityPermissionCheck.of(AccessibilityPermission.isGranted(appContext)),
             accessibilityShortcutOn = AccessibilityShortcut.assignedToUs(appContext),
+            batteryUnrestricted = runCatching {
+                appContext.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(appContext.packageName)
+            }.getOrNull(),
         )
     }
 

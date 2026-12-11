@@ -19,6 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
@@ -40,6 +41,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -419,6 +421,7 @@ internal fun PermissionsPage(
     onRequestMicrophone: () -> Unit,
     onRequestNotifications: () -> Unit,
     onOpenAccessibility: () -> Unit,
+    onOpenAppInfo: () -> Unit,
 ) {
     val context = LocalContext.current
     var storageRefreshTick by remember { mutableIntStateOf(0) }
@@ -519,7 +522,7 @@ internal fun PermissionsPage(
         // Suppressed entirely while the setup card above is showing, so the screen never carries two
         // alarm cards for one unfinished setup; the row below still names the auto-paste state then.
         calmAutoPasteNotice(readiness, autoPaste, providerSettings)?.let { notice ->
-            AutoPasteNoticeCard(autoPaste, notice, onOpenAccessibility)
+            AutoPasteNoticeCard(autoPaste, notice, onOpenAccessibility, onOpenAppInfo)
         }
 
         Text(
@@ -683,7 +686,7 @@ internal fun setupContinue(
 
 /** The calm card, only once core setup is done, so the page never carries two alarm cards. */
 internal fun calmAutoPasteNotice(readiness: AppReadiness, autoPaste: AutoPasteAvailability): AutoPasteNotice? =
-    if (readiness.coreReady) autoPasteNotice(autoPaste, readiness.accessibilityShortcutOn) else null
+    if (readiness.coreReady) autoPasteNotice(autoPaste, readiness.accessibilityShortcutOn, readiness.batteryUnrestricted) else null
 
 /**
  * Mode-aware calm auto-paste card (#35): uses the same mode-aware core readiness as
@@ -698,38 +701,79 @@ internal fun calmAutoPasteNotice(
     if (ReadinessDiagnostics.coreReadyForMode(readiness, providerSettings) &&
         !setupCardShows(readiness, autoPaste, providerSettings)
     ) {
-        autoPasteNotice(autoPaste, readiness.accessibilityShortcutOn)
+        autoPasteNotice(autoPaste, readiness.accessibilityShortcutOn, readiness.batteryUnrestricted)
     } else {
         null
     }
 
-/** The words of the Permissions page's calm auto-paste card. */
-internal data class AutoPasteNotice(val title: String, val body: String)
+/**
+ * The words of the Permissions page's calm auto-paste card: a title, one line on what happened, then short steps shown
+ * as bullets (founder 2026-12-11: the single paragraph was a wall of text nobody would read). [batteryHelp]: the card
+ * also offers the App info button, because battery use was read as not Unrestricted (#622).
+ */
+internal data class AutoPasteNotice(
+    val title: String,
+    val lead: String,
+    val steps: List<String>,
+    val batteryHelp: Boolean = false,
+)
+
+/** Re-enabling can bring Android's full-access notice back (#622); said so the user is not alarmed by it. */
+internal const val AUTO_PASTE_ANDROID_NOTICE =
+    "After you turn EnviousWispr back on, Android may show a “full device access” notice. That is normal for accessibility apps."
+
+/** Granola's published advice (#622, founder 2026-12-10); no source says it prevents a Samsung force-stop. */
+internal const val AUTO_PASTE_BATTERY_HELP =
+    "To help keep auto-paste on, set battery use to Unrestricted in App info."
 
 /**
  * The calm card for a known auto-paste state with one way out, or null where there is none. Neither state
  * is the setup a new user still has to do, so routing either back to the guided checks would be wrong.
- * [shortcutOn] is the measured `AccessibilityShortcut` fact (#475).
+ * [shortcutOn] is the measured `AccessibilityShortcut` fact (#475). [batteryUnrestricted] is the read battery fact;
+ * only a read `false` adds the battery help, so an unread or failed read never tells the user to do something.
  */
-internal fun autoPasteNotice(autoPaste: AutoPasteAvailability, shortcutOn: Boolean): AutoPasteNotice? = when (autoPaste) {
+internal fun autoPasteNotice(
+    autoPaste: AutoPasteAvailability,
+    shortcutOn: Boolean,
+    batteryUnrestricted: Boolean? = null,
+): AutoPasteNotice? = baseAutoPasteNotice(autoPaste, shortcutOn)?.let { notice ->
+    if (batteryUnrestricted == false) {
+        notice.copy(steps = notice.steps + AUTO_PASTE_BATTERY_HELP, batteryHelp = true)
+    } else {
+        notice
+    }
+}
+
+private fun baseAutoPasteNotice(autoPaste: AutoPasteAvailability, shortcutOn: Boolean): AutoPasteNotice? = when (autoPaste) {
     AutoPasteAvailability.PERMITTED_NOT_RUNNING -> AutoPasteNotice(
         title = "Auto-paste is not connected",
         // No destination named here. `autoCopyToClipboard` decides whether that is the clipboard or
         // History, and this card cannot see it; the line after a dictation names the measured one.
-        body = "Your words will not go into the field until it reconnects. If it stays disconnected, " +
-            "turn EnviousWispr off and then on in Accessibility settings.",
+        lead = "Your words will not go into the field until it reconnects.",
+        steps = listOf("If it stays disconnected, turn EnviousWispr off and then on in Accessibility settings."),
     )
     // The stop marker proves only that no orderly stop was recorded, not who switched it off, so the
     // body says how it CAN happen and never states a cause (#131). The floating button: a customer S22+ (#475).
     // With a shortcut assigned to us, that much is measured and named; it is still not stated as the cause.
     AutoPasteAvailability.SWITCHED_OFF_UNEXPECTEDLY -> AutoPasteNotice(
         title = "Auto-paste was switched off",
-        body = if (shortcutOn) {
-            "The EnviousWispr accessibility shortcut is on, and using it can switch auto-paste off. " +
-                "Turn the shortcut off and EnviousWispr back on in Accessibility settings."
+        lead = if (shortcutOn) {
+            "The EnviousWispr accessibility shortcut is on, and using it can switch auto-paste off."
         } else {
-            "This can happen when the app is stopped, or when Android’s floating accessibility button is tapped. " +
-                "Turn EnviousWispr back on in Accessibility settings, and leave the EnviousWispr shortcut off."
+            "This can happen when the app is stopped, or when Android’s floating accessibility button is tapped."
+        },
+        steps = if (shortcutOn) {
+            listOf(
+                "Turn the EnviousWispr shortcut off.",
+                "Turn EnviousWispr back on in Accessibility settings.",
+                AUTO_PASTE_ANDROID_NOTICE,
+            )
+        } else {
+            listOf(
+                "Turn EnviousWispr back on in Accessibility settings.",
+                "Leave the EnviousWispr shortcut off.",
+                AUTO_PASTE_ANDROID_NOTICE,
+            )
         },
     )
     AutoPasteAvailability.NOT_PERMITTED,
@@ -738,8 +782,13 @@ internal fun autoPasteNotice(autoPaste: AutoPasteAvailability, shortcutOn: Boole
 }
 
 /** The Permissions page's auto-paste row, per state. */
+/** The ready row's explanation of Android's later notice (#622). */
+internal const val AUTO_PASTE_READY_NOTICE =
+    ". A “full device access” notice from Android is normal for accessibility apps."
+
 internal fun autoPasteRowSubtitle(autoPaste: AutoPasteAvailability): String = when (autoPaste) {
-    AutoPasteAvailability.LIVE -> "Ready for side-button dictation"
+    // Android's notice can arrive hours after auto-paste is back on, when no card shows (#622 code review r5).
+    AutoPasteAvailability.LIVE -> "Ready for side-button dictation" + AUTO_PASTE_READY_NOTICE
     AutoPasteAvailability.PERMITTED_NOT_RUNNING ->
         "Turned on but not connected. Words will not go into the field until it reconnects."
     AutoPasteAvailability.NOT_PERMITTED -> "Needs accessibility permission"
@@ -751,6 +800,7 @@ private fun AutoPasteNoticeCard(
     autoPaste: AutoPasteAvailability,
     notice: AutoPasteNotice,
     onOpenAccessibility: () -> Unit,
+    onOpenAppInfo: () -> Unit,
 ) {
     Card(
         colors = CardDefaults.cardColors(
@@ -769,9 +819,29 @@ private fun AutoPasteNoticeCard(
             // row on the S26 and the title wrapped mid-word ("Auto-pas te", build 244, 2026-10-01).
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(notice.title, style = MaterialTheme.typography.titleMedium)
-                Text(notice.body, style = MaterialTheme.typography.bodyMedium)
+                Text(notice.lead, style = MaterialTheme.typography.bodyMedium)
+                notice.steps.forEach { step ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        // Decoration only: TalkBack reads each step, not a stop on the bullet glyph.
+                        Text("•", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.clearAndSetSemantics {})
+                        Text(step, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
                 FilledTonalButton(onClick = onOpenAccessibility, modifier = Modifier.padding(top = 8.dp)) {
                     Text("Accessibility settings")
+                }
+                // Stacked under the first, never beside it, for the same wrapping reason (#622).
+                if (notice.batteryHelp) {
+                    // The card's own text color: the default label had poor contrast on the dark card
+                    // (S26 phone pass, build 365, 2026-12-11).
+                    OutlinedButton(
+                        onClick = onOpenAppInfo,
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                        ),
+                    ) {
+                        Text("App info")
+                    }
                 }
             }
         }

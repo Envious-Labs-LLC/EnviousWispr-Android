@@ -1,13 +1,21 @@
 package com.envi.wispr.ui
 
 import com.envi.wispr.paste.AutoPasteAvailability
+import com.envi.wispr.providers.PolishMode
+import com.envi.wispr.providers.ui.ProviderSettingsUiState
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
 /**
- * PRODUCT OUTCOME. When this fails, the Permissions page tells a user whose auto-paste Android switched
- * off to finish first-time setup, or claims a cause it cannot know (#131). Literals, so the founder's
- * approved wording (Gate 2, 2026-10-01) is the oracle rather than the code that renders it.
+ * PRODUCT OUTCOME. These tests check the copy helpers the Permissions page renders from (`autoPasteNotice`,
+ * `calmAutoPasteNotice`, the readiness row subtitle), not the rendered screen. These tests check the expected copy and battery
+ * flag the helpers return for the supplied facts. When this fails, for example, a helper tells a user whose
+ * auto-paste Android switched off to finish first-time setup, or claims a cause it cannot know (#131), or (#622)
+ * omits that Android's notice is expected, adds the battery tip or flag when the supplied fact is not `false`, or
+ * drops them when it is. Literals rather than the code that renders them: the #131 rows are the founder's approved wording (Gate 2, 2026-10-01); the #622 notice and battery
+ * rows are the plan's copy approved at Gate 2 on 2026-12-10, and the ready-row suffix was added in code review. The cards'
+ * one-line lead plus bullet steps, and the shorter ready-row suffix, follow the founder's 2026-12-11 phone-pass request to
+ * replace the single paragraph with bullets people would read.
  */
 class PermissionsPageCopyTest {
 
@@ -18,20 +26,26 @@ class PermissionsPageCopyTest {
             AutoPasteAvailability.NOT_PERMITTED to null,
             AutoPasteAvailability.PERMITTED_NOT_RUNNING to AutoPasteNotice(
                 "Auto-paste is not connected",
-                "Your words will not go into the field until it reconnects. If it stays disconnected, " +
-                    "turn EnviousWispr off and then on in Accessibility settings.",
+                "Your words will not go into the field until it reconnects.",
+                listOf("If it stays disconnected, turn EnviousWispr off and then on in Accessibility settings."),
             ),
             AutoPasteAvailability.SWITCHED_OFF_UNEXPECTEDLY to AutoPasteNotice(
                 "Auto-paste was switched off",
-                "This can happen when the app is stopped, or when Android’s floating accessibility button is tapped. " +
-                    "Turn EnviousWispr back on in Accessibility settings, and leave the EnviousWispr shortcut off.",
+                "This can happen when the app is stopped, or when Android’s floating accessibility button is tapped.",
+                listOf(
+                    "Turn EnviousWispr back on in Accessibility settings.",
+                    "Leave the EnviousWispr shortcut off.",
+                    "After you turn EnviousWispr back on, Android may show a “full device access” notice. That is normal for accessibility apps.",
+                ),
             ),
         )
         assertEquals(AutoPasteAvailability.entries.toSet(), cards.keys)
         cards.forEach { (autoPaste, card) -> assertEquals("card for $autoPaste", card, autoPasteNotice(autoPaste, shortcutOn = false)) }
 
         val rows = mapOf(
-            AutoPasteAvailability.LIVE to "Ready for side-button dictation",
+            // REVERT the #622 suffix and the LIVE row subtitle returned here loses the explanation of Android's notice.
+            AutoPasteAvailability.LIVE to "Ready for side-button dictation. A “full device access” notice from Android " +
+                "is normal for accessibility apps.",
             AutoPasteAvailability.NOT_PERMITTED to "Needs accessibility permission",
             AutoPasteAvailability.PERMITTED_NOT_RUNNING to
                 "Turned on but not connected. Words will not go into the field until it reconnects.",
@@ -50,8 +64,12 @@ class PermissionsPageCopyTest {
     fun anAssignedShortcutIsNamedOnlyOnTheSwitchedOffCard() {
         val named = AutoPasteNotice(
             "Auto-paste was switched off",
-            "The EnviousWispr accessibility shortcut is on, and using it can switch auto-paste off. " +
-                "Turn the shortcut off and EnviousWispr back on in Accessibility settings.",
+            "The EnviousWispr accessibility shortcut is on, and using it can switch auto-paste off.",
+            listOf(
+                "Turn the EnviousWispr shortcut off.",
+                "Turn EnviousWispr back on in Accessibility settings.",
+                "After you turn EnviousWispr back on, Android may show a “full device access” notice. That is normal for accessibility apps.",
+            ),
         )
         assertEquals(named, autoPasteNotice(AutoPasteAvailability.SWITCHED_OFF_UNEXPECTEDLY, shortcutOn = true))
         AutoPasteAvailability.entries.filter { it != AutoPasteAvailability.SWITCHED_OFF_UNEXPECTEDLY }.forEach { state ->
@@ -65,10 +83,73 @@ class PermissionsPageCopyTest {
             notificationsGranted = false,
             accessibility = com.envi.wispr.paste.AccessibilityPermissionCheck.REVOKED,
             accessibilityShortcutOn = true,
+            batteryUnrestricted = null,
         )
         assertEquals("the model facts survive a permission refresh", true, refreshed.requiredModelsReady && refreshed.modelsChecked)
         assertEquals(named, calmAutoPasteNotice(refreshed, AutoPasteAvailability.SWITCHED_OFF_UNEXPECTEDLY))
-        assertEquals(false, ready.withPermissionFacts(true, false, com.envi.wispr.paste.AccessibilityPermissionCheck.REVOKED, false).accessibilityShortcutOn)
+        assertEquals(false, ready.withPermissionFacts(true, false, com.envi.wispr.paste.AccessibilityPermissionCheck.REVOKED, false, null).accessibilityShortcutOn)
+    }
+
+    /**
+     * #622 (founder 2026-12-10, Granola's approach): for both calm states, the returned notice adds the battery step last
+     * and sets the flag that shows the App info button only when the supplied battery fact is `false`; a supplied
+     * `null` (ReadinessViewModel maps unread and failed reads to null, not tested here) or `true` returns the notice
+     * unchanged. It
+     * compares the whole returned notice (copy and flag) from `autoPasteNotice` and from the three-argument
+     * `calmAutoPasteNotice` the Permissions page calls, for both shortcut states, in one ready, AI Polish Off fixture
+     * (cloud and on-device polish modes are not checked here); not the rendered button. REVERT: show it on `null` too, drop it from one state, leave the fact out of
+     * `withPermissionFacts`, or drop `batteryUnrestricted` from the `autoPasteNotice` call inside the
+     * three-argument `calmAutoPasteNotice`. The Permissions page dropping the notice or its flag before rendering is
+     * not tested.
+     */
+    @Test
+    fun batteryHelpIsAddedToBothCalmCardsOnlyOnAReadFalse() {
+        val help = "To help keep auto-paste on, set battery use to Unrestricted in App info."
+        val calm = listOf(AutoPasteAvailability.PERMITTED_NOT_RUNNING, AutoPasteAvailability.SWITCHED_OFF_UNEXPECTEDLY)
+        for (state in calm) {
+            for (shortcut in listOf(false, true)) {
+                val plain = autoPasteNotice(state, shortcut, batteryUnrestricted = null)!!
+                assertEquals("$state/$shortcut unread", false, plain.batteryHelp)
+                assertEquals("$state/$shortcut unrestricted", plain, autoPasteNotice(state, shortcut, batteryUnrestricted = true))
+                assertEquals(
+                    "$state/$shortcut restricted",
+                    AutoPasteNotice(plain.title, plain.lead, plain.steps + help, batteryHelp = true),
+                    autoPasteNotice(state, shortcut, batteryUnrestricted = false),
+                )
+            }
+        }
+        listOf(AutoPasteAvailability.LIVE, AutoPasteAvailability.NOT_PERMITTED).forEach { state ->
+            assertEquals("$state has no card", null, autoPasteNotice(state, false, batteryUnrestricted = false))
+        }
+        val ready = AppReadiness(microphoneGranted = true, speechModelReady = true, polishModelReady = true, modelsChecked = true)
+        val refreshed = ready.withPermissionFacts(true, false, com.envi.wispr.paste.AccessibilityPermissionCheck.GRANTED, false, false)
+        assertEquals(true, calmAutoPasteNotice(refreshed, AutoPasteAvailability.PERMITTED_NOT_RUNNING)?.batteryHelp)
+        // The overload PermissionsPage calls (SettingsPages: calmAutoPasteNotice(readiness, autoPaste, providerSettings)).
+        val offline = ProviderSettingsUiState(loading = false, mode = PolishMode.OFF)
+        for (state in calm) {
+            val revoked = if (state == AutoPasteAvailability.SWITCHED_OFF_UNEXPECTEDLY) {
+                com.envi.wispr.paste.AccessibilityPermissionCheck.REVOKED
+            } else {
+                com.envi.wispr.paste.AccessibilityPermissionCheck.GRANTED
+            }
+            for (shortcut in listOf(false, true)) {
+                for (battery in listOf(false, true, null)) {
+                    val page = ready.withPermissionFacts(true, false, revoked, shortcut, battery)
+                    assertEquals(
+                        "$state/$shortcut/$battery on the page path",
+                        autoPasteNotice(state, shortcut, batteryUnrestricted = battery),
+                        calmAutoPasteNotice(page, state, offline),
+                    )
+                }
+            }
+        }
+        assertEquals(
+            "the not-connected card with the shortcut off does not carry the Android notice phrase",
+            false,
+            autoPasteNotice(AutoPasteAvailability.PERMITTED_NOT_RUNNING, false)!!.let { card ->
+                (listOf(card.lead) + card.steps).any { it.contains("full device access") }
+            },
+        )
     }
 
     /** Plan §3.2: with core setup unfinished the red card shows as today and the calm card does not. */

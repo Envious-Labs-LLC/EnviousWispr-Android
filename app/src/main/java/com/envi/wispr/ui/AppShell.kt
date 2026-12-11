@@ -344,6 +344,7 @@ internal fun EnviousWisprApp(
                             onRequestMicrophone = actions.permissions.onRequestMicrophone,
                             onRequestNotifications = actions.permissions.onRequestNotifications,
                             onOpenAccessibility = actions.permissions.onOpenAccessibility,
+                            onOpenAppInfo = actions.permissions.onOpenAppInfo,
                         )
                         SettingsPage.Privacy -> {
                             var retained by remember { mutableStateOf(false) }

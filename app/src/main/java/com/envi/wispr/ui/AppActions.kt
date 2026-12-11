@@ -54,6 +54,8 @@ internal class PermissionActions(
     val onRequestMicrophone: () -> Unit,
     val onRequestNotifications: () -> Unit,
     val onOpenAccessibility: () -> Unit,
+    /** Our App info page, where battery use is set (#622). */
+    val onOpenAppInfo: () -> Unit,
 )
 
 /** Onboarding progress; read by onboarding and by the Permissions page's continue-setup control. */

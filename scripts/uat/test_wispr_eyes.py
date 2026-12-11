@@ -330,16 +330,32 @@ STORAGE_PAGE_SAYING_MICROPHONE = MICROPHONE_PAGE.replace(
     '[168,214][536,295]" package="com.envi.wispr" class="android.widget.TextView" checkable="false" clickable="false" enabled="true" text="Storage"')
 
 
-def _virtual_time(orig_time, origin=1000.0):
+def _virtual_time(orig_time, origin=1000.0, max_idle_reads=2000, max_sleeps=20000):
     import types
-    clock = {"t": float(origin)}
+    clock = {"t": float(origin), "idle_reads": 0, "sleeps": 0}
 
     def _sleep(seconds):
-        clock["t"] += max(0.0, float(seconds))
+        clock["sleeps"] += 1
+        if clock["sleeps"] > max_sleeps:
+            raise RuntimeError(f"virtual clock stalled: exceeded {max_sleeps} sleep() calls")
+        dt = max(0.0, float(seconds))
+        clock["t"] += dt
+        if dt > 0.0:
+            clock["idle_reads"] = 0
+        else:
+            clock["idle_reads"] += 1
+            if clock["idle_reads"] > max_idle_reads:
+                raise RuntimeError(f"virtual clock stalled: exceeded {max_idle_reads} polls without advancing")
+
+    def _monotonic():
+        clock["idle_reads"] += 1
+        if clock["idle_reads"] > max_idle_reads:
+            raise RuntimeError(f"virtual clock stalled: exceeded {max_idle_reads} monotonic() reads without advancing")
+        return clock["t"]
 
     return types.SimpleNamespace(
         sleep=_sleep,
-        monotonic=lambda: clock["t"],
+        monotonic=_monotonic,
         time=orig_time.time,
     )
 
@@ -3993,6 +4009,24 @@ def test_issue_440_uat_reliability():
                   eyes._main(["clipboard", "hello", "world", "--bad-flag"]) == 2)
             check("CLI downloads rejects unknown flag",
                   eyes._main(["downloads", "--bad-flag"]) == 2)
+
+            vt_idle = _virtual_time(real_time, max_idle_reads=3, max_sleeps=10)
+            vt_idle_failed = False
+            try:
+                for _ in range(5):
+                    vt_idle.monotonic()
+            except RuntimeError as exc:
+                vt_idle_failed = "monotonic()" in str(exc)
+            check("_virtual_time fails fast when monotonic() is polled without sleep advancing", vt_idle_failed)
+
+            vt_sleep = _virtual_time(real_time, max_idle_reads=10, max_sleeps=2)
+            vt_sleep_failed = False
+            try:
+                for _ in range(4):
+                    vt_sleep.sleep(0.1)
+            except RuntimeError as exc:
+                vt_sleep_failed = "sleep()" in str(exc)
+            check("_virtual_time fails fast when sleep() exceeds max_sleeps", vt_sleep_failed)
         finally:
             if saved_agent_env is None:
                 os.environ.pop("WISPR_AGENT", None)

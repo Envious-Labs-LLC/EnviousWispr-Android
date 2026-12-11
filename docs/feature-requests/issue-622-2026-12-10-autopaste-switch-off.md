@@ -227,7 +227,7 @@ jobs run, and it covers only the marker, not the other launch reads.
 `autoPasteNotice` for `SWITCHED_OFF_UNEXPECTEDLY` appends, in both shortcut branches (proposed copy, final
 wording at Gate 2):
 "After you turn it back on, Android may show a notice that EnviousWispr has full device access. That is
-Android's standard check for accessibility apps." (Superseded: the shipped wording and layout are in §3.5.)
+Android's standard check for accessibility apps." (Superseded: the shipped wording and layout are in §3.6.)
 It claims no cause, does not argue the notice away, and does not promise the notice will not return (§1, the
 Android-side repeat). Only switched-off gets this notice copy; both calm cards also get the conditional
 battery help (§3.4), and both keep their existing recovery instructions and visibility rules. Limit: when core setup (microphone or model) is incomplete, the
@@ -249,18 +249,7 @@ internal testing included, because internal builds carry the PostHog key (code r
 is public content: founder approval required; the PR lists this as an open release gate until it is published.
 
 The ready auto-paste row also explains Android's notice, because that notice can arrive hours after auto-paste is
-back on, when no card shows (code review r5). Its wording is in §3.5.
-
-### 3.5 Phone-pass amendment (founder, 2026-12-11)
-The S26 phone pass on build 365 found two things, both fixed in this PR before the next internal build:
-- The cards were one long paragraph. The founder asked for bullets people would read. Each calm card is now a
-  title, one line on what happened (the #131 "can happen" wording, no cause claimed), and short steps shown as
-  bullets: the recovery steps, then Android's notice ("Android may then say EnviousWispr has full device access.
-  That is normal for accessibility apps."), then, only on a read `false`, the battery step ("To help keep it on,
-  set battery use to Unrestricted in App info."). The ready row's suffix is shortened to "A “full device access”
-  notice from Android is normal for accessibility apps." The exact copy is owned by `PermissionsPageCopyTest`.
-- The App info button's label had poor contrast on the dark card (the default label color on `tertiaryContainer`,
-  1.03:1 dark, 4.57:1 light); it now uses `onTertiaryContainer` (6.07:1 dark, 6.08:1 light).
+back on, when no card shows (code review r5). Its wording is in §3.6.
 
 ### 3.4 Battery: founder chose Granola's approach (2026-12-10)
 Research (2026-12-10, sources in §15): Samsung documents three lists (Sleeping, Deep sleeping, Never sleeping)
@@ -296,7 +285,7 @@ no keep-alive guidance; their permissions are UNKNOWN.
 **Decision (founder, 2026-12-10): mimic Granola.** B is declined (Play risk) and A is not built. Chunk 2 adds,
 to both calm cards (`SWITCHED_OFF_UNEXPECTEDLY` and `PERMITTED_NOT_RUNNING`), shown only while battery use is
 not Unrestricted:
-- One battery step (final wording in §3.5).
+- One battery step (final wording in §3.6).
 - A second button, "App info": it opens `Settings.ACTION_APPLICATION_DETAILS_SETTINGS` for our package, the
   same intent `SettingsActivity` already sends (no permission). Both actions stack beneath the text,
   Accessibility settings first and App info second (the existing layout comment records title wrapping when a
@@ -325,6 +314,19 @@ None of this promises auto-paste will stay on: no source says Unrestricted preve
 Consolidation: none. Readiness keeps its one owner (`AutoPasteReadiness`) and the card its one owner
 (`autoPasteNotice`); this plan adds read-only facts to the existing once-per-run row and a two-sentence addition to an
 existing card, so no second answer to any question is created and none exists to fold in.
+
+### 3.6 Phone-pass amendment (founder, 2026-12-11)
+The S26 phone pass on build 365 (old one-paragraph layout) found two things, both fixed in this PR; the revised
+layout is verified on the next internal build, not on 365:
+- The cards were one long paragraph. The founder asked for bullets people would read. Each calm card is now a
+  title, one line on what happened (the #131 "can happen" wording, no cause claimed), and short steps shown as
+  bullets: the recovery steps; on the switched-off card only, Android's notice ("After you turn EnviousWispr back
+  on, Android may show a “full device access” notice. That is normal for accessibility apps."); then, on both calm
+  cards and only on a read `false`, the battery step ("To help keep auto-paste on, set battery use to Unrestricted
+  in App info."). The bullet glyph is hidden from TalkBack. The ready row's suffix is shortened to "A “full device
+  access” notice from Android is normal for accessibility apps." The exact copy is owned by `PermissionsPageCopyTest`.
+- The App info button's label had poor contrast on the dark card (the default label color on `tertiaryContainer`,
+  1.03:1 dark, 4.57:1 light); it now uses `onTertiaryContainer` (6.07:1 dark, 6.08:1 light).
 
 ## 3b. Ownership
 The facts live in `AppLaunchFacts` because it already owns the once-per-run device and permission facts;
@@ -356,7 +358,7 @@ the alternative, a reader inside `PasteAccessibilityService`, would put telemetr
 | nine keys | `PayloadSanitizer` / `PostHogSchema` | dropped | kept, closed | yes | `PostHogSchemaTest`: every token the producers return for the listed fixture inputs kept, a stray word rejected, launch rows for two full sets with opposite booleans, an empty set and each fact alone (other combinations not checked; exact allowed sets not pinned; booleans have no type rule) |
 | nine keys | PostHog queries | absent | new columns | no | post-release read (§13) |
 | bounded wait | `Telemetry.startMainProcessWork` later jobs | run after `app.launched` | the marker wait adds at most two seconds; other launch reads are outside this bound | no | stalled-marker tests over `awaitMarker` / `afterMarker` (their wiring into `read` is not tested) |
-| card copy | `AutoPasteNoticeCard` | one paragraph | title, lead line and bullet steps, Android notice step added (§3.5) | yes | copy check: each exact notice (title, lead, steps) from `autoPasteNotice` in `PermissionsPageCopyTest` (the rendered card is checked on the phone, not unit-tested) |
+| card copy | `AutoPasteNoticeCard` | one paragraph | title, lead line and bullet steps, Android notice step on the switched-off card (§3.6) | yes | copy check: each exact notice (title, lead, steps) from `autoPasteNotice` in `PermissionsPageCopyTest` (the rendered card is checked on the phone, not unit-tested) |
 | privacy sentence | Privacy page | lists usage facts | names the new ones | yes | copy check: a substring of `TELEMETRY_SUMMARY` in `PrivacyPageSentencesTest` (the rendered page is not unit-tested) |
 
 ## 7. Failure modes

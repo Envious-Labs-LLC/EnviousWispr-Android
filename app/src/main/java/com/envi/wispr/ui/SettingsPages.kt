@@ -41,6 +41,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -717,13 +718,13 @@ internal data class AutoPasteNotice(
     val batteryHelp: Boolean = false,
 )
 
-/** Android's full-access notice returns after every re-enable (#622); said so the user is not alarmed by it. */
+/** Re-enabling can bring Android's full-access notice back (#622); said so the user is not alarmed by it. */
 internal const val AUTO_PASTE_ANDROID_NOTICE =
-    "Android may then say EnviousWispr has full device access. That is normal for accessibility apps."
+    "After you turn EnviousWispr back on, Android may show a “full device access” notice. That is normal for accessibility apps."
 
 /** Granola's published advice (#622, founder 2026-12-10); no source says it prevents a Samsung force-stop. */
 internal const val AUTO_PASTE_BATTERY_HELP =
-    "To help keep it on, set battery use to Unrestricted in App info."
+    "To help keep auto-paste on, set battery use to Unrestricted in App info."
 
 /**
  * The calm card for a known auto-paste state with one way out, or null where there is none. Neither state
@@ -821,7 +822,8 @@ private fun AutoPasteNoticeCard(
                 Text(notice.lead, style = MaterialTheme.typography.bodyMedium)
                 notice.steps.forEach { step ->
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("•", style = MaterialTheme.typography.bodyMedium)
+                        // Decoration only: TalkBack reads each step, not a stop on the bullet glyph.
+                        Text("•", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.clearAndSetSemantics {})
                         Text(step, style = MaterialTheme.typography.bodyMedium)
                     }
                 }

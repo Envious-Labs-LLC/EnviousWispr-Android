@@ -35,7 +35,7 @@ class PermissionsPageCopyTest {
                 listOf(
                     "Turn EnviousWispr back on in Accessibility settings.",
                     "Leave the EnviousWispr shortcut off.",
-                    "Android may then say EnviousWispr has full device access. That is normal for accessibility apps.",
+                    "After you turn EnviousWispr back on, Android may show a “full device access” notice. That is normal for accessibility apps.",
                 ),
             ),
         )
@@ -68,7 +68,7 @@ class PermissionsPageCopyTest {
             listOf(
                 "Turn the EnviousWispr shortcut off.",
                 "Turn EnviousWispr back on in Accessibility settings.",
-                "Android may then say EnviousWispr has full device access. That is normal for accessibility apps.",
+                "After you turn EnviousWispr back on, Android may show a “full device access” notice. That is normal for accessibility apps.",
             ),
         )
         assertEquals(named, autoPasteNotice(AutoPasteAvailability.SWITCHED_OFF_UNEXPECTEDLY, shortcutOn = true))
@@ -104,7 +104,7 @@ class PermissionsPageCopyTest {
      */
     @Test
     fun batteryHelpIsAddedToBothCalmCardsOnlyOnAReadFalse() {
-        val help = "To help keep it on, set battery use to Unrestricted in App info."
+        val help = "To help keep auto-paste on, set battery use to Unrestricted in App info."
         val calm = listOf(AutoPasteAvailability.PERMITTED_NOT_RUNNING, AutoPasteAvailability.SWITCHED_OFF_UNEXPECTEDLY)
         for (state in calm) {
             for (shortcut in listOf(false, true)) {

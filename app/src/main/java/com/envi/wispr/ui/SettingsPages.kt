@@ -19,6 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
@@ -40,6 +41,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -705,19 +707,24 @@ internal fun calmAutoPasteNotice(
     }
 
 /**
- * The words of the Permissions page's calm auto-paste card. [batteryHelp]: the card also offers the App info
- * button, because battery use was read as not Unrestricted (#622).
+ * The words of the Permissions page's calm auto-paste card: a title, one line on what happened, then short steps shown
+ * as bullets (founder 2026-12-11: the single paragraph was a wall of text nobody would read). [batteryHelp]: the card
+ * also offers the App info button, because battery use was read as not Unrestricted (#622).
  */
-internal data class AutoPasteNotice(val title: String, val body: String, val batteryHelp: Boolean = false)
+internal data class AutoPasteNotice(
+    val title: String,
+    val lead: String,
+    val steps: List<String>,
+    val batteryHelp: Boolean = false,
+)
 
-/** Android's full-access notice returns after every re-enable (#622); said so the user is not alarmed by it. */
+/** Re-enabling can bring Android's full-access notice back (#622); said so the user is not alarmed by it. */
 internal const val AUTO_PASTE_ANDROID_NOTICE =
-    "After you turn it back on, Android may show a notice that EnviousWispr has full device access. " +
-        "That is Android’s standard check for accessibility apps."
+    "After you turn EnviousWispr back on, Android may show a “full device access” notice. That is normal for accessibility apps."
 
 /** Granola's published advice (#622, founder 2026-12-10); no source says it prevents a Samsung force-stop. */
 internal const val AUTO_PASTE_BATTERY_HELP =
-    "To help keep auto-paste on, set EnviousWispr’s battery use to Unrestricted in App info."
+    "To help keep auto-paste on, set battery use to Unrestricted in App info."
 
 /**
  * The calm card for a known auto-paste state with one way out, or null where there is none. Neither state
@@ -731,7 +738,7 @@ internal fun autoPasteNotice(
     batteryUnrestricted: Boolean? = null,
 ): AutoPasteNotice? = baseAutoPasteNotice(autoPaste, shortcutOn)?.let { notice ->
     if (batteryUnrestricted == false) {
-        notice.copy(body = notice.body + " " + AUTO_PASTE_BATTERY_HELP, batteryHelp = true)
+        notice.copy(steps = notice.steps + AUTO_PASTE_BATTERY_HELP, batteryHelp = true)
     } else {
         notice
     }
@@ -742,21 +749,31 @@ private fun baseAutoPasteNotice(autoPaste: AutoPasteAvailability, shortcutOn: Bo
         title = "Auto-paste is not connected",
         // No destination named here. `autoCopyToClipboard` decides whether that is the clipboard or
         // History, and this card cannot see it; the line after a dictation names the measured one.
-        body = "Your words will not go into the field until it reconnects. If it stays disconnected, " +
-            "turn EnviousWispr off and then on in Accessibility settings.",
+        lead = "Your words will not go into the field until it reconnects.",
+        steps = listOf("If it stays disconnected, turn EnviousWispr off and then on in Accessibility settings."),
     )
     // The stop marker proves only that no orderly stop was recorded, not who switched it off, so the
     // body says how it CAN happen and never states a cause (#131). The floating button: a customer S22+ (#475).
     // With a shortcut assigned to us, that much is measured and named; it is still not stated as the cause.
     AutoPasteAvailability.SWITCHED_OFF_UNEXPECTEDLY -> AutoPasteNotice(
         title = "Auto-paste was switched off",
-        body = if (shortcutOn) {
-            "The EnviousWispr accessibility shortcut is on, and using it can switch auto-paste off. " +
-                "Turn the shortcut off and EnviousWispr back on in Accessibility settings. " + AUTO_PASTE_ANDROID_NOTICE
+        lead = if (shortcutOn) {
+            "The EnviousWispr accessibility shortcut is on, and using it can switch auto-paste off."
         } else {
-            "This can happen when the app is stopped, or when Android’s floating accessibility button is tapped. " +
-                "Turn EnviousWispr back on in Accessibility settings, and leave the EnviousWispr shortcut off. " +
-                AUTO_PASTE_ANDROID_NOTICE
+            "This can happen when the app is stopped, or when Android’s floating accessibility button is tapped."
+        },
+        steps = if (shortcutOn) {
+            listOf(
+                "Turn the EnviousWispr shortcut off.",
+                "Turn EnviousWispr back on in Accessibility settings.",
+                AUTO_PASTE_ANDROID_NOTICE,
+            )
+        } else {
+            listOf(
+                "Turn EnviousWispr back on in Accessibility settings.",
+                "Leave the EnviousWispr shortcut off.",
+                AUTO_PASTE_ANDROID_NOTICE,
+            )
         },
     )
     AutoPasteAvailability.NOT_PERMITTED,
@@ -767,7 +784,7 @@ private fun baseAutoPasteNotice(autoPaste: AutoPasteAvailability, shortcutOn: Bo
 /** The Permissions page's auto-paste row, per state. */
 /** The ready row's explanation of Android's later notice (#622). */
 internal const val AUTO_PASTE_READY_NOTICE =
-    ". If Android tells you EnviousWispr has full device access, that is its standard check for accessibility apps."
+    ". A “full device access” notice from Android is normal for accessibility apps."
 
 internal fun autoPasteRowSubtitle(autoPaste: AutoPasteAvailability): String = when (autoPaste) {
     // Android's notice can arrive hours after auto-paste is back on, when no card shows (#622 code review r5).
@@ -802,13 +819,27 @@ private fun AutoPasteNoticeCard(
             // row on the S26 and the title wrapped mid-word ("Auto-pas te", build 244, 2026-10-01).
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(notice.title, style = MaterialTheme.typography.titleMedium)
-                Text(notice.body, style = MaterialTheme.typography.bodyMedium)
+                Text(notice.lead, style = MaterialTheme.typography.bodyMedium)
+                notice.steps.forEach { step ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        // Decoration only: TalkBack reads each step, not a stop on the bullet glyph.
+                        Text("•", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.clearAndSetSemantics {})
+                        Text(step, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
                 FilledTonalButton(onClick = onOpenAccessibility, modifier = Modifier.padding(top = 8.dp)) {
                     Text("Accessibility settings")
                 }
                 // Stacked under the first, never beside it, for the same wrapping reason (#622).
                 if (notice.batteryHelp) {
-                    OutlinedButton(onClick = onOpenAppInfo) {
+                    // The card's own text color: the default label had poor contrast on the dark card
+                    // (S26 phone pass, build 365, 2026-12-11).
+                    OutlinedButton(
+                        onClick = onOpenAppInfo,
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                        ),
+                    ) {
                         Text("App info")
                     }
                 }

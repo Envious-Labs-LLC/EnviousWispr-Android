@@ -5,6 +5,7 @@ import android.app.ApplicationExitInfo
 import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.os.PowerManager
+import com.envi.wispr.paste.AccessibilityPermission
 import com.envi.wispr.paste.AccessibilityPermissionCheck
 import com.envi.wispr.paste.AccessibilityShortcut
 import com.envi.wispr.paste.AutoPasteAvailability
@@ -80,16 +81,25 @@ internal data class AutoPasteLaunchFacts(
         /** How long the launch row waits for the stop marker's first read (plan §3.1). */
         const val MARKER_WAIT_MS = 2_000L
 
+        /** The launch row's one accessibility read (null when it threw) and the facts built with it. */
+        class Reading(val granted: Boolean?, val facts: AutoPasteLaunchFacts)
+
         /**
          * Reads every fact, each on its own so one failure never drops the others. Waits at most [MARKER_WAIT_MS] for
-         * the stop marker, then takes whatever snapshot is current; the caller's coroutine is never cancelled.
-         * [granted] is the launch row's one permission read, null when it threw.
+         * the stop marker FIRST, then reads the switch and takes the latest snapshot together, so a toggle during the
+         * wait cannot pair an old switch with a new binding; the caller's coroutine is never cancelled.
+         *
+         * The standby bucket is read before the wait, but on a launcher start Android may already have promoted the
+         * app for this launch, so it is a launch-time snapshot, never evidence of the bucket before the loss.
          */
-        suspend fun read(context: Context, granted: Boolean?): AutoPasteLaunchFacts {
-            val lifecycle = runCatching { awaitLifecycle(context) }.getOrNull()
+        suspend fun read(context: Context): Reading {
+            val standby = runCatching { bucket(context.getSystemService(UsageStatsManager::class.java).appStandbyBucket) }.getOrNull()
+            runCatching { awaitLifecycle(context) }
+            val granted = runCatching { AccessibilityPermission.isGranted(context) }.getOrNull()
+            val lifecycle = runCatching { PasteAccessibilityService.lifecycle.current.value }.getOrNull()
             val exit = runCatching { newestMainExit(context) }
             val now = System.currentTimeMillis()
-            return AutoPasteLaunchFacts(
+            val facts = AutoPasteLaunchFacts(
                 autoPasteState = lifecycle?.let { state(granted, it) },
                 serviceBound = lifecycle?.bound,
                 lastServiceStop = lifecycle?.let { stop(it) },
@@ -103,10 +113,9 @@ internal data class AutoPasteLaunchFacts(
                 backgroundRestricted = runCatching {
                     context.getSystemService(ActivityManager::class.java).isBackgroundRestricted
                 }.getOrNull(),
-                standbyBucket = runCatching {
-                    bucket(context.getSystemService(UsageStatsManager::class.java).appStandbyBucket)
-                }.getOrNull(),
+                standbyBucket = standby,
             )
+            return Reading(granted, facts)
         }
 
         private suspend fun awaitLifecycle(context: Context): PasteLifecycle {

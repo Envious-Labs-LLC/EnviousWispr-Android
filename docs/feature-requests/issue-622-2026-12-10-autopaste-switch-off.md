@@ -213,6 +213,10 @@ otherwise, and covers only the marker, not the other launch reads.
 - Every fact is a clue, not a cause: `user_requested` also meant updates before Android 14; shortcut
   assignment does not prove it was tapped; battery readings at launch do not prove Samsung sleep-list
   membership.
+- `standby_bucket` is read before the marker wait, but on a launcher start Android may already have promoted
+  the app for this launch: a launch-time snapshot, never evidence of the bucket before the loss (code review r1).
+- The permission is read AFTER the marker wait, with the latest snapshot, so a toggle during the wait cannot
+  pair an old switch with a new binding (code review r1).
 - `service_bound = false` while granted cannot separate a cold start (not yet connected) from persistent
   disconnection such as Samsung deep sleep, even across repeated launches.
 

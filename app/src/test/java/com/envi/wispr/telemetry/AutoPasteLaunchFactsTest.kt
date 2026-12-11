@@ -92,17 +92,19 @@ class AutoPasteLaunchFactsTest {
     /** REVERT: remove the bound, and the launch row (and the jobs after it) waits on a marker that never loads. */
     @Test
     fun aStalledMarkerAddsAtMostTheBound() = runTest {
-        val stalled = MutableStateFlow(PasteLifecycle(true, loading))
+        val staged = PasteLifecycle(true, loading)
+        val stalled = MutableStateFlow(staged)
         val result = AutoPasteLaunchFacts.awaitMarker(stalled, AutoPasteLaunchFacts.MARKER_WAIT_MS)
         assertEquals(AutoPasteLaunchFacts.MARKER_WAIT_MS, currentTime)
-        assertEquals("the current snapshot, granted stays on", "on", AutoPasteLaunchFacts.state(true, result))
+        assertEquals("the staged snapshot itself, binding kept", staged, result)
 
         val arriving = MutableStateFlow(PasteLifecycle(false, loading))
         val start = currentTime
         val waiting = async { AutoPasteLaunchFacts.awaitMarker(arriving, AutoPasteLaunchFacts.MARKER_WAIT_MS) }
         advanceTimeBy(500)
-        arriving.value = PasteLifecycle(false, available(LastServiceStop.UNCLEAN))
-        assertEquals("switched_off", AutoPasteLaunchFacts.state(false, waiting.await()))
+        val loaded = PasteLifecycle(false, available(LastServiceStop.UNCLEAN))
+        arriving.value = loaded
+        assertEquals(loaded, waiting.await())
         assertEquals(500L, currentTime - start)
     }
 

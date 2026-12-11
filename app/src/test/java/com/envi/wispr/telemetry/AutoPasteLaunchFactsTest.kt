@@ -15,9 +15,10 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 /**
- * PRODUCT OUTCOME (#622). When this fails, the PostHog columns that say why auto-paste went off lie: a granted
- * phone reads as switched off, a failed read reads as off, a helper process's death is blamed, or the launch row
- * stalls the crash and interrupted-take reports behind it.
+ * Observability Contract (#622). When this fails, the PostHog columns that say why auto-paste went off lie: a
+ * granted phone reads as switched off, a failed read reads as off, or a helper process's death is blamed. The timing
+ * tests bound the launch row's marker wait to two seconds; they do not prove the later startup jobs (crash-report
+ * conversion, interrupted-take recovery) run.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class AutoPasteLaunchFactsTest {

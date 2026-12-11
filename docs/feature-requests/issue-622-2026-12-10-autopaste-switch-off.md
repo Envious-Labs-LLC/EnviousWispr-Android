@@ -203,9 +203,9 @@ marker load (`PasteAccessibilityService.loadStopMarker`, one-shot, cannot overwr
 and awaits the first snapshot whose marker is not `Loading` inside `withTimeoutOrNull(2_000)`; on timeout
 it takes `lifecycle.current.value` without waiting again, without cancelling the launch coroutine. That single
 snapshot feeds all three state fields: granted stays `on`; revoked with `Loading` or `Unavailable` is
-`unknown`; revoked with `UNCLEAN` is `switched_off` only when unbound. A test stalls the marker and asserts at
-most two seconds of added wait before the later jobs continue; the wait does not bound their start time
-otherwise, and covers only the marker, not the other launch reads.
+`unknown`; revoked with `UNCLEAN` is `switched_off` only when unbound. A test stalls the marker and asserts the
+launch row's marker wait ends at two seconds (an Observability Contract test, code review r7); it does not
+prove the later startup jobs run, and covers only the marker, not the other launch reads.
 
 **Limits, stated so the analysis does not overclaim.**
 - One sample per main-process run: a shortcut toggle off and on while the process lives is invisible; a toggle

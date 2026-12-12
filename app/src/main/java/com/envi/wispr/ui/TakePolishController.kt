@@ -174,13 +174,14 @@ internal class TakePolishController(
      * a stop, a cancel or a publication. The link is captured here; the pre-send check is best effort, and
      * nothing ever waits for the call.
      */
-    fun connected(policy: PolishPolicy) {
+    fun connected(policy: PolishPolicy, warm: Boolean = true) {
         if (lost != null) {
             log.log("Polish service reconnected; this take already lost it and keeps the deterministic text")
             return
         }
         val warmed = link()
-        if (warmed != null) {
+        if (!warm) log.log("Polish warm-up skipped: phone performance loads local polish after speech")
+        if (warmed != null && warm) {
             scope.launch(Dispatchers.IO) {
                 if (!(isLive() && lost == null)) {
                     log.log("Polish warm-up not sent: take $takeId is no longer live")

@@ -391,6 +391,10 @@ internal class DictationSessionRig {
         override fun speechModelTakeStarted(takeId: String) { speechHold += "started:$takeId" }
         override fun speechModelUsed(takeId: String) { speechHold += "used:$takeId" }
         override fun speechModelTakeEnded(takeId: String) { speechHold += "ended:$takeId" }
+        /** #621: best app experience (Never) when true; phone performance by default. */
+        var keepsModelsLoaded = false
+        override fun speechModelKeepsModelsLoaded(): Boolean = keepsModelsLoaded
+        override fun speechModelReleaseForLocalPolish(takeId: String) { speechHold += "releasedForPolish:$takeId" }
         /** Separate from [events] so existing event-list assertions stay unchanged (#560, #563). */
         val settlementCandidates = CopyOnWriteArrayList<String>()
         val terminalDeliveries = CopyOnWriteArrayList<Pair<String, String>>()
@@ -1005,6 +1009,10 @@ internal class DictationSessionRig {
             speech?.close()
             events += "unbind"
             timeline += "unbind"
+        }
+        override fun releaseSpeech() {
+            events += "releaseSpeech"
+            timeline += "releaseSpeech"
         }
         override fun stopAudioService() { events += "stopAudioService" }
 

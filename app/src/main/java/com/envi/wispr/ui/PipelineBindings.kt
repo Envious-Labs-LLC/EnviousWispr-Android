@@ -125,6 +125,12 @@ internal class PipelineBindings(
         polish = null
     }
 
+    override fun releaseSpeech() {
+        clearSpeech()
+        if (asrBound) EngineBindings.unbind(asrConnection)
+        asrBound = false
+    }
+
     private fun clearSpeech() {
         val previous = speech
         speech = null

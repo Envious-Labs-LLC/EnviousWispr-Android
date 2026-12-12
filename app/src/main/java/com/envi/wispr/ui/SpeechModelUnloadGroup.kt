@@ -24,6 +24,10 @@ internal const val SPEECH_MODEL_UNLOAD_LINE = "Frees memory when you are not dic
 /** Shown only for Immediately: the macOS warning, with "recording" made "dictation". */
 internal const val SPEECH_MODEL_UNLOAD_IMMEDIATELY_LINE = "Expect a reload delay on each dictation."
 
+/** Shown only for Never (#621): best app experience, the user's opt-in to keeping both models loaded. */
+internal const val SPEECH_MODEL_UNLOAD_NEVER_LINE =
+    "Fastest dictation. Keeps the speech and local cleanup models loaded, so the app uses more memory."
+
 /**
  * "Unload model after" (#37), under the speech model's card on the Transcription page (founder 2026-10-21), as on
  * macOS where the picker sits with its speech engine. One choice of seven; a change applies at once to a model
@@ -61,6 +65,14 @@ internal fun SpeechModelUnloadGroup(selected: SpeechModelUnload, onSelected: (Sp
                     Text(choice.title, style = MaterialTheme.typography.bodyLarge)
                 }
             }
+        }
+        if (selected.keepsModelsLoaded) {
+            Text(
+                SPEECH_MODEL_UNLOAD_NEVER_LINE,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 18.dp),
+            )
         }
         if (selected == SpeechModelUnload.IMMEDIATELY) {
             Text(

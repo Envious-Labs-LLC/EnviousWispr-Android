@@ -168,6 +168,53 @@ class SpeechModelKeepAliveTest {
         assertTrue(h.holding)
     }
 
+    /** #621 phone performance: leaving the foreground frees the idle speech model. */
+    @Test fun phonePerformanceReleasesTheHoldWhenTheAppIsBackgrounded() {
+        val h = holder(SpeechModelUnload.FIVE_MINUTES)
+        h.take("a")
+        assertTrue(h.holding)
+        h.backgrounded()
+        assertFalse(h.holding)
+        assertTrue(binds.single().unbound)
+        assertTrue("no timer is left behind", scheduled.isEmpty())
+    }
+
+    /** #621 best app experience: Never keeps the model through backgrounding. */
+    @Test fun neverKeepsTheHoldWhenTheAppIsBackgrounded() {
+        val h = holder(SpeechModelUnload.NEVER)
+        h.take("a")
+        h.backgrounded()
+        assertTrue(h.holding)
+        assertFalse(binds.single().unbound)
+    }
+
+    /** #621 phone performance: the hold lets go before local polish loads, and the take's end does not re-arm it. */
+    @Test fun phonePerformanceReleasesForLocalPolishAndTheTakeEndDoesNotRearm() {
+        val h = holder(SpeechModelUnload.FIVE_MINUTES)
+        h.takeStarted("a"); h.transcriptArrived("a")
+        h.releaseForLocalPolish("a")
+        assertFalse(h.holding)
+        h.takeEnded("a")
+        assertFalse(h.holding)
+        assertNull(h.currentDeadline)
+        assertTrue(scheduled.isEmpty())
+        assertTrue(binds.single().unbound)
+        h.takeStarted("b")
+        assertEquals("the next take binds again", 2, binds.size)
+    }
+
+    /** #621 best app experience: Never keeps speech loaded beside local polish; a stale take id changes nothing. */
+    @Test fun neverAndAStaleTakeIgnoreTheLocalPolishRelease() {
+        val never = holder(SpeechModelUnload.NEVER)
+        never.takeStarted("a"); never.transcriptArrived("a")
+        never.releaseForLocalPolish("a")
+        assertTrue(never.holding)
+        val timed = holder(SpeechModelUnload.FIVE_MINUTES)
+        timed.takeStarted("b"); timed.transcriptArrived("b")
+        timed.releaseForLocalPolish("other")
+        assertTrue(timed.holding)
+    }
+
     @Test fun lowMemoryReleasesTheHoldEvenDuringATake() {
         val h = holder()
         h.take("a")

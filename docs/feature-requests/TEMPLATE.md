@@ -235,13 +235,21 @@ owns them, and it can legitimately say a test should not exist.
 ## 13. Ship criteria specific to THIS change
 
 The shared completion contract is owned by `.claude/rules/workflow-process.md` RULE: definition-of-done,
-and the per-lane evidence by FACT: lanes in the same file. Do not restate either here. A copied checklist
+and the per-lane evidence by `review-loop.md` FACT: lanes. Do not restate either here. A copied checklist
 is a second answer to a question that already has one, and it is the copy that goes stale.
+
+**Target:** <numeric bound (e.g. "Peak UID RssAnon+VmSwap <= 1,192 MiB on 6 GB emulator") OR "Pass if <observable state transition>"> | Verify: `<exact command, test class, or UAT script>`
 
 List only what is true of this change and nothing else:
 
 - [ ] <the observable result, in the words a user would use>
 - [ ] <the specific surface, device, or app it was confirmed in>
+
+## 13b. Known limits
+
+Adjudicated `HYPOTHETICAL` review findings (not trivial silent-failure guards), pre-existing `main` limits,
+and deliberate trade-offs with measured numbers or follow-up issue links. Write `none at Gate 2` initially
+and update during review instead of adding speculative state machines.
 
 ## 14. Open questions
 

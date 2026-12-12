@@ -330,17 +330,45 @@ STORAGE_PAGE_SAYING_MICROPHONE = MICROPHONE_PAGE.replace(
     '[168,214][536,295]" package="com.envi.wispr" class="android.widget.TextView" checkable="false" clickable="false" enabled="true" text="Storage"')
 
 
+def _virtual_time(orig_time, origin=1000.0, max_idle_reads=2000, max_sleeps=20000):
+    import types
+    clock = {"t": float(origin), "idle_reads": 0, "sleeps": 0}
+
+    def _sleep(seconds):
+        clock["sleeps"] += 1
+        if clock["sleeps"] > max_sleeps:
+            raise RuntimeError(f"virtual clock stalled: exceeded {max_sleeps} sleep() calls")
+        dt = max(0.0, float(seconds))
+        clock["t"] += dt
+        if dt > 0.0:
+            clock["idle_reads"] = 0
+        else:
+            clock["idle_reads"] += 1
+            if clock["idle_reads"] > max_idle_reads:
+                raise RuntimeError(f"virtual clock stalled: exceeded {max_idle_reads} polls without advancing")
+
+    def _monotonic():
+        clock["idle_reads"] += 1
+        if clock["idle_reads"] > max_idle_reads:
+            raise RuntimeError(f"virtual clock stalled: exceeded {max_idle_reads} monotonic() reads without advancing")
+        return clock["t"]
+
+    return types.SimpleNamespace(
+        sleep=_sleep,
+        monotonic=_monotonic,
+        time=orig_time.time,
+    )
+
+
 def test_pick_one_groups():
     """Rows for the two #218 emulator-pass gaps: pick-one chips read as switches, and a doubled page name."""
     import tempfile
-    import types
     originals = {name: getattr(eyes, name) for name in ("_adb", "_JOURNAL", "ready", "time", "reveal")}
     eyes._JOURNAL = Path(tempfile.mkdtemp()) / "restore.json"
     eyes._STATE["serial"] = "fixture"
     eyes._STATE["tree"] = None
     eyes.ready = lambda: True
-    real_time = originals["time"]
-    eyes.time = types.SimpleNamespace(sleep=lambda s: None, monotonic=real_time.monotonic, time=real_time.time)
+    eyes.time = _virtual_time(originals["time"])
     state, presses = dict(CHIP_START), []
     eyes._adb = chip_phone(state, presses)
     try:
@@ -536,6 +564,62 @@ def test_pick_one_groups():
                   (state, eyes._owed()))
             clear_book()
             state.update(CHIP_START)
+
+            # A lost tap (selection unchanged) must expire the deadline and refuse instead of spinning forever.
+            # Bound polls via BOTH monotonic and sleep so a waiter that drops sleep or ignores its deadline
+            # fails immediately instead of hanging, and measure `_group_settled()` directly from a fixed clock origin.
+            lost_presses = []
+            eyes._adb = chip_phone(state, lost_presses, ignore=["Casual"])
+            lost_saved_time = eyes.time
+            lost_saved_settled = eyes._group_settled
+            lost_polls = {"count": 0}
+            lost_clock = {"t": 1000.0}
+            settle_durations = []
+
+            def _tick_poll():
+                lost_polls["count"] += 1
+                if lost_polls["count"] > 200:
+                    raise AssertionError("lost-tap waiter exceeded 200 polls without honoring deadline")
+
+            def _bounded_lost_sleep(seconds):
+                _tick_poll()
+                lost_clock["t"] += max(0.0, float(seconds))
+
+            def _bounded_lost_monotonic():
+                _tick_poll()
+                return lost_clock["t"]
+
+            def _timed_group_settled(*args, **kwargs):
+                t0 = lost_clock["t"]
+                try:
+                    return lost_saved_settled(*args, **kwargs)
+                finally:
+                    settle_durations.append(lost_clock["t"] - t0)
+
+            import types as _lost_types
+            eyes.time = _lost_types.SimpleNamespace(
+                sleep=_bounded_lost_sleep,
+                monotonic=_bounded_lost_monotonic,
+                time=lost_saved_time.time,
+            )
+            eyes._group_settled = _timed_group_settled
+            try:
+                choose("Casual", where="AI Polish")
+                check("a lost tap in a pick-one group attempts the tap and hits the exact polling deadline", False, state)
+            except AssertionError as why:
+                check("a lost tap in a pick-one group attempts the tap and hits the exact polling deadline", False, str(why))
+            except eyes.Blocked as refusal:
+                check("a lost tap in a pick-one group attempts the tap and hits the exact polling deadline",
+                      lost_presses == ["Casual"] and len(settle_durations) == 1
+                      and (1.2 - 1e-6) <= settle_durations[0] <= 1.35
+                      and "Casual" in str(refusal) and not state["Casual"],
+                      (lost_presses, settle_durations, refusal, state))
+            finally:
+                eyes._group_settled = lost_saved_settled
+                eyes.time = lost_saved_time
+            clear_book()
+            state.update(CHIP_START)
+            eyes._adb = chip_phone(state, presses, hidden=view)
         view[:] = []
 
         # ---- scan's walker never leaves a several-on group changed as a harmless NOTE (Codex r4) -----
@@ -649,12 +733,10 @@ def test_pick_one_groups():
 def test_enable_auto_paste_cycles_only_ours():
     """#131: rebinding auto-paste must never switch off another accessibility service the founder runs."""
     import tempfile
-    import types
     originals = {name: getattr(eyes, name) for name in ("_adb", "_JOURNAL", "bound", "time")}
     eyes._JOURNAL = Path(tempfile.mkdtemp()) / "restore.json"
     eyes._STATE["serial"] = "fixture"
-    real_time = originals["time"]
-    eyes.time = types.SimpleNamespace(sleep=lambda s: None, monotonic=real_time.monotonic, time=real_time.time)
+    eyes.time = _virtual_time(originals["time"])
     reader = "com.google.android.marvin.talkback/com.google.android.marvin.talkback.TalkBackService"
     ours = eyes.ACCESSIBILITY_SERVICE
     settings = {"enabled_accessibility_services": f"{reader}:{ours}", "accessibility_enabled": "1"}
@@ -753,11 +835,11 @@ def test_agent():
     raw = []
     eyes._agent_call = lambda line: None
     eyes._adb = lambda command, timeout=60, check=True: (raw.append(command), (0, ""))[1]
-    real_sleep = eyes.time.sleep
-    eyes.time.sleep = lambda s: None
+    saved_agent_time = eyes.time
+    eyes.time = _virtual_time(saved_agent_time)
     eyes._agent = lambda: None
     eyes._press_at(10, 20, None)
-    eyes.time.sleep = real_sleep
+    eyes.time = saved_agent_time
     check("with no agent at all a press uses input tap", raw == ["input tap 10 20"], raw)
     eyes._agent_call, eyes._adb, eyes._agent = original_call, original_adb, original_agent
     eyes._STATE["tree"], eyes._STATE["eye"] = None, None
@@ -964,7 +1046,8 @@ def test_agent():
 
 def main():
     import tempfile as _main_tempfile
-    _orig_journal, _orig_run = eyes._JOURNAL, eyes._run
+    _orig_journal, _orig_run, _orig_time = eyes._JOURNAL, eyes._run, eyes.time
+    eyes.time = _virtual_time(_orig_time)
     with _main_tempfile.TemporaryDirectory() as _main_tmp:
         eyes._JOURNAL = Path(_main_tmp) / "restore.json"
         eyes._run = lambda args, timeout=60: (
@@ -973,7 +1056,7 @@ def main():
         try:
             return _run_all_tests()
         finally:
-            eyes._JOURNAL, eyes._run = _orig_journal, _orig_run
+            eyes._JOURNAL, eyes._run, eyes.time = _orig_journal, _orig_run, _orig_time
 
 
 def _run_all_tests():
@@ -2954,13 +3037,13 @@ def test_issue_525_emulator_gaps():
             "_adb": eyes._adb,
             "devices": eyes.devices,
             "_screen_size": eyes._screen_size,
-            "sleep": eyes.time.sleep,
+            "time": eyes.time,
         }
         try:
             eyes._JOURNAL = Path(tmp) / "restore.json"
             eyes._STATE["serial"] = "emulator-5554"
             eyes._STATE["tree"] = None
-            eyes.time.sleep = lambda _s: None
+            eyes.time = _virtual_time(saved["time"])
             state = {
                 "qemu": "1",
                 "disabled": "true",
@@ -3183,7 +3266,7 @@ def test_issue_525_emulator_gaps():
             eyes._adb = saved["_adb"]
             eyes.devices = saved["devices"]
             eyes._screen_size = saved["_screen_size"]
-            eyes.time.sleep = saved["sleep"]
+            eyes.time = saved["time"]
 
 
 def test_issue_440_uat_reliability():
@@ -3218,11 +3301,7 @@ def test_issue_440_uat_reliability():
 
         try:
             os.environ.pop("WISPR_AGENT", None)
-            eyes.time = types.SimpleNamespace(
-                sleep=lambda _: None,
-                monotonic=real_time.monotonic,
-                time=real_time.time,
-            )
+            eyes.time = _virtual_time(real_time)
 
             # ---- 1. Expired agent reader EOF raises OSError/ConnectionResetError, allowing read retry & reconnect ----
             class _MockSocket:
@@ -3683,13 +3762,16 @@ def test_issue_440_uat_reliability():
                     return 0, "Starting: Intent {}"
                 return 0, ""
             eyes._adb = fake_adb_two_cards
+            prev_monotonic = eyes.time.monotonic
             mono_clock = {"t": 0.0}
             def _advancing_monotonic():
                 mono_clock["t"] += 0.3
                 return mono_clock["t"]
             eyes.time.monotonic = _advancing_monotonic
-            stuck_two_cards = eyes.check_downloads(screen="Transcription", wait_s=0.5)
-            eyes.time.monotonic = real_time.monotonic
+            try:
+                stuck_two_cards = eyes.check_downloads(screen="Transcription", wait_s=0.5)
+            finally:
+                eyes.time.monotonic = prev_monotonic
             check("check_downloads binds reads to clicked model card so second card's Downloaded/Remove never masks stuck Pause",
                   any(l.startswith("ISSUE:") and "Pause did not transition" in l for l in stuck_two_cards)
                   and not any("NOTE: download reached" in l for l in stuck_two_cards),
@@ -3741,6 +3823,46 @@ def test_issue_440_uat_reliability():
             check("check_practice taps 'Finish setup' when finish=True and confirms completion",
                   any("'Finish setup' completed onboarding" in l for l in prac_done) and practice["completed"] is True,
                   (prac_done, practice))
+
+            # Regression control: after `check_downloads` restores `monotonic`, `check_practice` must still advance
+            # its deadline when the banner never appears instead of hanging on a frozen clock.
+            practice["landed"], practice["finish_enabled"], practice["completed"] = False, False, False
+            eyes.debug_insert = lambda sentence, target_package=None, expected_final=None: ["VERIFIED: inserted into practice box"]
+            missing_saved_sleep = eyes.time.sleep
+            missing_saved_monotonic = eyes.time.monotonic
+            missing_polls = {"count": 0}
+
+            def _tick_missing_poll():
+                missing_polls["count"] += 1
+                if missing_polls["count"] > 200:
+                    raise AssertionError("missing-banner waiter exceeded 200 polls without honoring deadline")
+
+            def _bounded_missing_sleep(seconds):
+                _tick_missing_poll()
+                return missing_saved_sleep(seconds)
+
+            def _bounded_missing_monotonic():
+                _tick_missing_poll()
+                return missing_saved_monotonic()
+
+            eyes.time.sleep = _bounded_missing_sleep
+            eyes.time.monotonic = _bounded_missing_monotonic
+            try:
+                t_before = missing_saved_monotonic()
+                prac_missing = eyes.check_practice("hello world", expected_final="hello world", finish=False, use_debug_insert=True, wait_s=0.5)
+                waited = missing_saved_monotonic() - t_before
+                check("check_practice fails promptly after check_downloads when banner stays absent",
+                      waited >= 0.5 - 1e-6
+                      and waited <= 1.0
+                      and "ISSUE: onboarding practice did not show 'Nice, that worked!'" in prac_missing
+                      and "ISSUE: 'Finish setup' stayed disabled after practice dictation" in prac_missing,
+                      (waited, prac_missing))
+            except AssertionError as why:
+                check("check_practice fails promptly after check_downloads when banner stays absent", False, str(why))
+            finally:
+                eyes.time.sleep = missing_saved_sleep
+                eyes.time.monotonic = missing_saved_monotonic
+                eyes.debug_insert = fake_debug_insert
 
             # ---- 4c. check_clipboard configures Clipboard switches, keeps target open until read, then restores ----
             clip_state = {
@@ -3891,6 +4013,24 @@ def test_issue_440_uat_reliability():
                   eyes._main(["clipboard", "hello", "world", "--bad-flag"]) == 2)
             check("CLI downloads rejects unknown flag",
                   eyes._main(["downloads", "--bad-flag"]) == 2)
+
+            vt_idle = _virtual_time(real_time, max_idle_reads=3, max_sleeps=10)
+            vt_idle_failed = False
+            try:
+                for _ in range(5):
+                    vt_idle.monotonic()
+            except RuntimeError as exc:
+                vt_idle_failed = "monotonic()" in str(exc)
+            check("_virtual_time fails fast when monotonic() is polled without sleep advancing", vt_idle_failed)
+
+            vt_sleep = _virtual_time(real_time, max_idle_reads=10, max_sleeps=2)
+            vt_sleep_failed = False
+            try:
+                for _ in range(4):
+                    vt_sleep.sleep(0.1)
+            except RuntimeError as exc:
+                vt_sleep_failed = "sleep()" in str(exc)
+            check("_virtual_time fails fast when sleep() exceeds max_sleeps", vt_sleep_failed)
         finally:
             if saved_agent_env is None:
                 os.environ.pop("WISPR_AGENT", None)

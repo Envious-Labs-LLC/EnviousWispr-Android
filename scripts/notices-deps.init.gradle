@@ -16,47 +16,91 @@
 // Only ModuleComponentIdentifier components are printed, which excludes this project's own modules.
 // Those are ours, not third-party, and have no licence to declare here.
 
-gradle.allprojects { project ->
-    project.tasks.register("printNoticesDependencies") {
-        doLast {
-            def configuration = project.configurations.findByName("releaseRuntimeClasspath")
-            if (configuration == null) {
-                throw new GradleException(
-                    "no releaseRuntimeClasspath on ${project.path}; run this on :app"
-                )
-            }
-            def result = configuration.incoming.resolutionResult
+import org.gradle.api.DefaultTask
+import org.gradle.api.GradleException
+import org.gradle.api.artifacts.component.ComponentIdentifier
+import org.gradle.api.artifacts.component.ModuleComponentIdentifier
+import org.gradle.api.artifacts.result.ResolvedComponentResult
+import org.gradle.api.artifacts.result.ResolvedDependencyResult
+import org.gradle.api.artifacts.result.UnresolvedDependencyResult
+import org.gradle.api.provider.Property
+import org.gradle.api.tasks.Input
+import org.gradle.api.tasks.Internal
+import org.gradle.api.tasks.TaskAction
 
-            // A dependency Gradle could NOT resolve is reported as an edge, never as a component, so
-            // listing components alone would print a shorter list and call it complete. That is the
-            // shape of every silent-empty trap: the failure and the clean answer look identical.
-            def unresolved = result.allDependencies.findAll {
-                it instanceof org.gradle.api.artifacts.result.UnresolvedDependencyResult
-            }
-            if (!unresolved.isEmpty()) {
-                throw new GradleException(
-                    "releaseRuntimeClasspath has unresolved dependencies, so no complete licence " +
-                        "list can be produced: " + unresolved.collect { it.requested }.join(", ")
-                )
-            }
+abstract class PrintNoticesDependenciesTask extends DefaultTask {
+    @Input
+    abstract Property<String> getProjectPath()
 
-            def seen = new TreeSet<String>()
-            result.allComponents.each { component ->
-                def id = component.id
-                if (id instanceof org.gradle.api.artifacts.component.ModuleComponentIdentifier) {
-                    seen.add("${id.group}:${id.module}:${id.version}".toString())
+    @Internal
+    abstract Property<ResolvedComponentResult> getRootComponent()
+
+    @TaskAction
+    void printDeps() {
+        if (!rootComponent.isPresent()) {
+            throw new GradleException(
+                "no releaseRuntimeClasspath on ${projectPath.get()}; run this on :app"
+            )
+        }
+        def root = rootComponent.get()
+        def visited = new HashSet<ComponentIdentifier>()
+        def queue = new ArrayDeque<ResolvedComponentResult>()
+        def unresolved = []
+        def seen = new TreeSet<String>()
+
+        visited.add(root.id)
+        queue.add(root)
+
+        while (!queue.isEmpty()) {
+            def component = queue.removeFirst()
+            def id = component.id
+            if (id instanceof ModuleComponentIdentifier) {
+                seen.add("${id.group}:${id.module}:${id.version}".toString())
+            }
+            component.dependencies.each { dep ->
+                if (dep instanceof UnresolvedDependencyResult) {
+                    unresolved.add(dep.requested)
+                } else if (dep instanceof ResolvedDependencyResult) {
+                    def selected = dep.selected
+                    if (visited.add(selected.id)) {
+                        queue.add(selected)
+                    }
                 }
             }
-            if (seen.isEmpty()) {
-                throw new GradleException(
-                    "releaseRuntimeClasspath resolved to nothing; refusing to report an empty set"
-                )
-            }
-            seen.each { println("NOTICES-DEP ${it}") }
+        }
 
-            // The last line, so a run killed or truncated part way through cannot be read as a short
-            // but complete list. The generator requires this record and the count it carries.
-            println("NOTICES-DEP-COMPLETE ${seen.size()}")
+        // A dependency Gradle could NOT resolve is reported as an edge, never as a component, so
+        // listing components alone would print a shorter list and call it complete. That is the
+        // shape of every silent-empty trap: the failure and the clean answer look identical.
+        if (!unresolved.isEmpty()) {
+            throw new GradleException(
+                "releaseRuntimeClasspath has unresolved dependencies, so no complete licence " +
+                    "list can be produced: " + unresolved.collect { it.toString() }.join(", ")
+            )
+        }
+        if (seen.isEmpty()) {
+            throw new GradleException(
+                "releaseRuntimeClasspath resolved to nothing; refusing to report an empty set"
+            )
+        }
+        seen.each { println("NOTICES-DEP ${it}") }
+
+        // The last line, so a run killed or truncated part way through cannot be read as a short
+        // but complete list. The generator requires this record and the count it carries.
+        println("NOTICES-DEP-COMPLETE ${seen.size()}")
+    }
+}
+
+gradle.allprojects { project ->
+    def currentPath = project.path
+    def taskProvider = project.tasks.register("printNoticesDependencies", PrintNoticesDependenciesTask) { task ->
+        task.projectPath.set(currentPath)
+    }
+    project.configurations.configureEach { conf ->
+        if (conf.name == "releaseRuntimeClasspath") {
+            taskProvider.configure { task ->
+                task.rootComponent.set(conf.incoming.resolutionResult.rootComponent)
+            }
         }
     }
 }

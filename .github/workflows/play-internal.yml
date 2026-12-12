@@ -50,6 +50,13 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      - name: Verify root Gradle wrapper checksum
+        run: printf '%s  %s\n' 2db75c40782f5e8ba1fc278a5574bab070adccb2d21ca5a6e5ed840888448046 gradle/wrapper/gradle-wrapper.jar | sha256sum --check
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: false
+          # Submodules vendor sample gradle-wrapper.jar files; the root wrapper is checksum-verified above.
+          validate-wrappers: false
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master 2026-12-01
         with:
           toolchain: 1.91.1

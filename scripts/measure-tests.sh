@@ -6,7 +6,8 @@
 # The agent said so in its own notes and the number was carried forward as a receipt anyway.
 #
 # `BUILD SUCCESSFUL` is not a test result, and an UP-TO-DATE task returns the PREVIOUS run's XML. So this
-# script always passes --rerun-tasks. It reports an aggregate only when Gradle completed; otherwise it
+# script always passes --rerun on :app:testDebugUnitTest (preserving upstream compile/native caching while
+# forcing the test task itself to run). It reports an aggregate only when Gradle completed; otherwise it
 # names the failures it can see and WITHHOLDS the count, because a run that stopped partway produces a
 # well-formed number describing only the suites written before it stopped.
 # `definition-of-done` names this script as the only quotable source for a test count.
@@ -29,8 +30,8 @@ say() { [ "$QUIET" -eq 1 ] || printf '%s\n' "$*"; }
 # the previous run's numbers. Absence is then distinguishable from staleness.
 rm -rf "$RESULTS"
 
-say "Running :app:testDebugUnitTest --rerun-tasks (never UP-TO-DATE, so the count is a measurement)..."
-./gradlew :app:testDebugUnitTest --rerun-tasks >/tmp/measure-tests.log 2>&1
+say "Running :app:testDebugUnitTest --rerun (never UP-TO-DATE, so the count is a measurement)..."
+./gradlew :app:testDebugUnitTest --rerun >/tmp/measure-tests.log 2>&1
 GRADLE_EXIT=$?
 
 if [ ! -d "$RESULTS" ]; then
@@ -73,6 +74,9 @@ if suites == 0:
 if tests == 0:
     # `tests=0 failures=0` reads as a clean run and is a run that asserted nothing.
     print("MEASUREMENT FAILED: suites were written but they contain no tests.", file=sys.stderr)
+    sys.exit(2)
+if tests - skipped <= 0:
+    print("MEASUREMENT FAILED: zero tests actually executed (all skipped).", file=sys.stderr)
     sys.exit(2)
 
 # GRADLE EXIT IS PART OF THE MEASUREMENT, so it is read here rather than after the count is printed.

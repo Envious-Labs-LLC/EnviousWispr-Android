@@ -213,18 +213,50 @@ def main() -> int:
         die(f"no source files found under {sorted(SOURCE_CONFIG)} — the search population is empty, so every "
             f"citation would report as broken")
 
-    corpus = {}
-    for path in files:
-        try:
-            corpus[path] = open(path, encoding="utf-8", errors="replace").read()
-        except OSError:
-            continue
-    joined = "\n".join(corpus.values())
+    first_party_files = [
+        p for p in files
+        if not os.path.relpath(p, ROOT).startswith("third_party" + os.sep)
+    ]
+    third_party_files = [
+        p for p in files
+        if os.path.relpath(p, ROOT).startswith("third_party" + os.sep)
+    ]
 
-    unresolved = []
-    for name in sorted(symbols):
-        if not re.search(r"\b" + re.escape(name) + r"\b", joined):
-            unresolved.append(f"  UNRESOLVED  `{name}` does not appear in any configured source root")
+    remaining = set(symbols)
+
+    def scan_group(group: list[str]) -> None:
+        if not remaining:
+            return
+        # Small citation sets check substring presence + word boundary directly without allocating
+        # a full-corpus token list; larger sets tokenize one file at a time with early exit.
+        use_token_set = len(remaining) > 32
+        patterns = None if use_token_set else {
+            name: re.compile(r"\b" + re.escape(name) + r"\b") for name in remaining
+        }
+        for path in group:
+            try:
+                text = open(path, encoding="utf-8", errors="replace").read()
+            except OSError:
+                continue
+            if use_token_set:
+                remaining.difference_update(re.findall(r"\b\w+\b", text))
+            else:
+                matched = [
+                    name for name in list(remaining)
+                    if name in text and patterns[name].search(text)
+                ]
+                remaining.difference_update(matched)
+            if not remaining:
+                break
+
+    scan_group(first_party_files)
+    if remaining:
+        scan_group(third_party_files)
+
+    unresolved = [
+        f"  UNRESOLVED  `{name}` does not appear in any configured source root"
+        for name in sorted(remaining)
+    ]
 
     for filename, lineno in sorted(locations):
         # A citation carrying a directory is matched on that path first; a bare filename falls back to the
@@ -235,22 +267,22 @@ def main() -> int:
         # llama.cpp example's file of the same name, then reported TOO SHORT.
         exact = os.path.join(ROOT, filename)
         if os.path.isfile(exact):
-            try:
-                corpus.setdefault(exact, open(exact, encoding="utf-8", errors="replace").read())
-            except OSError:
-                pass
             matches = [exact]
         else:
-            matches = [p for p in corpus if p.endswith("/" + filename)]
+            matches = [p for p in files if p.endswith("/" + filename)]
         if not matches:
-            matches = [p for p in corpus if os.path.basename(p) == os.path.basename(filename)]
+            matches = [p for p in files if os.path.basename(p) == os.path.basename(filename)]
         if not matches:
             unresolved.append(f"  NO SUCH FILE  `{filename}:{lineno}`")
             continue
         if len(matches) > 1:
             unresolved.append(f"  AMBIGUOUS     `{filename}:{lineno}` matches {len(matches)} files")
             continue
-        body = corpus[matches[0]].splitlines()
+        try:
+            body = open(matches[0], encoding="utf-8", errors="replace").read().splitlines()
+        except OSError:
+            unresolved.append(f"  NO SUCH FILE  `{filename}:{lineno}`")
+            continue
         if lineno > len(body):
             unresolved.append(f"  TOO SHORT     `{filename}:{lineno}` but the file has {len(body)} lines")
         elif not body[lineno - 1].strip():

@@ -1,5 +1,7 @@
 name: PR check
 on:
+  push:
+    branches: [main]
   pull_request:
     branches: [main]
     # `edited` so RETARGETING a PR onto main starts the check without needing a
@@ -9,56 +11,103 @@ on:
 permissions:
   contents: read
 concurrency:
-  # One run per PR; a new push cancels the superseded run.
-  group: pr-check-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  # Cancel superseded PR runs before classification so an older classify job cannot overtake and cancel a newer commit.
+  # Defer main-push concurrency grouping until build-check (after classification) so docs-only pushes never evict queued main builds.
+  group: >-
+    ${{ github.event_name == 'pull_request'
+        && format('pr-check-{0}', github.event.pull_request.number)
+        || format('pr-check-workflow-{0}-{1}', github.ref, github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
-  # The single required status. It ALWAYS reports (docs-only PRs report a skip and
-  # pass), so branch protection can require exactly this one check.
-  build-check:
+  # Classify before joining the main cache-populating concurrency group so docs-only pushes
+  # never evict a pending main code build (GitHub replaces queued runs even with cancel-in-progress: false).
+  classify:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 10
+    outputs:
+      class: ${{ steps.classify.outputs.class }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Classify changes
+        id: classify
+        run: |
+          CLASS=$(bash scripts/ci/classify-changes.sh "${{ github.event.pull_request.base.sha || github.event.before }}")
+          echo "class=$CLASS" >> "$GITHUB_OUTPUT"
+          echo "Change class: $CLASS"
+
+  # The single required status. It ALWAYS reports (docs-only PRs report a skip and
+  # pass, and classifier failures fail loudly instead of skipping build-check), so
+  # branch protection can require exactly this one check.
+  build-check:
+    needs: classify
+    # Any classify outcome except a cancelled WORKFLOW runs this job; a timed-out or cancelled classify job fails closed below.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    concurrency:
+      # PRs already serialize at workflow level; main pushes serialize only for build runs so docs-only pushes cannot evict queued builds.
+      group: >-
+        ${{ github.event_name == 'pull_request'
+            && format('pr-check-job-{0}-{1}', github.event.pull_request.number, github.run_id)
+            || (needs.classify.result == 'success' && needs.classify.outputs.class == 'build'
+                && format('pr-check-{0}-build', github.ref)
+                || format('pr-check-{0}-nonbuild-{1}', github.ref, github.run_id)) }}
+      cancel-in-progress: false
+      queue: max
+    steps:
+      - name: Verify change classification
+        if: needs.classify.result != 'success' || (needs.classify.outputs.class != 'build' && needs.classify.outputs.class != 'skip')
+        run: |
+          echo "Classification failed (result=${{ needs.classify.result }}, class=${{ needs.classify.outputs.class }})." >&2
+          exit 1
+      - if: needs.classify.outputs.class == 'build'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           submodules: recursive
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+      - if: needs.classify.outputs.class == 'build'
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: '21'
-      - name: Classify changes
-        id: classify
-        run: |
-          CLASS=$(bash scripts/ci/classify-changes.sh "${{ github.event.pull_request.base.sha }}")
-          echo "class=$CLASS" >> "$GITHUB_OUTPUT"
-          echo "Change class: $CLASS"
-      - if: steps.classify.outputs.class == 'build'
+      - name: Verify root Gradle wrapper checksum
+        if: needs.classify.outputs.class == 'build'
+        run: printf '%s  %s\n' 2db75c40782f5e8ba1fc278a5574bab070adccb2d21ca5a6e5ed840888448046 gradle/wrapper/gradle-wrapper.jar | sha256sum --check
+      - if: needs.classify.outputs.class == 'build'
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          # Submodules vendor sample gradle-wrapper.jar files; the root wrapper is checksum-verified above.
+          validate-wrappers: false
+      - if: needs.classify.outputs.class == 'build'
         uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master 2026-12-01
         with:
           toolchain: 1.91.1
           targets: aarch64-linux-android
-      - if: steps.classify.outputs.class == 'build'
+      - if: needs.classify.outputs.class == 'build'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: native/dictionary-tokenizer -> ../../app/build/dictionary-cargo-target
       - name: Install pinned Android dependencies
-        if: steps.classify.outputs.class == 'build'
+        if: needs.classify.outputs.class == 'build'
         run: bash scripts/ci/setup-android-deps.sh
       - name: Debug unit tests and assemble
-        if: steps.classify.outputs.class == 'build'
+        if: needs.classify.outputs.class == 'build'
         run: bash scripts/ci/check.sh
       - name: Notices match the dependency set and Cargo.lock
-        if: steps.classify.outputs.class == 'build'
+        if: needs.classify.outputs.class == 'build'
         run: |
+          cargo fetch --manifest-path native/dictionary-tokenizer/Cargo.toml --locked --target aarch64-linux-android
           ./gradlew -I scripts/notices-deps.init.gradle :app:printNoticesDependencies --console=plain > "$RUNNER_TEMP/deps.txt"
           python3 scripts/generate-notices.py --check "$RUNNER_TEMP/deps.txt"
       - name: Documentation-only change
-        if: steps.classify.outputs.class == 'skip'
+        if: needs.classify.outputs.class == 'skip'
         run: echo "Only documentation changed; the Android build is not needed."
       - name: Save test reports
-        if: always() && steps.classify.outputs.class == 'build'
+        if: always() && needs.classify.outputs.class == 'build'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: pr-debug-test-results

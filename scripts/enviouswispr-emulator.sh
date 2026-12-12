@@ -62,7 +62,7 @@ case "$HOSTMIC" in
 esac
 
 if [[ "${1:-}" == "--build" || ! -f "$APK_PATH" ]]; then
-  "$PROJECT_ROOT/gradlew" -p "$PROJECT_ROOT" :app:assembleDebug --no-daemon
+  "$PROJECT_ROOT/gradlew" -p "$PROJECT_ROOT" :app:assembleDebug
 fi
 
 "$ADB" -s "$SERIAL" install -r "$APK_PATH"

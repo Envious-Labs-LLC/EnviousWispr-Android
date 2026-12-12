@@ -16,12 +16,31 @@ source "$(dirname "$0")/../ci/setup-android-deps.sh"
 : "${DICTIONARY_LEARNING:?DICTIONARY_LEARNING (true or false) required for a Play build}"
 SENTRY_PROGUARD_UUID="$(python3 -c 'import uuid; print(uuid.uuid4())')"
 export SENTRY_PROGUARD_UUID
-./gradlew :app:testReleaseUnitTest :app:lintVitalRelease :app:bundleRelease --rerun-tasks --console=plain --max-workers=2 \
+rm -rf app/build/test-results/testReleaseUnitTest
+./gradlew :app:testReleaseUnitTest --rerun :app:lintVitalRelease --rerun :app:bundleRelease --rerun --console=plain --max-workers=3 \
   -PplayVersionCode="$PLAY_VERSION_CODE" \
   -PtelemetryPostHogKey="$TELEMETRY_POSTHOG_KEY" \
   -PtelemetrySentryDsn="$TELEMETRY_SENTRY_DSN" \
   -PdictionaryLearning="$DICTIONARY_LEARNING" \
   -PsentryProguardUuid="$SENTRY_PROGUARD_UUID"
+python3 - <<'PY'
+import glob, sys, xml.etree.ElementTree as ET
+files = glob.glob('app/build/test-results/testReleaseUnitTest/**/*.xml', recursive=True)
+if not files:
+    print('RELEASE FAIL: no release unit-test result XML was produced; the tests did not run.', file=sys.stderr)
+    sys.exit(1)
+tests = failures = errors = skipped = 0
+for f in files:
+    root = ET.parse(f).getroot()
+    tests += int(root.get('tests', '0'))
+    failures += int(root.get('failures', '0'))
+    errors += int(root.get('errors', '0'))
+    skipped += int(root.get('skipped', '0'))
+executed = tests - skipped
+print(f'RELEASE: {tests} tests ({skipped} skipped, {executed} executed) across {len(files)} suite file(s), {failures} failures, {errors} errors.')
+if executed <= 0 or failures or errors:
+    sys.exit(1)
+PY
 python3 scripts/release/test_receipt.py
 python3 -m unittest scripts/release/test_receipt.py
 mkdir -p dist

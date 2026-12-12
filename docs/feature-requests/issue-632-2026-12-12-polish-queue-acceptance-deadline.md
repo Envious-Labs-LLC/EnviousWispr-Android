@@ -246,7 +246,10 @@ before each stage.
    claim), return at once without touching the entry, the count or the callback: the expiry owns all three. The
    budget-file read, configuration, ML Kit detection and deterministic cleanup then run under the still-armed,
    non-poisoning acceptance deadline, so a stall anywhere before native generation answers `LOCAL_NOT_READY` at
-   acceptance + 12 s and never kills the process.
+   acceptance + 12 s and never kills the process. The poisoning boundary is the generation arm in item 3, placed
+   immediately before `polishWithS1`: from that arm on, prompt build, `debugStall` and `runtime.generate` are
+   under the poisoning generation deadline, and `polishWithS1` re-checks `handle.current` immediately before
+   `runtime.generate` and returns null without generating if it is `EXPIRED`.
 3. **Native entry hand-off and minimum budget (`run`'s local adapter, after the existing `modelReady` check and
    before `polishWithS1`).** With a fresh clock reading `elapsed = now - acceptedAtMs`,
    `budget.generationBudgetAt(elapsed)` (proposed) returns the remaining pair `(cooperativeMs - elapsed,
@@ -264,14 +267,14 @@ before each stage.
    - Otherwise `enterGeneration` (proposed), claim-then-arm: `cancel()` the acceptance handle first. If that fails,
      the not-ready expiry already owns settlement: return `Lost` without generating (`work` delivers nothing). If it
      succeeds, the worker owns settlement from that instant: `work` sets `ownsSettlement` (proposed) and `armed =
-     null` through the helper's `onClaimed` callback, before any recompute or scheduling. With a second fresh clock
+     null` through the helper's `onClaimed` (proposed) callback, before any recompute or scheduling. With a second fresh clock
      reading the helper then requires BOTH the shipped acceptance deadline (`acceptedAtMs +
      LocalPolishBudget.forModel(model).hardMs`) and the effective generation hard deadline (`acceptedAtMs +
      budget.hardMs`) to be in the future and the cooperative gate to pass; otherwise `Refused` (a late scheduler can
      let `cancel()` win after the due time, so the claim alone proves nothing about time). A refusal delivers
      `LOCAL_NOT_READY` through the `armed == null` branch, non-poisoning. Otherwise it arms the generation deadline
      with the remaining hard budget (absolute expiry acceptance + hardMs); an arm that throws is caught inside the
-     helper and returned as `ArmFailed`, which `work` delivers as one `UNEXPECTED` fallback through the
+     helper and returned as `ArmFailed` (proposed), which `work` delivers as one `UNEXPECTED` fallback through the
      `armed == null` branch, skipping native work. On `Armed(handle, cooperativeMs)` the handle becomes `armed`,
      whose expiry is the existing `expireLocal` (poison, answer `LOCAL_TIMEOUT`, end the process, #75); immediately
      before `polishWithS1` the adapter skips native work if `handle.current` is already `EXPIRED` (the expiry owns
@@ -452,12 +455,18 @@ Production (2 files):
      and `DeterministicFallbackTest` holds unchanged.
    - New private `expireNotReady` (proposed) per §3 item 1, built on `expireNotReadyOnce` (proposed); the lane sink rechecks
      cancellation and releases the entry in its `finally`; if submitting to the lane throws before the sink takes
-     ownership, the entry is released in that failure path.
+     ownership, the same cancellation-checked sink runs with the raw words and `LOCAL_NOT_READY` and retires the
+     entry in its `finally` (`PolishFallbackLane.answer` catches `RejectedExecutionException` itself today, so this
+     is a trivial guard).
    - `work`: new parameters `acceptance: EngineDeadline.Handle?`, `release: OnceRelease?` and the budget supplier;
      first statement returns when `!beginLocalWork(acceptance)`; `armed` starts as `acceptance`
      (`var`, replacing today's `val armed = … deadline.arm(budget.hardMs)` at `:341-343`); `releaseLocal` calls
      `release?.release()`; a local `ownsSettlement` (proposed) flag (true for non-local requests) turns true whenever the worker
-     wins a claim (`armed.cancel()` at delivery, or the `onClaimed` callback of `enterGeneration`); the `finally`
+     wins a claim (`armed.cancel()` at delivery, or the `onClaimed` callback of `enterGeneration`) and turns false
+     again if, once the generation handle is `armed`, the worker's `cancel()` of it fails (the hard-timer winner
+     then keeps the count and entry until the process exits); the cooperative-timeout branch calls `expireLocal`
+     only after `armed.cancel()` succeeds (today `armed?.cancel()` is ignored and `deliverOnce` alone arbitrates);
+     the `finally`
      always calls `releaseLocal()` (idempotent) and calls `registry.release(entry)` only when `ownsSettlement`.
      Setup (`configuration`, `installedS1Sha256`, the budget supplier) moves inside the existing `try`, after the
      start check, so a throw there is delivered as `UNEXPECTED` through the handle instead of escaping with the
@@ -592,6 +601,10 @@ Size estimate: about 60-90 production lines, 150-220 test lines.
    watchdog win (pre-existing, `polish-engines.md` FACT: the-polish-budgets).
 4. **The debug cooperative override does not move the acceptance deadline.** It uses the shipped hard budget so `accept`
    keeps #291's no-file-read rule.
+5. **Admission racing destruction is unchanged.** `accept` does not take `loadLock`, so a request admitted while
+   `onDestroy` is deciding can miss the kill check, as today. The new arm cannot make it worse: after the orderly
+   branch's `deadlineScheduler.shutdownNow()` the arm throws and the request rolls back through
+   `settleSubmissionFailure`. Ordering admission against destruction is a pre-existing lifecycle question, not #632's.
 
 ## 14. Open questions
 

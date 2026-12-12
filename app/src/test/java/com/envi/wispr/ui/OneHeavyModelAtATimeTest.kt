@@ -15,7 +15,8 @@ import java.util.concurrent.TimeUnit
  * its polish request, so the speech and polish models are never loaded together. In best app experience (Never) both
  * stay as before. When this fails, a default user's phone holds both heavy models at once and breaches Google's memory
  * limit, or a Never user waits for a reload they opted out of. The device run owns the real memory numbers.
- * REVERT: drop the `releaseSpeech` block in `onResult` (first row red); always warm at connect (first row red).
+ * REVERT: drop the `releaseSpeech` block in `onResult` (first row red); always warm at connect, or drop the load
+ * before the request in `TakePolishController.prepare` (first row red: two warm-ups, or none).
  */
 class OneHeavyModelAtATimeTest {
     private val rig = DictationSessionRig()
@@ -40,8 +41,9 @@ class OneHeavyModelAtATimeTest {
         dictate()
         assertTrue("speech is released before the polish request", releasedBeforePolish())
         assertEquals(1, rig.host.speechHold.count { it.startsWith("releasedForPolish:") })
-        assertTrue("no local polish warm-up at connect", rig.polish.warmed.isEmpty())
         assertTrue(rig.log.lines.any { "Polish warm-up skipped" in it })
+        // Not at connect: once, at the request's own turn, after speech let go; without it the engine answers not ready.
+        assertEquals(1, rig.polish.warmed.count { it is PolishPolicy.LocalS1 })
     }
 
     @Test fun bestAppExperienceKeepsSpeechLoadedAndWarmsLocalPolish() {

@@ -921,7 +921,10 @@ internal class DictationSessionRig {
         val warmUpCompleted = CountDownLatch(1)
         /** The thread each warm-up ran on (#236: never the rig's main thread). */
         val warmUpThreads = CopyOnWriteArrayList<String>()
+        /** #621: lets a test put the warm-up on the rig's shared timeline, to assert its order. */
+        @Volatile var onWarmUp: (() -> Unit)? = null
         override fun warmUpWithPolicy(policy: PolishPolicy) {
+            onWarmUp?.invoke()
             warmUpThreads += Thread.currentThread().name
             warmUpEntered.countDown()
             holdWarmUp?.await(10, TimeUnit.SECONDS)

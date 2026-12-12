@@ -36,10 +36,14 @@ class OneHeavyModelAtATimeTest {
 
     private fun releasedBeforePolish(): Boolean = rig.timeline.contains("releaseSpeech")
 
-    @Test fun phonePerformanceReleasesSpeechBeforeLocalPolishAndNeverWarmsIt() {
+    @Test fun phonePerformanceReleasesSpeechThenLoadsLocalPolish() {
         rig.polishPolicy = PolishPolicy.LocalS1(S1ControlSettings.DEFAULT)
+        rig.polish.onWarmUp = { rig.timeline += "polishWarmUp" }
         dictate()
         assertTrue("speech is released before the polish request", releasedBeforePolish())
+        val release = rig.timeline.indexOf("releaseSpeech")
+        val warm = rig.timeline.indexOf("polishWarmUp")
+        assertTrue("speech lets go before local polish loads: ${rig.timeline}", release in 0 until warm)
         assertEquals(1, rig.host.speechHold.count { it.startsWith("releasedForPolish:") })
         assertTrue(rig.log.lines.any { "Polish warm-up skipped" in it })
         // Not at connect: once, at the request's own turn, after speech let go; without it the engine answers not ready.

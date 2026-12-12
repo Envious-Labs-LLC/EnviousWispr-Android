@@ -116,6 +116,8 @@ class SustainedDictationDeviceTest {
                             "polishPhaseSpeechAtPeakMiB=${polishPhase.asrKb / 1024} speechFreedAfterMs=${polishPhase.speechFreedAfterMs} " +
                             "polishMs=${polishPhaseMs} limitMiB=$SIX_GB_TIER_LIMIT_MIB",
                     )
+                    val unreadable = speechPhasePeak.unreadableSamples + polishPhase.unreadableSamples
+                    if (unreadable > 0) failures += "take $n: $unreadable memory samples could not read a running process"
                     if (phone && polishPhase.uidKb / 1024 > SIX_GB_TIER_LIMIT_MIB) {
                         failures += "take $n: ${polishPhase.uidKb / 1024} MiB while polish ran, over $SIX_GB_TIER_LIMIT_MIB"
                     }
@@ -180,7 +182,7 @@ class SustainedDictationDeviceTest {
     }
 
     /** [speechFreedAfterMs]: when `:asr` first read below [SPEECH_UNLOADED_MIB] (or gone) after the phase began. */
-    private data class Peak(val uidKb: Long, val asrKb: Long, val speechFreedAfterMs: Long? = null)
+    private data class Peak(val uidKb: Long, val asrKb: Long, val speechFreedAfterMs: Long? = null, val unreadableSamples: Int = 0)
 
     /**
      * #621: the highest RssAnon + VmSwap summed over the app's processes (Google's measure), and `:asr`'s own share at
@@ -190,14 +192,17 @@ class SustainedDictationDeviceTest {
         @Volatile private var running = true
         @Volatile private var peak = Peak(0, 0)
         @Volatile private var freedAfterMs: Long? = null
+        @Volatile private var unreadable = 0
         private val began = SystemClock.elapsedRealtime()
         private val thread = Thread {
             while (running) {
                 val byProcess = activityManager.runningAppProcesses.orEmpty()
                     .filter { it.processName == PACKAGE || it.processName.startsWith("$PACKAGE:") }
                     .associate { it.processName to privateKb(it.pid) }
-                val uid = byProcess.values.sum()
-                val asr = byProcess["$PACKAGE:asr"] ?: 0
+                if (byProcess.values.any { it == null }) unreadable++
+                val readable = byProcess.mapValues { it.value ?: 0L }
+                val uid = readable.values.sum()
+                val asr = readable["$PACKAGE:asr"] ?: 0
                 if (uid > peak.uidKb) peak = Peak(uid, asr)
                 if (freedAfterMs == null && asr / 1024 < SPEECH_UNLOADED_MIB) freedAfterMs = SystemClock.elapsedRealtime() - began
                 SystemClock.sleep(SAMPLE_MS)
@@ -207,15 +212,24 @@ class SustainedDictationDeviceTest {
         fun stop(): Peak {
             running = false
             thread.join()
-            return peak.copy(speechFreedAfterMs = freedAfterMs)
+            return peak.copy(speechFreedAfterMs = freedAfterMs, unreadableSamples = unreadable)
         }
     }
 
-    private fun privateKb(pid: Int): Long = runCatching {
-        File("/proc/$pid/status").readLines()
-            .filter { it.startsWith("RssAnon:") || it.startsWith("VmSwap:") }
-            .sumOf { it.substringAfter(':').trim().substringBefore(' ').toLong() }
-    }.getOrDefault(0L)
+    /**
+     * RssAnon + VmSwap in kB. 0 only for a process confirmed gone (no /proc entry); null when a running process could
+     * not be read or lacked either field, which [PeakSampler] counts and the test fails on rather than reading as 0.
+     */
+    private fun privateKb(pid: Int): Long? {
+        val status = File("/proc/$pid/status")
+        if (!File("/proc/$pid").exists()) return 0L
+        val fields = runCatching { status.readLines() }.getOrNull()
+            ?.filter { it.startsWith("RssAnon:") || it.startsWith("VmSwap:") }
+            ?.map { it.substringAfter(':').trim().substringBefore(' ').toLongOrNull() }
+        if (fields == null) return if (File("/proc/$pid").exists()) null else 0L
+        if (fields.size != 2 || fields.any { it == null }) return null
+        return fields.sumOf { checkNotNull(it) }
+    }
 
     private fun transcribe(asr: IAsrService, clip: File, takeId: String): String? {
         val done = CountDownLatch(1)

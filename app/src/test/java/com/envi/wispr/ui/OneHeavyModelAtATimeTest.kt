@@ -44,6 +44,8 @@ class OneHeavyModelAtATimeTest {
         val release = rig.timeline.indexOf("releaseSpeech")
         val warm = rig.timeline.indexOf("polishWarmUp")
         assertTrue("speech lets go before local polish loads: ${rig.timeline}", release in 0 until warm)
+        val hold = rig.timeline.indexOf("holdReleasedForPolish")
+        assertTrue("the application hold lets go before local polish loads: ${rig.timeline}", hold in 0 until warm)
         assertEquals(1, rig.host.speechHold.count { it.startsWith("releasedForPolish:") })
         assertTrue(rig.log.lines.any { "Polish warm-up skipped" in it })
         // Not at connect: once, at the request's own turn, after speech let go; without it the engine answers not ready.

@@ -8,8 +8,9 @@ package com.envi.wispr.settings
  * - Phone performance, every choice but [NEVER], the default [FIVE_MINUTES]: one heavy model at a time. The speech model
  *   lets go before local polish loads, and when Android puts the app in the background, so the app stays inside
  *   Google Play's memory limits.
- * - Best app experience, [NEVER]: the user's opt-in. Speech and local polish both stay loaded, so the next dictation
- *   skips the load (4 to 7 s on Galaxy A15 and A35, 3.4 s on the S26); only Android's critical-memory signal releases.
+ * - Best app experience, [NEVER]: the user's opt-in. The speech model stays loaded, also while local polish loads and
+ *   runs during a take, so the next dictation skips the load (4 to 7 s on Galaxy A15 and A35, 3.4 s on the S26); only
+ *   Android's critical-memory signal releases it. Local polish still leaves with its process after each take.
  */
 internal enum class SpeechModelUnload(
     /** What DataStore holds. Never renamed: a stored key that no longer parses falls to [DEFAULT]. */

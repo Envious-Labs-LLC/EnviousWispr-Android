@@ -244,13 +244,18 @@ class ModelBootstrapApplication : Application() {
     }
 
     /**
-     * #37: release the speech-model hold only when Android says this process is about to go
-     * (`TRIM_MEMORY_COMPLETE`) or, below API 34 where it is still delivered, running memory is critical. Never on
-     * UI_HIDDEN or BACKGROUND: the app is in the background during almost every dictation.
+     * #37, #621: the speech-model hold always goes when Android says this process is about to go
+     * (`TRIM_MEMORY_COMPLETE`) or, below API 34 where it is still delivered, running memory is critical. On
+     * `TRIM_MEMORY_BACKGROUND` (the process left the foreground, the one level API 34+ still sends besides UI_HIDDEN)
+     * phone performance lets the idle hold go and Never keeps it. A running take keeps its own binding either way.
+     * Never on UI_HIDDEN: the recorder floats over other apps, so closing EnviousWispr's own screens says nothing.
      */
     @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= TRIM_MEMORY_COMPLETE || level == TRIM_MEMORY_RUNNING_CRITICAL) speechKeepAlive?.memoryCritical()
+        when {
+            level >= TRIM_MEMORY_COMPLETE || level == TRIM_MEMORY_RUNNING_CRITICAL -> speechKeepAlive?.memoryCritical()
+            level >= TRIM_MEMORY_BACKGROUND -> speechKeepAlive?.backgrounded()
+        }
     }
 }

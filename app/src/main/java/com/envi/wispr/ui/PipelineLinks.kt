@@ -143,6 +143,12 @@ internal interface PipelineController {
     /** Unbinds whatever is bound and clears the links. Idempotent. */
     fun unbind()
 
+    /**
+     * Unbinds only the take's speech service once its transcript is in hand (#621), so in phone performance the speech
+     * model can close before local polish loads. Idempotent; [unbind] still releases the rest at the take's end.
+     */
+    fun releaseSpeech()
+
     /** `stopService` on the capture service, for the paths that stop it rather than let it hold the earbuds. */
     fun stopAudioService()
 

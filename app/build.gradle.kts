@@ -23,6 +23,12 @@ val dictionaryLearning = providers.gradleProperty("dictionaryLearning").orNull?.
     it == "true"
 } ?: false
 val dictionaryJniLibs = layout.buildDirectory.dir("generated/dictionary-jni-libs")
+private val SENTRY_PROGUARD_UUID_PATTERN = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+val sentryProguardUuid: String? = providers.gradleProperty("sentryProguardUuid").orNull?.trim()?.takeIf { it.isNotEmpty() }?.also {
+    require(SENTRY_PROGUARD_UUID_PATTERN.matches(it)) {
+        "sentryProguardUuid must be a lowercase canonical UUID (8-4-4-4-12 hex)"
+    }
+}
 
 android {
     namespace = "com.envi.wispr"
@@ -72,6 +78,18 @@ android {
         if (providers.gradleProperty("onboardingPreview").orNull == "true") {
             applicationIdSuffix = ".onboardingpreview"
             manifestPlaceholders["applicationLabel"] = "EnviousWispr Preview"
+        }
+    }
+
+    buildTypes.getByName("release") {
+        isMinifyEnabled = true
+        isShrinkResources = true
+        proguardFiles(
+            getDefaultProguardFile("proguard-android-optimize.txt"),
+            "proguard-rules.pro",
+        )
+        if (recoveryQualification) {
+            proguardFile("recovery-qualification-proguard-rules.pro")
         }
     }
 
@@ -149,7 +167,10 @@ android {
     if (recoveryQualification) {
         testBuildType = "release"
         // Both lab APKs use the existing development certificate, never production signing secrets.
-        buildTypes.getByName("release").signingConfig = signingConfigs.getByName("debug")
+        buildTypes.getByName("release").apply {
+            signingConfig = signingConfigs.getByName("debug")
+            testProguardFiles("test-proguard-rules.pro")
+        }
     }
 }
 
@@ -174,6 +195,39 @@ run {
     }
 }
 
+abstract class GenerateSentryDebugMetaTask : DefaultTask() {
+    @get:Input
+    @get:Optional
+    abstract val proguardUuid: Property<String>
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun generate() {
+        val dir = outputDir.get().asFile
+        val metaFile = dir.resolve("sentry-debug-meta.properties")
+        val uuid = proguardUuid.orNull?.trim()?.takeIf { it.isNotEmpty() }
+        if (uuid == null) {
+            if (metaFile.exists()) {
+                metaFile.delete()
+            }
+            return
+        }
+        dir.mkdirs()
+        metaFile.writeText("io.sentry.ProguardUuids=$uuid\n", Charsets.UTF_8)
+    }
+}
+
+androidComponents.onVariants(androidComponents.selector().withBuildType("release")) { variant ->
+    val taskName = "generate${variant.name.replaceFirstChar { it.uppercase() }}SentryDebugMeta"
+    val task = tasks.register<GenerateSentryDebugMetaTask>(taskName) {
+        proguardUuid.set(sentryProguardUuid)
+        outputDir.set(layout.buildDirectory.dir("generated/sentry-debug-meta/${variant.name}"))
+    }
+    variant.sources.assets?.addGeneratedSourceDirectory(task, GenerateSentryDebugMetaTask::outputDir)
+}
+
 ksp {
     arg("room.schemaLocation", "$projectDir/schemas")
 }
@@ -190,6 +244,12 @@ tasks.withType<Test>().configureEach {
     inputs.file("../llama-android/src/main/cpp/s1_jni.cpp").withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.file("../mnn-android/src/main/cpp/mnn_jni.cpp").withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.file("../native/jni_utf8.hpp").withPathSensitivity(PathSensitivity.RELATIVE)
+    // `R8ProguardContractTest` (#9) reads the build script, ProGuard files and Gradle heap properties.
+    inputs.file("build.gradle.kts").withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.file("proguard-rules.pro").withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.file("test-proguard-rules.pro").withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.file("recovery-qualification-proguard-rules.pro").withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.file("../gradle.properties").withPathSensitivity(PathSensitivity.RELATIVE)
 }
 
 dependencies {

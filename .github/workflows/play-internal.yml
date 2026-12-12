@@ -2,13 +2,35 @@ name: Google Play internal testing
 on:
   push:
     branches: [internal-testing]
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: 'Prior internal-testing workflow run ID to retry Sentry symbol upload without rebuilding or re-publishing to Play'
+        required: true
+        type: string
+      confirmed_proguard_uuid:
+        description: 'Sentry ProGuard UUID from publish job pre-commit identity summary/logs (required only if published-play-receipt is missing)'
+        required: false
+        type: string
+        default: ''
+      play_confirmed_at:
+        description: 'UTC ISO-8601 timestamp when Play Console confirmed publication (required to finalize Sentry without published-play-receipt)'
+        required: false
+        type: string
+        default: ''
+      artifact_id:
+        description: 'Optional GitHub Actions unsigned-play-bundle artifact ID for multi-attempt runs'
+        required: false
+        type: string
+        default: ''
 permissions:
   contents: read
 concurrency:
-  group: play-internal
+  group: ${{ github.event_name == 'workflow_dispatch' && format('play-internal-symbols-{0}', inputs.source_run_id) || 'play-internal' }}
   cancel-in-progress: false
 jobs:
   build:
+    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -36,7 +58,7 @@ jobs:
         with:
           workspaces: native/dictionary-tokenizer -> ../../app/build/dictionary-cargo-target
       - name: Install bundletool for the pre-upload bundle check
-        run: curl --fail --location --silent --show-error --retry 3 https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar -o "$RUNNER_TEMP/bundletool.jar"
+        run: curl --fail --location --silent --show-error --connect-timeout 15 --max-time 60 --retry 3 https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar -o "$RUNNER_TEMP/bundletool.jar"
       - name: Assign increasing Play version
         run: echo "PLAY_VERSION_CODE=$((GITHUB_RUN_NUMBER + 100))" >> "$GITHUB_ENV"
       - name: Build and test the pushed source
@@ -47,6 +69,14 @@ jobs:
           path: dist/
           if-no-files-found: error
           retention-days: 14
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        continue-on-error: true
+        timeout-minutes: 2
+        with:
+          name: build-receipt
+          path: dist/build.json
+          if-no-files-found: error
+          retention-days: 90
       - name: Save test reports
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -55,15 +85,329 @@ jobs:
           path: app/build/test-results/testReleaseUnitTest/
           if-no-files-found: warn
           retention-days: 14
-  publish:
+  upload-sentry-symbols:
     needs: build
-    if: github.repository == 'Envious-Labs-LLC/EnviousWispr-Android' && github.ref == 'refs/heads/internal-testing'
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && needs.build.result == 'success')) && github.repository == 'Envious-Labs-LLC/EnviousWispr-Android' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    environment:
+      name: play-internal
+      deployment: false
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      secrets_configured: ${{ steps.sentry_config.outputs.secrets_configured }}
+      config_valid: ${{ steps.sentry_upload.outputs.config_valid }}
+      symbols_verified: ${{ steps.sentry_upload.outputs.symbols_verified }}
+      recovery_plan: ${{ steps.source_run.outputs.plan }}
+      resolved_artifact_id: ${{ steps.source_run.outputs.artifact_id }}
+      sentry_proguard_uuid: ${{ steps.sentry_upload.outputs.sentry_proguard_uuid }}
+      version_name: ${{ steps.sentry_upload.outputs.version_name }}
+      version_code: ${{ steps.sentry_upload.outputs.version_code }}
+      build_commit: ${{ steps.sentry_upload.outputs.build_commit }}
+      released_at: ${{ steps.sentry_upload.outputs.released_at }}
+      can_finalize: ${{ steps.sentry_upload.outputs.can_finalize }}
+    steps:
+      - name: Enforce internal-testing branch restriction
+        run: |
+          if [[ "$GITHUB_REF" != "refs/heads/internal-testing" ]]; then
+            echo "::error::Sentry symbol upload is restricted to refs/heads/internal-testing (got $GITHUB_REF); re-dispatch from branch internal-testing"
+            exit 1
+          fi
+      - name: Check Sentry configuration
+        id: sentry_config
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_ORG: ${{ secrets.SENTRY_ORG || vars.SENTRY_ORG }}
+          SENTRY_PROJECT: ${{ secrets.SENTRY_PROJECT || vars.SENTRY_PROJECT }}
+        run: |
+          if [[ -z "${SENTRY_AUTH_TOKEN:-}" || -z "${SENTRY_ORG:-}" || -z "${SENTRY_PROJECT:-}" ]]; then
+            echo "secrets_configured=false" >> "$GITHUB_OUTPUT"
+            echo "::error::Missing SENTRY_AUTH_TOKEN, SENTRY_ORG, or SENTRY_PROJECT secret/variable; refusing to publish unreadable R8 build without Sentry configuration."
+            {
+              echo "### Sentry configuration missing"
+              echo
+              echo "Configure \`SENTRY_AUTH_TOKEN\`, \`SENTRY_ORG\`, and \`SENTRY_PROJECT\` in GitHub \`environment: play-internal\` before publishing minified builds."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          echo "secrets_configured=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        continue-on-error: ${{ github.event_name == 'push' }}
+        timeout-minutes: 3
+        with:
+          persist-credentials: false
+      - if: github.event_name == 'push'
+        name: Record push provenance expectations
+        run: |
+          {
+            echo "EXPECTED_COMMIT=$GITHUB_SHA"
+            echo "EXPECTED_VERSION_CODE=$((GITHUB_RUN_NUMBER + 100))"
+          } >> "$GITHUB_ENV"
+      - if: github.event_name == 'push'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        continue-on-error: ${{ github.event_name == 'push' }}
+        timeout-minutes: 3
+        with:
+          name: unsigned-play-bundle
+          path: dist
+      - if: github.event_name == 'workflow_dispatch'
+        id: source_run
+        name: Verify source run provenance for symbol retry
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+          CONFIRMED_UUID: ${{ inputs.confirmed_proguard_uuid }}
+          ARTIFACT_ID: ${{ inputs.artifact_id }}
+        run: |
+          python3 - <<'PY'
+          import os, sys
+          sys.path.insert(0, 'scripts/release')
+          import retry_sentry
+          artifact_id = os.environ.get('ARTIFACT_ID', '').strip()
+          plan, commit, version_code, released_at = retry_sentry.verify_source_run(
+              os.environ['GITHUB_REPOSITORY'], os.environ['SOURCE_RUN_ID'], os.environ['GH_TOKEN'], artifact_id
+          )
+          if plan == 'unsigned_with_confirmed_uuid' and not os.environ.get('CONFIRMED_UUID', '').strip():
+              raise SystemExit(
+                  'Source run lacks published-play-bundle and published-play-receipt; provide confirmed_proguard_uuid from '
+                  'the publish job pre-commit identity summary/logs.'
+              )
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out_file:
+              out_file.write(f"plan={plan}\n")
+              out_file.write(f"artifact_id={artifact_id}\n")
+          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as env_file:
+              env_file.write(f"EXPECTED_COMMIT={commit}\n")
+              env_file.write(f"EXPECTED_VERSION_CODE={version_code}\n")
+              env_file.write(f"ORIGINAL_RELEASED_AT={released_at}\n")
+          PY
+      - if: github.event_name == 'workflow_dispatch' && steps.source_run.outputs.plan == 'published_bundle'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: published-play-bundle
+          path: dist
+          run-id: ${{ inputs.source_run_id }}
+          github-token: ${{ github.token }}
+      - if: github.event_name == 'workflow_dispatch' && steps.source_run.outputs.plan == 'published_receipt'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: published-play-receipt
+          path: dist
+          run-id: ${{ inputs.source_run_id }}
+          github-token: ${{ github.token }}
+      - if: github.event_name == 'workflow_dispatch' && (steps.source_run.outputs.plan == 'published_receipt' || steps.source_run.outputs.plan == 'unsigned_with_confirmed_uuid') && steps.source_run.outputs.artifact_id == ''
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: unsigned-play-bundle
+          path: dist
+          run-id: ${{ inputs.source_run_id }}
+          github-token: ${{ github.token }}
+      - if: github.event_name == 'workflow_dispatch' && (steps.source_run.outputs.plan == 'published_receipt' || steps.source_run.outputs.plan == 'unsigned_with_confirmed_uuid') && steps.source_run.outputs.artifact_id != ''
+        name: Download exact unsigned-play-bundle artifact by ID
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ steps.source_run.outputs.artifact_id }}
+        run: |
+          python3 - <<'PY'
+          import os, sys
+          sys.path.insert(0, 'scripts/release')
+          import retry_sentry
+          retry_sentry.download_artifact_by_id(
+              os.environ['GITHUB_REPOSITORY'], os.environ['ARTIFACT_ID'], os.environ['GH_TOKEN'], 'dist'
+          )
+          PY
+      - name: Verify bundle mapping parity and upload to Sentry before publish
+        id: sentry_upload
+        timeout-minutes: 8
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_ORG: ${{ secrets.SENTRY_ORG || vars.SENTRY_ORG }}
+          SENTRY_PROJECT: ${{ secrets.SENTRY_PROJECT || vars.SENTRY_PROJECT }}
+          TELEMETRY_SENTRY_DSN: ${{ vars.TELEMETRY_SENTRY_DSN }}
+          RETRY_RUN_ID: ${{ github.event_name == 'workflow_dispatch' && inputs.source_run_id || github.run_id }}
+          RECOVERY_PLAN: ${{ steps.source_run.outputs.plan }}
+          CONFIRMED_UUID: ${{ inputs.confirmed_proguard_uuid }}
+          PLAY_CONFIRMED_AT: ${{ inputs.play_confirmed_at }}
+        run: |
+          hard_fail_config() {
+            local msg="$1"
+            echo "config_valid=false" >> "$GITHUB_OUTPUT"
+            echo "symbols_verified=false" >> "$GITHUB_OUTPUT"
+            echo "::error::$msg"
+            {
+              echo "### Sentry configuration error blocked Play publication"
+              echo
+              echo "$msg"
+              echo
+              echo "Fix \`SENTRY_AUTH_TOKEN\`, \`SENTRY_ORG\`, \`SENTRY_PROJECT\` (use the numeric project ID matching \`TELEMETRY_SENTRY_DSN\` if \`SENTRY_AUTH_TOKEN\` only has \`org:ci\` on a fresh Sentry project), or \`TELEMETRY_SENTRY_DSN\` in GitHub \`environment: play-internal\` before publishing."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          }
+          fail_or_warn_push() {
+            local msg="$1"
+            echo "config_valid=true" >> "$GITHUB_OUTPUT"
+            echo "symbols_verified=false" >> "$GITHUB_OUTPUT"
+            echo "::error::$msg"
+            {
+              echo "### Sentry ProGuard symbol upload failed"
+              echo
+              echo "$msg"
+              echo
+              echo "Retry symbols only (do not re-run \`publish\`):"
+              echo "- Post-merge: run \`workflow_dispatch\` on \`internal-testing\` with \`source_run_id=${RETRY_RUN_ID}\`."
+              echo "- Pre-merge (first internal build before \`workflow_dispatch\` exists on \`main\`): run \`python3 scripts/release/retry_sentry.py --run-id ${RETRY_RUN_ID}\` with \`SENTRY_AUTH_TOKEN\`, \`SENTRY_ORG\`, and \`SENTRY_PROJECT\`."
+            } >> "$GITHUB_STEP_SUMMARY"
+            if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+              exit 1
+            fi
+            exit 0
+          }
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            if [[ ! -f scripts/release/retry_sentry.py || ! -f scripts/release/publish.py ]]; then
+              fail_or_warn_push "Checkout missing recovery scripts."
+            fi
+          elif [[ ! -f dist/build.json || ! -f dist/unsigned.aab || ! -f dist/proguard-mapping.txt || ! -f scripts/release/publish.py ]]; then
+            fail_or_warn_push "Checkout or unsigned-play-bundle download missing; Play publication continues without Sentry symbols."
+          fi
+          sentry_env_rc=0
+          sentry_env="$(python3 - <<'PY'
+          import hashlib, json, os, shlex, sys
+          from pathlib import Path
+          sys.path.insert(0, 'scripts/release')
+          import retry_sentry
+          try:
+              if os.environ['GITHUB_EVENT_NAME'] == 'workflow_dispatch':
+                  meta = retry_sentry.validate_and_extract_mapping(
+                      'dist',
+                      os.environ['RECOVERY_PLAN'],
+                      os.environ['EXPECTED_COMMIT'],
+                      int(os.environ['EXPECTED_VERSION_CODE']),
+                      os.environ.get('ORIGINAL_RELEASED_AT', ''),
+                      os.environ.get('CONFIRMED_UUID', ''),
+                      os.environ.get('PLAY_CONFIRMED_AT', ''),
+                  )
+                  uuid_val = meta['sentry_proguard_uuid']
+                  dsn_project_id = meta['sentry_dsn_project_id']
+                  if not dsn_project_id:
+                      raise retry_sentry.SentryConfigError('Missing Sentry DSN project ID in artifact receipt and TELEMETRY_SENTRY_DSN env')
+                  with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out_file:
+                      out_file.write(f"sentry_proguard_uuid={uuid_val}\n")
+                      out_file.write(f"version_name={meta['version_name']}\n")
+                      out_file.write(f"version_code={meta['version_code']}\n")
+                      out_file.write(f"build_commit={meta['build_commit']}\n")
+                      out_file.write(f"released_at={meta['released_at']}\n")
+                      out_file.write(f"can_finalize={'true' if meta['can_finalize'] else 'false'}\n")
+              else:
+                  import publish
+                  receipt = json.loads(Path('dist/build.json').read_text(encoding='utf-8'))
+                  if receipt.get('commit') != os.environ['EXPECTED_COMMIT'] or int(receipt['version_code']) != int(os.environ['EXPECTED_VERSION_CODE']):
+                      raise SystemExit('Artifact provenance does not match verified source run')
+                  uuid_val = receipt['sentry_proguard_uuid']
+                  dsn_project_id = str(receipt.get('sentry_dsn_project_id') or '').strip()
+                  if not dsn_project_id:
+                      dsn_project_id = retry_sentry.parse_sentry_dsn_project_id(os.environ.get('TELEMETRY_SENTRY_DSN', ''))
+                  with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out_file:
+                      out_file.write(f"sentry_proguard_uuid={uuid_val}\n")
+                  mapping_sha = hashlib.sha256(Path('dist/proguard-mapping.txt').read_bytes()).hexdigest()
+                  publish.read_aab_sentry_metadata(Path('dist/unsigned.aab'), uuid_val, mapping_sha)
+              print(f'SENTRY_PROGUARD_UUID={shlex.quote(uuid_val)}')
+              print(f'SENTRY_DSN_PROJECT_ID={shlex.quote(dsn_project_id)}')
+          except retry_sentry.SentryConfigError as exc:
+              print(str(exc), file=sys.stderr)
+              sys.exit(2)
+          PY
+          )" || sentry_env_rc=$?
+          if [[ "$sentry_env_rc" -eq 2 ]]; then
+            hard_fail_config "Sentry DSN project configuration is invalid or missing; Play publication blocked."
+          elif [[ "$sentry_env_rc" -ne 0 ]]; then
+            fail_or_warn_push "Bundle mapping parity validation failed; Play publication continues without Sentry symbols."
+          fi
+          eval "$sentry_env"
+          config_rc=0
+          SENTRY_DSN_PROJECT_ID="$SENTRY_DSN_PROJECT_ID" python3 - <<'PY' || config_rc=$?
+          import os, sys
+          sys.path.insert(0, 'scripts/release')
+          import retry_sentry
+          try:
+              retry_sentry.verify_sentry_project_matches_dsn(
+                  os.environ.get('SENTRY_URL'),
+                  os.environ['SENTRY_ORG'],
+                  os.environ['SENTRY_PROJECT'],
+                  os.environ['SENTRY_AUTH_TOKEN'],
+                  os.environ['SENTRY_DSN_PROJECT_ID'],
+              )
+          except retry_sentry.SentryConfigError as exc:
+              print(str(exc), file=sys.stderr)
+              sys.exit(2)
+          PY
+          if [[ "$config_rc" -eq 2 ]]; then
+            hard_fail_config "Sentry project/credentials rejected or do not match app TELEMETRY_SENTRY_DSN; Play publication blocked."
+          elif [[ "$config_rc" -ne 0 ]]; then
+            fail_or_warn_push "Transient error checking Sentry project configuration; Play publication continues."
+          fi
+          upload_rc=0
+          (
+            timeout 90 curl --fail --location --silent --show-error --connect-timeout 10 --max-time 35 --retry 2 --retry-delay 2 https://downloads.sentry-cdn.com/sentry-cli/3.5.1/sentry-cli-Linux-x86_64 -o "$RUNNER_TEMP/sentry-cli" &&
+            printf '%s  %s\n' 50a1618336cdbb908e5559d6b941f3aa0ef5f341abeca08de40ed8c0070450b4 "$RUNNER_TEMP/sentry-cli" | sha256sum --check &&
+            chmod +x "$RUNNER_TEMP/sentry-cli" &&
+            {
+              upload_log="$RUNNER_TEMP/sentry-upload.log"
+              cli_rc=0
+              timeout 90 "$RUNNER_TEMP/sentry-cli" upload-proguard --uuid "$SENTRY_PROGUARD_UUID" dist/proguard-mapping.txt > "$upload_log" 2>&1 || cli_rc=$?
+              cat "$upload_log"
+              if [[ "$cli_rc" -ne 0 ]]; then
+                if grep -qiE '(HTTP status: (401|403|404)|Invalid token|Authentication credentials were not provided|You do not have permission|Project not found|Organization not found)' "$upload_log"; then
+                  exit 2
+                fi
+                exit 1
+              fi
+            } &&
+            SENTRY_PROGUARD_UUID="$SENTRY_PROGUARD_UUID" SENTRY_DSN_PROJECT_ID="$SENTRY_DSN_PROJECT_ID" python3 - <<'PY'
+          import os, sys
+          sys.path.insert(0, 'scripts/release')
+          import retry_sentry
+          try:
+              retry_sentry.verify_proguard_mapping_available(
+                  os.environ.get('SENTRY_URL'),
+                  os.environ['SENTRY_ORG'],
+                  os.environ['SENTRY_PROJECT'],
+                  os.environ['SENTRY_AUTH_TOKEN'],
+                  os.environ['SENTRY_PROGUARD_UUID'],
+                  expected_project_id=os.environ['SENTRY_DSN_PROJECT_ID'],
+              )
+          except retry_sentry.SentryConfigError as exc:
+              print(str(exc), file=sys.stderr)
+              sys.exit(2)
+          PY
+          ) || upload_rc=$?
+          if [[ "$upload_rc" -eq 2 ]]; then
+            hard_fail_config "Sentry rejected credentials or project during ProGuard upload/verification; Play publication blocked."
+          elif [[ "$upload_rc" -ne 0 ]]; then
+            fail_or_warn_push "sentry-cli install, ProGuard upload, or Sentry mapping availability verification failed/timed out; Play publication continues."
+          fi
+          echo "config_valid=true" >> "$GITHUB_OUTPUT"
+          echo "symbols_verified=true" >> "$GITHUB_OUTPUT"
+  publish:
+    needs: [build, upload-sentry-symbols]
+    if: ${{ github.event_name == 'push' && !cancelled() && needs.build.result == 'success' && needs.upload-sentry-symbols.result == 'success' && needs.upload-sentry-symbols.outputs.secrets_configured == 'true' && needs.upload-sentry-symbols.outputs.config_valid == 'true' && github.repository == 'Envious-Labs-LLC/EnviousWispr-Android' && github.ref == 'refs/heads/internal-testing' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
     environment: play-internal
     permissions:
       contents: read
       id-token: write
+    outputs:
+      play_confirmed: ${{ steps.play_meta.outputs.play_confirmed }}
+      sentry_proguard_uuid: ${{ steps.play_meta.outputs.sentry_proguard_uuid }}
+      version_name: ${{ steps.play_meta.outputs.version_name }}
+      version_code: ${{ steps.play_meta.outputs.version_code }}
+      build_commit: ${{ steps.play_meta.outputs.build_commit }}
+      released_at: ${{ steps.play_meta.outputs.released_at }}
+      publish_step_outcome: ${{ steps.play_publish.outcome }}
+      receipt_uploaded: ${{ steps.save_receipt.outcome == 'success' && 'true' || 'false' }}
+      bundle_uploaded: ${{ steps.save_bundle.outcome == 'success' && 'true' || 'false' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -79,7 +423,7 @@ jobs:
       - name: Install publishing tools
         run: |
           python3 -m pip install google-auth==2.40.3 requests==2.32.4
-          curl --fail --location --silent --show-error --retry 3 https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar -o "$RUNNER_TEMP/bundletool.jar"
+          curl --fail --location --silent --show-error --connect-timeout 15 --max-time 60 --retry 3 https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar -o "$RUNNER_TEMP/bundletool.jar"
           printf '%s  %s\n' a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29 "$RUNNER_TEMP/bundletool.jar" | sha256sum --check
       - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
         with:
@@ -87,8 +431,60 @@ jobs:
           service_account: ${{ vars.PLAY_SERVICE_ACCOUNT }}
           project_id: ageless-domain-493017-j8
       - name: Sign and publish to internal testing
+        id: play_publish
+        continue-on-error: true
+        timeout-minutes: 20
         run: python3 scripts/release/publish.py
+      - name: Record confirmed Play publication outputs
+        id: play_meta
+        if: ${{ !cancelled() && (steps.play_publish.outcome == 'success' || steps.play_publish.outcome == 'failure') }}
+        env:
+          PLAY_STEP_OUTCOME: ${{ steps.play_publish.outcome }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          receipt_path = Path('dist/published.json')
+          if not receipt_path.is_file():
+              with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out_file:
+                  out_file.write('play_confirmed=false\n')
+              raise SystemExit('Play publication did not confirm or write dist/published.json')
+          published = json.loads(receipt_path.read_text(encoding='utf-8'))
+          if (
+              published.get('status') != 'completed'
+              or published.get('commit') != os.environ['GITHUB_SHA']
+              or int(published['version_code']) != int(os.environ['GITHUB_RUN_NUMBER']) + 100
+          ):
+              raise SystemExit('dist/published.json failed confirmation or provenance checks')
+          signed_path = Path('dist/signed.aab')
+          if not signed_path.is_file() or hashlib.sha256(signed_path.read_bytes()).hexdigest() != published.get('signed_sha256'):
+              raise SystemExit('dist/signed.aab missing or does not match dist/published.json signed_sha256')
+          if os.environ.get('PLAY_STEP_OUTCOME') != 'success':
+              print(f"::warning::publish.py exited with {os.environ.get('PLAY_STEP_OUTCOME')} after Play already confirmed; continuing via verified dist/published.json.")
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out_file:
+              out_file.write('play_confirmed=true\n')
+              out_file.write(f"sentry_proguard_uuid={published.get('sentry_proguard_uuid', '')}\n")
+              out_file.write(f"version_name={published['version_name']}\n")
+              out_file.write(f"version_code={published['version_code']}\n")
+              out_file.write(f"build_commit={published['commit']}\n")
+              out_file.write(f"released_at={published.get('published_at', '')}\n")
+          PY
+      - name: Save publication receipt
+        id: save_receipt
+        if: ${{ !cancelled() && steps.play_meta.outputs.play_confirmed == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: published-play-receipt
+          path: dist/published.json
+          if-no-files-found: error
+          retention-days: 90
       - name: Save signed bundle and publication receipt
+        id: save_bundle
+        if: ${{ !cancelled() && steps.play_meta.outputs.play_confirmed == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 5
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: published-play-bundle
@@ -97,3 +493,305 @@ jobs:
             dist/published.json
           if-no-files-found: error
           retention-days: 14
+  report-artifact-storage-failure:
+    needs: [publish]
+    if: ${{ !cancelled() && github.event_name == 'push' && needs.publish.outputs.play_confirmed == 'true' && (needs.publish.outputs.receipt_uploaded != 'true' || needs.publish.outputs.bundle_uploaded != 'true' || needs.publish.outputs.publish_step_outcome != 'success') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Report post-confirmation publish or artifact upload failure without rerunning publish
+        env:
+          PLAY_OUTCOME: ${{ needs.publish.outputs.publish_step_outcome }}
+          RECEIPT_UPLOADED: ${{ needs.publish.outputs.receipt_uploaded }}
+          BUNDLE_UPLOADED: ${{ needs.publish.outputs.bundle_uploaded }}
+          PROGUARD_UUID: ${{ needs.publish.outputs.sentry_proguard_uuid }}
+          RELEASED_AT: ${{ needs.publish.outputs.released_at }}
+        run: |
+          echo "::error::Play confirmed version ${{ needs.publish.outputs.version_code }}, but post-confirmation step/upload failed (publish_step=${PLAY_OUTCOME}, receipt=${RECEIPT_UPLOADED}, bundle=${BUNDLE_UPLOADED}). Do NOT re-run publish."
+          {
+            echo "### Play publication confirmed, post-confirmation step or artifact upload incomplete"
+            echo
+            echo "- \`publish_step_outcome\`: \`${PLAY_OUTCOME}\`"
+            echo "- \`receipt_uploaded\`: \`${RECEIPT_UPLOADED}\`"
+            echo "- \`bundle_uploaded\`: \`${BUNDLE_UPLOADED}\`"
+            if [[ "$RECEIPT_UPLOADED" == "true" || "$BUNDLE_UPLOADED" == "true" ]]; then
+              echo "- Recover symbols if needed via \`workflow_dispatch\` (\`source_run_id=${GITHUB_RUN_ID}\`) or \`python3 scripts/release/retry_sentry.py --run-id ${GITHUB_RUN_ID}\`."
+            else
+              echo "- Recover symbols & finalize if needed via \`workflow_dispatch\` (\`source_run_id=${GITHUB_RUN_ID}\`, \`confirmed_proguard_uuid=${PROGUARD_UUID}\`${RELEASED_AT:+, \`play_confirmed_at=${RELEASED_AT}\`}) or \`python3 scripts/release/retry_sentry.py --run-id ${GITHUB_RUN_ID} --confirmed-proguard-uuid ${PROGUARD_UUID}${RELEASED_AT:+ --play-confirmed-at ${RELEASED_AT}}\`."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 1
+  report-missing-sentry-symbols:
+    needs: [upload-sentry-symbols, publish]
+    if: ${{ !cancelled() && github.event_name == 'push' && needs.publish.outputs.play_confirmed == 'true' && needs.upload-sentry-symbols.outputs.symbols_verified != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Fail workflow when Play published without verified Sentry symbols
+        env:
+          RECEIPT_UPLOADED: ${{ needs.publish.outputs.receipt_uploaded }}
+          BUNDLE_UPLOADED: ${{ needs.publish.outputs.bundle_uploaded }}
+          PROGUARD_UUID: ${{ needs.publish.outputs.sentry_proguard_uuid }}
+          RELEASED_AT: ${{ needs.publish.outputs.released_at }}
+        run: |
+          echo "::error::Play confirmed version ${{ needs.publish.outputs.version_code }}, but Sentry ProGuard mapping upload or verification failed."
+          {
+            echo "### Sentry ProGuard symbols missing or unverified for published build"
+            echo
+            echo "Play published version \`${{ needs.publish.outputs.version_code }}\`, so **do NOT re-run \`publish\`**."
+            echo "Retry symbols only:"
+            if [[ "$RECEIPT_UPLOADED" == "true" || "$BUNDLE_UPLOADED" == "true" ]]; then
+              echo "- Post-merge: run \`workflow_dispatch\` on \`internal-testing\` with \`source_run_id=${GITHUB_RUN_ID}\`."
+              echo "- Pre-merge: run \`python3 scripts/release/retry_sentry.py --run-id ${GITHUB_RUN_ID}\` with \`SENTRY_AUTH_TOKEN\`, \`SENTRY_ORG\`, and \`SENTRY_PROJECT\`."
+            else
+              echo "- Post-merge: run \`workflow_dispatch\` on \`internal-testing\` with \`source_run_id=${GITHUB_RUN_ID}\`, \`confirmed_proguard_uuid=${PROGUARD_UUID}\`${RELEASED_AT:+, and \`play_confirmed_at=${RELEASED_AT}\`}."
+              echo "- Pre-merge: run \`python3 scripts/release/retry_sentry.py --run-id ${GITHUB_RUN_ID} --confirmed-proguard-uuid ${PROGUARD_UUID}${RELEASED_AT:+ --play-confirmed-at ${RELEASED_AT}}\` with \`SENTRY_AUTH_TOKEN\`, \`SENTRY_ORG\`, and \`SENTRY_PROJECT\`."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 1
+  finalize-sentry-release:
+    needs: [build, upload-sentry-symbols, publish]
+    if: ${{ !cancelled() && github.repository == 'Envious-Labs-LLC/EnviousWispr-Android' && github.ref == 'refs/heads/internal-testing' && ((github.event_name == 'push' && needs.publish.outputs.play_confirmed == 'true') || (github.event_name == 'workflow_dispatch' && needs.upload-sentry-symbols.result == 'success' && needs.upload-sentry-symbols.outputs.can_finalize == 'true')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment:
+      name: play-internal
+      deployment: false
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - if: github.event_name == 'push'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        continue-on-error: true
+        timeout-minutes: 2
+        with:
+          name: build-receipt
+          path: dist
+      - if: github.event_name == 'push' && needs.publish.outputs.receipt_uploaded == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        continue-on-error: true
+        timeout-minutes: 2
+        with:
+          name: published-play-receipt
+          path: dist
+      - if: github.event_name == 'workflow_dispatch' && needs.upload-sentry-symbols.outputs.recovery_plan == 'published_bundle'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        timeout-minutes: 3
+        with:
+          name: published-play-bundle
+          path: dist
+          run-id: ${{ inputs.source_run_id }}
+          github-token: ${{ github.token }}
+      - if: github.event_name == 'workflow_dispatch' && needs.upload-sentry-symbols.outputs.recovery_plan == 'published_receipt'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        timeout-minutes: 2
+        with:
+          name: published-play-receipt
+          path: dist
+          run-id: ${{ inputs.source_run_id }}
+          github-token: ${{ github.token }}
+      - if: github.event_name == 'workflow_dispatch' && needs.upload-sentry-symbols.outputs.recovery_plan == 'unsigned_with_confirmed_uuid' && needs.upload-sentry-symbols.outputs.resolved_artifact_id == ''
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        continue-on-error: true
+        timeout-minutes: 2
+        with:
+          name: build-receipt
+          path: dist
+          run-id: ${{ inputs.source_run_id }}
+          github-token: ${{ github.token }}
+      - if: github.event_name == 'workflow_dispatch' && needs.upload-sentry-symbols.outputs.recovery_plan == 'unsigned_with_confirmed_uuid' && needs.upload-sentry-symbols.outputs.resolved_artifact_id != ''
+        name: Download exact source build receipt by artifact ID
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.upload-sentry-symbols.outputs.resolved_artifact_id }}
+        run: |
+          python3 - <<'PY'
+          import os, sys
+          sys.path.insert(0, 'scripts/release')
+          import retry_sentry
+          retry_sentry.download_artifact_by_id(
+              os.environ['GITHUB_REPOSITORY'], os.environ['ARTIFACT_ID'], os.environ['GH_TOKEN'], 'dist'
+          )
+          PY
+      - name: Fallback to unsigned-play-bundle receipt if standalone receipts unavailable
+        if: github.event_name == 'push' || needs.upload-sentry-symbols.outputs.resolved_artifact_id == ''
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RETRY_RUN_ID: ${{ github.event_name == 'workflow_dispatch' && inputs.source_run_id || github.run_id }}
+        run: |
+          if [[ ! -f dist/published.json && ! -f dist/build.json ]]; then
+            gh run download "$RETRY_RUN_ID" -R "$GITHUB_REPOSITORY" -n unsigned-play-bundle -D dist
+          fi
+      - name: Create and finalize Sentry release after confirmed Play publish
+        timeout-minutes: 5
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_ORG: ${{ secrets.SENTRY_ORG || vars.SENTRY_ORG }}
+          SENTRY_PROJECT: ${{ secrets.SENTRY_PROJECT || vars.SENTRY_PROJECT }}
+          RETRY_RUN_ID: ${{ github.event_name == 'workflow_dispatch' && inputs.source_run_id || github.run_id }}
+          RECOVERY_PLAN: ${{ needs.upload-sentry-symbols.outputs.recovery_plan }}
+          ARTIFACT_ID: ${{ needs.upload-sentry-symbols.outputs.resolved_artifact_id }}
+          INPUT_CONFIRMED_UUID: ${{ inputs.confirmed_proguard_uuid }}
+          INPUT_PLAY_CONFIRMED_AT: ${{ inputs.play_confirmed_at }}
+          DISPATCH_PROGUARD_UUID: ${{ needs.upload-sentry-symbols.outputs.sentry_proguard_uuid }}
+          DISPATCH_VERSION_NAME: ${{ needs.upload-sentry-symbols.outputs.version_name }}
+          DISPATCH_VERSION_CODE: ${{ needs.upload-sentry-symbols.outputs.version_code }}
+          DISPATCH_BUILD_COMMIT: ${{ needs.upload-sentry-symbols.outputs.build_commit }}
+          DISPATCH_RELEASED_AT: ${{ needs.upload-sentry-symbols.outputs.released_at }}
+          PUSH_PROGUARD_UUID: ${{ needs.publish.outputs.sentry_proguard_uuid }}
+          PUSH_VERSION_NAME: ${{ needs.publish.outputs.version_name }}
+          PUSH_VERSION_CODE: ${{ needs.publish.outputs.version_code }}
+          PUSH_BUILD_COMMIT: ${{ needs.publish.outputs.build_commit }}
+          PUSH_RELEASED_AT: ${{ needs.publish.outputs.released_at }}
+          PUSH_RECEIPT_UPLOADED: ${{ needs.publish.outputs.receipt_uploaded }}
+          PUSH_BUNDLE_UPLOADED: ${{ needs.publish.outputs.bundle_uploaded }}
+        run: |
+          sentry_env="$(python3 - <<'PY'
+          import json, os, re, shlex
+          from pathlib import Path
+          if os.environ['GITHUB_EVENT_NAME'] == 'workflow_dispatch':
+              proguard_uuid = os.environ['DISPATCH_PROGUARD_UUID'].strip()
+              version_name = os.environ['DISPATCH_VERSION_NAME'].strip()
+              version_code = os.environ['DISPATCH_VERSION_CODE'].strip()
+              build_commit = os.environ['DISPATCH_BUILD_COMMIT'].strip()
+              released_at = os.environ['DISPATCH_RELEASED_AT'].strip()
+              if not version_name or not re.fullmatch(r'[0-9]+', version_code) or not re.fullmatch(r'[0-9a-f]{40}', build_commit):
+                  raise SystemExit('Verified Sentry recovery outputs missing or malformed')
+          else:
+              proguard_uuid = os.environ['PUSH_PROGUARD_UUID'].strip()
+              version_name = os.environ['PUSH_VERSION_NAME'].strip()
+              version_code = os.environ['PUSH_VERSION_CODE'].strip()
+              build_commit = os.environ['PUSH_BUILD_COMMIT'].strip()
+              released_at = os.environ['PUSH_RELEASED_AT'].strip()
+              if not version_name or build_commit != os.environ['GITHUB_SHA'] or int(version_code) != int(os.environ['GITHUB_RUN_NUMBER']) + 100:
+                  raise SystemExit('Confirmed Play publication outputs mismatch')
+          dsn_project_id = ''
+          for candidate in (Path('dist/published.json'), Path('dist/build.json')):
+              if candidate.is_file():
+                  rec = json.loads(candidate.read_text(encoding='utf-8'))
+                  if rec.get('commit') == build_commit and int(rec.get('version_code', -1)) == int(version_code):
+                      cand_id = str(rec.get('sentry_dsn_project_id') or '').strip()
+                      if cand_id:
+                          dsn_project_id = cand_id
+                          break
+          if not dsn_project_id:
+              raise SystemExit(
+                  'Missing verified sentry_dsn_project_id in dist/published.json or dist/build.json; '
+                  'refusing to guess Sentry project from live TELEMETRY_SENTRY_DSN.'
+              )
+          if not re.fullmatch(r'[0-9]+', dsn_project_id):
+              raise SystemExit(f'Malformed Sentry DSN project ID: {dsn_project_id!r}')
+          if released_at and not re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z', released_at):
+              raise SystemExit(f'Malformed release timestamp: {released_at}')
+          print(f'SENTRY_PROGUARD_UUID={shlex.quote(proguard_uuid)}')
+          print(f'SENTRY_DSN_PROJECT_ID={shlex.quote(dsn_project_id)}')
+          print(f'VERSION_NAME={shlex.quote(version_name)}')
+          print(f'VERSION_CODE={shlex.quote(version_code)}')
+          print(f'BUILD_COMMIT={shlex.quote(build_commit)}')
+          print(f'ORIGINAL_RELEASED_AT={shlex.quote(released_at)}')
+          PY
+          )"
+          eval "$sentry_env"
+          warn_finalize() {
+            echo "::error::$1"
+            local dispatch_inputs="source_run_id=${RETRY_RUN_ID}"
+            local cli_flags="--run-id ${RETRY_RUN_ID}"
+            if [[ -n "${ARTIFACT_ID:-}" ]]; then
+              dispatch_inputs+=", artifact_id=${ARTIFACT_ID}"
+              cli_flags+=" --artifact-id ${ARTIFACT_ID}"
+            fi
+            if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+              if [[ "${RECOVERY_PLAN:-}" == "unsigned_with_confirmed_uuid" || -n "${INPUT_CONFIRMED_UUID:-}" || -n "${INPUT_PLAY_CONFIRMED_AT:-}" ]]; then
+                local eff_uuid="${INPUT_CONFIRMED_UUID:-$SENTRY_PROGUARD_UUID}"
+                local eff_ts="${INPUT_PLAY_CONFIRMED_AT:-$ORIGINAL_RELEASED_AT}"
+                dispatch_inputs+=", confirmed_proguard_uuid=${eff_uuid}"
+                cli_flags+=" --confirmed-proguard-uuid ${eff_uuid}"
+                if [[ -n "$eff_ts" ]]; then
+                  dispatch_inputs+=", play_confirmed_at=${eff_ts}"
+                  cli_flags+=" --play-confirmed-at ${eff_ts}"
+                fi
+              fi
+            elif [[ "${PUSH_RECEIPT_UPLOADED:-}" != "true" && "${PUSH_BUNDLE_UPLOADED:-}" != "true" ]]; then
+              dispatch_inputs+=", confirmed_proguard_uuid=${SENTRY_PROGUARD_UUID}"
+              cli_flags+=" --confirmed-proguard-uuid ${SENTRY_PROGUARD_UUID}"
+              if [[ -n "${ORIGINAL_RELEASED_AT:-}" ]]; then
+                dispatch_inputs+=", play_confirmed_at=${ORIGINAL_RELEASED_AT}"
+                cli_flags+=" --play-confirmed-at ${ORIGINAL_RELEASED_AT}"
+              fi
+            fi
+            {
+              echo "### Sentry release finalization failed"
+              echo
+              echo "$1"
+              echo
+              echo "Re-run failed job \`finalize-sentry-release\`, run \`workflow_dispatch\` on \`internal-testing\` with \`${dispatch_inputs}\` (post-merge), or run \`python3 scripts/release/retry_sentry.py ${cli_flags}\` locally (pre-merge). Never re-run \`publish\`."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          }
+          if [[ -z "${SENTRY_AUTH_TOKEN:-}" || -z "${SENTRY_ORG:-}" || -z "${SENTRY_PROJECT:-}" ]]; then
+            warn_finalize "Missing SENTRY_AUTH_TOKEN, SENTRY_ORG, or SENTRY_PROJECT; skipping Sentry release finalization."
+          fi
+          SENTRY_DSN_PROJECT_ID="$SENTRY_DSN_PROJECT_ID" SENTRY_PROGUARD_UUID="$SENTRY_PROGUARD_UUID" python3 - <<'PY' || warn_finalize "Configured Sentry project does not match app TELEMETRY_SENTRY_DSN; refusing to finalize release in the wrong Sentry project."
+          import os, sys
+          sys.path.insert(0, 'scripts/release')
+          import retry_sentry
+          retry_sentry.verify_sentry_project_matches_dsn(
+              os.environ.get('SENTRY_URL'),
+              os.environ['SENTRY_ORG'],
+              os.environ['SENTRY_PROJECT'],
+              os.environ['SENTRY_AUTH_TOKEN'],
+              os.environ['SENTRY_DSN_PROJECT_ID'],
+              debug_id=os.environ.get('SENTRY_PROGUARD_UUID', ''),
+          )
+          PY
+          SENTRY_RELEASE="com.envi.wispr@${VERSION_NAME}+${VERSION_CODE}"
+          ALREADY_FINALIZED="$(SENTRY_RELEASE="$SENTRY_RELEASE" SENTRY_DSN_PROJECT_ID="$SENTRY_DSN_PROJECT_ID" python3 - <<'PY'
+          import os, sys
+          sys.path.insert(0, 'scripts/release')
+          import retry_sentry
+          finalized = retry_sentry.is_sentry_release_finalized(
+              os.environ.get('SENTRY_URL'),
+              os.environ['SENTRY_ORG'],
+              os.environ['SENTRY_AUTH_TOKEN'],
+              os.environ['SENTRY_RELEASE'],
+              project=os.environ['SENTRY_PROJECT'],
+              expected_project_id=os.environ['SENTRY_DSN_PROJECT_ID'],
+          )
+          print('true' if finalized else 'false')
+          PY
+          )" || warn_finalize "Failed to query existing Sentry release state for $SENTRY_RELEASE."
+          if [[ "$ALREADY_FINALIZED" == "true" ]]; then
+            echo "Sentry release $SENTRY_RELEASE already finalized; skipping finalization to preserve original release date."
+            exit 0
+          fi
+          FINALIZE_ARGS=()
+          if [[ -n "${ORIGINAL_RELEASED_AT:-}" ]]; then
+            FINALIZE_ARGS=(--released "$ORIGINAL_RELEASED_AT")
+          fi
+          if ! (
+            timeout 90 curl --fail --location --silent --show-error --connect-timeout 10 --max-time 35 --retry 2 --retry-delay 2 https://downloads.sentry-cdn.com/sentry-cli/3.5.1/sentry-cli-Linux-x86_64 -o "$RUNNER_TEMP/sentry-cli" &&
+            printf '%s  %s\n' 50a1618336cdbb908e5559d6b941f3aa0ef5f341abeca08de40ed8c0070450b4 "$RUNNER_TEMP/sentry-cli" | sha256sum --check &&
+            chmod +x "$RUNNER_TEMP/sentry-cli" &&
+            timeout 60 "$RUNNER_TEMP/sentry-cli" releases new "$SENTRY_RELEASE" &&
+            (if git cat-file -e "${BUILD_COMMIT}^{commit}" 2>/dev/null; then
+               git -c advice.detachedHead=false checkout --detach "$BUILD_COMMIT" &&
+               timeout 60 "$RUNNER_TEMP/sentry-cli" releases set-commits "$SENTRY_RELEASE" --auto --ignore-missing
+             else
+               echo "::warning::Build commit $BUILD_COMMIT unavailable; skipping commit association"
+             fi || true) &&
+            timeout 60 "$RUNNER_TEMP/sentry-cli" releases finalize "$SENTRY_RELEASE" "${FINALIZE_ARGS[@]}"
+          ); then
+            warn_finalize "Sentry release finalization failed or timed out for $SENTRY_RELEASE."
+          fi

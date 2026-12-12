@@ -9,6 +9,7 @@ import com.envi.wispr.models.EngineBindings
 import com.envi.wispr.asr.AsrService
 import com.envi.wispr.debug.DebugLogger
 import com.envi.wispr.polish.IPolishService
+import com.envi.wispr.polish.PolishPolicy
 import com.envi.wispr.polish.PolishService
 import com.envi.wispr.providers.ProviderConfigurationRepository
 import kotlinx.coroutines.CoroutineScope
@@ -63,6 +64,12 @@ internal class EngineWarmUp(private val context: Context, private val scope: Cor
                         return@withContext
                     }
                     if (!polishBound) return@withContext
+                    // #621 phone performance: local polish is not loaded beside the speech model; Never keeps both.
+                    val keepBoth = com.envi.wispr.models.ModelBootstrapApplication.speechKeepAlive(context)?.keepsModelsLoaded ?: false
+                    if (policy is PolishPolicy.LocalS1 && !keepBoth) {
+                        DebugLogger.log(TAG, "Polish warm-up skipped for setup: phone performance")
+                        return@withContext
+                    }
                     runCatching { service.warmUpWithPolicy(policy) }
                         .onFailure { error -> DebugLogger.warn(TAG, "Polish warm-up refused: ${error.javaClass.simpleName}") }
                 }

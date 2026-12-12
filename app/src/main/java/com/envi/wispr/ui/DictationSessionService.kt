@@ -167,6 +167,15 @@ class DictationSessionService : Service() {
             runCatching { com.envi.wispr.models.ModelBootstrapApplication.speechKeepAlive(this@DictationSessionService)?.transcriptArrived(takeId) }
         }
 
+        override fun speechModelKeepsModelsLoaded(): Boolean =
+            runCatching {
+                com.envi.wispr.models.ModelBootstrapApplication.speechKeepAlive(this@DictationSessionService)?.keepsModelsLoaded
+            }.getOrNull() ?: false
+
+        override fun speechModelReleaseForLocalPolish(takeId: String) {
+            runCatching { com.envi.wispr.models.ModelBootstrapApplication.speechKeepAlive(this@DictationSessionService)?.releaseForLocalPolish(takeId) }
+        }
+
         override fun speechModelTakeEnded(takeId: String) {
             runCatching { com.envi.wispr.models.ModelBootstrapApplication.speechKeepAlive(this@DictationSessionService)?.takeEnded(takeId) }
         }

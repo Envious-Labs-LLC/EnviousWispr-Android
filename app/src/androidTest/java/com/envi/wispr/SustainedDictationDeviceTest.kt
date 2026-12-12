@@ -50,6 +50,12 @@ import org.junit.runner.RunWith
  * Observability Contract (#510): report each outcome's request identity and content-free timing snapshot.
  * The last-load observations are historical context, not additive stages of the current request.
  * Arguments: `takes` (default 40), `firebaseS1Fixture=true`. Fixtures in /data/local/tmp as in [AsrSpeedDeviceTest].
+ *
+ * #621 (Google Play memory limits): `mode=phone` runs the new default instead, phone performance. Each take lets
+ * speech go once its transcript is in hand (the hold and the take's own bind, as the session does) before the polish
+ * bind, never warms polish beside speech, and fails when the app's whole private memory (RssAnon + VmSwap summed over
+ * its processes, Google's measure) while polish runs exceeds Google's 6 GB tier limit, or when speech stays loaded for
+ * all of polish. `mode=never` (the default argument) is best app experience, the shape above.
  */
 @RunWith(AndroidJUnit4::class)
 class SustainedDictationDeviceTest {
@@ -68,7 +74,11 @@ class SustainedDictationDeviceTest {
         FirebaseModelFixture.stageS1IfRequested(context)
         val clips = listOf("asr-short", "asr-medium", "asr-long").map { copyFromTmp("$it.pcm", context.cacheDir) }
         val hold = checkNotNull(ModelBootstrapApplication.speechKeepAlive(context)) { "no application hold in this process" }
-        onMain { hold.settingChanged(SpeechModelUnload.NEVER) }
+        val phone = InstrumentationRegistry.getArguments().getString("mode") == "phone"
+        val setting = if (phone) SpeechModelUnload.DEFAULT else SpeechModelUnload.NEVER
+        assertEquals("the mode under test", phone, !setting.keepsModelsLoaded)
+        onMain { hold.settingChanged(setting) }
+        report("mode", "${if (phone) "phone performance" else "best app experience"} setting=${setting.storageKey} uidLimitMiB=$SIX_GB_TIER_LIMIT_MIB")
 
         var firstAsrPid: Int? = null
         val failures = mutableListOf<String>()
@@ -80,21 +90,48 @@ class SustainedDictationDeviceTest {
                 val asr = Bound<IAsrService>(AsrService::class.java) { IAsrService.Stub.asInterface(it) }
                 try {
                     onMain { hold.takeStarted(takeId) }
+                    val speechPeak = PeakSampler().also { it.start() }
                     val transcript = transcribe(asr.service, clip, takeId)
+                    val speechPhasePeak = speechPeak.stop()
                     val asrMs = SystemClock.elapsedRealtime() - started
                     if (transcript.isNullOrBlank()) failures += "take $n: no transcript" else onMain { hold.transcriptArrived(takeId) }
+                    if (phone) {
+                        // As the session does in phone performance: the hold and the take's own bind go before polish.
+                        onMain { hold.releaseForLocalPolish(takeId) }
+                        asr.close()
+                    }
+                    val polishPeak = PeakSampler().also { it.start() }
+                    val polishStarted = SystemClock.elapsedRealtime()
                     val polish = Bound<IPolishService>(PolishService::class.java) { IPolishService.Stub.asInterface(it) }
                     val outcome = try {
                         polish(polish.service, n.toLong(), transcript.orEmpty().ifBlank { "nothing was heard" })
                     } finally {
                         polish.close()
                     }
+                    val polishPhase = polishPeak.stop()
+                    val polishPhaseMs = SystemClock.elapsedRealtime() - polishStarted
+                    report(
+                        "memory$n",
+                        "speechPhaseUidPeakMiB=${speechPhasePeak.uidKb / 1024} polishPhaseUidPeakMiB=${polishPhase.uidKb / 1024} " +
+                            "polishPhaseSpeechAtPeakMiB=${polishPhase.asrKb / 1024} speechFreedAfterMs=${polishPhase.speechFreedAfterMs} " +
+                            "polishMs=${polishPhaseMs} limitMiB=$SIX_GB_TIER_LIMIT_MIB",
+                    )
+                    val unreadable = speechPhasePeak.unreadableSamples + polishPhase.unreadableSamples
+                    if (unreadable > 0) failures += "take $n: $unreadable memory samples could not read a running process"
+                    if (phone && polishPhase.uidKb / 1024 > SIX_GB_TIER_LIMIT_MIB) {
+                        failures += "take $n: ${polishPhase.uidKb / 1024} MiB while polish ran, over $SIX_GB_TIER_LIMIT_MIB"
+                    }
+                    // The speech model closes when its last binding goes, a moment after release; it must be gone while
+                    // polish still runs, never held through it.
+                    if (phone && polishPhase.speechFreedAfterMs == null) {
+                        failures += "take $n: speech stayed loaded for all ${polishPhaseMs} ms of polish"
+                    }
                     if (outcome?.reason != PolishReason.POLISHED) failures += "take $n: polish ${outcome?.reason}"
                     if (outcome != null && outcome.requestId != n.toLong()) failures += "take $n: wrong polish request ${outcome.requestId}"
                     if (outcome?.reason == PolishReason.POLISHED && outcome.diagnostics == null) failures += "take $n: no local polish diagnostics"
                     val asrPid = pidOf("$PACKAGE:asr")
                     if (firstAsrPid == null) firstAsrPid = asrPid
-                    if (asrPid != firstAsrPid) failures += "take $n: speech process changed $firstAsrPid -> $asrPid"
+                    if (!phone && asrPid != firstAsrPid) failures += "take $n: speech process changed $firstAsrPid -> $asrPid"
                     val memory = ActivityManager.MemoryInfo().also { activityManager.getMemoryInfo(it) }
                     report(
                         "take$n",
@@ -109,7 +146,8 @@ class SustainedDictationDeviceTest {
                     asr.close()
                 }
                 report("held$n", "${hold.holding}")
-                if (!hold.holding) failures += "take $n: the hold let go"
+                if (!phone && !hold.holding) failures += "take $n: the hold let go"
+                if (phone && hold.holding) failures += "take $n: phone performance kept the speech hold beside polish"
                 SystemClock.sleep(GAP_MS)
             }
         } finally {
@@ -135,7 +173,62 @@ class SustainedDictationDeviceTest {
         }
 
         val service: T get() = checkNotNull(value)
-        override fun close() = context.unbindService(connection)
+        private var closed = false
+        override fun close() {
+            if (closed) return
+            closed = true
+            context.unbindService(connection)
+        }
+    }
+
+    /** [speechFreedAfterMs]: when `:asr` first read below [SPEECH_UNLOADED_MIB] (or gone) after the phase began. */
+    private data class Peak(val uidKb: Long, val asrKb: Long, val speechFreedAfterMs: Long? = null, val unreadableSamples: Int = 0)
+
+    /**
+     * #621: the highest RssAnon + VmSwap summed over the app's processes (Google's measure), and `:asr`'s own share at
+     * that moment, sampled every [SAMPLE_MS] from /proc while a phase runs. A sampled peak can only under-read.
+     */
+    private inner class PeakSampler {
+        @Volatile private var running = true
+        @Volatile private var peak = Peak(0, 0)
+        @Volatile private var freedAfterMs: Long? = null
+        @Volatile private var unreadable = 0
+        private val began = SystemClock.elapsedRealtime()
+        private val thread = Thread {
+            while (running) {
+                val byProcess = activityManager.runningAppProcesses.orEmpty()
+                    .filter { it.processName == PACKAGE || it.processName.startsWith("$PACKAGE:") }
+                    .associate { it.processName to privateKb(it.pid) }
+                if (byProcess.values.any { it == null }) unreadable++
+                val readable = byProcess.mapValues { it.value ?: 0L }
+                val uid = readable.values.sum()
+                val asr = readable["$PACKAGE:asr"] ?: 0
+                if (uid > peak.uidKb) peak = Peak(uid, asr)
+                if (freedAfterMs == null && asr / 1024 < SPEECH_UNLOADED_MIB) freedAfterMs = SystemClock.elapsedRealtime() - began
+                SystemClock.sleep(SAMPLE_MS)
+            }
+        }
+        fun start() = thread.start()
+        fun stop(): Peak {
+            running = false
+            thread.join()
+            return peak.copy(speechFreedAfterMs = freedAfterMs, unreadableSamples = unreadable)
+        }
+    }
+
+    /**
+     * RssAnon + VmSwap in kB. 0 only for a process confirmed gone (no /proc entry); null when a running process could
+     * not be read or lacked either field, which [PeakSampler] counts and the test fails on rather than reading as 0.
+     */
+    private fun privateKb(pid: Int): Long? {
+        val status = File("/proc/$pid/status")
+        if (!File("/proc/$pid").exists()) return 0L
+        val fields = runCatching { status.readLines() }.getOrNull()
+            ?.filter { it.startsWith("RssAnon:") || it.startsWith("VmSwap:") }
+            ?.map { it.substringAfter(':').trim().substringBefore(' ').toLongOrNull() }
+        if (fields == null) return if (File("/proc/$pid").exists()) null else 0L
+        if (fields.size != 2 || fields.any { it == null }) return null
+        return fields.sumOf { checkNotNull(it) }
     }
 
     private fun transcribe(asr: IAsrService, clip: File, takeId: String): String? {
@@ -154,7 +247,8 @@ class SustainedDictationDeviceTest {
         val done = CountDownLatch(1)
         var outcome: PolishOutcome? = null
         val policy = PolishPolicy.LocalS1(S1ControlSettings.DEFAULT)
-        // The session warms the engine at connect; the request then queues behind the load.
+        // The load is sent just before the request, which queues behind it on the engine's worker: at connect in best
+        // app experience, at the request's own turn (after speech let go) in phone performance (#621).
         service.warmUpWithPolicy(policy)
         service.polishRequest(requestId, text, true, true, false, policy, object : IPolishCallback.Stub() {
             override fun onOutcome(delivered: PolishOutcome?) { outcome = delivered; done.countDown() }
@@ -204,5 +298,10 @@ class SustainedDictationDeviceTest {
         const val PACKAGE = "com.envi.wispr"
         const val MB = 1024L * 1024L
         const val GAP_MS = 2_000L
+        const val SAMPLE_MS = 100L
+        /** Google Play's 6 GB tier P90 limit for user-perceived and background states, 1.25 GB, in MiB (#621). */
+        const val SIX_GB_TIER_LIMIT_MIB = 1_192L
+        /** `:asr` with its model closed (about 30 MiB measured, #621); several hundred MiB means the model is still loaded. */
+        const val SPEECH_UNLOADED_MIB = 200L
     }
 }

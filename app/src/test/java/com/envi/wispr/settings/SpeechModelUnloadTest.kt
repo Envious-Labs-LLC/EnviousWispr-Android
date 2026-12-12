@@ -23,10 +23,12 @@ class SpeechModelUnloadTest {
         )
     }
 
-    @Test fun theDefaultIsNeverAndUnknownValuesFallBackToIt() {
-        assertEquals(SpeechModelUnload.NEVER, SpeechModelUnload.DEFAULT)
-        assertEquals(SpeechModelUnload.NEVER, AppPreferencesState().speechModelUnload)
-        listOf(null, "", "5m", "FIVE_MINUTES").forEach { assertEquals(it.toString(), SpeechModelUnload.NEVER, SpeechModelUnload.fromStorage(it)) }
-        assertEquals(SpeechModelUnload.FIVE_MINUTES, SpeechModelUnload.fromStorage("five_minutes"))
+    /** #621: phone performance is the default; a user who chose Never keeps it (best app experience). */
+    @Test fun theDefaultIsFiveMinutesAndAnExplicitNeverIsKept() {
+        assertEquals(SpeechModelUnload.FIVE_MINUTES, SpeechModelUnload.DEFAULT)
+        assertEquals(SpeechModelUnload.FIVE_MINUTES, AppPreferencesState().speechModelUnload)
+        listOf(null, "", "5m", "FIVE_MINUTES").forEach { assertEquals(it.toString(), SpeechModelUnload.FIVE_MINUTES, SpeechModelUnload.fromStorage(it)) }
+        assertEquals(SpeechModelUnload.NEVER, SpeechModelUnload.fromStorage("never"))
+        assertEquals(listOf(SpeechModelUnload.NEVER), SpeechModelUnload.entries.filter { it.keepsModelsLoaded })
     }
 }

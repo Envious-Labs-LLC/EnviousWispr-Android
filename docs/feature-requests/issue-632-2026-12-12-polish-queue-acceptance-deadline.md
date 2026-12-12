@@ -262,17 +262,24 @@ before each stage.
      `usedModel = false`) and logs `Local polish generation skipped: <n> ms left after <q> ms`. The answer then
      goes through the acceptance handle as an ordinary delivery. No poison, no exit.
    - Otherwise `enterGeneration` (proposed), claim-then-arm: `cancel()` the acceptance handle first. If that fails,
-     the not-ready expiry already owns settlement: return null without generating (`work` then sees it does not own
-     settlement and delivers nothing). If it succeeds, the worker owns settlement and `armed` is set to null; with a
-     second fresh clock reading the remainder is recomputed and the gate re-checked (a refusal now delivers through
-     the `armed == null` branch, non-poisoning); otherwise the generation deadline is armed with the remaining hard
-     budget (absolute expiry acceptance + hardMs) and becomes `armed`, whose expiry is the existing `expireLocal`
-     (poison, answer `LOCAL_TIMEOUT`, end the process, #75), and only then does `polishWithS1` run with the
-     remaining cooperative budget (1 ms floor applies to the cooperative value only). Exactly one timer can ever act
+     the not-ready expiry already owns settlement: return `Lost` without generating (`work` delivers nothing). If it
+     succeeds, the worker owns settlement from that instant: `work` sets `ownsSettlement` (proposed) and `armed =
+     null` through the helper's `onClaimed` callback, before any recompute or scheduling. With a second fresh clock
+     reading the helper then requires BOTH the shipped acceptance deadline (`acceptedAtMs +
+     LocalPolishBudget.forModel(model).hardMs`) and the effective generation hard deadline (`acceptedAtMs +
+     budget.hardMs`) to be in the future and the cooperative gate to pass; otherwise `Refused` (a late scheduler can
+     let `cancel()` win after the due time, so the claim alone proves nothing about time). A refusal delivers
+     `LOCAL_NOT_READY` through the `armed == null` branch, non-poisoning. Otherwise it arms the generation deadline
+     with the remaining hard budget (absolute expiry acceptance + hardMs); an arm that throws is caught inside the
+     helper and returned as `ArmFailed`, which `work` delivers as one `UNEXPECTED` fallback through the
+     `armed == null` branch, skipping native work. On `Armed(handle, cooperativeMs)` the handle becomes `armed`,
+     whose expiry is the existing `expireLocal` (poison, answer `LOCAL_TIMEOUT`, end the process, #75); immediately
+     before `polishWithS1` the adapter skips native work if `handle.current` is already `EXPIRED` (the expiry owns
+     the answer). `polishWithS1` runs with the remaining cooperative budget (1 ms floor applies to the cooperative
+     value only). Exactly one timer can ever act
      on a request: the acceptance timer only while its handle is unclaimed, the generation timer only after the claim.
      Between the claim and the arm the worker runs only arithmetic and `ScheduledExecutorService.schedule`, no
-     native or blocking call, and no native call precedes the arm; an arm that throws reaches the existing exception
-     branch, which delivers `UNEXPECTED` through `armed == null`. (Round 2 rejected arm-then-cancel: both timers
+     native or blocking call, and no native call precedes the arm. (Round 2 rejected arm-then-cancel: both timers
      could fire across the hand-off and the speculative generation timer could poison before native entry.)
      `debugStall` stays inside `polishWithS1`, so a staged wedge is still under the poisoning hard timer as recipe
      steps 2-3 expect.
@@ -426,8 +433,9 @@ Production (2 files):
    - Add `OnceRelease` (proposed): `class OnceRelease(private val action: () -> Unit) { fun release() }`, runs
      `action` at most once (CAS on an `AtomicBoolean`).
    - Add `enterGeneration(acceptance: EngineDeadline.Handle?, budget: LocalPolishBudget, acceptedAtMs: Long, nowMs: () -> Long,
-     arm: (Long) -> EngineDeadline.Handle)` (proposed) returning a sealed result `Lost | Refused | Armed(handle,
-     cooperativeMs)` per §3 item 3 (claim, recompute, gate, arm).
+     arm: (Long) -> EngineDeadline.Handle, onClaimed: () -> Unit)` (proposed) returning a sealed result `Lost | Refused |
+     ArmFailed | Armed(handle, cooperativeMs)` per §3 item 3 (claim, `onClaimed`, recompute against both deadlines,
+     gate, arm with the throw caught).
    - Add `settleSubmissionFailure(acceptance: EngineDeadline.Handle?): Boolean` (proposed) and
      `expireNotReadyOnce(cancelled: () -> Boolean, release: OnceRelease, retire: () -> Unit, answer: () -> Unit)`
      (proposed: release the count; if cancelled, `retire()` the entry and stop; else `answer()`), the production
@@ -443,12 +451,13 @@ Production (2 files):
      `{ localBudget(effectivePolicy) }` to `work`, so the lambda still holds exactly one `localBudget(effectivePolicy)`
      and `DeterministicFallbackTest` holds unchanged.
    - New private `expireNotReady` (proposed) per §3 item 1, built on `expireNotReadyOnce` (proposed); the lane sink rechecks
-     cancellation and releases the entry in its `finally`.
+     cancellation and releases the entry in its `finally`; if submitting to the lane throws before the sink takes
+     ownership, the entry is released in that failure path.
    - `work`: new parameters `acceptance: EngineDeadline.Handle?`, `release: OnceRelease?` and the budget supplier;
      first statement returns when `!beginLocalWork(acceptance)`; `armed` starts as `acceptance`
      (`var`, replacing today's `val armed = … deadline.arm(budget.hardMs)` at `:341-343`); `releaseLocal` calls
      `release?.release()`; a local `ownsSettlement` (proposed) flag (true for non-local requests) turns true whenever the worker
-     wins a claim (`armed.cancel()` at delivery, or `enterGeneration` returning other than `Lost`); the `finally`
+     wins a claim (`armed.cancel()` at delivery, or the `onClaimed` callback of `enterGeneration`); the `finally`
      always calls `releaseLocal()` (idempotent) and calls `registry.release(entry)` only when `ownsSettlement`.
      Setup (`configuration`, `installedS1Sha256`, the budget supplier) moves inside the existing `try`, after the
      start check, so a throw there is delivered as `UNEXPECTED` through the handle instead of escaping with the
@@ -483,8 +492,8 @@ Size estimate: about 60-90 production lines, 150-220 test lines.
    `accept`/`work`), labelled as such.
 2. **Reverts that turn them red** (each performed, watched red, restored, on a committed checkpoint per
    `review-loop.md`):
-   For every device case A-D the test first confirms the staged load ran (the `Debug load stall of <n>ms` log line
-   and a `Loading` model status during the stall) and reads the outcome's `queueMs`, so a slow real load that lands
+   For every device case A-D the test first confirms the staged load ran (the `Debug load stall of <n>ms before
+   model load` stall-entry log line for that run) and reads the outcome's `queueMs`, so a slow real load that lands
    a case on the wrong branch fails as "wrong branch", never as a pass.
    - R1: remove the acceptance arm in `accept` → device case A's 12 800 ms callback bound fails (the owner-side
      watchdog would win); source row red.
@@ -493,10 +502,10 @@ Size estimate: about 60-90 production lines, 150-220 test lines.
    - R3: `generationBudgetAt` returns the unmodified budget → arithmetic row red; device case D (6 s load + 30 s
      generation stall; the test verifies the hand-off happened via the `queueMs` and the `LOCAL_TIMEOUT` reason)
      answers at ~18 s instead of ≤ 12 800 ms. Case C is the success control, not a revert catcher.
-   - R4: refusal disabled → gate row red; device case B (8.5 s staged load plus a 30 s `polish-stall-ms`; the test
-     asserts the model is ready at answer time and `queueMs` < 12 000, so native entry would have happened with
-     under 2 s of cooperative time) reaches the stall and ends with `LOCAL_TIMEOUT` and a new pid, where the fixed
-     code answers not-ready on the same pid without reaching the stall.
+   - R4: refusal disabled → gate row red; device case B (8.5 s staged load plus a 30 s `polish-stall-ms`). Baseline
+     oracle: the `Local polish generation skipped` log for that request, `isLocalModelReady()` true, the same pid
+     answers a follow-up. Under R4: the `Debug stall of 30000ms before local generation` log, `LOCAL_TIMEOUT`, and a
+     new pid.
    - R4b: the sub-minimum floor removed → JVM gate row at elapsed 1 ms with a 1 ms override red. (A device run can
      still hit elapsed 0, so the existing recovery device test is a corroborating control, not the catcher.)
    - R5: the CAS guard inside `OnceRelease` removed → row "timer, worker and rollback all release, count drops by
@@ -543,6 +552,8 @@ Size estimate: about 60-90 production lines, 150-220 test lines.
 | `EngineDeadlineTest.aRefusedSubmissionAfterTheTimerWonLeavesTheAnswerToTheExpiry` (proposed) | Product Outcome | rollback branch after timer win | R6 |
 | `EngineDeadlineTest.aCancelledQueuedRequestIsRetiredSilently` (proposed) | Product Outcome | count released, zero callbacks | R7 |
 | `EngineDeadlineTest.generationStartsOnlyAfterTheWorkerClaimsTheRequest` (proposed) | Product Outcome | claim-then-arm; acceptance expiry before the claim → `Lost`, no generation handle, no poison | R8 |
+| `EngineDeadlineTest.aThrowingGenerationArmAfterTheClaimIsSettledOnce` (proposed) | Product Outcome | `onClaimed` ran, `ArmFailed` returned, no native start | R9: arm throw propagates out of `enterGeneration` |
+| `EngineDeadlineTest.aLateClaimPastEitherDeadlineIsRefused` (proposed) | Product Outcome | claim wins after acceptance + 12 s (late scheduler) or after the override's hard deadline → `Refused`, no arm | R10: drop the post-claim deadline check |
 | `EngineDeadlineTest.theAcceptanceDeadlineIsWiredIntoAcceptAndWork` (proposed) | Drift Guard | source wiring in `accept`, `work`, adapter | R1 |
 | `PolishServiceDeviceTest.aSlowLoadIsAnsweredNotReadyBeforeTheWatchdog` (proposed) | Product Outcome | case A, 13 s staged load: `LOCAL_NOT_READY` ≤ 12 800 ms after the call, `generationMs == null`, a follow-up request on the same connection is answered | R1 |
 | `PolishServiceDeviceTest.aShortRemainderSkipsGenerationAndKeepsTheProcess` (proposed) | Product Outcome | case B, 8.5 s load + 30 s generation stall: not-ready with `queueMs` < 12 000 and model ready, same pid answers a follow-up | R4 |

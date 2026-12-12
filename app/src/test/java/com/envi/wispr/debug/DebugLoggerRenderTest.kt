@@ -25,7 +25,7 @@ class DebugLoggerRenderTest {
             IllegalStateException("MARKER2"),
         )
         val line = DebugLogger.render("Polish failed", failure)
-        assertTrue(line, line.startsWith("Polish failed (RuntimeException at DebugLoggerRenderTest."))
+        assertTrue(line, line.startsWith("Polish failed (RuntimeException at com.envi.wispr.debug.DebugLoggerRenderTest."))
         assertTrue(line, line.endsWith(") caused by IllegalStateException"))
         assertFalse(line, line.contains("TRANSCRIPT_MARKER"))
         assertFalse(line, line.contains("SECRET_MARKER"))
@@ -46,10 +46,10 @@ class DebugLoggerRenderTest {
         val ours = StackTraceElement("com.envi.wispr.x.Y", "b", "Y.kt", 2)
 
         val throughOurCode = RuntimeException("m").apply { stackTrace = arrayOf(lib, ours) }
-        assertEquals("x (RuntimeException at Y.b:2)", DebugLogger.render("x", throughOurCode))
+        assertEquals("x (RuntimeException at com.envi.wispr.x.Y.b:2)", DebugLogger.render("x", throughOurCode))
 
         val libraryOnly = RuntimeException("m").apply { stackTrace = arrayOf(lib) }
-        assertEquals("x (RuntimeException at Frame.a:1)", DebugLogger.render("x", libraryOnly))
+        assertEquals("x (RuntimeException at lib.Frame.a:1)", DebugLogger.render("x", libraryOnly))
     }
 
     /** REVERT: index the first frame without the empty guard (the render then throws). */

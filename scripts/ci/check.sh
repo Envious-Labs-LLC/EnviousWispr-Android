@@ -19,6 +19,7 @@ set -euo pipefail
 rm -rf app/build/test-results/testDebugUnitTest
 ./gradlew :app:testDebugUnitTest --rerun :app:assembleDebug --rerun :app:lintDebug -PlintNewApiOnly=true --console=plain --max-workers=3
 python3 scripts/uat/test_wispr_eyes.py
+python3 -m unittest scripts/release/test_receipt.py
 
 python3 - <<'PY'
 import glob, sys, xml.etree.ElementTree as ET

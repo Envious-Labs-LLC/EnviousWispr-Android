@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import struct
 import subprocess
 import tempfile
@@ -11,9 +12,6 @@ import time
 from urllib.parse import quote
 import xml.etree.ElementTree as ET
 import zipfile
-
-import google.auth
-from google.auth.transport.requests import AuthorizedSession
 
 PACKAGE = 'com.envi.wispr'
 TRACK = 'internal'
@@ -101,24 +99,29 @@ def command(args, **kwargs):
     return result.stdout
 
 
-def api(session, method, url, **kwargs):
-    result = session.request(method, url, timeout=240, **kwargs)
+def api(session, method, url, timeout=240, **kwargs):
+    result = session.request(method, url, timeout=timeout, **kwargs)
     if not result.ok:
         raise RuntimeError(f'Google API {method} failed with {api_error(result)}')
     return result.json() if result.content else {}
 
 
 def read_api(session, method, url, attempts=3, **kwargs):
-    """A READ-ONLY call after the commit, retried a bounded number of times on any failure.
+    """A READ-ONLY call after the commit, retried a bounded number of times on API or transport failure.
 
-    The commit is already done when these run, so a transient 5xx on the verification edit or the track
-    read-back (run 137, #390) must not turn a committed release red. Still fail closed: when every attempt
-    fails, the last error propagates and the run is red, because publication is then unconfirmed.
+    The commit is already done when these run, so a transient 5xx or transport timeout on the verification
+    edit or the track read-back (run 137, #390) must not turn a committed release red. Still fail closed:
+    when every attempt fails, the last error propagates and the run is red, because publication is then unconfirmed.
     """
     for attempt in range(attempts):
         try:
             return api(session, method, url, **kwargs)
-        except RuntimeError:
+        except Exception as exc:
+            is_transport = isinstance(exc, (RuntimeError, OSError)) or getattr(
+                type(exc), '__module__', ''
+            ).startswith(('requests.', 'urllib3.', 'google.auth.'))
+            if not is_transport:
+                raise
             if attempt == attempts - 1:
                 raise
             time.sleep(5 * (attempt + 1))
@@ -129,6 +132,37 @@ DICTIONARY_EXPORTS = tuple(f'Java_com_envi_wispr_dictionary_DictionaryTokenizer_
 # The later-use checker (:dictionary) and the edit judge (:dictionaryEdit, #589).
 DICTIONARY_SERVICES = ('com.envi.wispr.dictionary.DictionaryEngineService', 'com.envi.wispr.dictionary.DictionaryEditService')
 RUST_NOTICES = 'base/assets/THIRD_PARTY_NOTICES_RUST.txt'
+SENTRY_DEBUG_META = 'base/assets/sentry-debug-meta.properties'
+AAB_PROGUARD_MAP = 'BUNDLE-METADATA/com.android.tools.build.obfuscation/proguard.map'
+SENTRY_UUID_RE = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
+PLAY_UNCOMPRESSED_DEX_LIMIT_BYTES = 10_000_000
+
+
+def sum_aab_uncompressed_dex_bytes(source):
+    """Return total uncompressed byte size across all *.dex entries in an AAB."""
+    with zipfile.ZipFile(source) as bundle:
+        return sum(info.file_size for info in bundle.infolist() if info.filename.endswith('.dex'))
+
+
+def read_aab_sentry_metadata(source, expected_uuid, expected_map_sha256):
+    """Verify AAB carries exact one-line base/assets/sentry-debug-meta.properties UUID and proguard.map SHA-256."""
+    if not SENTRY_UUID_RE.fullmatch(expected_uuid):
+        raise RuntimeError(f'Invalid expected Sentry UUID: {expected_uuid!r}')
+    expected_meta = f'io.sentry.ProguardUuids={expected_uuid}\n'
+    with zipfile.ZipFile(source) as bundle:
+        names = set(bundle.namelist())
+        if SENTRY_DEBUG_META not in names:
+            raise RuntimeError(f'Missing {SENTRY_DEBUG_META} in {source}')
+        if AAB_PROGUARD_MAP not in names:
+            raise RuntimeError(f'Missing {AAB_PROGUARD_MAP} in {source}')
+        meta_text = bundle.read(SENTRY_DEBUG_META).decode('utf-8')
+        if meta_text != expected_meta:
+            raise RuntimeError(f'{SENTRY_DEBUG_META} mismatch: expected exact {expected_meta!r}, got {meta_text!r}')
+        map_bytes = bundle.read(AAB_PROGUARD_MAP)
+        map_sha256 = hashlib.sha256(map_bytes).hexdigest()
+        if map_sha256 != expected_map_sha256:
+            raise RuntimeError(f'{AAB_PROGUARD_MAP} SHA-256 mismatch: expected {expected_map_sha256}, got {map_sha256}')
+        return expected_uuid, map_sha256, map_bytes
 
 
 def require_dictionary_library(source):
@@ -155,8 +189,19 @@ def require_dictionary_service(root, learning):
             raise RuntimeError('A dictionary service state does not match the build receipt')
 
 
+def resolve_bundletool_jar():
+    """Return local bundletool.jar path from BUNDLETOOL_JAR or CI RUNNER_TEMP."""
+    explicit = os.environ.get('BUNDLETOOL_JAR')
+    if explicit:
+        return explicit
+    runner_temp = os.environ.get('RUNNER_TEMP')
+    if runner_temp:
+        return str(Path(runner_temp) / 'bundletool.jar')
+    raise RuntimeError('Set BUNDLETOOL_JAR or RUNNER_TEMP pointing to bundletool.jar')
+
+
 def require_bundle(source, version, dictionary_learning):
-    tool = str(Path(os.environ['RUNNER_TEMP']) / 'bundletool.jar')
+    tool = resolve_bundletool_jar()
     command(['java', '-jar', tool, 'validate', '--bundle=' + str(source)])
     root = ET.fromstring(command(['java', '-jar', tool, 'dump', 'manifest', '--bundle=' + str(source), '--module=base']))
     android = '{http://schemas.android.com/apk/res/android}'
@@ -215,21 +260,84 @@ def sign(source, output, material):
                 raise RuntimeError('Signing changed the bundle payload')
 
 
-def main():
-    os.umask(0o077)
-    if os.environ.get('GITHUB_REPOSITORY') != 'Envious-Labs-LLC/EnviousWispr-Android' or os.environ.get('GITHUB_REF') != 'refs/heads/internal-testing':
-        raise RuntimeError('Publishing is restricted to the internal-testing branch')
+def validate_unsigned_dist(expected_commit, expected_version_code):
+    """Validate dist/build.json, unsigned.aab, proguard-mapping.txt, and release notes."""
     receipt = json.loads((DIST / 'build.json').read_text())
-    source, signed = DIST / 'unsigned.aab', DIST / 'signed.aab'
+    source = DIST / 'unsigned.aab'
     version = int(receipt['version_code'])
-    if receipt['commit'] != os.environ['GITHUB_SHA'] or version != int(os.environ['GITHUB_RUN_NUMBER']) + 100:
+    if receipt['commit'] != expected_commit or version != int(expected_version_code):
         raise RuntimeError('Artifact does not belong to this workflow run')
     if hashlib.sha256(source.read_bytes()).hexdigest() != receipt['sha256']:
         raise RuntimeError('Unsigned artifact changed')
     if not isinstance(receipt.get('dictionary_learning'), bool):
         raise RuntimeError('The build receipt must record dictionaryLearning')
+    expected_uuid = receipt.get('sentry_proguard_uuid')
+    mapping_path = DIST / 'proguard-mapping.txt'
+    if not expected_uuid or not mapping_path.is_file():
+        raise RuntimeError('Build receipt or dist/proguard-mapping.txt is missing Sentry ProGuard metadata')
+    expected_map_sha256 = hashlib.sha256(mapping_path.read_bytes()).hexdigest()
+    if receipt.get('proguard_mapping_sha256') and receipt['proguard_mapping_sha256'] != expected_map_sha256:
+        raise RuntimeError('Build receipt proguard_mapping_sha256 does not match dist/proguard-mapping.txt')
+    read_aab_sentry_metadata(source, expected_uuid, expected_map_sha256)
+    uncompressed_dex_bytes = sum_aab_uncompressed_dex_bytes(source)
+    if uncompressed_dex_bytes <= 0 or uncompressed_dex_bytes >= PLAY_UNCOMPRESSED_DEX_LIMIT_BYTES:
+        raise RuntimeError(f'AAB uncompressed DEX {uncompressed_dex_bytes} violates >0 and <{PLAY_UNCOMPRESSED_DEX_LIMIT_BYTES} limit')
     version_name = require_bundle(source, version, receipt['dictionary_learning'])
     notes = compiled_release_notes(version_name, receipt)
+    return receipt, source, version, version_name, notes, expected_uuid, expected_map_sha256
+
+
+def record_pre_commit_identity(version, version_name, commit, sentry_proguard_uuid, proguard_mapping_sha256, unsigned_aab_sha256, signed_aab_sha256):
+    """Log immutable Play upload bundle identity before commit so recovery works even if artifacts/tracks change."""
+    summary_lines = (
+        f'Pre-commit Play bundle identity: version_code={version} version_name={version_name} commit={commit} '
+        f'sentry_proguard_uuid={sentry_proguard_uuid} proguard_mapping_sha256={proguard_mapping_sha256} '
+        f'unsigned_aab_sha256={unsigned_aab_sha256} signed_aab_sha256={signed_aab_sha256}'
+    )
+    print(summary_lines, flush=True)
+    summary_path = os.environ.get('GITHUB_STEP_SUMMARY')
+    if summary_path:
+        with open(summary_path, 'a', encoding='utf-8') as summary:
+            summary.write(
+                f'### Play Upload Bundle Identity (Pre-Commit)\n\n'
+                f'- `version_code`: `{version}` (`{version_name}`)\n'
+                f'- `commit`: `{commit}`\n'
+                f'- `sentry_proguard_uuid`: `{sentry_proguard_uuid}`\n'
+                f'- `proguard_mapping_sha256`: `{proguard_mapping_sha256}`\n'
+                f'- `unsigned_aab_sha256`: `{unsigned_aab_sha256}`\n'
+                f'- `signed_aab_sha256`: `{signed_aab_sha256}`\n\n'
+            )
+            summary.flush()
+
+
+def verify_track_release_confirmed(session, version, notes, on_confirmed=None):
+    """Read-only verification edit against Google Play internal track without mutating releases."""
+    verification = read_api(session, 'POST', ROOT, timeout=60, json={})['id']
+    try:
+        state = read_api(session, 'GET', f'{ROOT}/{verification}/tracks/{TRACK}', timeout=60)
+        confirmed = release_confirmed(state, version, notes)
+        if confirmed and on_confirmed is not None:
+            on_confirmed()
+        return confirmed
+    finally:
+        # Best effort, like the main edit's cleanup below: the verification edit is read-only, and a 5xx on
+        # its delete (run 137, 2026-09-30: HTTP 503) must not turn a confirmed publication into a failure (#390).
+        try:
+            api(session, 'DELETE', f'{ROOT}/{verification}', timeout=15)
+        except Exception:
+            pass
+
+
+def main():
+    os.umask(0o077)
+    if os.environ.get('GITHUB_REPOSITORY') != 'Envious-Labs-LLC/EnviousWispr-Android' or os.environ.get('GITHUB_REF') != 'refs/heads/internal-testing':
+        raise RuntimeError('Publishing is restricted to the internal-testing branch')
+    receipt, source, version, version_name, notes, expected_uuid, expected_map_sha256 = validate_unsigned_dist(
+        os.environ['GITHUB_SHA'], int(os.environ['GITHUB_RUN_NUMBER']) + 100
+    )
+    signed = DIST / 'signed.aab'
+    import google.auth
+    from google.auth.transport.requests import AuthorizedSession
     credentials, _ = google.auth.default(scopes=['https://www.googleapis.com/auth/cloud-platform', 'https://www.googleapis.com/auth/androidpublisher'])
     session = AuthorizedSession(credentials)
     edit = api(session, 'POST', ROOT, json={})['id']
@@ -251,6 +359,7 @@ def main():
         material = json.loads(base64.b64decode(secret['payload']['data'], validate=True))
         sign(source, signed, material)
         del material, secret
+        read_aab_sentry_metadata(signed, expected_uuid, expected_map_sha256)
         signed_hash = hashlib.sha256(signed.read_bytes()).hexdigest()
         upload = f'https://androidpublisher.googleapis.com/upload/androidpublisher/v3/applications/{PACKAGE}/edits/{edit}/bundles?uploadType=media'
         with signed.open('rb') as stream:
@@ -265,6 +374,15 @@ def main():
         }
         api(session, 'PUT', f'{ROOT}/{edit}/tracks/{TRACK}', json={'track': TRACK, 'releases': [release]})
         api(session, 'POST', f'{ROOT}/{edit}:validate')
+        record_pre_commit_identity(
+            version,
+            version_name,
+            receipt['commit'],
+            expected_uuid,
+            expected_map_sha256,
+            receipt['sha256'],
+            signed_hash,
+        )
         # A lost response may still have committed. Reconcile through a new edit, never retry blindly; keep the
         # refusal so an unconfirmed publication says why (a review in progress reads as Google's own reason).
         commit_error = ''
@@ -272,30 +390,25 @@ def main():
             api(session, 'POST', f'{ROOT}/{edit}:commit?{COMMIT_QUERY}')
         except Exception as error:
             commit_error = str(error)
-        verification = read_api(session, 'POST', ROOT, json={})['id']
-        try:
-            state = read_api(session, 'GET', f'{ROOT}/{verification}/tracks/{TRACK}')
-            committed = release_confirmed(state, version, notes)
-        finally:
-            # Best effort, like the main edit's cleanup below: the verification edit is read-only, and a 5xx on
-            # its delete (run 137, 2026-09-30: HTTP 503) must not turn a confirmed publication into a failure (#390).
-            try:
-                api(session, 'DELETE', f'{ROOT}/{verification}')
-            except Exception:
-                pass
+        def write_published_receipt():
+            published = dict(
+                receipt,
+                package=PACKAGE,
+                track=TRACK,
+                version_name=version_name,
+                release_notes=notes,
+                signed_sha256=signed_hash,
+                published_at=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
+                status='completed',
+            )
+            tmp_receipt = DIST / 'published.json.tmp'
+            tmp_receipt.write_text(json.dumps(published, indent=2) + '\n')
+            os.replace(tmp_receipt, DIST / 'published.json')
+
+        committed = verify_track_release_confirmed(session, version, notes, on_confirmed=write_published_receipt)
         if not committed:
             reason = f' (commit: {commit_error})' if commit_error else ''
             raise RuntimeError(f'Publication not confirmed{reason}; inspect Play before retrying')
-        published = dict(
-            receipt,
-            package=PACKAGE,
-            track=TRACK,
-            version_name=version_name,
-            release_notes=notes,
-            signed_sha256=signed_hash,
-            status='completed',
-        )
-        (DIST / 'published.json').write_text(json.dumps(published, indent=2) + '\n')
         print(f'Confirmed {PACKAGE} version {version} ({version_name}) on Google Play internal testing')
         with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
             summary.write(
@@ -307,7 +420,7 @@ def main():
         if not committed:
             # Deleting an uncommitted edit is cleanup. A committed edit no longer exists.
             try:
-                api(session, 'DELETE', f'{ROOT}/{edit}')
+                api(session, 'DELETE', f'{ROOT}/{edit}', timeout=15)
             except Exception:
                 pass
 

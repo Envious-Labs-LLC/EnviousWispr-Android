@@ -51,6 +51,7 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -79,6 +80,18 @@ internal data class DemoPalette(
     val border: Color,
 )
 
+@Composable
+internal fun OnboardingDemo(
+    icons: List<ImageBitmap>,
+    look: BubbleLook,
+    palette: DemoPalette,
+    onFinished: () -> Unit,
+    onSceneChange: (DemoScene) -> Unit = {},
+) {
+    val wall = remember(icons) { ClearableIconWall().apply { set(icons) } }
+    OnboardingDemo(wall, wall.wallVersion.value, look, palette, onFinished, onSceneChange)
+}
+
 /**
  * The setup demo, drawn live: five scenes ([DemoScene]) that teach that the bubble is how a
  * recording starts, then hand over to the real practice screen. Drawn rather than played from a
@@ -89,10 +102,12 @@ internal data class DemoPalette(
  */
 @Composable
 internal fun OnboardingDemo(
-    icons: List<ImageBitmap>,
+    iconWall: ClearableIconWall,
+    wallVersion: Int,
     look: BubbleLook,
     palette: DemoPalette,
     onFinished: () -> Unit,
+    onSceneChange: (DemoScene) -> Unit = {},
 ) {
     val reduced = onboardingReducedMotion()
     var elapsed by remember {
@@ -117,11 +132,14 @@ internal fun OnboardingDemo(
         onFinished()
     }
     val moment = DemoScript.at(elapsed)
+    LaunchedEffect(moment.scene) {
+        onSceneChange(moment.scene)
+    }
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
         DemoCaption(moment, palette)
         Box(Modifier.weight(1f).fillMaxWidth().padding(top = 8.dp)) {
             when (moment.scene) {
-                DemoScene.APPS -> AppsScene(moment.t, icons, look, palette)
+                DemoScene.APPS -> AppsScene(moment.t, iconWall, wallVersion, look, palette)
                 DemoScene.BUBBLE -> BubbleScene(moment.t, palette)
                 DemoScene.TAP -> GmailScene(moment.t, held = false, look, palette)
                 DemoScene.HOLD -> GmailScene(moment.t, held = true, look, palette)
@@ -367,7 +385,7 @@ private fun DemoHand(modifier: Modifier, pressed: Boolean) {
 // ---- scene 1: the wall of the phone's apps ----
 
 @Composable
-private fun AppsScene(t: Float, icons: List<ImageBitmap>, look: BubbleLook, palette: DemoPalette) {
+private fun AppsScene(t: Float, iconWall: ClearableIconWall, wallVersion: Int, look: BubbleLook, palette: DemoPalette) {
     BoxWithConstraints(Modifier.fillMaxSize().clip(RoundedCornerShape(8.dp))) {
         val tile = 56.dp
         val gap = 10.dp
@@ -375,23 +393,50 @@ private fun AppsScene(t: Float, icons: List<ImageBitmap>, look: BubbleLook, pale
         val columns = (maxWidth / pitch).toInt() + 2
         val rows = (maxHeight / pitch).toInt() + 3
         val bg = palette.background
-        Canvas(Modifier.fillMaxSize()) {
-            if (icons.isEmpty()) return@Canvas
+        val fallbackColors = remember(palette) {
+            listOf(
+                palette.surface,
+                palette.border.copy(alpha = 0.7f),
+                palette.accent.copy(alpha = 0.25f),
+            )
+        }
+        Canvas(Modifier.fillMaxSize().testTag("onboarding_demo_icon_wall")) {
+            // Read scalar version inside draw scope so updates to ClearableIconWall invalidate Canvas without retaining ImageBitmaps in Compose slots.
+            if (wallVersion < 0) return@Canvas
+            val icons = iconWall.snapshot()
             val tilePx = tile.toPx()
             val pitchPx = pitch.toPx()
+            val cornerPx = 14.dp.toPx()
+            val strokePx = 1.dp.toPx()
             val scroll = t * 14.dp.toPx()
             for (row in 0 until rows) for (col in 0 until columns) {
                 val index = row * columns + col
-                val icon = icons[index % icons.size]
                 val x = col * pitchPx - pitchPx / 2
                 val y = row * pitchPx - scroll - pitchPx / 2
-                drawImage(icon, dstOffset = IntOffset(x.roundToInt(), y.roundToInt()), dstSize = IntSize(tilePx.roundToInt(), tilePx.roundToInt()))
+                if (icons.isNotEmpty()) {
+                    val icon = icons[index % icons.size]
+                    drawImage(icon, dstOffset = IntOffset(x.roundToInt(), y.roundToInt()), dstSize = IntSize(tilePx.roundToInt(), tilePx.roundToInt()))
+                } else {
+                    drawRoundRect(
+                        color = fallbackColors[index % fallbackColors.size],
+                        topLeft = Offset(x, y),
+                        size = Size(tilePx, tilePx),
+                        cornerRadius = CornerRadius(cornerPx, cornerPx),
+                    )
+                    drawRoundRect(
+                        color = palette.border.copy(alpha = 0.5f),
+                        topLeft = Offset(x, y),
+                        size = Size(tilePx, tilePx),
+                        cornerRadius = CornerRadius(cornerPx, cornerPx),
+                        style = Stroke(width = strokePx),
+                    )
+                }
             }
             // Fade the wall out at the top and bottom edges, as the mock did.
             drawRect(Brush.verticalGradient(0f to bg, .12f to bg.copy(alpha = 0f), .87f to bg.copy(alpha = 0f), 1f to bg))
         }
         // "99+ apps. One button."
-        Box(Modifier.padding(start = 12.dp, top = 12.dp).background(palette.surface.copy(alpha = .92f), RoundedCornerShape(100.dp)).border(1.dp, palette.border, RoundedCornerShape(100.dp)).padding(horizontal = 14.dp, vertical = 7.dp)) {
+        Box(Modifier.testTag("onboarding_demo_apps_badge").padding(start = 12.dp, top = 12.dp).background(palette.surface.copy(alpha = .92f), RoundedCornerShape(100.dp)).border(1.dp, palette.border, RoundedCornerShape(100.dp)).padding(horizontal = 14.dp, vertical = 7.dp)) {
             Text("99+ apps. One button.", color = palette.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
         }
         // The text box slides in from the left, then the bubble pops in at its right end.
@@ -399,6 +444,7 @@ private fun AppsScene(t: Float, icons: List<ImageBitmap>, look: BubbleLook, pale
         val pop = DemoScript.between(t, 1.55f, 1.95f)
         Box(
             Modifier.align(Alignment.Center).fillMaxWidth(.94f).height(94.dp)
+                .testTag("onboarding_demo_overlay_card")
                 .graphicsLayer { translationX = (1 - slide) * -1.2f * size.width; alpha = slide }
                 .shadow(12.dp, RoundedCornerShape(18.dp)).background(palette.surface, RoundedCornerShape(18.dp)).border(1.dp, palette.border, RoundedCornerShape(18.dp)),
         ) {

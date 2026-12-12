@@ -698,7 +698,9 @@ internal class DictationSessionCoordinator(
     }
 
     override fun onPolishConnected() {
-        polish?.connected(sessionPreferences.policy)
+        // #621 phone performance: local polish loads when its turn comes, never at connect beside the speech model.
+        val policy = sessionPreferences.policy
+        polish?.connected(policy, warm = policy !is PolishPolicy.LocalS1 || host.speechModelKeepsModelsLoaded())
     }
 
     /**
@@ -1034,6 +1036,14 @@ internal class DictationSessionCoordinator(
                                     outcome.asrDone()
                                     // #37: an accepted transcript with words starts the "Unload model after" countdown.
                                     if (!text.isNullOrBlank()) host.speechModelUsed(current.takeId)
+                                    // #621 phone performance: one heavy model at a time. Speech lets go before local polish
+                                    // loads; best app experience (Never) keeps both.
+                                    if (!text.isNullOrBlank() && sessionPreferences.policy is PolishPolicy.LocalS1 &&
+                                        !host.speechModelKeepsModelsLoaded()
+                                    ) {
+                                        host.speechModelReleaseForLocalPolish(current.takeId)
+                                        pipeline.releaseSpeech()
+                                    }
                                     polishAndPublish(text.orEmpty())
                                 }
 

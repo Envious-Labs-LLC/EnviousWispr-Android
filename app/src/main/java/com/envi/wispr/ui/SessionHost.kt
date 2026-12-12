@@ -56,6 +56,13 @@ internal interface SessionHost {
     fun speechModelTakeEnded(takeId: String)
 
     /**
+     * #621: true in best app experience ("Unload model after" at Never), where speech and local polish may stay loaded
+     * together; false in phone performance, where [speechModelReleaseForLocalPolish] lets speech go before polish loads.
+     */
+    fun speechModelKeepsModelsLoaded(): Boolean
+    fun speechModelReleaseForLocalPolish(takeId: String)
+
+    /**
      * #563: marks [takeId] as an eligible external take BEFORE `finalizer.deliver()`, so `OnboardingSettlement`
      * can complete setup once its insertion actually lands (`COMMITTED` or `PASTED`). Non-blocking.
      */

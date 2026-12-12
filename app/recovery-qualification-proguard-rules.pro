@@ -1,0 +1,67 @@
+# Qualification-only rules (loaded ONLY when -PrecoveryQualification=true; never shipped to Play):
+# Keep only the packages and cross-APK types invoked by recoveryQualification, history, and models
+# androidTest suites so the rest of the app (ui, polish, audio, paste, telemetry, dictionary) stays minified.
+-keep class com.envi.wispr.recovery.** { *; }
+-keep interface com.envi.wispr.recovery.** { *; }
+-keep enum com.envi.wispr.recovery.** { *; }
+-keep class com.envi.wispr.history.** { *; }
+-keep interface com.envi.wispr.history.** { *; }
+-keep enum com.envi.wispr.history.** { *; }
+-keep class com.envi.wispr.models.** { *; }
+-keep interface com.envi.wispr.models.** { *; }
+-keep enum com.envi.wispr.models.** { *; }
+-keep class com.envi.wispr.asr.AsrBounds { *; }
+-keep class com.envi.wispr.asr.AsrFailureReason { *; }
+-keep class com.envi.wispr.asr.ParakeetEngine { *; }
+-keep class com.envi.wispr.asr.ParakeetEngine$* { *; }
+-keep class com.envi.wispr.audio.RecordingLimits { *; }
+-keep class com.envi.wispr.debug.DebugLogger { *; }
+-keep class com.envi.wispr.debug.DeveloperLogs { *; }
+-keep class com.envi.wispr.debug.DeveloperLogs$* { *; }
+-keep class com.envi.wispr.debug.DeveloperSwitches { *; }
+-keep class com.envi.wispr.debug.DeveloperSwitches$* { *; }
+-keep class com.envi.wispr.debug.LogExport { *; }
+-keep class com.envi.wispr.debug.LogExport$* { *; }
+-keep class com.envi.wispr.feedback.FeedbackContext { *; }
+-keep class com.envi.wispr.feedback.FeedbackDiagnostics { *; }
+-keep class com.envi.wispr.insertion.InsertionResults { *; }
+-keep class com.envi.wispr.polish.PolishEngineLabels { *; }
+-keep class com.envi.wispr.ui.RecoverySpeechClient { *; }
+-keep class com.envi.wispr.ui.RecoverySpeechClient$* { *; }
+-keep class com.envi.wispr.ui.RescueOutcome { *; }
+-keep class com.envi.wispr.ui.RescueOutcome$* { *; }
+-keep class com.envi.wispr.ui.RescuedWords { *; }
+-keep class com.envi.wispr.ui.RescuedWords$* { *; }
+-keep class com.envi.wispr.ui.SettingsActivity { *; }
+-keep class com.envi.wispr.vocabulary.BuiltinVocabulary { *; }
+-keep class com.envi.wispr.vocabulary.CustomTerm { *; }
+
+# Keep shared runtime libraries whose APIs are called by the separately compiled
+# releaseAndroidTest APK (which omits classes already packaged in the target app APK).
+-keep class kotlin.** { *; }
+-keep interface kotlin.** { *; }
+-keep class kotlinx.coroutines.** { *; }
+-keep interface kotlinx.coroutines.** { *; }
+-keep class kotlinx.serialization.** { *; }
+-keep interface kotlinx.serialization.** { *; }
+-keep class androidx.room.** { *; }
+-keep interface androidx.room.** { *; }
+-keep class androidx.sqlite.** { *; }
+-keep interface androidx.sqlite.** { *; }
+-keep class androidx.compose.** { *; }
+-keep interface androidx.compose.** { *; }
+-keep class androidx.lifecycle.** { *; }
+-keep interface androidx.lifecycle.** { *; }
+-keep class androidx.arch.core.** { *; }
+-keep class androidx.core.** { *; }
+-keep interface androidx.core.** { *; }
+-keep class androidx.activity.** { *; }
+-keep class androidx.collection.** { *; }
+-keep class androidx.concurrent.** { *; }
+-keep class androidx.tracing.** { *; }
+-keep class androidx.work.** { *; }
+-keep interface androidx.work.** { *; }
+-keep class com.google.android.gms.tasks.** { *; }
+-keep interface com.google.android.gms.tasks.** { *; }
+-keep class com.google.android.play.core.review.** { *; }
+-keep class com.google.common.util.concurrent.ListenableFuture { *; }

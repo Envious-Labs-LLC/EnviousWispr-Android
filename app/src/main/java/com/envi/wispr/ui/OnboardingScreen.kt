@@ -23,6 +23,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -62,14 +63,15 @@ internal fun OnboardingScreen(
     // restored and reported once (#563). `onboardingStepToRecord` never stores a stage behind the saved step.
     LaunchedEffect(step, stage) { onboardingStepToRecord(step, stage)?.let { onAdvance(step, it) } }
     val dark = LocalDarkTheme.current ?: isSystemInDarkTheme()
-    val background = if (dark) Color(0xFF251F37) else Color.White
-    val surface = if (dark) Color(0xFF201B2C) else Color(0xFFF0ECF8)
-    val foreground = if (dark) Color(0xFFE8E4F1) else Color(0xFF160F22)
-    val muted = if (dark) Color(0xFFAAA2BF) else Color(0xFF645675)
-    val accent = if (dark) Color(0xFFA78BFA) else Color(0xFF7544CE)
+    val demoPalette = onboardingDemoPalette(dark)
+    val background = demoPalette.background
+    val surface = demoPalette.surface
+    val foreground = demoPalette.foreground
+    val muted = demoPalette.muted
+    val accent = demoPalette.accent
     val fill = if (dark) Color(0xFF6B4FD1) else Color(0xFF241432)
     val green = if (dark) Color(0xFF5CC99A) else Color(0xFF087D55)
-    val border = if (dark) Color(0xFF463957) else Color(0xFFE7DFF2)
+    val border = demoPalette.border
     // Back goes ONE screen back, and at the welcome it is Android's own back (the app closes); it never
     // skips setup (founder, phone pass of build 121). "Set up later" is the one way to dismiss setup.
     BackHandler(enabled = stage != OnboardingStage.WELCOME) {
@@ -94,9 +96,16 @@ internal fun OnboardingScreen(
         if (stage == OnboardingStage.PRACTICE) model.enterPractice()
         onPauseOrDispose { if (stage == OnboardingStage.PRACTICE) model.leavePractice() }
     }
-    // The demo's first scene is a wall of the phone's own app icons; they load while the permissions show.
-    LaunchedEffect(stage) { if (stage == OnboardingStage.PERMISSIONS || stage == OnboardingStage.DEMO) model.loadDemoIcons() }
-    val demoIcons by model.demoIcons.collectAsStateWithLifecycle()
+    // The demo's first scene is a wall of the phone's own app icons; they load while permissions or the
+    // Apps demo scene show while started, and release synchronously on ON_STOP, scene exit, or disposal.
+    var demoShowsApps by remember(stage) { mutableStateOf(true) }
+    val needsDemoIcons = stage == OnboardingStage.PERMISSIONS || (stage == OnboardingStage.DEMO && demoShowsApps)
+    val wallVersion by model.wallVersion.collectAsStateWithLifecycle(minActiveState = Lifecycle.State.CREATED)
+    LifecycleStartEffect(needsDemoIcons) {
+        if (needsDemoIcons) model.loadDemoIcons()
+        else model.clearDemoIcons()
+        onStopOrDispose { model.clearDemoIcons() }
+    }
     val practiceBox = remember { FocusRequester() }
     // Test tags are exported as accessibility view ids so the service can name the practice box.
     Surface(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }, color = background, contentColor = foreground) {
@@ -114,9 +123,7 @@ internal fun OnboardingScreen(
                         energetic = stage == OnboardingStage.DOWNLOADS || model.practicePhase == RecordingOverlayState.Phase.RECORDING)
                     if (stage == OnboardingStage.DEMO) {
                         Box(Modifier.weight(1f).widthIn(max = 480.dp).fillMaxWidth().padding(top = 8.dp)) {
-                            OnboardingDemo(demoIcons, look, DemoPalette(background, surface, foreground, muted, accent, border)) {
-                                onStepChange(OnboardingStage.PRACTICE.ordinal)
-                            }
+                            OnboardingDemo(model.iconWall, wallVersion, look, demoPalette, onFinished = { onStepChange(OnboardingStage.PRACTICE.ordinal) }, onSceneChange = { demoShowsApps = it == DemoScene.APPS })
                         }
                     } else Column((if (wholePageScroll) Modifier else Modifier.weight(1f).verticalScroll(bodyScroll))
                         .widthIn(max = 480.dp).fillMaxWidth(),
@@ -283,3 +290,12 @@ internal fun accessibilityRowCopy(autoPaste: AutoPasteAvailability): String = wh
     AutoPasteAvailability.LIVE,
     -> ACCESSIBILITY_CARD_COPY
 }
+
+internal fun onboardingDemoPalette(dark: Boolean): DemoPalette = DemoPalette(
+    background = if (dark) Color(0xFF251F37) else Color.White,
+    surface = if (dark) Color(0xFF201B2C) else Color(0xFFF0ECF8),
+    foreground = if (dark) Color(0xFFE8E4F1) else Color(0xFF160F22),
+    muted = if (dark) Color(0xFFAAA2BF) else Color(0xFF645675),
+    accent = if (dark) Color(0xFFA78BFA) else Color(0xFF7544CE),
+    border = if (dark) Color(0xFF463957) else Color(0xFFE7DFF2),
+)

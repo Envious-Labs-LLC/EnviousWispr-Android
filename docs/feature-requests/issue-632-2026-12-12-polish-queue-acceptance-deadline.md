@@ -68,10 +68,10 @@ The local polish engine promises an answer within 12 s so the session's 15 s wat
 #621 the model load is queued on the engine's single worker right before the request, and the request's 12 s
 timer starts only when the worker reaches it. A slow load therefore eats the whole budget and the session watchdog
 wins (`WATCHDOG_TIMEOUT`, a Sentry defect, two production events on 2026-12-12). Fix, inside `:polish` only:
-(1) a non-poisoning queue deadline armed at acceptance answers `LOCAL_NOT_READY` at 12 s if the worker has not
-reached the request; (2) when the worker does reach it, the time already spent queued is deducted from both the
-cooperative and hard budgets; (3) if less than a minimum generation budget is left, native generation is skipped
-and the take answers `LOCAL_NOT_READY` without poisoning or ending the process. Tier MEDIUM (one engine, new
+(1) a deadline armed at acceptance answers `LOCAL_NOT_READY` at 12 s, without poisoning or ending the process, if
+native generation has not begun (queued behind a load, or still preparing); (2) at native entry the elapsed time
+is deducted and the existing poisoning generation deadline takes over with the same absolute expiry; (3) if less
+than a minimum generation budget is left, native generation is skipped and the take answers `LOCAL_NOT_READY`. Tier MEDIUM (one engine, new
 runtime behaviour). Proof: JVM tests over the timer and budget helpers with revert controls, plus an instrumented
 test and emulator UAT that stage a slow load through a new debug-only file.
 
@@ -101,8 +101,8 @@ The user lost no words but waited 15 s and a defect was raised for a contract th
 - G3. Queue time is deducted from the generation budget; generation never starts with less than
   `MIN_GENERATION_MS` (proposed) of cooperative budget, so a slow load cannot turn into `LOCAL_TIMEOUT` plus a
   process kill. Verified by `EngineDeadlineTest` budget rows and the device test.
-- G4. `activeLocalRequests` is decremented exactly once on every exit path, including a queue expiry whose queued
-  `work` runnable drains later. Verified by `EngineDeadlineTest` ownership rows.
+- G4. `activeLocalRequests` is decremented exactly once on every exit path, including a not-ready expiry whose queued
+  `work` runnable drains later (one `OnceRelease` (proposed) per request). Verified by `EngineDeadlineTest` ownership rows.
 
 ### 2.2 Non-goals
 
@@ -182,10 +182,10 @@ propagation; gRPC deadlines guide). We do not do it today: queue time is measure
 | Boundary | Current | Planned |
 |---|---|---|
 | Binder thread vs worker | `accept` queues; budget file read on worker (#291) | `accept` also arms one timer from shipped constants only; no file read |
-| Worker vs deadline thread | generation timer armed in `work` | plus a queue timer armed in `accept`; `work` claims it with `Handle.cancel()` before anything else |
-| Success vs expiry vs cancellation | `deliverOnce` first-wins | unchanged; queue expiry also goes through `deliverOnce` |
-| Queued vs generating request | indistinguishable to destruction (both counted) | queue expiry retires the count; a still-queued `work` drains as a no-op |
-| Healthy load vs wedged load | load has a 60 s kill deadline | unchanged; queue expiry never poisons, so a healthy load can finish |
+| Worker vs deadline thread | generation timer armed in `work` | acceptance timer armed in `accept`, non-poisoning; generation timer armed at native entry, then the acceptance timer cancelled (arm-then-cancel hand-off) |
+| Success vs expiry vs cancellation | `deliverOnce` first-wins | unchanged; not-ready expiry also goes through `deliverOnce` |
+| Queued vs generating request | indistinguishable to destruction (both counted) | not-ready expiry retires the count; a still-queued `work` returns at start; a preparing `work` loses the hand-off and generates nothing |
+| Healthy load vs wedged load | load has a 60 s kill deadline | unchanged; not-ready expiry never poisons, so a healthy load can finish |
 | Owner unbind after the answer | `onDestroy` kills while `modelLoading` | unchanged (§13b limit 1) |
 | Orderly destroy shuts `deadlineScheduler` (`PolishService.kt:623`) | `arm` after shutdown throws `RejectedExecutionException` | arming sits inside `accept`'s existing rollback; the request is released and the call throws, as an executor refusal does today |
 
@@ -216,61 +216,83 @@ propagation; gRPC deadlines guide). We do not do it today: queue time is measure
 
 ## 3. Design
 
-**Chosen: acceptance-anchored queue deadline + queue-deducted generation budget + minimum generation gate.**
+**Chosen: one acceptance-anchored deadline that is non-poisoning until native generation begins, then hands off to
+the existing poisoning generation deadline; queue and preparation time are deducted; generation needs a minimum
+budget.** This is deadline propagation (Google SRE book, "Addressing Cascading Failures", deadline propagation;
+gRPC deadline guide): one deadline set at acceptance, elapsed time deducted at each hand-off, the remainder checked
+before each stage.
 
-1. **Queue deadline at acceptance (`accept`).** For a local request, after the count increment and before
-   `executor.execute`, arm `armQueueDeadline` (proposed) on the existing `deadline` with
-   `LocalPolishBudget.forModel(policy.model).hardMs` (12 000 ms; shipped constant, no file read, #291 holds). The
-   returned `EngineDeadline.Handle` is the single owner of the request's `activeLocalRequests` count while the
-   request is queued:
-   - **Timer wins** (`Handle.expire()` succeeds on `S1DeadlineThread`): decrement `activeLocalRequests` first, then
-     `expireQueued` (proposed), which skips the answer when `entry.cancellation.isCancelled` (the owner already
-     closed its ledger) and otherwise calls `fallbackLane.answer(requestId, raw, options, PolishReason.LOCAL_NOT_READY, log)`
-     whose sink is `entry.deliverOnce { deliver(callback, outcome.copy(diagnostics = …), log) }`, then
-     `registry.release(entry)`. Diagnostics: `queueMs` = timer fire minus `acceptedAtMs`, `generationMs` absent,
-     runtime = `selectedRuntime`, last-load fields absent. No poison, no `endProcess`, the in-flight load continues
-     under its own 60 s deadline.
-   - **Worker wins** (`work` calls `queueDeadline.cancel()` as its first statement and it returns true): `work`
-     owns the count exactly as today (`localReleased` / `releaseLocal`).
-   - **Worker loses** (`cancel()` returns false): the timer already owns the count and the answer; `work` calls
-     `registry.release(entry)` and returns without touching the count, the runtime or the callback.
-   - Arming failure (scheduler shut down) or executor refusal: inside the existing `try`/`catch` in `accept`; the
-     catch cancels the handle if one exists (so a late timer cannot double-decrement) and then rolls back the count
-     and entry as today.
-2. **Queue-deducted budget (`work`).** `queueMs = (workerStartedAtMs - acceptedAtMs).coerceAtLeast(0)`.
-   `remaining = budget.afterQueue(queueMs)` (proposed) = `LocalPolishBudget(cooperativeMs - queueMs, hardMs - queueMs)`.
-   The generation hard timer is armed with `remaining.hardMs`, and `run`/`polishWithS1` receive
-   `remaining.cooperativeMs`. With the shipped pair and a winning worker, `queueMs < 12 000`, so the engine's
-   answer is bounded by acceptance + 12 s on every path.
-3. **Minimum generation gate (`work`/`run`).** `MIN_GENERATION_MS` (proposed) = 2 000 ms on `LocalPolishBudget`.
-   The gate is `allowsGenerationAfter(original)` (proposed): `cooperativeMs > 0 && cooperativeMs >=
-   minOf(MIN_GENERATION_MS, original.cooperativeMs)`. The `minOf` keeps the debug cooperative override below 2 s
-   working with no queue (staging recipe step 1 and `PolishServiceDeviceTest.localTimingsFollowBackToBackRequestsAndTimeoutRecovery`
-   write `polish-deadline-ms = 1`, budget (1, 2 001), and must still reach `LOCAL_TIMEOUT`), while any queue that
-   eats into a shipped budget is gated. If the gate refuses, the generation hard timer is NOT armed (so deterministic cleanup
-   cannot trip a kill) and the local adapter in `run` answers `LOCAL_NOT_READY` at the same branch that already
-   answers it for an unloaded model (`PolishService.kt:512-514`), so `run` builds the usual `ProcessingUsage`
-   (no attempted backend, `usedModel = false`) and the take gets the engine's deterministic text and diagnostics
-   (`queueMs` set, freshly recorded load timing, `generationMs` absent). No poison, no exit.
-   Why 2 000 ms: measured S1 generations on the S26 are 0.2-2.4 s short and 1.1-3.5 s long
-   (`polish-engines.md` FACT: measured-numbers-2026-08-28, FACT: residency-measured-2026-09-01); slower CPU-tier
-   phones are slower still. Below 2 s a dictation-length take is more likely to time out, and a timeout ends the
-   process and forces the next take to reload cold. Above it, the existing cooperative/hard pair still bounds the
-   answer. The value is a prediction tuned on S26 data; §13b records it and §8 makes it observable
-   (`polish_queue_ms` against `polish_generation_ms` absent).
-4. **Debug staging (`loadModel`).** `debugLoadStall` (proposed) reads `files/debug/polish-load-stall-ms`
+1. **Acceptance deadline (`accept`).** For a local request, inside the existing `try` and before
+   `executor.execute`, arm `deadline.arm(LocalPolishBudget.forModel(policy.model).hardMs)` (12 000 ms; shipped
+   constant, no file read, #291 holds) whose expiry runs `expireNotReady` (proposed). Until generation takes over,
+   this handle decides who answers: the worker's ordinary deliveries already go through `if (armed == null ||
+   armed.cancel())` (`PolishService.kt:364`, `:372`), and `armed` now starts as this acceptance handle instead of
+   null for local requests.
+   - The request's count is released through one `OnceRelease` (proposed) per request (an `AtomicBoolean`-guarded
+     `activeLocalRequests.decrementAndGet()`), used by the worker's `releaseLocal`, the submission rollback and the
+     expiry. Exactly once by construction, whoever runs first; no path reasons about who decremented.
+   - **`expireNotReady` (proposed), on `S1DeadlineThread`:** captures the fire time and `selectedRuntime`; releases
+     the count; if `entry.cancellation.isCancelled`, releases the entry and stops (the owner already closed its
+     ledger); otherwise `fallbackLane.answer(requestId, raw, options, PolishReason.LOCAL_NOT_READY, log)` whose sink
+     rechecks `entry.cancellation`, then `entry.deliverOnce { deliver(callback, outcome.copy(diagnostics = …), log) }`
+     and releases the entry. Diagnostics: `queueMs` = fire time minus `acceptedAtMs` (the worker may or may not have
+     started), `generationMs` absent, runtime, last-load fields absent. No poison, no `endProcess`; an in-flight
+     load continues under its own 60 s deadline.
+   - **Submission failure** (arm or `executor.execute` throws): if no handle was armed or `handle.cancel()` returns
+     true, release the count and the entry and rethrow, as today. If `cancel()` returns false the expiry already owns
+     the answer: return without throwing, so the owner receives one answer, not an answer plus a call failure.
+2. **Worker start (`work`).** If the acceptance handle is already `EXPIRED` (read of `Handle.current`, not a
+   claim), return at once without touching the entry, the count or the callback: the expiry owns all three. The
+   budget-file read, configuration, ML Kit detection and deterministic cleanup then run under the still-armed,
+   non-poisoning acceptance deadline, so a stall anywhere before native generation answers `LOCAL_NOT_READY` at
+   acceptance + 12 s and never kills the process.
+3. **Native entry hand-off and minimum budget (`run`'s local adapter, after the existing `modelReady` check and
+   before `polishWithS1`).** With a fresh clock reading `elapsed = now - acceptedAtMs`,
+   `budget.generationBudgetAt(elapsed)` (proposed) returns the remaining pair `(cooperativeMs - elapsed,
+   hardMs - elapsed)` or null when generation is refused:
+   - Refused when `budget.cooperativeMs >= MIN_GENERATION_MS` (proposed, 2 000 ms) and the remaining cooperative
+     budget is below `MIN_GENERATION_MS`. A budget already below the minimum (only the debug override can produce
+     one, e.g. `polish-deadline-ms = 1`, budget (1, 2 001)) is never refused; its remainder is floored at 1 ms so the
+     staged cooperative timeout (recipe step 1 and
+     `PolishServiceDeviceTest.localTimingsFollowBackToBackRequestsAndTimeoutRecovery`) still reaches
+     `LOCAL_TIMEOUT` whatever the queue was.
+   - On refusal the adapter answers `LOCAL_NOT_READY` (the same attempt value the unloaded branch at
+     `PolishService.kt:512-514` uses, so `run` builds the same `ProcessingUsage`: no attempted backend,
+     `usedModel = false`) and logs `Local polish generation skipped: <n> ms left after <q> ms`. The answer then
+     goes through the acceptance handle as an ordinary delivery. No poison, no exit.
+   - Otherwise `transferToGeneration` (proposed): arm the generation deadline with the remaining hard budget
+     (computed from the same fresh reading, so its absolute expiry is acceptance + hardMs), THEN `cancel()` the
+     acceptance handle. If that cancel fails, the not-ready expiry already answered: cancel the new generation
+     handle and return null without generating. If it succeeds, `armed` becomes the generation handle, whose expiry
+     is the existing `expireLocal` (poison, answer `LOCAL_TIMEOUT`, end the process, #75), and `polishWithS1`
+     receives the remaining cooperative budget. `debugStall` stays inside `polishWithS1`, so a staged wedge is
+     still under the poisoning hard timer as recipe steps 2-3 expect.
+   - Why 2 000 ms, provisionally: S26 medians were 199 ms (GPU) and 435 ms (CPU) for the short fixture, 1,218 ms CPU
+     for medium, and long dictation polish took 2.5-3.5 s (`polish-engines.md` FACT: measured-numbers-2026-08-28,
+     FACT: residency-measured-2026-09-01). 2 s covers short and medium takes. A 3.5 s threshold would cover the long
+     range but moves the shipped cutoff from 8 s to 6.5 s of elapsed time, giving up generation in that 1.5 s band.
+     Broader device impact is NOT VERIFIED; §8 makes it observable and §13b records it.
+4. **Absolute expiry vs delivery.** 12 s is when the request becomes eligible for expiry. Scheduler delay, the
+   fallback lane's queue and its cleanup can delay delivery by their own durations; §13 bounds the measured delivery
+   at 12 800 ms after the request call. The debug cooperative override above the shipped pair (recipe step 3,
+   hard 22 s) applies only after the hand-off; before it, the shipped 12 s acceptance deadline applies.
+5. **Debug staging (`loadModel`).** `debugLoadStall` (proposed) reads `files/debug/polish-load-stall-ms`
    (proposed), debuggable builds only, bounded like `debugStall` (1..`MAX_OVERRIDE_MS`), and sleeps on the worker
    inside the load's own 60 s deadline. It is the only way to stage a slow load on a phone or emulator whose load is
    fast; a release build never reads it.
 
 **Rejected alternatives.**
 
-- *One deadline armed at acceptance that branches on phase at expiry (queued → not ready; generating → poison +
-  exit).* Exact, but its duration must be known at acceptance, and the debug cooperative override is a file read
-  that #291 forbids on the binder thread. Two handles keep each timer's meaning single and keep #291 intact.
+- *One timer armed at acceptance whose action branches on phase at expiry (queued → not ready; generating → poison +
+  exit).* Its duration must be known at acceptance, and the debug cooperative override is a file read that #291
+  forbids on the binder thread; a phase flag read by the action also races the native entry. Two handles with an
+  arm-then-cancel hand-off give each timer one meaning and keep #291 intact.
+- *A separate queue timer cancelled at worker start (round-1 draft).* Leaves configuration, detection and cleanup
+  between worker start and native entry outside any non-poisoning bound, and arming the generation timer later than
+  the queue sample shifts its absolute expiry (Codex grounded r1, P1).
 - *Deduct queue time only (no acceptance timer).* Does not bound a load that itself exceeds 12-15 s: `work` never
   runs before the owner's watchdog.
-- *Kill `:polish` on queue expiry.* Throws away a load that is healthy and bounded by its own 60 s deadline, and
+- *Kill `:polish` on not-ready expiry.* Throws away a load that is healthy and bounded by its own 60 s deadline, and
   makes every slow-loading phone reload from scratch on every take.
 - *Enter generation with any positive remainder.* The 50 ms case: a guaranteed cooperative timeout, `LOCAL_TIMEOUT`
   defect, process kill, cold reload on the next take.
@@ -281,13 +303,14 @@ propagation; gRPC deadlines guide). We do not do it today: queue time is measure
 
 ## 3b. MANDATORY for placement-affecting plans — ownership justification
 
-The queue deadline lives in `PolishService.accept` because acceptance is the only point that observes every local
+The acceptance deadline lives in `PolishService.accept` because acceptance is the only point that observes every local
 request before the single worker, which may be busy loading, reaches it; the alternative was the session owner
 (`TakePolishController`), but it already has the 15 s watchdog and cannot tell a queued request from a generating
 one, so it could only shorten its own watchdog (violating the engine-first ordering #75 relies on). The budget
 arithmetic and minimum threshold live on `LocalPolishBudget` in `polish/EngineDeadline.kt` because that type
-already owns the local budget values and is pure, so JVM tests pin them; the timer-ownership helper lives beside
-`expireOnce` in the same file for the same reason. No new class, coordinator or file.
+already owns the local budget values and is pure, so JVM tests pin them; `OnceRelease` (proposed) and
+`transferToGeneration` (proposed) live beside `expireOnce` in the same file for the same reason. No coordinator and
+no new file; `OnceRelease` is a three-line value type, not a manager.
 
 ## 4. MANDATORY — contract deltas
 
@@ -295,14 +318,14 @@ already owns the local budget values and is pure, so JVM tests pin them; the tim
   answer within `hardMs` of ACCEPTANCE (plus fallback-lane cleanup time), whatever is queued ahead. Binder
   signatures unchanged.
 - **`PolishReason.LOCAL_NOT_READY` producers.** Before: model not loaded or configuration mismatch at generation
-  time. After: also (a) queue deadline expired before the worker reached the request, (b) less than
-  `MIN_GENERATION_MS` (proposed) of cooperative budget left after the queue. Meaning to every consumer is unchanged:
+  time. After: also (a) acceptance deadline expired before the worker reached the request, (b) less than
+  `MIN_GENERATION_MS` (proposed) of cooperative budget left at native entry. Meaning to every consumer is unchanged:
   "the on-phone model could not serve this take; the text is deterministic". Channel stays `BREADCRUMB`.
 - **`LocalPolishDiagnostics.queueMs` / `polish_queue_ms`.** Before: acceptance to worker start, always.
   After: acceptance to worker start when the worker reached the request; acceptance to queue-deadline fire when it
   did not (then `polish_generation_ms` is absent and `polish_reason = LOCAL_NOT_READY`). Field shape and name
   unchanged; the meaning is documented in `telemetry.md` at ship.
-- **`LocalPolishBudget`.** Gains `MIN_GENERATION_MS` (proposed) and `afterQueue` (proposed). Existing `SHIPPED`,
+- **`LocalPolishBudget`.** Gains `MIN_GENERATION_MS` (proposed) and `generationBudgetAt` (proposed). Existing `SHIPPED`,
   `forModel`, `fromOverride` unchanged.
 - **`activeLocalRequests`.** Before: "accepted and not finished, queued or running". After: "accepted and not yet
   answered or released, queued or running"; a queue-expired request stops counting when the timer answers it.
@@ -311,19 +334,19 @@ already owns the local budget values and is pure, so JVM tests pin them; the tim
 
 | Population | Enumeration and answer |
 |---|---|
-| Every entry into `accept` | `polishRequest` :192, `polishRequestForTake` :204, `polishRequestWithCleanupForTake` :213. All local ones get the queue deadline. Early exits before registration (blank :227, null policy :233, poisoned :239, duplicate id :246) never count and never arm. |
-| Every task that can sit ahead of a request on `executor` | `loadModel` (:659; 60 s deadline; sets `modelLoading`), another `work` (:256; its own generation deadline; counted), `qualify` (:300; `ProcessingQualificationTask` deadline; counted in `activeQualifications`), destroy-time close (:624; queued only after `destroyed`). For each, the queued request is either answered by its queue timer at 12 s or reached earlier by the worker. Enumerated, none unbounded. |
-| Every decrement path of the request count | (a) submission rollback :261, (b) worker `releaseLocal` :347-351, (c) NEW queue expiry. Exactly one of (b)/(c) runs, decided by the queue handle's CAS; (a) runs only when `executor.execute` or the arm threw, and then cancels the handle first, so (c) cannot follow. Counterexample searched: timer fires between arm and a throwing `execute` — the catch's `cancel()` returns false, so the catch must not decrement in that case; §10 specifies `if (queueDeadline == null \|\| queueDeadline.cancel()) activeLocalRequests.decrementAndGet()`. |
-| Every outcome path of `work` | cancelled :353, poisoned :355, `run` result :358, cooperative timeout :360-363, healthy :364-367, exception :369-375, hard-expiry-owned :368. NEW: queue lost (return before all of them), gate refusal (inside `run`). Each delivers through `deliverOnce`. |
-| `onDestroy` in each interval (`PolishService.kt:596-617`) | Queued behind load, before timer: count > 0 and `modelLoading` → kill (unchanged). After queue expiry, load still running: count 0, `modelLoading` → kill (unchanged, §13b limit 1). Behind another local generation: that request is counted → kill. Behind qualification: `activeQualifications` > 0 → kill. Queue lost, `work` drained, nothing else: orderly close. After a gate refusal: `releaseLocal` ran before delivery, not loading → orderly close; the freshly loaded model is closed with the process as on every take. |
-| Late completions | Late `work` after queue expiry: no-op (handle CANCELLED is refused). Late queue timer after the worker claimed: `expire()` refused, nothing runs. Late fallback-lane answer after owner cancel: `fallbackLane.cancel(requestId)` in `cancel` settles the token. Late answer after owner watchdog: owner ledger refuses it. |
-| Async edge classes (code-design-rules RULE: async-edge-case-enumeration) | Interrupted: `:polish` killed mid-queue → owner `SERVICE_DIED` path, unchanged. Deleted: entry released by both timer and `work`; `release` is conditional and idempotent. Mutated: policy is frozen per request. Concurrent: CAS on the handle; `deliverOnce`. Absent: no model installed → load fails fast, `work` answers not-ready as today. Stale: a queue timer from an earlier request touches only its own entry and handle. |
-| Model and warm variants | S1-mini and EG-1 Micro share `LocalPolishBudget.SHIPPED` (`polish/EngineDeadline.kt:18-21`), so the queue deadline and gate are identical. Warm-at-connect (`TakePolishController.kt:186-195`): the load usually finishes before the request; queue near 0, no behaviour change. Load-at-request (#621 default): the case this fixes. A local request queued behind Cloud/Off/CloudUnconfigured work (policy changed between takes on one live process, rare): cloud work bounds itself at 30 s, so the queue deadline answers at 12 s. |
+| Every entry into `accept` | `polishRequest` :192, `polishRequestForTake` :204, `polishRequestWithCleanupForTake` :213. All local ones get the acceptance deadline. Early exits before registration (blank :227, null policy :233, poisoned :239, duplicate id :246) never count and never arm. |
+| Every task that can sit ahead of a request on `executor` | `loadModel` (:659; 60 s deadline; sets `modelLoading`), another `work` (:256; its own generation deadline; counted), `qualify` (:300; `ProcessingQualificationTask` deadline; counted in `activeQualifications`), destroy-time close (:624; queued only after `destroyed`). For each, the queued request is either answered by its acceptance timer at 12 s or reached earlier by the worker. Enumerated, none unbounded. |
+| Every decrement path of the request count | (a) submission rollback :261, (b) worker `releaseLocal` :347-351 and its `finally` :377, (c) NEW not-ready expiry. All three call the request's one `OnceRelease` (proposed), so the count drops exactly once whatever order they run in. The hard generation expiry still releases nothing itself (the process ends), as today. Rollback after a timer win does not rethrow (§3 item 1). |
+| Every outcome path of `work` | NEW expired-at-start return; cancelled :353, poisoned :355, `run` result :358 (NEW: refusal inside the adapter; NEW: lost hand-off), cooperative timeout :360-363, healthy :364-367, exception :369-375 (NEW: now also setup throws), hard-expiry-owned :368. Each ordinary delivery claims the current handle (`armed.cancel()`), so a not-ready expiry and a worker delivery never both deliver; `deliverOnce` remains the second gate. |
+| `onDestroy` in each interval (`PolishService.kt:596-617`) | Queued behind load, before timer: count > 0 and `modelLoading` → kill (unchanged). After not-ready expiry, load still running: count 0, `modelLoading` → kill (unchanged, §13b limit 1). Behind another local generation: that request is counted → kill. Behind qualification: `activeQualifications` > 0 → kill. Queue lost, `work` drained, nothing else: orderly close. After a gate refusal: `releaseLocal` ran before delivery, not loading → orderly close; the freshly loaded model is closed with the process as on every take. |
+| Late completions | Worker reaching an expired request: returns at start, or loses the hand-off and generates nothing. Late acceptance timer after the hand-off: `expire()` refused. Late generation timer after a healthy delivery: refused as today. Late fallback-lane answer after owner cancel: sink rechecks `entry.cancellation`, and `cancel` also settles the lane token. Late answer after owner watchdog: owner ledger refuses it. |
+| Async edge classes (code-design-rules RULE: async-edge-case-enumeration) | Interrupted: `:polish` killed mid-queue → owner `SERVICE_DIED` path, unchanged. Deleted: entry released by both timer and `work`; `release` is conditional and idempotent. Mutated: policy is frozen per request. Concurrent: CAS on the handle; `deliverOnce`. Absent: no model installed → load fails fast, `work` answers not-ready as today. Stale: a acceptance timer from an earlier request touches only its own entry and handle. |
+| Model and warm variants | S1-mini and EG-1 Micro share `LocalPolishBudget.SHIPPED` (`polish/EngineDeadline.kt:18-21`), so the acceptance deadline and gate are identical. Warm-at-connect (`TakePolishController.kt:186-195`): the load usually finishes before the request; queue near 0, no behaviour change. Load-at-request (#621 default): the case this fixes. A local request queued behind Cloud/Off/CloudUnconfigured work (policy changed between takes on one live process, rare): cloud work bounds itself at 30 s, so the acceptance deadline answers at 12 s. |
 | Pre-generation stages inside the worker | Budget-file read (`localBudget`, `:427-433`, debug only), `configuration`/`installedS1Sha256` (`:329-339`), ML Kit detection and cleanup (`:506-511`), prompt build (`:847-861`). All run after the queue claim and are covered by the generation hard timer (armed with `remaining.hardMs` from `workerStartedAtMs`) when the gate allows generation; when it refuses they run unbounded by a kill timer, as today's non-local paths do, because none of them is native generation. |
-| Deadline-thread backlog | `S1DeadlineThread` is single (`:154-157`). A queue expiry can wait behind another expiry action (`expireLocal` runs the fallback cleanup synchronously, `:406-412`); that only happens when another request has already poisoned the process, which ends 300 ms later. Fallback-lane answers are FIFO behind earlier lane cleanups (`PolishFallbackLane.kt:64-80`); each is bounded by cleanup time. Destruction with a pending lane answer: `onDestroy` closes the lane behind its answers and bounds the close at 5 s (`:620`, `:637-643`). |
+| Deadline-thread backlog | `S1DeadlineThread` is single (`:154-157`). A not-ready expiry can wait behind another expiry action (`expireLocal` runs the fallback cleanup synchronously, `:406-412`); that only happens when another request has already poisoned the process, which ends 300 ms later. Fallback-lane answers are FIFO behind earlier lane cleanups (`PolishFallbackLane.kt:64-80`); each is bounded by cleanup time. Destruction with a pending lane answer: `onDestroy` closes the lane behind its answers and bounds the close at 5 s (`:620`, `:637-643`). |
 | Cancellation and id reuse | Owner cancel before expiry: `registry.cancel` signals the entry's token (`PolishRequestRegistry.kt:37-39`); the timer still retires the count and skips the answer. Cancel after the lane answer is queued: `fallbackLane.cancel(requestId)` settles the token (`PolishFallbackLane.kt:95-100`). Id reuse: owner ids come from `PolishRequestIdSource` and are unique per process; a stale expiry touches only its own `entry` and callback, and `registry.release` is conditional on the same entry. |
 | Load failures | Configuration throw (`:704`), selection null (`:720-725`), init failure (`:758-765`): `loadModel` returns fast; the worker reaches the request, which answers `LOCAL_NOT_READY` through the existing unloaded branch. Release failure (`:761`, `:767`): process ends; owner sees `SERVICE_DIED`. The gate path carries the same `ProcessingUsage` as today's unloaded branch (`attemptedBackend` null, load evidence from `lastLoadObservation` when it matches). |
-| Debug override interplay | `fromOverride` changes the cooperative and hard pair read in `work`; the queue deadline uses the shipped hard budget. With an override above the shipped pair (staging recipe step 3) the queue deadline only matters if the worker is still busy at 12 s; the generation phase keeps the override minus queue time. Recorded in §13b. |
+| Debug override interplay | `fromOverride` changes the cooperative and hard pair read in `work`; the acceptance deadline uses the shipped hard budget. With an override above the shipped pair (staging recipe step 3) the acceptance deadline only matters if native entry has not happened by 12 s; after the hand-off the generation phase keeps the override minus elapsed time. With an override below the minimum (step 1), generation is never refused and its remainder floors at 1 ms. Recorded in §13b. |
 
 ## 6. MANDATORY — downstream consumer matrix
 
@@ -332,22 +355,22 @@ already owns the local budget values and is pure, so JVM tests pin them; the tim
 | Reply within 12 s of acceptance | `TakePolishController` listener `:346-394` | claims first answer | same; now wins before the watchdog | No | device test outcome timing |
 | `LOCAL_NOT_READY` new producers | `TelemetryChannels.of` `:77-91` | BREADCRUMB | same | No | existing `TelemetryChannelsTest` |
 | `LOCAL_NOT_READY` user notice | `PolishFailure` mapping (`PolishFailureTest.kt:46, :120`) | "isn't ready yet. Try again in a moment." | same | No | existing test |
-| `processing = null` on queue expiry | `ProviderConfigurationRepository.recordProcessing` `:273` | writes nothing for null local usage | same | No | §2.5 Q5 evidence |
-| `polish_queue_ms` endpoint on queue expiry | `LocalPolishDiagnostics.properties` → PostHog/Sentry | acceptance→worker start | acceptance→timer fire, generation absent | No (doc in `telemetry.md`) | device test asserts `queueMs >= 12 000` and `generationMs == null` |
+| `processing = null` on not-ready expiry | `ProviderConfigurationRepository.recordProcessing` `:273` | writes nothing for null local usage | same | No | §2.5 Q5 evidence |
+| `polish_queue_ms` endpoint on not-ready expiry | `LocalPolishDiagnostics.properties` → PostHog/Sentry | acceptance→worker start | acceptance→timer fire, generation absent | No (doc in `telemetry.md`) | device test asserts `queueMs >= 12 000` and `generationMs == null` |
 | `activeLocalRequests` meaning | `onDestroy` / `mustKillEngineOnDestroy` | kill when > 0 | same rule, count retired by timer | No | `EngineDeadlineTest` ownership rows |
-| `LocalPolishBudget` additions | `PolishService.work`, `EngineDeadlineTest` | n/a | use `afterQueue`, `MIN_GENERATION_MS` | Yes | budget rows |
+| `LocalPolishBudget` additions | `PolishService.work`/`run`, `EngineDeadlineTest` | n/a | use `generationBudgetAt`, `MIN_GENERATION_MS` | Yes | budget rows |
 
 ## 7. MANDATORY — failure-mode × caller table
 
 | Failure mode | Origin | Caller | What the user sees | Persisted state | Retry |
 |---|---|---|---|---|---|
-| Load still running at 12 s | `loadModel` slow | queue timer | deterministic text at ~12 s, "the on-phone model isn't ready yet. Try again in a moment." | History row with deterministic text; no qualification write | next take loads again |
+| Load still running at 12 s | `loadModel` slow | acceptance timer | deterministic text at ~12 s, "the on-phone model isn't ready yet. Try again in a moment." | History row with deterministic text; no qualification write | next take loads again |
 | Load done, < 2 s left | slow load | `work` gate | deterministic text right after the load, same notice | usage with no attempted backend (as today's not-ready) | next take |
 | Load done, ≥ 2 s left, generation slow | runtime | cooperative/hard timer with remaining budget | deterministic text by 12 s, `LOCAL_TIMEOUT` defect, process ends (unchanged #75) | unchanged | fresh process next take |
 | Load wedged > 60 s | vendor | load deadline | already answered not-ready at 12 s; process ends later | unchanged | fresh process |
 | Scheduler shut down at accept | orderly destroy race | `accept` rollback | owner `CALL_FAILED` fallback (as an executor refusal today) | none | next take |
 | Fallback lane closed | destroy | `PolishFallbackLane` refusal | raw words from the refusal thread (existing lane contract) | none | n/a |
-| Owner cancels a queued take | user Cancel / take ends | `registry.cancel`, queue timer | nothing (take cancelled); timer retires the count silently | none | n/a |
+| Owner cancels a queued take | user Cancel / take ends | `registry.cancel`, acceptance timer | nothing (take cancelled); timer retires the count silently | none | n/a |
 
 Caller-level outcome (the only external caller is `TakePolishController`'s listener): every row above reaches it as
 one `PolishOutcome`; it claims, restores vocabulary, applies casual ending and snippet restore, and publishes
@@ -360,14 +383,15 @@ are not affected.
 ## 8. MANDATORY — caller-visible signals audit
 
 - `PolishOutcome.reason = LOCAL_NOT_READY` with `diagnostics.generationMs == null` and `queueMs >= hardMs`: the
-  queue deadline answered. With `queueMs` between `cooperativeMs - MIN_GENERATION_MS` and `hardMs` and
-  `generationMs == null`: the gate answered. Both are readable in PostHog `dictation.terminal`
+  acceptance deadline answered. With `queueMs < hardMs`, `generationMs == null` and a non-zero `latencyMs`: the
+  gate refused at native entry (worker-start queue time plus preparation exceeded the cut-off; the local log line
+  names both). Both are readable in PostHog `dictation.terminal`
   (`polish_reason`, `polish_queue_ms`, `polish_generation_ms`).
 - `polish_wait_ms` (owner side) on these takes is < 15 000; the absence of `WATCHDOG_TIMEOUT` defects on cold
   loads is the production signal for §13.
-- `PolishOutcome.processing`: null on queue expiry (no evidence), usual not-ready usage on gate refusal.
-- `latencyMs`: 0 on queue expiry (fallback-lane outcome), elapsed in `run` on gate refusal. Not a new meaning.
-- Log lines: `Local polish queue deadline expired for request <id>; answering not-ready` and `Local polish
+- `PolishOutcome.processing`: null on not-ready expiry (no evidence), usual not-ready usage on gate refusal.
+- `latencyMs`: 0 on not-ready expiry (fallback-lane outcome), elapsed in `run` on gate refusal. Not a new meaning.
+- Log lines: `Local polish acceptance deadline expired for request <id>; answering not-ready` and `Local polish
   generation skipped: <n> ms left after <q> ms queued` (local log only, no words).
 
 ## 9. MANDATORY — fallback source-of-truth audit
@@ -386,31 +410,28 @@ are not affected.
 Production (2 files):
 
 1. `app/src/main/java/com/envi/wispr/polish/EngineDeadline.kt`
-   - `LocalPolishBudget`: add `MIN_GENERATION_MS` (proposed) `= 2_000L`; add `afterQueue(queueMs: Long)` (proposed)
-     returning `LocalPolishBudget(cooperativeMs - q, hardMs - q)` with `q = queueMs.coerceAtLeast(0)`; add
-     `allowsGenerationAfter(original: LocalPolishBudget)` (proposed) `= cooperativeMs > 0 && cooperativeMs >=
-     minOf(MIN_GENERATION_MS, original.cooperativeMs)`.
-   - Add `armQueueDeadline(deadline: EngineDeadline, budgetMs: Long, release: () -> Unit, answer: () -> Unit)`
-     (proposed): `deadline.arm(budgetMs) { release(); answer() }`, KDoc stating the handle owns the count while
-     queued and the worker claims it with `cancel()`.
+   - `LocalPolishBudget`: add `MIN_GENERATION_MS` (proposed) `= 2_000L` and `generationBudgetAt(elapsedMs: Long):
+     LocalPolishBudget?` (proposed) implementing §3 item 3 (refusal rule, 1 ms floor for sub-minimum budgets).
+   - Add `OnceRelease` (proposed): `class OnceRelease(private val action: () -> Unit) { fun release() }`, runs
+     `action` at most once (CAS on an `AtomicBoolean`).
+   - Add `transferToGeneration(from: EngineDeadline.Handle, arm: () -> EngineDeadline.Handle): EngineDeadline.Handle?`
+     (proposed): arms, then `from.cancel()`; on a failed cancel cancels the new handle and returns null.
 2. `app/src/main/java/com/envi/wispr/polish/PolishService.kt`
-   - `accept`: for `tracksLocal`, arm `armQueueDeadline` (proposed) inside the existing `try` before
-     `executor.execute`, `release = { activeLocalRequests.decrementAndGet() }`, `answer = { expireQueued(…) }`;
-     pass the handle to `work`. Catch: `if (queueDeadline == null || queueDeadline.cancel()) { if (tracksLocal)
-     activeLocalRequests.decrementAndGet() }`, then `registry.release(entry)` and rethrow. No `localBudget(` and no
-     new `fallbackLane.answer(…) { deliver(callback, it, log) }` text inside `accept`, so
-     `DeterministicFallbackTest` holds unchanged.
-   - New private `expireQueued` (proposed): log line, `fallbackLane.answer(requestId, raw, options,
-     PolishReason.LOCAL_NOT_READY, log) { outcome -> entry.deliverOnce { deliver(callback, outcome.copy(diagnostics
-     = LocalPolishTiming(firedAt - acceptedAtMs, selectedRuntime, null, SystemClock::elapsedRealtime).snapshotOrNull()), log) } }`,
-     `registry.release(entry)`.
-   - `work`: new parameter `queueDeadline: EngineDeadline.Handle?`; first statement `if (queueDeadline != null &&
-     !queueDeadline.cancel()) { registry.release(entry); return }`; compute `remaining = budget.afterQueue(queueMs)`;
-     arm the generation deadline only when local, not poisoned and `remaining.allowsGenerationAfter(budget)`, with
-     `remaining.hardMs`; pass `remaining` to `run`.
-   - `run`: new parameter `generationAllowed: Boolean`; local adapter answers `LOCAL_NOT_READY` (and logs the skip) when it is false, before
-     the existing `modelReady` check's generation branch; generation uses `budget.cooperativeMs` as today (now the
-     remaining value).
+   - `accept`: for `tracksLocal`, create the request's `OnceRelease` (proposed) after the increment; inside the
+     existing `try`, arm the acceptance deadline (expiry = `expireNotReady`) before `executor.execute`; pass the
+     handle and the release to `work`. Catch: `if (acceptance == null || acceptance.cancel()) { release.release();
+     registry.release(entry); throw failure }`, else return. `accept` gains no `localBudget(` and no
+     `fallbackLane.answer(…) { deliver(callback, it, log) }` text, so `DeterministicFallbackTest` holds unchanged.
+   - New private `expireNotReady` (proposed) per §3 item 1.
+   - `work`: new parameters `acceptance: EngineDeadline.Handle?` and `release: OnceRelease?`; first statement
+     returns when `acceptance?.current == EngineDeadline.State.EXPIRED`; `armed` starts as `acceptance`
+     (`var`, replacing today's `val armed = … deadline.arm(budget.hardMs)` at `:341-343`); `releaseLocal` calls
+     `release?.release()`; the `finally` releases the entry only when the expiry does not own it
+     (`armed?.current != EngineDeadline.State.EXPIRED` for the acceptance handle). Setup (`configuration`,
+     `installedS1Sha256`, `localBudget`) moves inside the existing `try` so a throw there is delivered as
+     `UNEXPECTED` through the handle instead of escaping with the count held.
+   - `run` / local adapter: receives `acceptedAtMs` and a hand-off callback that performs §3 item 3 and replaces
+     `armed`; the existing generation `expireLocal` closure is built in `work` and passed in.
    - `loadModel`: call `debugLoadStall` (proposed) after the 60 s stall deadline is armed and before
      `S1ModelSelector.resolve`; new private `debugLoadStall` mirroring `debugStall` with
      `files/debug/polish-load-stall-ms` (proposed).
@@ -422,7 +443,7 @@ Tests (2 files):
 
 Docs (1 file in PR): this plan. At ship, in the main checkout: `.claude/knowledge/polish-engines.md` FACT:
 the-polish-budgets (acceptance-anchored contract, minimum generation budget), `.claude/knowledge/telemetry.md`
-(`polish_queue_ms` endpoint on queue expiry), `.claude/knowledge/device-testing.md` FACT: the-staged-polish-timeout
+(`polish_queue_ms` endpoint on not-ready expiry), `.claude/knowledge/device-testing.md` FACT: the-staged-polish-timeout
 (new load-stall step).
 
 Not touched: `IPolishService.aidl`, `TelemetryChannels.kt`, `TakePolishController.kt`, `PolishWatchdogBudget.kt`,
@@ -439,19 +460,27 @@ Size estimate: about 60-90 production lines, 150-220 test lines.
    `accept`/`work`), labelled as such.
 2. **Reverts that turn them red** (each performed, watched red, restored, on a committed checkpoint per
    `review-loop.md`):
-   - R1: remove the queue deadline arm in `accept` → device case A (13 s load) gets no answer before 15 s; source
-     row red.
-   - R2: `work` ignores `queueDeadline.cancel()` result → ownership row "worker loses" double-decrements; device
-     case A sees a second outcome attempt (asserted none).
-   - R3: `afterQueue` returns the unmodified budget → budget row red; device case C exceeds acceptance + hardMs.
-   - R4: `allowsGenerationAfter` always true → gate row red; device case B ends the process (`LOCAL_TIMEOUT`, new pid).
-   - R4b: `allowsGenerationAfter` drops the `minOf` → the existing
-     `localTimingsFollowBackToBackRequestsAndTimeoutRecovery` (1 ms override) no longer reaches `LOCAL_TIMEOUT`;
-     gate row "override below the minimum with no queue still generates" red.
-   - R6: the rollback in `accept` decrements unconditionally → ownership row "refused submission after the timer
-     won releases once" red.
-   - R7: `expireQueued` ignores cancellation → ownership row "a cancelled queued request is retired silently" red.
-   - R5: timer path omits `release()` → ownership row red (count stays 1).
+   - R1: remove the acceptance arm in `accept` → device case A's 12 800 ms callback bound fails (the owner-side
+     watchdog would win); source row red.
+   - R2: `work` ignores an expired acceptance handle (proceeds into preparation and generation) → unit row "an
+     expired request never reaches the worker's preparation" red (asserts zero preparation calls and zero count
+     changes; a callback count alone stays green behind `deliverOnce`).
+   - R3: `generationBudgetAt` returns the unmodified budget → arithmetic row red; device case D (6 s load + stalled
+     generation) answers at ~18 s instead of ≤ 12 800 ms. Case C is the success control, not a revert catcher.
+   - R4: refusal disabled → gate row red; device case B (8.5 s load plus a 3 s `polish-stall-ms`) reaches the
+     generation stall, times out and ends the process (new pid), where the fixed code answers not-ready on the
+     same pid without reaching the stall.
+   - R4b: the sub-minimum floor removed (sub-minimum budgets refused) → gate row "a 1 ms override is never
+     refused, at queue 0 and queue 1 ms" red, and the existing 1 ms recovery device test stops reaching
+     `LOCAL_TIMEOUT`.
+   - R5: `OnceRelease` replaced by a plain decrement at each site → ownership row "timer, worker and rollback all
+     release, count drops by one" red.
+   - R6: the rollback releases and rethrows unconditionally → row driving the production rollback branch after a
+     timer win (expiry owns, no throw, one release) red.
+   - R7: `expireNotReady` ignores cancellation → row driving the production expiry after cancel asserts zero
+     callbacks, red.
+   - R8: `transferToGeneration` cancels the acceptance handle before arming the generation one → row "no instant
+     with neither handle armed" red (asserted with `ManualDeadlineScheduler` ordering).
 3. **Not tested, and why.** The Binder transit and owner scheduling between watchdog arm and acceptance (durations,
    not absolute expiry; unchanged since #75). The 60 s load-kill path (unchanged, #344 tests). Real customer phones
    whose loads exceed 12 s (not available; staged by the debug file instead).
@@ -465,7 +494,7 @@ Size estimate: about 60-90 production lines, 150-220 test lines.
   emulator (`sdk_gphone64_arm64`, portable CPU runtime) with This phone selected and phone performance (no warm at
   connect), `scripts/uat/dictate-once.sh`:
   1. `run-as com.envi.wispr sh -c 'mkdir -p files/debug && printf 13000 > files/debug/polish-load-stall-ms'`.
-     Expect `Local polish queue deadline expired`, `reason=LOCAL_NOT_READY`, owner `polish_wait_ms` < 15 000, no
+     Expect `Local polish acceptance deadline expired`, `reason=LOCAL_NOT_READY`, owner `polish_wait_ms` < 15 000, no
      `Polish watchdog fired`, no `Ending the polish engine process` before the take publishes.
   2. `printf 8500`. Expect `Local polish generation skipped`, `reason=LOCAL_NOT_READY`, no `engine process will end`.
   3. `printf 3000`. Expect `reason=POLISHED` and `polish_queue_ms` ≥ 3000.
@@ -480,25 +509,27 @@ Size estimate: about 60-90 production lines, 150-220 test lines.
 
 | Test | Class | Proves | Revert that turns it red |
 |---|---|---|---|
-| `EngineDeadlineTest.aQueuedRequestIsAnsweredNotReadyAtItsAcceptanceDeadline` (proposed) | Product Outcome | timer first: release once, answer once, later `cancel()` false | R5 |
-| `EngineDeadlineTest.aWorkerReachingTheRequestFirstOwnsItsCount` (proposed) | Product Outcome | worker first: timer never releases or answers | R2 |
-| `EngineDeadlineTest.queueTimeIsDeductedFromBothBudgets` (proposed) | Product Outcome | `afterQueue` arithmetic, 0 and negative queue | R3 |
-| `EngineDeadlineTest.generationNeedsTheMinimumBudget` (proposed) | Product Outcome | gate boundary at `MIN_GENERATION_MS` | R4 |
-| `EngineDeadlineTest.theQueueDeadlineIsArmedAtAcceptanceAndClaimedFirstByTheWorker` (proposed) | Drift Guard | source wiring in `accept` and `work` | R1, R2 |
-| `PolishServiceDeviceTest.aSlowLoadIsAnsweredNotReadyBeforeTheWatchdog` (proposed) | Product Outcome | case A, 13 s staged load, answer < 12.8 s from request, `generationMs == null` | R1 |
-| `PolishServiceDeviceTest.aShortRemainderSkipsGenerationAndKeepsTheProcess` (proposed) | Product Outcome | case B, 8.5 s load, not-ready with `queueMs` below 12 000 (gate path, not the timer), same pid answers a follow-up | R4 |
-| `PolishServiceDeviceTest.aModestLoadStillPolishesWithinTheAcceptanceBudget` (proposed) | Product Outcome | case C, 3 s load, POLISHED, total < 12 s | none alone (a fast success passes R3); paired with case D |
-| `PolishServiceDeviceTest.aWedgedGenerationAfterAQueueStillExpiresAtTheAcceptanceDeadline` (proposed) | Product Outcome | case D, 6 s load + 30 s `polish-stall-ms`: `LOCAL_TIMEOUT` arrives at most 12 800 ms after the request (not ~18 s), process replaced, next request healthy | R3 |
-| `PolishServiceDeviceTest.localTimingsFollowBackToBackRequestsAndTimeoutRecovery` (existing) | Product Outcome | 1 ms cooperative override with no queue still reaches `LOCAL_TIMEOUT` and recovers | R4b |
-| `EngineDeadlineTest.aRefusedSubmissionAfterTheTimerWonReleasesOnce` (proposed) | Product Outcome | rollback guard | R6 |
-| `EngineDeadlineTest.aCancelledQueuedRequestIsRetiredSilently` (proposed) | Product Outcome | count released, no answer | R7 |
+| `EngineDeadlineTest.aQueuedRequestIsAnsweredNotReadyAtItsAcceptanceDeadline` (proposed) | Product Outcome | timer first: one release, one answer, worker's later `cancel()` false | R5 |
+| `EngineDeadlineTest.anExpiredRequestNeverReachesTheWorkersPreparation` (proposed) | Product Outcome | expired handle: zero preparation, zero count change | R2 |
+| `EngineDeadlineTest.elapsedTimeIsDeductedFromBothBudgets` (proposed) | Product Outcome | `generationBudgetAt` arithmetic at 0, 5 000, 8 500, 11 900 ms | R3 |
+| `EngineDeadlineTest.generationNeedsTheMinimumBudget` (proposed) | Product Outcome | refusal boundary at `MIN_GENERATION_MS`; 1 ms override never refused at elapsed 0 and 1 | R4, R4b |
+| `EngineDeadlineTest.eachRequestReleasesItsCountOnce` (proposed) | Product Outcome | `OnceRelease` under timer + worker + rollback | R5 |
+| `EngineDeadlineTest.aRefusedSubmissionAfterTheTimerWonLeavesTheAnswerToTheExpiry` (proposed) | Product Outcome | rollback branch after timer win | R6 |
+| `EngineDeadlineTest.aCancelledQueuedRequestIsRetiredSilently` (proposed) | Product Outcome | count released, zero callbacks | R7 |
+| `EngineDeadlineTest.generationTakesOverWithoutAGap` (proposed) | Product Outcome | hand-off order; late acceptance expiry wins → generation handle cancelled, null | R8 |
+| `EngineDeadlineTest.theAcceptanceDeadlineIsWiredIntoAcceptAndWork` (proposed) | Drift Guard | source wiring in `accept`, `work`, adapter | R1 |
+| `PolishServiceDeviceTest.aSlowLoadIsAnsweredNotReadyBeforeTheWatchdog` (proposed) | Product Outcome | case A, 13 s staged load: `LOCAL_NOT_READY` ≤ 12 800 ms after the call, `generationMs == null`, a follow-up request on the same connection is answered | R1 |
+| `PolishServiceDeviceTest.aShortRemainderSkipsGenerationAndKeepsTheProcess` (proposed) | Product Outcome | case B, 8.5 s load + 3 s generation stall: not-ready with `queueMs` < 12 000, same pid answers a follow-up | R4 |
+| `PolishServiceDeviceTest.aModestLoadStillPolishesWithinTheAcceptanceBudget` (proposed) | Product Outcome | case C, 3 s load: POLISHED, total < 12 s (success control) | none alone |
+| `PolishServiceDeviceTest.aWedgedGenerationAfterAQueueStillExpiresAtTheAcceptanceDeadline` (proposed) | Product Outcome | case D, 6 s load + 30 s `polish-stall-ms`: `LOCAL_TIMEOUT` ≤ 12 800 ms after the call, process replaced, next request healthy | R3 |
+| `PolishServiceDeviceTest.localTimingsFollowBackToBackRequestsAndTimeoutRecovery` (existing) | Product Outcome | 1 ms override still reaches `LOCAL_TIMEOUT` and recovers | R4b |
 | `DeterministicFallbackTest` (existing) | Drift Guard | #291 shape of `accept` still holds | n/a |
 
 ## 12. Blast radius & rollback
 
 - Touched: `:app` `polish` package, `:polish` process only (2 production files).
 - Deliberately not touched: AIDL, the session owner, telemetry routing, watchdog values, load deadline, destroy
-  rule, cloud polish (queue deadline is local-only), qualification.
+  rule, cloud polish (acceptance deadline is local-only), qualification.
 - Revert: `git revert <merge sha>`; no schema, preference or persisted-state change, so a revert needs no migration.
 
 ## 13. Ship criteria specific to THIS change
@@ -522,7 +553,7 @@ Size estimate: about 60-90 production lines, 150-220 test lines.
 3. **Durations, not absolute expiry.** The engine's 12 s is measured from acceptance, after the owner's watchdog
    was armed and the warm-up and request binder calls ran. A Binder stall above about 3 s can still let the
    watchdog win (pre-existing, `polish-engines.md` FACT: the-polish-budgets).
-4. **The debug cooperative override does not move the queue deadline.** It uses the shipped hard budget so `accept`
+4. **The debug cooperative override does not move the acceptance deadline.** It uses the shipped hard budget so `accept`
    keeps #291's no-file-read rule.
 
 ## 14. Open questions

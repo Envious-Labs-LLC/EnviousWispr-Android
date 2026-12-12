@@ -216,7 +216,8 @@ propagation; gRPC deadlines guide). We do not do it today: queue time is measure
 
 ## 3. Design
 
-**Chosen: one acceptance-anchored deadline that is non-poisoning until native generation begins, then hands off to
+**Chosen: one acceptance-anchored deadline that is non-poisoning through preparation up to the generation arm
+(immediately before `polishWithS1`), then hands off to
 the existing poisoning generation deadline; queue and preparation time are deducted; generation needs a minimum
 budget.** This is deadline propagation (Google SRE book, "Addressing Cascading Failures", deadline propagation;
 gRPC deadline guide): one deadline set at acceptance, elapsed time deducted at each hand-off, the remainder checked
@@ -363,7 +364,7 @@ no new file; `OnceRelease` is a three-line value type, not a manager.
 | Late completions | Worker reaching an expired request: returns at start, or loses the hand-off and generates nothing. Late acceptance timer after the hand-off: `expire()` refused. Late generation timer after a healthy delivery: refused as today. Late fallback-lane answer after owner cancel: sink rechecks `entry.cancellation`, and `cancel` also settles the lane token. Late answer after owner watchdog: owner ledger refuses it. |
 | Async edge classes (code-design-rules RULE: async-edge-case-enumeration) | Interrupted: `:polish` killed mid-queue → owner `SERVICE_DIED` path, unchanged. Deleted: entry released by both timer and `work`; `release` is conditional and idempotent. Mutated: policy is frozen per request. Concurrent: CAS on the handle; `deliverOnce`. Absent: no model installed → load fails fast, `work` answers not-ready as today. Stale: a acceptance timer from an earlier request touches only its own entry and handle. |
 | Model and warm variants | S1-mini and EG-1 Micro share `LocalPolishBudget.SHIPPED` (`polish/EngineDeadline.kt:18-21`), so the acceptance deadline and gate are identical. Warm-at-connect (`TakePolishController.kt:186-195`): the load usually finishes before the request; queue near 0, no behaviour change. Load-at-request (#621 default): the case this fixes. A local request queued behind Cloud/Off/CloudUnconfigured work (policy changed between takes on one live process, rare): cloud work bounds itself at 30 s, so the acceptance deadline answers at 12 s. |
-| Pre-generation stages inside the worker | Budget-file read (`localBudget`, `:427-433`, debug only), `configuration`/`installedS1Sha256` (`:329-339`), ML Kit detection and cleanup (`:506-511`), prompt build (`:847-861`). All run before native entry under the still-armed, non-poisoning acceptance deadline: a stall in any of them answers `LOCAL_NOT_READY` at acceptance + 12 s without a kill. Prompt build inside `polishWithS1` runs after the hand-off, under the generation deadline. |
+| Pre-generation stages inside the worker | Budget-file read (`localBudget`, `:427-433`, debug only), `configuration`/`installedS1Sha256` (`:329-339`), ML Kit detection and cleanup (`:506-511`), prompt build (`:847-861`). All except the prompt build run before the generation arm under the still-armed, non-poisoning acceptance deadline: a stall in any of them answers `LOCAL_NOT_READY` at acceptance + 12 s without a kill. From the generation arm onward, prompt build, `debugStall` and native generation are covered by the poisoning timer; the handle is checked again immediately before `runtime.generate`. |
 | Deadline-thread backlog | `S1DeadlineThread` is single (`:154-157`). A not-ready expiry can wait behind another expiry action (`expireLocal` runs the fallback cleanup synchronously, `:406-412`); that only happens when another request has already poisoned the process, which ends 300 ms later. Fallback-lane answers are FIFO behind earlier lane cleanups (`PolishFallbackLane.kt:64-80`); each is bounded by cleanup time. Destruction with a pending lane answer: `onDestroy` closes the lane behind its answers and bounds the close at 5 s (`:620`, `:637-643`). |
 | Cancellation and id reuse | Owner cancel before expiry: `registry.cancel` signals the entry's token (`PolishRequestRegistry.kt:37-39`); the timer still retires the count and skips the answer. Cancel after the lane answer is queued: `fallbackLane.cancel(requestId)` settles the token (`PolishFallbackLane.kt:95-100`). Id reuse: owner ids come from `PolishRequestIdSource` and are unique per process; a stale expiry touches only its own `entry` and callback, and `registry.release` is conditional on the same entry. |
 | Load failures | Configuration throw (`:704`), selection null (`:720-725`), init failure (`:758-765`): `loadModel` returns fast; the worker reaches the request, which answers `LOCAL_NOT_READY` through the existing unloaded branch. Release failure (`:761`, `:767`): process ends; owner sees `SERVICE_DIED`. The gate path carries the same `ProcessingUsage` as today's unloaded branch (`attemptedBackend` null, load evidence from `lastLoadObservation` when it matches). |
@@ -461,13 +462,17 @@ Production (2 files):
    - `work`: new parameters `acceptance: EngineDeadline.Handle?`, `release: OnceRelease?` and the budget supplier;
      first statement returns when `!beginLocalWork(acceptance)`; `armed` starts as `acceptance`
      (`var`, replacing today's `val armed = … deadline.arm(budget.hardMs)` at `:341-343`); `releaseLocal` calls
-     `release?.release()`; a local `ownsSettlement` (proposed) flag (true for non-local requests) turns true whenever the worker
-     wins a claim (`armed.cancel()` at delivery, or the `onClaimed` callback of `enterGeneration`) and turns false
-     again if, once the generation handle is `armed`, the worker's `cancel()` of it fails (the hard-timer winner
-     then keeps the count and entry until the process exits); the cooperative-timeout branch calls `expireLocal`
-     only after `armed.cancel()` succeeds (today `armed?.cancel()` is ignored and `deliverOnce` alone arbitrates);
-     the `finally`
-     always calls `releaseLocal()` (idempotent) and calls `registry.release(entry)` only when `ownsSettlement`.
+     `release?.release()`; a local `ownsSettlement` (proposed) flag starts false for local requests (true for
+     non-local ones), turns true when the worker claims the acceptance handle (`armed.cancel()` at delivery, or the
+     `onClaimed` callback of `enterGeneration`), and turns false again as soon as the generation handle is installed
+     in `armed`; once generation is armed, only a successful `cancel()` of that handle restores worker ownership.
+     The cooperative-timeout branch calls `expireLocal` only after that successful claim (today `armed?.cancel()` is
+     ignored and `deliverOnce` alone arbitrates). In the `finally`, `releaseLocal()` and `registry.release(entry)`
+     both run only when `ownsSettlement`: a hard-timer winner retains the count and the entry until the process
+     exits (an explicit owner cancel may still remove the entry), so `onDestroy` cannot see zero active requests
+     while the expiry is between winning its handle and setting `poisoned` (Codex r4; the same window exists today
+     because the current `finally` releases unconditionally). Test row: expiry wins the handle and pauses before
+     poison, the worker exits, the count and the entry remain.
      Setup (`configuration`, `installedS1Sha256`, the budget supplier) moves inside the existing `try`, after the
      start check, so a throw there is delivered as `UNEXPECTED` through the handle instead of escaping with the
      count held.
@@ -563,6 +568,7 @@ Size estimate: about 60-90 production lines, 150-220 test lines.
 | `EngineDeadlineTest.generationStartsOnlyAfterTheWorkerClaimsTheRequest` (proposed) | Product Outcome | claim-then-arm; acceptance expiry before the claim → `Lost`, no generation handle, no poison | R8 |
 | `EngineDeadlineTest.aThrowingGenerationArmAfterTheClaimIsSettledOnce` (proposed) | Product Outcome | `onClaimed` ran, `ArmFailed` returned, no native start | R9: arm throw propagates out of `enterGeneration` |
 | `EngineDeadlineTest.aLateClaimPastEitherDeadlineIsRefused` (proposed) | Product Outcome | claim wins after acceptance + 12 s (late scheduler) or after the override's hard deadline → `Refused`, no arm | R10: drop the post-claim deadline check |
+| `EngineDeadlineTest.aHardTimerWinnerKeepsTheCountUntilTheProcessEnds` (proposed) | Product Outcome | generation expiry wins its handle and pauses before poison; worker exits; count and entry remain, so destruction still takes the kill path | R11: `finally` releases the count unconditionally |
 | `EngineDeadlineTest.theAcceptanceDeadlineIsWiredIntoAcceptAndWork` (proposed) | Drift Guard | source wiring in `accept`, `work`, adapter | R1 |
 | `PolishServiceDeviceTest.aSlowLoadIsAnsweredNotReadyBeforeTheWatchdog` (proposed) | Product Outcome | case A, 13 s staged load: `LOCAL_NOT_READY` ≤ 12 800 ms after the call, `generationMs == null`, a follow-up request on the same connection is answered | R1 |
 | `PolishServiceDeviceTest.aShortRemainderSkipsGenerationAndKeepsTheProcess` (proposed) | Product Outcome | case B, 8.5 s load + 30 s generation stall: not-ready with `queueMs` < 12 000 and model ready, same pid answers a follow-up | R4 |

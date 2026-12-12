@@ -168,6 +168,10 @@ propagation; gRPC deadlines guide). We do not do it today: queue time is measure
 - #621 (2026-12-12, 0.4.1): phone performance skips warm-at-connect and loads before the request
   (`TakePolishController.kt:285-289`). Binding product choice, not revisited here.
 - Session log tail (2026-12-04, 2026-12-08): no prior attempt on this window. Issue #632 has no comments.
+- Cross-platform catalog: feature `polish-fallback` (verified), behaviour `macos.polish.silent-skip` ("any EG-1
+  skipped condition or timeout" delivers the deterministic text). Same user outcome here: deterministic text when
+  the local model cannot serve the take in time. Android keeps its existing `LOCAL_NOT_READY` notice; no new copy,
+  no parity row changes. Query: `sqlite3 ~/.claude/knowledge/enviouswispr/catalog.db "select * from behavior where feature_slug='polish-fallback'"`.
 - Issue body proposes the same two-part fix; this plan corrects one premise: it claims the queue path keeps the
   freshly loaded model resident "for the next take". The session owner unbinds `:polish` at the end of every take
   (`PipelineBindings.kt:116-126`, called from `DictationSessionCoordinator.kt:1542, :1639`), so residency is not
@@ -220,7 +224,8 @@ propagation; gRPC deadlines guide). We do not do it today: queue time is measure
    returned `EngineDeadline.Handle` is the single owner of the request's `activeLocalRequests` count while the
    request is queued:
    - **Timer wins** (`Handle.expire()` succeeds on `S1DeadlineThread`): decrement `activeLocalRequests` first, then
-     `expireQueued` (proposed): `fallbackLane.answer(requestId, raw, options, PolishReason.LOCAL_NOT_READY, log)`
+     `expireQueued` (proposed), which skips the answer when `entry.cancellation.isCancelled` (the owner already
+     closed its ledger) and otherwise calls `fallbackLane.answer(requestId, raw, options, PolishReason.LOCAL_NOT_READY, log)`
      whose sink is `entry.deliverOnce { deliver(callback, outcome.copy(diagnostics = …), log) }`, then
      `registry.release(entry)`. Diagnostics: `queueMs` = timer fire minus `acceptedAtMs`, `generationMs` absent,
      runtime = `selectedRuntime`, last-load fields absent. No poison, no `endProcess`, the in-flight load continues
@@ -237,8 +242,12 @@ propagation; gRPC deadlines guide). We do not do it today: queue time is measure
    The generation hard timer is armed with `remaining.hardMs`, and `run`/`polishWithS1` receive
    `remaining.cooperativeMs`. With the shipped pair and a winning worker, `queueMs < 12 000`, so the engine's
    answer is bounded by acceptance + 12 s on every path.
-3. **Minimum generation gate (`work`/`run`).** `MIN_GENERATION_MS` (proposed) = 2 000 ms on `LocalPolishBudget`. If
-   `remaining.cooperativeMs < MIN_GENERATION_MS`, the generation hard timer is NOT armed (so deterministic cleanup
+3. **Minimum generation gate (`work`/`run`).** `MIN_GENERATION_MS` (proposed) = 2 000 ms on `LocalPolishBudget`.
+   The gate is `allowsGenerationAfter(original)` (proposed): `cooperativeMs > 0 && cooperativeMs >=
+   minOf(MIN_GENERATION_MS, original.cooperativeMs)`. The `minOf` keeps the debug cooperative override below 2 s
+   working with no queue (staging recipe step 1 and `PolishServiceDeviceTest.localTimingsFollowBackToBackRequestsAndTimeoutRecovery`
+   write `polish-deadline-ms = 1`, budget (1, 2 001), and must still reach `LOCAL_TIMEOUT`), while any queue that
+   eats into a shipped budget is gated. If the gate refuses, the generation hard timer is NOT armed (so deterministic cleanup
    cannot trip a kill) and the local adapter in `run` answers `LOCAL_NOT_READY` at the same branch that already
    answers it for an unloaded model (`PolishService.kt:512-514`), so `run` builds the usual `ProcessingUsage`
    (no attempted backend, `usedModel = false`) and the take gets the engine's deterministic text and diagnostics
@@ -309,6 +318,11 @@ already owns the local budget values and is pure, so JVM tests pin them; the tim
 | `onDestroy` in each interval (`PolishService.kt:596-617`) | Queued behind load, before timer: count > 0 and `modelLoading` → kill (unchanged). After queue expiry, load still running: count 0, `modelLoading` → kill (unchanged, §13b limit 1). Behind another local generation: that request is counted → kill. Behind qualification: `activeQualifications` > 0 → kill. Queue lost, `work` drained, nothing else: orderly close. After a gate refusal: `releaseLocal` ran before delivery, not loading → orderly close; the freshly loaded model is closed with the process as on every take. |
 | Late completions | Late `work` after queue expiry: no-op (handle CANCELLED is refused). Late queue timer after the worker claimed: `expire()` refused, nothing runs. Late fallback-lane answer after owner cancel: `fallbackLane.cancel(requestId)` in `cancel` settles the token. Late answer after owner watchdog: owner ledger refuses it. |
 | Async edge classes (code-design-rules RULE: async-edge-case-enumeration) | Interrupted: `:polish` killed mid-queue → owner `SERVICE_DIED` path, unchanged. Deleted: entry released by both timer and `work`; `release` is conditional and idempotent. Mutated: policy is frozen per request. Concurrent: CAS on the handle; `deliverOnce`. Absent: no model installed → load fails fast, `work` answers not-ready as today. Stale: a queue timer from an earlier request touches only its own entry and handle. |
+| Model and warm variants | S1-mini and EG-1 Micro share `LocalPolishBudget.SHIPPED` (`polish/EngineDeadline.kt:18-21`), so the queue deadline and gate are identical. Warm-at-connect (`TakePolishController.kt:186-195`): the load usually finishes before the request; queue near 0, no behaviour change. Load-at-request (#621 default): the case this fixes. A local request queued behind Cloud/Off/CloudUnconfigured work (policy changed between takes on one live process, rare): cloud work bounds itself at 30 s, so the queue deadline answers at 12 s. |
+| Pre-generation stages inside the worker | Budget-file read (`localBudget`, `:427-433`, debug only), `configuration`/`installedS1Sha256` (`:329-339`), ML Kit detection and cleanup (`:506-511`), prompt build (`:847-861`). All run after the queue claim and are covered by the generation hard timer (armed with `remaining.hardMs` from `workerStartedAtMs`) when the gate allows generation; when it refuses they run unbounded by a kill timer, as today's non-local paths do, because none of them is native generation. |
+| Deadline-thread backlog | `S1DeadlineThread` is single (`:154-157`). A queue expiry can wait behind another expiry action (`expireLocal` runs the fallback cleanup synchronously, `:406-412`); that only happens when another request has already poisoned the process, which ends 300 ms later. Fallback-lane answers are FIFO behind earlier lane cleanups (`PolishFallbackLane.kt:64-80`); each is bounded by cleanup time. Destruction with a pending lane answer: `onDestroy` closes the lane behind its answers and bounds the close at 5 s (`:620`, `:637-643`). |
+| Cancellation and id reuse | Owner cancel before expiry: `registry.cancel` signals the entry's token (`PolishRequestRegistry.kt:37-39`); the timer still retires the count and skips the answer. Cancel after the lane answer is queued: `fallbackLane.cancel(requestId)` settles the token (`PolishFallbackLane.kt:95-100`). Id reuse: owner ids come from `PolishRequestIdSource` and are unique per process; a stale expiry touches only its own `entry` and callback, and `registry.release` is conditional on the same entry. |
+| Load failures | Configuration throw (`:704`), selection null (`:720-725`), init failure (`:758-765`): `loadModel` returns fast; the worker reaches the request, which answers `LOCAL_NOT_READY` through the existing unloaded branch. Release failure (`:761`, `:767`): process ends; owner sees `SERVICE_DIED`. The gate path carries the same `ProcessingUsage` as today's unloaded branch (`attemptedBackend` null, load evidence from `lastLoadObservation` when it matches). |
 | Debug override interplay | `fromOverride` changes the cooperative and hard pair read in `work`; the queue deadline uses the shipped hard budget. With an override above the shipped pair (staging recipe step 3) the queue deadline only matters if the worker is still busy at 12 s; the generation phase keeps the override minus queue time. Recorded in §13b. |
 
 ## 6. MANDATORY — downstream consumer matrix
@@ -333,6 +347,12 @@ already owns the local budget values and is pure, so JVM tests pin them; the tim
 | Load wedged > 60 s | vendor | load deadline | already answered not-ready at 12 s; process ends later | unchanged | fresh process |
 | Scheduler shut down at accept | orderly destroy race | `accept` rollback | owner `CALL_FAILED` fallback (as an executor refusal today) | none | next take |
 | Fallback lane closed | destroy | `PolishFallbackLane` refusal | raw words from the refusal thread (existing lane contract) | none | n/a |
+| Owner cancels a queued take | user Cancel / take ends | `registry.cancel`, queue timer | nothing (take cancelled); timer retires the count silently | none | n/a |
+
+Caller-level outcome (the only external caller is `TakePolishController`'s listener): every row above reaches it as
+one `PolishOutcome`; it claims, restores vocabulary, applies casual ending and snippet restore, and publishes
+(`TakePolishController.kt:346-394`, `:442-462`). A snippet marker lost in the deterministic text still downgrades to
+`OUTPUT_REJECTED` there, unchanged.
 
 User-facing copy is the existing `LOCAL_NOT_READY` sentence; no new string, so `content-brand.md` and macOS copy
 are not affected.
@@ -357,6 +377,9 @@ are not affected.
 | Queue expiry | `fallbackDetails(raw, options, log)` via `PolishFallbackLane.answer` | engine deterministic pipeline | same text every engine failure exit uses (`PolishService.kt:465-468`) | non-blank | raw words (lane contract) | owner listener |
 | Gate refusal | `PolishPipeline.run` result with adapter `null` | `run` | identical to today's unloaded-model answer | non-blank | owner `CALL_FAILED` floor on blank | owner listener |
 | Owner watchdog (still possible on Binder delay) | `preparedFallback` | owner | unchanged last line | non-blank | raw | owner |
+| Generation timeout (unchanged) | `fallbackOutcome(…, LOCAL_TIMEOUT)` in `expireLocal` | engine | #75 | non-blank | raw | owner listener |
+| Lane closed / cleanup throws | raw words | `PolishFallbackLane` refusal / `getOrElse` | lane contract (#291) | any | none | owner listener (blank guard) |
+| Scheduler or executor refused at accept | none from engine; owner `CALL_FAILED` fallback | owner | `TakePolishController.kt:299-308` | non-blank | raw | owner |
 
 ## 10. File-by-file changes
 
@@ -365,7 +388,8 @@ Production (2 files):
 1. `app/src/main/java/com/envi/wispr/polish/EngineDeadline.kt`
    - `LocalPolishBudget`: add `MIN_GENERATION_MS` (proposed) `= 2_000L`; add `afterQueue(queueMs: Long)` (proposed)
      returning `LocalPolishBudget(cooperativeMs - q, hardMs - q)` with `q = queueMs.coerceAtLeast(0)`; add
-     `allowsGeneration` (proposed) `= cooperativeMs >= MIN_GENERATION_MS`.
+     `allowsGenerationAfter(original: LocalPolishBudget)` (proposed) `= cooperativeMs > 0 && cooperativeMs >=
+     minOf(MIN_GENERATION_MS, original.cooperativeMs)`.
    - Add `armQueueDeadline(deadline: EngineDeadline, budgetMs: Long, release: () -> Unit, answer: () -> Unit)`
      (proposed): `deadline.arm(budgetMs) { release(); answer() }`, KDoc stating the handle owns the count while
      queued and the worker claims it with `cancel()`.
@@ -382,9 +406,9 @@ Production (2 files):
      `registry.release(entry)`.
    - `work`: new parameter `queueDeadline: EngineDeadline.Handle?`; first statement `if (queueDeadline != null &&
      !queueDeadline.cancel()) { registry.release(entry); return }`; compute `remaining = budget.afterQueue(queueMs)`;
-     arm the generation deadline only when local, not poisoned and `remaining.allowsGeneration`, with
+     arm the generation deadline only when local, not poisoned and `remaining.allowsGenerationAfter(budget)`, with
      `remaining.hardMs`; pass `remaining` to `run`.
-   - `run`: local adapter answers `LOCAL_NOT_READY` (and logs the skip) when `!budget.allowsGeneration`, before
+   - `run`: new parameter `generationAllowed: Boolean`; local adapter answers `LOCAL_NOT_READY` (and logs the skip) when it is false, before
      the existing `modelReady` check's generation branch; generation uses `budget.cooperativeMs` as today (now the
      remaining value).
    - `loadModel`: call `debugLoadStall` (proposed) after the 60 s stall deadline is armed and before
@@ -420,7 +444,13 @@ Size estimate: about 60-90 production lines, 150-220 test lines.
    - R2: `work` ignores `queueDeadline.cancel()` result → ownership row "worker loses" double-decrements; device
      case A sees a second outcome attempt (asserted none).
    - R3: `afterQueue` returns the unmodified budget → budget row red; device case C exceeds acceptance + hardMs.
-   - R4: `allowsGeneration` always true → gate row red; device case B ends the process (`LOCAL_TIMEOUT`, new pid).
+   - R4: `allowsGenerationAfter` always true → gate row red; device case B ends the process (`LOCAL_TIMEOUT`, new pid).
+   - R4b: `allowsGenerationAfter` drops the `minOf` → the existing
+     `localTimingsFollowBackToBackRequestsAndTimeoutRecovery` (1 ms override) no longer reaches `LOCAL_TIMEOUT`;
+     gate row "override below the minimum with no queue still generates" red.
+   - R6: the rollback in `accept` decrements unconditionally → ownership row "refused submission after the timer
+     won releases once" red.
+   - R7: `expireQueued` ignores cancellation → ownership row "a cancelled queued request is retired silently" red.
    - R5: timer path omits `release()` → ownership row red (count stays 1).
 3. **Not tested, and why.** The Binder transit and owner scheduling between watchdog arm and acceptance (durations,
    not absolute expiry; unchanged since #75). The 60 s load-kill path (unchanged, #344 tests). Real customer phones
@@ -429,7 +459,9 @@ Size estimate: about 60-90 production lines, 150-220 test lines.
 ### 11.1 Hardware UAT spec
 
 - **Subsystem:** limb (local polish).
-- **Recipe:** `device-testing.md` FACT: the-staged-polish-timeout, new step "slow load", on the Android 16
+- **Recipe:** Rung 1 per `workflow-process.md` is the emulator below; rung 2 is the founder's S26 through Play
+  internal testing (a normal This-phone take must still polish; the staged files are debug-only and cannot be
+  written on a Play build). `device-testing.md` FACT: the-staged-polish-timeout, new step "slow load", on the Android 16
   emulator (`sdk_gphone64_arm64`, portable CPU runtime) with This phone selected and phone performance (no warm at
   connect), `scripts/uat/dictate-once.sh`:
   1. `run-as com.envi.wispr sh -c 'mkdir -p files/debug && printf 13000 > files/debug/polish-load-stall-ms'`.
@@ -440,7 +472,9 @@ Size estimate: about 60-90 production lines, 150-220 test lines.
   Remove the file.
 - **Expected observation / oracle:** the owner-side `Polish outcome <id>: reason=LOCAL_NOT_READY` line and the
   absence of `Polish watchdog fired` (the buggy code prints the watchdog line, the fixed code does not).
-- **Phone state to restore:** delete `files/debug/polish-load-stall-ms`; no other setting changed.
+- **Phone state to restore:** delete `files/debug/polish-load-stall-ms` and `files/debug/polish-stall-ms`; set
+  the AI Polish choice and the phone performance ("Unload model after") choice back to the values read before the
+  run.
 
 ### 11.2 Other obligations
 
@@ -453,7 +487,11 @@ Size estimate: about 60-90 production lines, 150-220 test lines.
 | `EngineDeadlineTest.theQueueDeadlineIsArmedAtAcceptanceAndClaimedFirstByTheWorker` (proposed) | Drift Guard | source wiring in `accept` and `work` | R1, R2 |
 | `PolishServiceDeviceTest.aSlowLoadIsAnsweredNotReadyBeforeTheWatchdog` (proposed) | Product Outcome | case A, 13 s staged load, answer < 12.8 s from request, `generationMs == null` | R1 |
 | `PolishServiceDeviceTest.aShortRemainderSkipsGenerationAndKeepsTheProcess` (proposed) | Product Outcome | case B, 8.5 s load, not-ready with `queueMs` below 12 000 (gate path, not the timer), same pid answers a follow-up | R4 |
-| `PolishServiceDeviceTest.aModestLoadStillPolishesWithinTheAcceptanceBudget` (proposed) | Product Outcome | case C, 3 s load, POLISHED, total < 12 s | R3 |
+| `PolishServiceDeviceTest.aModestLoadStillPolishesWithinTheAcceptanceBudget` (proposed) | Product Outcome | case C, 3 s load, POLISHED, total < 12 s | none alone (a fast success passes R3); paired with case D |
+| `PolishServiceDeviceTest.aWedgedGenerationAfterAQueueStillExpiresAtTheAcceptanceDeadline` (proposed) | Product Outcome | case D, 6 s load + 30 s `polish-stall-ms`: `LOCAL_TIMEOUT` arrives at most 12 800 ms after the request (not ~18 s), process replaced, next request healthy | R3 |
+| `PolishServiceDeviceTest.localTimingsFollowBackToBackRequestsAndTimeoutRecovery` (existing) | Product Outcome | 1 ms cooperative override with no queue still reaches `LOCAL_TIMEOUT` and recovers | R4b |
+| `EngineDeadlineTest.aRefusedSubmissionAfterTheTimerWonReleasesOnce` (proposed) | Product Outcome | rollback guard | R6 |
+| `EngineDeadlineTest.aCancelledQueuedRequestIsRetiredSilently` (proposed) | Product Outcome | count released, no answer | R7 |
 | `DeterministicFallbackTest` (existing) | Drift Guard | #291 shape of `accept` still holds | n/a |
 
 ## 12. Blast radius & rollback

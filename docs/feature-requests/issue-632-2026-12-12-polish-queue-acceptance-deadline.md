@@ -69,7 +69,7 @@ The local polish engine promises an answer within 12 s so the session's 15 s wat
 timer starts only when the worker reaches it. A slow load therefore eats the whole budget and the session watchdog
 wins (`WATCHDOG_TIMEOUT`, a Sentry defect, two production events on 2026-12-12). Fix, inside `:polish` only:
 (1) a deadline armed at acceptance answers `LOCAL_NOT_READY` at 12 s, without poisoning or ending the process, if
-native generation has not begun (queued behind a load, or still preparing); (2) at native entry the elapsed time
+the generation timer has not been armed (queued behind a load, or still preparing); (2) just before generation the elapsed time
 is deducted and the existing poisoning generation deadline takes over with the same absolute expiry; (3) if less
 than a minimum generation budget is left, native generation is skipped and the take answers `LOCAL_NOT_READY`. Tier MEDIUM (one engine, new
 runtime behaviour). Proof: JVM tests over the timer and budget helpers with revert controls, plus an instrumented
@@ -246,7 +246,7 @@ before each stage.
 2. **Worker start (`work`).** If the acceptance handle is already `EXPIRED` (read of `Handle.current`, not a
    claim), return at once without touching the entry, the count or the callback: the expiry owns all three. The
    budget-file read, configuration, ML Kit detection and deterministic cleanup then run under the still-armed,
-   non-poisoning acceptance deadline, so a stall anywhere before native generation answers `LOCAL_NOT_READY` at
+   non-poisoning acceptance deadline, so a stall anywhere before the generation arm answers `LOCAL_NOT_READY` at
    acceptance + 12 s and never kills the process. The poisoning boundary is the generation arm in item 3, placed
    immediately before `polishWithS1`: from that arm on, prompt build, `debugStall` and `runtime.generate` are
    under the poisoning generation deadline, and `polishWithS1` re-checks `handle.current` immediately before

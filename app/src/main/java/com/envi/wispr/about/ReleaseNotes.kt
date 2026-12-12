@@ -47,6 +47,15 @@ internal object ReleaseNotes {
 
     val entries: List<ReleaseNote> = listOf(
         ReleaseNote(
+            version = "0.4.1",
+            date = "December 2026",
+            lines = listOf(
+                "Uses less memory: the speech model now unloads after 5 minutes by default, and steps aside while on-phone cleanup runs.",
+                "Want the fastest dictation? Set Unload model after to Never in Transcription to keep it loaded.",
+                "Setup screens use less memory.",
+            ),
+        ),
+        ReleaseNote(
             version = "0.4.0",
             date = "December 2026",
             lines = listOf(

@@ -3969,6 +3969,24 @@ def test_issue_440_uat_reliability():
                     check("launch_emulator rejects blank EW_EMULATOR_GPU", False, "it returned")
                 except eyes.Blocked as refusal:
                     check("launch_emulator rejects blank EW_EMULATOR_GPU", "gpu mode" in str(refusal))
+
+                # R3 finding: blank GPU on restart=True must refuse BEFORE killing the running emulator
+                kill_calls = []
+                saved_owed = eyes._owed
+                try:
+                    eyes.devices = lambda: [(eyes.EMULATOR_SERIAL, "device")]
+                    eyes._owed = lambda s: []
+                    def track_kill_run(cmd, timeout=60):
+                        kill_calls.append(cmd)
+                        return 0, "", ""
+                    eyes._run = track_kill_run
+                    eyes.launch_emulator(avd="EnviousWispr_Android_17", restart=True)
+                    check("launch_emulator restart=True with blank GPU refuses before emu kill", False, "it returned")
+                except eyes.Blocked as refusal:
+                    check("launch_emulator restart=True with blank GPU refuses before emu kill",
+                          "gpu mode" in str(refusal) and not kill_calls, (refusal, kill_calls))
+                finally:
+                    eyes._owed = saved_owed
             finally:
                 if saved_gpu_env is None:
                     os.environ.pop("EW_EMULATOR_GPU", None)

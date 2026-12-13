@@ -4400,6 +4400,9 @@ def launch_emulator(avd=PLAY_AVD, restart=False, gpu=None):
             _grpc("getStatus")
             _rest_host_mic_off()
             return f"{EMULATOR_SERIAL} is already booted with gRPC at {GRPC_ENDPOINT}, host microphone off"
+    gpu_mode = (gpu if gpu is not None else os.environ.get("EW_EMULATOR_GPU") or EMULATOR_GPU).strip()
+    if not gpu_mode:
+        raise Blocked("gpu mode cannot be empty (expected e.g. 'host' or 'swiftshader_indirect')")
     if EMULATOR_SERIAL in attached:
         if _owed(EMULATOR_SERIAL):
             raise Blocked(f"changes are still owed to {EMULATOR_SERIAL}; restore() before restarting it")
@@ -4413,9 +4416,6 @@ def launch_emulator(avd=PLAY_AVD, restart=False, gpu=None):
         time.sleep(4)
     if not os.access(EMULATOR_BIN, os.X_OK):
         raise Blocked(f"{EMULATOR_BIN} is not executable; is the Android SDK installed?")
-    gpu_mode = (gpu if gpu is not None else os.environ.get("EW_EMULATOR_GPU") or EMULATOR_GPU).strip()
-    if not gpu_mode:
-        raise Blocked("gpu mode cannot be empty (expected e.g. 'host' or 'swiftshader_indirect')")
     log_path = os.path.join(os.environ.get("TMPDIR", "/tmp"), f"{avd}.log")
     with open(log_path, "ab") as log:
         subprocess.Popen([EMULATOR_BIN, "-avd", avd, "-gpu", gpu_mode, "-no-boot-anim",

@@ -250,15 +250,28 @@ class PolishService : Service() {
             }
             val tracksLocal = effectivePolicy is PolishPolicy.LocalS1
             if (tracksLocal) activeLocalRequests.incrementAndGet()
+            // The request's one share of the count (#632): worker, rollback and acceptance expiry all release through it.
+            val release = if (tracksLocal) OnceRelease { activeLocalRequests.decrementAndGet() } else null
             val acceptedAtMs = SystemClock.elapsedRealtime()
+            var acceptance: EngineDeadline.Handle? = null
             try {
+                // #632: the engine answers a local request within its shipped hard budget of ACCEPTANCE, whatever is
+                // queued ahead on the worker. Non-poisoning until generation takes over; shipped constant, no file read.
+                if (effectivePolicy is PolishPolicy.LocalS1 && release != null) {
+                    acceptance = deadline.arm(LocalPolishBudget.forModel(effectivePolicy.model).hardMs) {
+                        expireNotReady(entry, callback, requestId, raw, options, log, acceptedAtMs, release)
+                    }
+                }
+                val queuedAcceptance = acceptance
                 // The budget's debug override is a file read (#291): it happens on the worker, never on this binder thread.
                 executor.execute {
                     val workerStartedAtMs = SystemClock.elapsedRealtime()
-                    work(entry, callback, requestId, raw, options, effectivePolicy, localBudget(effectivePolicy), tracksLocal, log, acceptedAtMs, workerStartedAtMs)
+                    work(entry, callback, requestId, raw, options, effectivePolicy, { localBudget(effectivePolicy) }, log, acceptedAtMs, workerStartedAtMs, queuedAcceptance, release)
                 }
             } catch (failure: RuntimeException) {
-                if (tracksLocal) activeLocalRequests.decrementAndGet()
+                // The acceptance expiry already won: it owns the one answer, the count and the entry (#632).
+                if (!settleSubmissionFailure(acceptance)) return
+                release?.release()
                 registry.release(entry)
                 throw failure
             }
@@ -311,7 +324,12 @@ class PolishService : Service() {
         override fun localModelStatus(): String = modelStatus
     }
 
-    /** One request on the single worker. */
+    /**
+     * One request on the single worker. For a local request, [acceptance] is the non-poisoning deadline armed at
+     * acceptance (#632): it decides who answers until the worker claims it, either at delivery or at the hand-off to
+     * native generation, after which the poisoning generation deadline decides. The settlement tracks which side
+     * may answer and release the count and the entry ([RequestSettlement]); a timer that won keeps both.
+     */
     private fun work(
         entry: PolishRequestRegistry.Entry,
         callback: IPolishCallback?,
@@ -319,64 +337,125 @@ class PolishService : Service() {
         raw: String,
         options: CleanupOptions,
         effectivePolicy: PolishPolicy,
-        budget: LocalPolishBudget,
-        tracksLocal: Boolean,
+        budgetFor: () -> LocalPolishBudget,
         log: TakeLog,
         acceptedAtMs: Long,
         workerStartedAtMs: Long,
+        acceptance: EngineDeadline.Handle?,
+        release: OnceRelease?,
     ) {
+        // The acceptance expiry already answered: it owns the answer, the count and the entry (#632).
+        if (!beginLocalWork(acceptance)) return
         val started = SystemClock.elapsedRealtime()
-        val captured = (effectivePolicy as? PolishPolicy.LocalS1)?.let(::configuration)
-        val timing = captured?.let {
-            LocalPolishTiming(
-                (workerStartedAtMs - acceptedAtMs).coerceAtLeast(0L), selectedRuntime,
-                resident.loaded?.takeIf { resident.matches(captured) }?.loadTiming,
-                SystemClock::elapsedRealtime,
-            )
-        }
-        val timeoutUsage = if (effectivePolicy is PolishPolicy.LocalS1 && captured != null) {
-            localTimeoutUsage(resident, modelReady, captured, effectivePolicy, installedS1Sha256(effectivePolicy.model.descriptor()))
-        } else null
-        // Armed only for a local generation: the cloud client bounds itself and honours cancel.
-        val armed = if (effectivePolicy is PolishPolicy.LocalS1 && !poisoned.get()) {
-            deadline.arm(budget.hardMs) { expireLocal(entry, callback, requestId, raw, options, started, log, timeoutUsage, timing) }
-        } else null
+        // Who may answer and release this request: the acceptance deadline, then (after the hand-off) the generation
+        // deadline, or the worker outright. Worker thread only.
+        val settlement = RequestSettlement(acceptance)
+        fun claim(): Boolean = settlement.claim()
         // The count guards a WEDGED generation. It is released before a healthy delivery: the client may
         // publish and unbind before this worker's finally, and destroy must not read that as work in flight.
-        var localReleased = !tracksLocal
-        fun releaseLocal() {
-            if (localReleased) return
-            localReleased = true
-            activeLocalRequests.decrementAndGet()
-        }
+        fun releaseLocal() { release?.release() }
+        var timing: LocalPolishTiming? = null
         try {
+            val budget = budgetFor()
+            val captured = (effectivePolicy as? PolishPolicy.LocalS1)?.let(::configuration)
+            timing = captured?.let {
+                LocalPolishTiming(
+                    (workerStartedAtMs - acceptedAtMs).coerceAtLeast(0L), selectedRuntime,
+                    resident.loaded?.takeIf { resident.matches(captured) }?.loadTiming,
+                    SystemClock::elapsedRealtime,
+                )
+            }
+            val requestTiming = timing
+            val timeoutUsage = if (effectivePolicy is PolishPolicy.LocalS1 && captured != null) {
+                localTimeoutUsage(resident, modelReady, captured, effectivePolicy, installedS1Sha256(effectivePolicy.model.descriptor()))
+            } else null
+            // The single hand-off to the poisoning generation deadline (#632), run by the local adapter right before
+            // generation. Armed only for a local generation: the cloud client bounds itself and honours cancel.
+            val enterNative: (() -> GenerationEntry)? = (effectivePolicy as? PolishPolicy.LocalS1)?.let { local ->
+                {
+                    val entered = enterGeneration(
+                        acceptance, LocalPolishBudget.forModel(local.model).hardMs, budget, acceptedAtMs, SystemClock::elapsedRealtime,
+                        onClaimed = settlement::claimedForGeneration,
+                        arm = { hardMs -> deadline.arm(hardMs) { expireLocal(entry, callback, requestId, raw, options, started, log, timeoutUsage, requestTiming) } },
+                    )
+                    // From here only a successful cancel of the generation deadline gives the request back.
+                    if (entered is GenerationEntry.Armed) settlement.generationArmed(entered.handle)
+                    entered
+                }
+            }
             val outcome = if (entry.cancellation.isCancelled) {
                 fallbackOutcome(requestId, raw, options, log, PolishReason.CANCELLED)
             } else if (poisoned.get()) {
                 fallbackOutcome(requestId, raw, options, log, PolishReason.LOCAL_FAILED)
             } else {
-                run(requestId, raw, options, effectivePolicy, entry, started, budget, log, timing)
+                run(requestId, raw, options, effectivePolicy, entry, started, enterNative, log, timing)
             }
             if (outcome.reason == PolishReason.LOCAL_TIMEOUT) {
-                // The cooperative timeout returned: same winning path as the hard timer.
-                armed?.cancel()
-                expireLocal(entry, callback, requestId, raw, options, started, log, timeoutUsage, timing)
-            } else if (armed == null || armed.cancel()) {
+                // The cooperative timeout returned: the same winning path as the hard timer, once this worker holds
+                // the generation deadline; a hard expiry that won already owns the delivery and the exit.
+                if (claim()) expireLocal(entry, callback, requestId, raw, options, started, log, timeoutUsage, timing)
+            } else if (claim()) {
                 releaseLocal()
                 entry.deliverOnce { deliver(callback, outcome.copy(diagnostics = timing.snapshotOrNull()), log) }
             }
-            // else: the hard deadline already expired and owns the delivery and the exit.
+            // else: a deadline already expired and owns the delivery (and, for generation, the exit).
         } catch (exception: Exception) {
             log.error("Polish failed", exception)
             val fallback = fallbackOutcome(requestId, raw, options, log, PolishReason.UNEXPECTED, SystemClock.elapsedRealtime() - started)
-            if (armed == null || armed.cancel()) {
+            if (claim()) {
                 releaseLocal()
                 entry.deliverOnce { deliver(callback, fallback.copy(diagnostics = timing.snapshotOrNull()), log) }
             }
         } finally {
-            releaseLocal()
-            registry.release(entry)
+            // A timer that won keeps the count and the entry (#632): the acceptance expiry settles both itself, and a
+            // generation expiry keeps the count until the process ends, so destruction still takes the kill path.
+            settlement.finish {
+                releaseLocal()
+                registry.release(entry)
+            }
         }
+    }
+
+    /**
+     * The acceptance deadline's expiry (#632), on the deadline thread: the request was not handed to native
+     * generation within its shipped hard budget, typically because a cold model load was ahead of it on the worker.
+     * It answers the deterministic text as `LOCAL_NOT_READY` from the fallback lane and never poisons or ends the
+     * process: the load keeps its own deadline and finishes cleanly.
+     */
+    private fun expireNotReady(
+        entry: PolishRequestRegistry.Entry,
+        callback: IPolishCallback?,
+        requestId: Long,
+        raw: String,
+        options: CleanupOptions,
+        log: TakeLog,
+        acceptedAtMs: Long,
+        release: OnceRelease,
+    ) {
+        val firedAtMs = SystemClock.elapsedRealtime()
+        val runtime = selectedRuntime
+        expireNotReadyOnce(
+            cancelled = { entry.cancellation.isCancelled },
+            release = release,
+            retire = { registry.release(entry) },
+            answer = {
+                log.warn("Local polish acceptance deadline expired for request $requestId after ${firedAtMs - acceptedAtMs}ms; answering not-ready")
+                val diagnostics = LocalPolishTiming(firedAtMs - acceptedAtMs, runtime, null, SystemClock::elapsedRealtime).snapshotOrNull()
+                val settle: (PolishOutcome) -> Unit = { outcome ->
+                    try {
+                        if (!entry.cancellation.isCancelled) entry.deliverOnce { deliver(callback, outcome.copy(diagnostics = diagnostics), log) }
+                    } finally {
+                        registry.release(entry)
+                    }
+                }
+                try {
+                    fallbackLane.answer(requestId, raw, options, PolishReason.LOCAL_NOT_READY, log, settle)
+                } catch (refused: RuntimeException) {
+                    // The lane takes its own refusals; anything else still answers once, with the raw words.
+                    settle(PolishOutcome(requestId, raw, PolishEngineLabels.DETERMINISTIC, PolishReason.LOCAL_NOT_READY, 0, 0, processing = null))
+                }
+            },
+        )
     }
 
     /**
@@ -450,6 +529,23 @@ class PolishService : Service() {
     }
 
     /**
+     * Debug builds only: `files/debug/polish-load-stall-ms` holds the worker inside the model load, under the load's
+     * own deadline, for that many milliseconds (#632). It is the only way to stage a slow load on a phone whose load
+     * is fast, so the acceptance deadline and the minimum generation budget can be exercised against a real runtime
+     * (`device-testing.md` FACT: the-staged-polish-timeout). A release build never reads it; bounded like
+     * [debugStall].
+     */
+    private fun debugLoadStall() {
+        val debuggable = applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
+        if (!debuggable) return
+        val file = File(filesDir, "debug/polish-load-stall-ms")
+        val stallMs = runCatching { file.takeIf(File::isFile)?.readText()?.trim()?.toLong() }.getOrNull() ?: return
+        if (stallMs < 1L || stallMs > LocalPolishBudget.MAX_OVERRIDE_MS) return
+        DebugLogger.warn(TAG, "Debug load stall of ${stallMs}ms before model load")
+        Thread.sleep(stallMs)
+    }
+
+    /**
      * The language answer for one request, resolved through the policy's confidence floor. Every exit
      * from this engine goes through [fallbackText] or through `run`, and both call this, so two exits
      * on one request cannot clean the same words under different language answers.
@@ -492,7 +588,7 @@ class PolishService : Service() {
         policy: PolishPolicy,
         entry: PolishRequestRegistry.Entry,
         started: Long,
-        budget: LocalPolishBudget,
+        enterNative: (() -> GenerationEntry)?,
         log: TakeLog,
         timing: LocalPolishTiming?,
     ): PolishOutcome {
@@ -512,10 +608,24 @@ class PolishService : Service() {
                 if (!modelReady || checkNotNull(requestedLocal).artifactStamp.isEmpty() || !resident.matches(requestedLocal)) {
                     attempt = PolishReason.LOCAL_NOT_READY
                     null
-                } else {
-                    attemptedBackend = resident.loaded?.backend
-                    polishWithS1(cleaned, policy.model, policy.control, language, budget.cooperativeMs, log, timing) { reason ->
-                        attempt = reason; generationFailed = reason == PolishReason.LOCAL_FAILED
+                } else when (val entered = checkNotNull(enterNative).invoke()) {
+                    // The acceptance expiry won first and owns the answer; this result is never delivered (#632).
+                    GenerationEntry.Lost -> { attempt = PolishReason.LOCAL_NOT_READY; null }
+                    is GenerationEntry.Refused -> {
+                        log.warn("Local polish generation skipped: ${entered.elapsedMs}ms since acceptance leaves too little budget")
+                        attempt = PolishReason.LOCAL_NOT_READY
+                        null
+                    }
+                    GenerationEntry.ArmFailed -> {
+                        log.warn("Local polish generation skipped: its deadline could not be armed")
+                        attempt = PolishReason.UNEXPECTED
+                        null
+                    }
+                    is GenerationEntry.Armed -> {
+                        attemptedBackend = resident.loaded?.backend
+                        polishWithS1(cleaned, policy.model, policy.control, language, entered.cooperativeMs, log, timing, entered.handle) { reason ->
+                            attempt = reason; generationFailed = reason == PolishReason.LOCAL_FAILED
+                        }
                     }
                 }
             }
@@ -716,6 +826,7 @@ class PolishService : Service() {
             }
         }.getOrNull()
         try {
+            debugLoadStall()
             val selection = S1ModelSelector.resolve(this, modelDescriptor)
             if (selection == null) {
                 resident.clear(); activeRuntime?.close()
@@ -840,6 +951,7 @@ class PolishService : Service() {
         cooperativeMs: Long,
         log: TakeLog,
         timing: LocalPolishTiming?,
+        generationDeadline: EngineDeadline.Handle?,
         record: (PolishReason) -> Unit,
     ): String? {
         debugStall()
@@ -860,6 +972,12 @@ class PolishService : Service() {
             }
         }
         log.words("local_prompt") { userPrompt }
+        // The hard deadline may already have won during prompt build or a staged stall (#632): it owns the answer and
+        // the exit, so nothing native starts.
+        if (generationDeadline?.current == EngineDeadline.State.EXPIRED) {
+            record(PolishReason.LOCAL_TIMEOUT)
+            return null
+        }
         val output = try {
             val generate = {
                 runtime.generate(systemPrompt, userPrompt, maxTokens, cooperativeMs)

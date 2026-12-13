@@ -147,4 +147,196 @@ class EngineDeadlineTest {
             LocalPolishBudget.fromOverride("bad", LocalPolishBudget.forModel(LocalPolishModel.EG1_MICRO)),
         )
     }
+
+
+    // --- #632: the acceptance deadline. When these fail, a take queued behind a slow model load waits for the
+    // session's 15 s watchdog, or the engine kills itself after a slow load, or a request's count leaks so a
+    // destroyed engine is left resident (or released early so destruction skips the kill path).
+
+    private fun budget(cooperative: Long, hard: Long) = LocalPolishBudget(cooperative, hard)
+
+    @Test fun aQueuedRequestIsAnsweredNotReadyAtItsAcceptanceDeadline() {
+        val (deadline, scheduler) = deadline()
+        val count = AtomicInteger(1)
+        val release = OnceRelease { count.decrementAndGet() }
+        val answers = AtomicInteger()
+        val retired = AtomicInteger()
+        val acceptance = deadline.arm(LocalPolishBudget.HARD_MS) {
+            expireNotReadyOnce({ false }, release, retire = { retired.incrementAndGet() }, answer = { answers.incrementAndGet() })
+        }
+        scheduler.fireAll()
+        assertEquals("the expiry answers once", 1, answers.get())
+        assertEquals("and releases the count", 0, count.get())
+        assertEquals("the answer's own settlement retires the entry, not the expiry", 0, retired.get())
+        assertFalse("the queued worker may not begin", beginLocalWork(acceptance))
+        assertFalse("nor claim the request later", acceptance.cancel())
+        release.release()
+        assertEquals("a late release changes nothing", 0, count.get())
+    }
+
+    @Test fun anExpiredRequestNeverBegins() {
+        val (deadline, scheduler) = deadline()
+        val pending = deadline.arm(12_000) { }
+        assertTrue("an unexpired request begins", beginLocalWork(pending))
+        assertTrue("a request with no acceptance deadline begins", beginLocalWork(null))
+        scheduler.fireAll()
+        assertFalse("an expired one does not", beginLocalWork(pending))
+        assertEquals("reading never claims", EngineDeadline.State.EXPIRED, pending.current)
+    }
+
+    @Test fun elapsedTimeIsDeductedFromBothBudgets() {
+        val shipped = LocalPolishBudget.SHIPPED
+        assertEquals(budget(10_000, 12_000), shipped.generationBudgetAt(0))
+        assertEquals("a clock that moved backwards deducts nothing", budget(10_000, 12_000), shipped.generationBudgetAt(-5))
+        assertEquals(budget(5_000, 7_000), shipped.generationBudgetAt(5_000))
+        assertEquals(budget(2_000, 4_000), shipped.generationBudgetAt(8_000))
+        assertNull(shipped.generationBudgetAt(8_500))
+        assertNull(shipped.generationBudgetAt(11_900))
+        assertEquals("a long debug override keeps its remainder", budget(17_000, 19_000), budget(20_000, 22_000).generationBudgetAt(3_000))
+    }
+
+    @Test fun generationNeedsTheMinimumBudget() {
+        val shipped = LocalPolishBudget.SHIPPED
+        val cutoff = LocalPolishBudget.COOPERATIVE_MS - LocalPolishBudget.MIN_GENERATION_MS
+        assertEquals(budget(LocalPolishBudget.MIN_GENERATION_MS, LocalPolishBudget.MIN_GENERATION_MS + LocalPolishBudget.GRACE_MS), shipped.generationBudgetAt(cutoff))
+        assertNull("one millisecond less is refused", shipped.generationBudgetAt(cutoff + 1))
+        // A sub-minimum budget only comes from the debug override staging a timeout on purpose: never refused.
+        val staged = LocalPolishBudget.fromOverride("1")
+        assertEquals(budget(1, 2_001), staged.generationBudgetAt(0))
+        assertEquals("floored at 1 ms, not refused", budget(1, 2_000), staged.generationBudgetAt(1))
+        assertNull("but never once its hard deadline is due", staged.generationBudgetAt(2_001))
+    }
+
+    @Test fun eachRequestReleasesItsCountOnce() {
+        val count = AtomicInteger(3)
+        val release = OnceRelease { count.decrementAndGet() }
+        release.release() // the worker
+        release.release() // the rollback
+        release.release() // the acceptance expiry
+        assertEquals(2, count.get())
+    }
+
+    @Test fun aRefusedSubmissionAfterTheTimerWonLeavesTheAnswerToTheExpiry() {
+        val (deadline, scheduler) = deadline()
+        assertTrue("nothing armed: the binder owns the rollback", settleSubmissionFailure(null))
+        val unexpired = deadline.arm(12_000) { }
+        assertTrue("an unexpired deadline is cancelled and the binder owns the rollback", settleSubmissionFailure(unexpired))
+        assertEquals(EngineDeadline.State.CANCELLED, unexpired.current)
+        val fired = deadline.arm(12_000) { }
+        scheduler.fireAll()
+        assertFalse("the expiry won: no rethrow, no second release", settleSubmissionFailure(fired))
+    }
+
+    @Test fun aCancelledQueuedRequestIsRetiredSilently() {
+        val count = AtomicInteger(1)
+        val answers = AtomicInteger()
+        val retired = AtomicInteger()
+        expireNotReadyOnce({ true }, OnceRelease { count.decrementAndGet() }, retire = { retired.incrementAndGet() }, answer = { answers.incrementAndGet() })
+        assertEquals("no answer for a cancelled take", 0, answers.get())
+        assertEquals("the entry is retired", 1, retired.get())
+        assertEquals("the count is released", 0, count.get())
+    }
+
+    @Test fun generationStartsOnlyAfterTheWorkerClaimsTheRequest() {
+        val (deadline, scheduler) = deadline()
+        val order = mutableListOf<String>()
+        val acceptance = deadline.arm(12_000) { order += "not-ready" }
+        val entered = enterGeneration(
+            acceptance, 12_000, LocalPolishBudget.SHIPPED, acceptedAtMs = 0, nowMs = { 3_000 },
+            onClaimed = { order += "claimed" },
+            arm = { hardMs ->
+                assertEquals("the acceptance deadline is claimed before the generation one exists", EngineDeadline.State.CANCELLED, acceptance.current)
+                order += "armed $hardMs"
+                deadline.arm(hardMs) { order += "timeout" }
+            },
+        )
+        assertTrue(entered is GenerationEntry.Armed)
+        assertEquals("the generation deadline keeps the acceptance expiry", listOf("claimed", "armed 9000"), order)
+        assertEquals(7_000, (entered as GenerationEntry.Armed).cooperativeMs)
+        // A late acceptance timer never acts.
+        scheduler.queue.removeAt(0).second.run()
+        assertEquals(listOf("claimed", "armed 9000"), order)
+
+        // The acceptance expiry won first: nothing is claimed or armed.
+        val (lateDeadline, lateScheduler) = deadline()
+        val expired = lateDeadline.arm(12_000) { }
+        lateScheduler.fireAll()
+        var armed = 0
+        var claimed = 0
+        val lost = enterGeneration(expired, 12_000, LocalPolishBudget.SHIPPED, 0, { 3_000 }, onClaimed = { claimed++ }, arm = { armed++; lateDeadline.arm(it) { } })
+        assertEquals(GenerationEntry.Lost, lost)
+        assertEquals(0, armed)
+        assertEquals(0, claimed)
+    }
+
+    @Test fun aThrowingGenerationArmAfterTheClaimIsSettledOnce() {
+        val (deadline, _) = deadline()
+        val acceptance = deadline.arm(12_000) { }
+        val settlement = RequestSettlement(acceptance)
+        val entered = enterGeneration(
+            acceptance, 12_000, LocalPolishBudget.SHIPPED, 0, { 1_000 },
+            onClaimed = settlement::claimedForGeneration,
+            arm = { throw java.util.concurrent.RejectedExecutionException("scheduler shut down") },
+        )
+        assertEquals(GenerationEntry.ArmFailed, entered)
+        assertTrue("the worker owns the request and answers it", settlement.owned)
+        assertTrue("its one delivery claim succeeds", settlement.claim())
+    }
+
+    @Test fun aLateClaimPastEitherDeadlineIsRefused() {
+        val (deadline, _) = deadline()
+        var armed = 0
+        fun enter(acceptance: EngineDeadline.Handle?, budget: LocalPolishBudget, now: Long) =
+            enterGeneration(acceptance, 12_000, budget, 0, { now }, onClaimed = { }, arm = { armed++; deadline.arm(it) { } })
+        // A late scheduler let the claim win after the acceptance deadline was due.
+        assertEquals(GenerationEntry.Refused(12_000), enter(deadline.arm(12_000) { }, budget(20_000, 22_000), 12_000))
+        // The effective hard deadline is due.
+        assertEquals(GenerationEntry.Refused(2_001), enter(null, LocalPolishBudget.fromOverride("1"), 2_001))
+        // Too little cooperative time.
+        assertEquals(GenerationEntry.Refused(8_500), enter(deadline.arm(12_000) { }, LocalPolishBudget.SHIPPED, 8_500))
+        assertEquals("nothing was armed", 0, armed)
+    }
+
+    @Test fun aHardTimerWinnerKeepsTheCountUntilTheProcessEnds() {
+        val (deadline, scheduler) = deadline()
+        val acceptance = deadline.arm(12_000) { }
+        val settlement = RequestSettlement(acceptance)
+        settlement.claimedForGeneration()
+        assertTrue(acceptance.cancel())
+        // The generation expiry wins its handle and pauses before it poisons.
+        val generation = deadline.arm(9_000) { }
+        settlement.generationArmed(generation)
+        scheduler.queue.last().second.run()
+        assertFalse("the worker cannot claim it back", settlement.claim())
+        var released = 0
+        settlement.finish { released++ }
+        assertEquals("the count and entry stay with the expiry", 0, released)
+
+        // The healthy path: the worker claims and releases.
+        val healthy = RequestSettlement(deadline.arm(12_000) { })
+        assertTrue(healthy.claim())
+        healthy.finish { released++ }
+        assertEquals(1, released)
+        // A request with no deadline (cloud, Off) is the worker's from the start.
+        val cloud = RequestSettlement(null)
+        cloud.finish { released++ }
+        assertEquals(2, released)
+    }
+
+    /**
+     * Drift Guard, #632 source shape: the acceptance deadline is armed in `accept` from the shipped budget with the
+     * rollback decision, the worker checks it first and hands off only through `enterGeneration`, and the settlement
+     * decides the `finally`. MUTATION: removing the arm makes the device case answer only at the 15 s watchdog.
+     */
+    @Test fun theAcceptanceDeadlineIsWiredIntoAcceptAndWork() {
+        val source = java.io.File("src/main/java/com/envi/wispr/polish/PolishService.kt").readText()
+        val accept = source.substringAfter("private fun accept(").substringBefore("\n        override fun warmUpWithPolicy(")
+        val arm = accept.indexOf("deadline.arm(LocalPolishBudget.forModel(effectivePolicy.model).hardMs)")
+        assertTrue("armed from the shipped budget, before the request is queued", arm >= 0 && arm < accept.indexOf("executor.execute {"))
+        assertTrue("the rollback asks who owns the request", accept.contains("if (!settleSubmissionFailure(acceptance)) return"))
+        val work = source.substringAfter("private fun work(").substringBefore("\n    /**")
+        assertTrue("the worker checks the deadline before anything else", work.contains(") {\n        // The acceptance expiry already answered") && work.contains("if (!beginLocalWork(acceptance)) return"))
+        assertTrue("the only hand-off to generation", work.contains("enterGeneration(") && !work.contains("deadline.arm(budget.hardMs)"))
+        assertTrue("the settlement decides the finally", work.contains("settlement.finish {"))
+    }
 }

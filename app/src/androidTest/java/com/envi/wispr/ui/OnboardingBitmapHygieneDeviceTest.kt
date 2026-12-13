@@ -522,7 +522,7 @@ class OnboardingBitmapHygieneDeviceTest {
                 stageStep.value = OnboardingStage.DEMO.ordinal
             }
         }
-        assertEquals("Expected 29 weak icon references from DEMO", 29, weakIcons.size)
+        assertEquals("Expected two weak references per demo icon", 29 * 2, weakIcons.size)
 
         // 4. Background the Activity (ON_STOP) while keeping it alive, and assert BEFORE returning to STARTED.
         compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)

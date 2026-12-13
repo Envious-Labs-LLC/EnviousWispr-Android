@@ -5,8 +5,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.os.IBinder
+import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import com.envi.wispr.debug.DebugLogger
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -193,6 +196,125 @@ class PolishServiceDeviceTest {
             assertEquals(false, outcome.processing?.acceptedLocalText)
         }
         DebugLogger.log("S1DeviceTest", "requested=${backend.wire} qualification=${result.status} reason=${outcome.reason} actual=${outcome.processing?.backend}")
+    }
+
+
+    // --- #632: the engine answers within 12 s of acceptance even behind a slow model load. A debug-only file
+    // (`polish-load-stall-ms`) stages the slow load inside the real load on the real runtime. Product Outcome: when
+    // these fail, a take after a slow load waits for the session's 15 s watchdog, or the engine ends its own process
+    // after a slow load. The file stretches the real load to the staged total, so the queue time is controlled as long
+    // as the real load is shorter; each case confirms the staged load ran and asserts its branch, so a real load
+    // longer than the staged one fails as the wrong branch, never passes.
+
+    private fun shell(command: String): String {
+        val descriptor = InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command)
+        return ParcelFileDescriptor.AutoCloseInputStream(descriptor).bufferedReader().use { it.readText() }
+    }
+
+    private fun polishPid(): String = shell("pidof com.envi.wispr:polish").trim()
+
+    private fun engineLog(): String = shell("logcat -d -s PolishService:*")
+
+    private class Timed(val outcome: PolishOutcome, val elapsedMs: Long)
+
+    private fun timedRequest(proxy: IPolishService, id: Long, literal: String = "please send the report to the whole team tomorrow morning"): Timed {
+        val done = CountDownLatch(1)
+        var answer: PolishOutcome? = null
+        val sentAt = SystemClock.elapsedRealtime()
+        proxy.polishRequest(id, literal, true, true, false, PolishPolicy.LocalS1(S1ControlSettings.DEFAULT), object : IPolishCallback.Stub() {
+            override fun onOutcome(result: PolishOutcome?) {
+                answer = result
+                done.countDown()
+            }
+        })
+        assertTrue("Request $id did not return its outcome", done.await(90, TimeUnit.SECONDS))
+        return Timed(checkNotNull(answer).also { assertEquals(id, it.requestId) }, SystemClock.elapsedRealtime() - sentAt)
+    }
+
+    /** Runs [block] on the connected engine with the staged files in place, then restores whatever was there. */
+    private fun staged(loadStallMs: Long, generationStallMs: Long?, block: (IPolishService, File, File) -> Unit) {
+        val directory = File(context.filesDir, "debug").apply { mkdirs() }
+        val loadStall = File(directory, "polish-load-stall-ms")
+        val stall = File(directory, "polish-stall-ms")
+        val budget = File(directory, "polish-deadline-ms")
+        val saved = listOf(loadStall, stall, budget).associateWith { it.takeIf(File::isFile)?.readBytes() }
+        try {
+            budget.delete()
+            loadStall.writeText(loadStallMs.toString())
+            if (generationStallMs == null) stall.delete() else stall.writeText(generationStallMs.toString())
+            shell("logcat -c")
+            val proxy = checkNotNull(connections.poll(10, TimeUnit.SECONDS)) { "Initial connection was not recorded" }
+            assertFalse("The engine must start without a resident model", proxy.isLocalModelReady)
+            proxy.warmUpWithPolicy(PolishPolicy.LocalS1(S1ControlSettings.DEFAULT))
+            block(proxy, loadStall, stall)
+        } finally {
+            saved.forEach { (file, bytes) -> if (bytes == null) file.delete() else file.writeBytes(bytes) }
+        }
+    }
+
+    private fun assertStagedLoadRan(loadStallMs: Long) {
+        assertTrue("The staged load never ran, so this case proves nothing", engineLog().contains("Debug load stall: load held to ${loadStallMs}ms"))
+    }
+
+    @Test fun aSlowLoadIsAnsweredNotReadyBeforeTheWatchdog() = staged(13_000, null) { proxy, _, _ ->
+        val pid = polishPid()
+        val timed = timedRequest(proxy, 201)
+        assertStagedLoadRan(13_000)
+        assertEquals(PolishReason.LOCAL_NOT_READY, timed.outcome.reason)
+        assertTrue("Answered ${timed.elapsedMs} ms after the call; the engine owes an answer by 12 s", timed.elapsedMs <= 12_800)
+        assertTrue("The words survive", timed.outcome.text.lowercase().contains("report"))
+        val measured = checkNotNull(timed.outcome.diagnostics) { "The not-ready answer must carry its queue time" }
+        assertTrue("queueMs=${measured.queueMs}", measured.queueMs >= 12_000)
+        assertNull("Nothing was generated", measured.generationMs)
+        assertTrue(engineLog().contains("acceptance deadline expired for request 201"))
+        // The load was never killed: the same process finishes it and polishes the next request.
+        val next = timedRequest(proxy, 202)
+        assertEquals("The follow-up is served by the load that kept running", PolishReason.POLISHED, next.outcome.reason)
+        assertEquals("No process was ended", pid, polishPid())
+        DebugLogger.log("S1DeviceTest", "632 caseA elapsed=${timed.elapsedMs} queue=${measured.queueMs} next=${next.elapsedMs}")
+    }
+
+    @Test fun aShortRemainderSkipsGenerationAndKeepsTheProcess() = staged(8_500, 30_000) { proxy, _, stall ->
+        val pid = polishPid()
+        val timed = timedRequest(proxy, 211)
+        assertStagedLoadRan(8_500)
+        val log = engineLog()
+        val measured = checkNotNull(timed.outcome.diagnostics)
+        assertTrue("Wrong branch: queueMs=${measured.queueMs} means the acceptance deadline answered, not the gate", measured.queueMs < 12_000)
+        assertEquals(PolishReason.LOCAL_NOT_READY, timed.outcome.reason)
+        assertTrue("The gate refused at native entry", log.contains("Local polish generation skipped"))
+        assertFalse("Generation (and its staged stall) never started", log.contains("Debug stall of 30000ms before local generation"))
+        assertNull(measured.generationMs)
+        assertTrue("The freshly loaded model stays loaded", proxy.isLocalModelReady)
+        stall.delete()
+        val next = timedRequest(proxy, 212)
+        assertEquals(PolishReason.POLISHED, next.outcome.reason)
+        assertEquals("No process was ended", pid, polishPid())
+        DebugLogger.log("S1DeviceTest", "632 caseB elapsed=${timed.elapsedMs} queue=${measured.queueMs}")
+    }
+
+    @Test fun aModestLoadStillPolishesWithinTheAcceptanceBudget() = staged(3_000, null) { proxy, _, _ ->
+        val timed = timedRequest(proxy, 221)
+        assertStagedLoadRan(3_000)
+        assertEquals(PolishReason.POLISHED, timed.outcome.reason)
+        assertTrue("Answered ${timed.elapsedMs} ms after the call", timed.elapsedMs < 12_000)
+        assertTrue(checkNotNull(timed.outcome.diagnostics).queueMs >= 3_000)
+        DebugLogger.log("S1DeviceTest", "632 caseC elapsed=${timed.elapsedMs}")
+    }
+
+    @Test fun aWedgedGenerationAfterAQueueStillExpiresAtTheAcceptanceDeadline() = staged(6_000, 30_000) { proxy, loadStall, stall ->
+        val timed = timedRequest(proxy, 231)
+        assertStagedLoadRan(6_000)
+        assertTrue("The hand-off happened and generation was staged", engineLog().contains("Debug stall of 30000ms before local generation"))
+        assertEquals(PolishReason.LOCAL_TIMEOUT, timed.outcome.reason)
+        assertTrue("Answered ${timed.elapsedMs} ms after the call; queue time must count against the 12 s", timed.elapsedMs <= 12_800)
+        assertTrue("The words survive", timed.outcome.text.lowercase().contains("report"))
+        loadStall.delete()
+        stall.delete()
+        val fresh = checkNotNull(connections.poll(30, TimeUnit.SECONDS)) { "The timed-out engine never came back" }
+        fresh.warmUpWithPolicy(PolishPolicy.LocalS1(S1ControlSettings.DEFAULT))
+        assertEquals(PolishReason.POLISHED, timedRequest(fresh, 232).outcome.reason)
+        DebugLogger.log("S1DeviceTest", "632 caseD elapsed=${timed.elapsedMs}")
     }
 
 }

@@ -168,7 +168,7 @@ and `docs/internal/`, so a clone gets the guards and none of their reasoning:
 | Lives in | Tracked? | What is lost |
 |---|---|---|
 | `scripts/` | yes | — |
-| `.claude/rules/workflow-process.md` | **no** | the ten-step process, the four lanes, definition-of-done, and every rule that explains why each guard exists (`grep -c '^## RULE:' .claude/rules/workflow-process.md`) |
+| `.claude/rules/workflow-process.md` & `review-loop.md` | **no** | the ten-step process and definition-of-done (`workflow-process.md`), plus the four lanes (`FACT: lanes`) and Codex review-gate rules (`review-loop.md`) |
 | `.claude/settings.json` | **no** | the registration that arms the PreToolUse and SessionEnd guards, reproduced above |
 | `core.hooksPath` | n/a, it is local config | the commit check, until `git config core.hooksPath scripts/githooks` is run |
 | `.claude/knowledge/` | **no** | its whole contents (`find .claude/knowledge -type f \| wc -l`) |

@@ -66,8 +66,9 @@ Phone findings come back as fixes on the same branch and go round again from run
 ## Before a Codex review
 
 State plainly what you checked, and run the grep that would find a scattered or duplicate owner, BEFORE
-asking Codex (`.claude/rules/workflow-process.md` RULE: self-review-and-grep-before-codex). This is a rule,
-not yet a mechanical gate on this repo (see `dev-hygiene-port-plan.md`).
+asking Codex (`.claude/rules/review-loop.md` RULE: self-review-and-grep-before-codex). Pre-Codex
+dirty-tree, diff-growth/scope, and Round 2+ `Finding-triage:` / Anti-Hydra gates are mechanically
+enforced by `scripts/hooks/command-safety.py` (and the unified global review gate hook).
 
 ## Fresh clone setup
 

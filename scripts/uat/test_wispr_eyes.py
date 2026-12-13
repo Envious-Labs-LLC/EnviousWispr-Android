@@ -3891,6 +3891,89 @@ def test_issue_440_uat_reliability():
                   eyes._main(["clipboard", "hello", "world", "--bad-flag"]) == 2)
             check("CLI downloads rejects unknown flag",
                   eyes._main(["downloads", "--bad-flag"]) == 2)
+
+            # launch_emulator defaults & GPU flag handling
+            check("DEFAULT_AVD and PLAY_AVD point to EnviousWispr_Android_17",
+                  eyes.DEFAULT_AVD == "EnviousWispr_Android_17" and eyes.PLAY_AVD == "EnviousWispr_Android_17")
+            check("EMULATOR_GPU defaults to host", eyes.EMULATOR_GPU == "host")
+
+            launched_cmds = []
+            saved_launch_attrs = {
+                "devices": eyes.devices,
+                "_run": eyes._run,
+                "_grpc": eyes._grpc,
+                "device": eyes.device,
+                "_rest_host_mic_off": eyes._rest_host_mic_off,
+                "Popen": eyes.subprocess.Popen,
+                "access": eyes.os.access,
+                "sleep": eyes.time.sleep,
+            }
+            saved_gpu_env = os.environ.get("EW_EMULATOR_GPU")
+            try:
+                boot_polls = {"n": 0}
+                def fake_launch_devices():
+                    return [] if boot_polls["n"] == 0 else [(eyes.EMULATOR_SERIAL, "device")]
+                def fake_launch_run(cmd, timeout=60):
+                    if cmd[:4] == [eyes.ADB, "-s", eyes.EMULATOR_SERIAL, "shell"] and "sys.boot_completed" in cmd[4]:
+                        boot_polls["n"] += 1
+                        return 0, "1\n", ""
+                    return 0, "", ""
+                class DummyProc:
+                    pid = 99999
+                def fake_popen(cmd, **kwargs):
+                    launched_cmds.append(cmd)
+                    return DummyProc()
+
+                eyes.devices = fake_launch_devices
+                eyes._run = fake_launch_run
+                eyes._grpc = lambda method, payload=None, stdin_path=None, timeout=120: {"version": "37.3.10.0"}
+                eyes.device = lambda s=None: eyes.EMULATOR_SERIAL
+                eyes._rest_host_mic_off = lambda: "host microphone already off"
+                eyes.subprocess.Popen = fake_popen
+                eyes.os.access = lambda p, m: True
+                eyes.time.sleep = lambda s: None
+
+                os.environ.pop("EW_EMULATOR_GPU", None)
+                boot_polls["n"] = 0
+                out_default = eyes.launch_emulator()
+                check("launch_emulator uses -gpu host, -no-boot-anim, -allow-host-audio, -grpc 8554 by default",
+                      len(launched_cmds) == 1 and launched_cmds[-1] == [
+                          eyes.EMULATOR_BIN, "-avd", "EnviousWispr_Android_17",
+                          "-gpu", "host", "-no-boot-anim", "-allow-host-audio", "-grpc", "8554",
+                      ] and "(host)" in out_default,
+                      (launched_cmds, out_default))
+
+                os.environ["EW_EMULATOR_GPU"] = "swiftshader_indirect"
+                boot_polls["n"] = 0
+                eyes.launch_emulator(avd="EnviousWispr_Android_16")
+                check("launch_emulator honors EW_EMULATOR_GPU env override",
+                      len(launched_cmds) == 2 and launched_cmds[-1] == [
+                          eyes.EMULATOR_BIN, "-avd", "EnviousWispr_Android_16",
+                          "-gpu", "swiftshader_indirect", "-no-boot-anim", "-allow-host-audio", "-grpc", "8554",
+                      ],
+                      launched_cmds)
+
+                boot_polls["n"] = 0
+                eyes.launch_emulator(avd="EnviousWispr_Android_33", gpu="auto")
+                check("launch_emulator explicit gpu= parameter overrides EW_EMULATOR_GPU",
+                      len(launched_cmds) == 3 and launched_cmds[-1] == [
+                          eyes.EMULATOR_BIN, "-avd", "EnviousWispr_Android_33",
+                          "-gpu", "auto", "-no-boot-anim", "-allow-host-audio", "-grpc", "8554",
+                      ],
+                      launched_cmds)
+            finally:
+                if saved_gpu_env is None:
+                    os.environ.pop("EW_EMULATOR_GPU", None)
+                else:
+                    os.environ["EW_EMULATOR_GPU"] = saved_gpu_env
+                eyes.devices = saved_launch_attrs["devices"]
+                eyes._run = saved_launch_attrs["_run"]
+                eyes._grpc = saved_launch_attrs["_grpc"]
+                eyes.device = saved_launch_attrs["device"]
+                eyes._rest_host_mic_off = saved_launch_attrs["_rest_host_mic_off"]
+                eyes.subprocess.Popen = saved_launch_attrs["Popen"]
+                eyes.os.access = saved_launch_attrs["access"]
+                eyes.time.sleep = saved_launch_attrs["sleep"]
         finally:
             if saved_agent_env is None:
                 os.environ.pop("WISPR_AGENT", None)

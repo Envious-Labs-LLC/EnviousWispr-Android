@@ -16,6 +16,7 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasAnySibling
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -117,14 +118,14 @@ class Eg1LocalPolishUiDeviceTest {
         compose.onNodeWithText("Email").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Automatic").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Change").assertDoesNotExist()
-        compose.onNodeWithText("Turn spoken thoughts into finished text").assertDoesNotExist()
+        compose.onNodeWithText(LocalPolishBenchmarkFacts.CARD_TITLE).assertDoesNotExist()
 
         eg1Tile.performScrollTo().performClick()
 
         compose.onNode(modelTile("EG-1 Micro")).assertIsSelected()
         compose.onNode(modelTile("S1-mini") and hasText("Active")).assertIsNotSelected()
         compose.onNodeWithText("Casual").assertDoesNotExist()
-        compose.onNodeWithText("Turn spoken thoughts into finished text").assertDoesNotExist()
+        compose.onNodeWithText(LocalPolishBenchmarkFacts.CARD_TITLE).assertDoesNotExist()
         // #531: model files (607.4 MB) plus the engine cache MNN builds (weights 700.0 MB, saved prompts, scratch).
         compose.onNodeWithText("1.4 GB on this phone").assertIsDisplayed()
         compose.onNodeWithText("Envious Labs").assertIsDisplayed()
@@ -183,19 +184,19 @@ class Eg1LocalPolishUiDeviceTest {
             }
         }
 
-        compose.onNodeWithText("Android head-to-head").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText(LocalPolishBenchmarkFacts.CAPTION).performScrollTo().assertIsDisplayed()
-        val measureHeader = compose.onNodeWithText("Measure").performScrollTo().assertIsDisplayed()
-        val s1Header = compose.onNode(hasText("S1-mini") and hasAnySibling(hasText("Measure")))
+        compose.onNodeWithText(LocalPolishBenchmarkFacts.CARD_TITLE).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(LocalPolishBenchmarkFacts.METHODOLOGY_BODY).assertDoesNotExist()
+        compose.onNodeWithText("TBD").assertDoesNotExist()
+
+        val s1Header = compose.onNode(hasText("S1-mini") and hasAnySibling(hasText("EG-1 Micro")) and !isTab)
             .performScrollTo()
             .assertIsDisplayed()
-        val eg1Header = compose.onNode(hasText("EG-1 Micro") and hasAnySibling(hasText("Measure")))
+        val eg1Header = compose.onNode(hasText("EG-1 Micro") and hasAnySibling(hasText("S1-mini")) and !isTab)
             .performScrollTo()
             .assertIsDisplayed()
-        val measureHeaderLeft = measureHeader.fetchSemanticsNode().boundsInRoot.left
-        val s1HeaderLeft = s1Header.fetchSemanticsNode().boundsInRoot.left
-        val eg1HeaderLeft = eg1Header.fetchSemanticsNode().boundsInRoot.left
-        assertTrue("Columns should appear left-to-right", measureHeaderLeft < s1HeaderLeft && s1HeaderLeft < eg1HeaderLeft)
+        val s1HeaderCenterX = s1Header.fetchSemanticsNode().boundsInRoot.center.x
+        val eg1HeaderCenterX = eg1Header.fetchSemanticsNode().boundsInRoot.center.x
+        assertTrue("Columns should appear left-to-right", s1HeaderCenterX < eg1HeaderCenterX)
 
         for (row in LocalPolishBenchmarkFacts.rows) {
             val measureNode = compose.onNodeWithText(row.measure).performScrollTo().assertIsDisplayed()
@@ -210,9 +211,17 @@ class Eg1LocalPolishUiDeviceTest {
             val eg1Bounds = eg1Node.fetchSemanticsNode().boundsInRoot
             assertTrue("S1-mini value ${row.s1Mini} should align vertically with ${row.measure}", abs(s1Bounds.center.y - measureBounds.center.y) < 20f)
             assertTrue("EG-1 Micro value ${row.eg1Micro} should align vertically with ${row.measure}", abs(eg1Bounds.center.y - measureBounds.center.y) < 20f)
-            assertTrue("S1-mini value ${row.s1Mini} should sit under S1-mini column", abs(s1Bounds.left - s1HeaderLeft) < 5f)
-            assertTrue("EG-1 Micro value ${row.eg1Micro} should sit under EG-1 Micro column", abs(eg1Bounds.left - eg1HeaderLeft) < 5f)
+            assertTrue("S1-mini value ${row.s1Mini} should center under S1-mini column", abs(s1Bounds.center.x - s1HeaderCenterX) < 12f)
+            assertTrue("EG-1 Micro value ${row.eg1Micro} should center under EG-1 Micro column", abs(eg1Bounds.center.x - eg1HeaderCenterX) < 12f)
         }
-        compose.onNodeWithText("TBD").assertDoesNotExist()
+
+        compose.onNodeWithContentDescription(LocalPolishBenchmarkFacts.METHODOLOGY_BUTTON_DESCRIPTION)
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performClick()
+        compose.onNodeWithText(LocalPolishBenchmarkFacts.METHODOLOGY_TITLE).assertIsDisplayed()
+        compose.onNodeWithText(LocalPolishBenchmarkFacts.METHODOLOGY_BODY).assertIsDisplayed()
+        compose.onNodeWithText("OK").performClick()
+        compose.onNodeWithText(LocalPolishBenchmarkFacts.METHODOLOGY_BODY).assertDoesNotExist()
     }
 }

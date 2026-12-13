@@ -2,21 +2,26 @@ package com.envi.wispr.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Card
@@ -43,16 +48,24 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.envi.wispr.models.ModelDownloadPolicy
 import com.envi.wispr.models.ModelFootprint
 import com.envi.wispr.models.ModelHealth
 import com.envi.wispr.ui.theme.brandButtonColors
 import com.envi.wispr.ui.theme.brandCardBorder
+import com.envi.wispr.ui.theme.brandReadyColor
+import com.envi.wispr.ui.theme.brandReadyTextColor
 import com.envi.wispr.models.ModelDeliveryWorker
 import com.envi.wispr.models.ModelUiAction
 import com.envi.wispr.models.ModelUiState
@@ -227,12 +240,21 @@ internal fun LocalPolishDeliveryActions(
 }
 
 /**
+ * Which local polish model won a measured comparison metric.
+ */
+internal enum class LocalPolishWinner {
+    S1_MINI,
+    EG1_MICRO,
+}
+
+/**
  * Measured head-to-head benchmark row comparing S1-mini and EG-1 Micro.
  */
 internal data class LocalPolishBenchmarkRow(
     val measure: String,
     val s1Mini: String,
     val eg1Micro: String,
+    val winner: LocalPolishWinner,
 )
 
 /**
@@ -241,50 +263,189 @@ internal data class LocalPolishBenchmarkRow(
  * Receipt: artifact:enviouswispr-android/20261213-092727-eg1-s1-head-to-head-bench-7a41/RESULTS.md
  * - Quality (n=4,352: 1,462 English, 2,890 across 10 other languages; S1-mini vs EG-1 Micro):
  *   English 86.8% -> 87% vs 91.4% -> 91%; other languages 58.6% -> 59% vs 68.6% -> 69%.
- * - Polish time (paired ABBA 40-case short dictation p50 across Galaxy S24, Galaxy A26 5G, and Pixel 8):
+ * - Short polish time (paired ABBA 40-case short dictation p50 across Galaxy S24, Galaxy A26 5G, and Pixel 8):
  *   S1-mini 0.831s to 1.181s -> 0.8 to 1.2 s; EG-1 Micro 1.283s to 2.198s -> 1.3 to 2.2 s.
  */
 internal object LocalPolishBenchmarkFacts {
-    const val CAPTION =
-        "Quality scores come from 4,352 benchmark dictations run on a Mac (1,462 English, 2,890 across 10 other languages). Polish time is the per-phone median for 40 short dictations on Galaxy S24, Galaxy A26 5G, and Pixel 8; longer dictations take longer."
+    const val CARD_TITLE = "vs S1-mini"
+    const val METHODOLOGY_TITLE = "How we tested"
+    const val METHODOLOGY_BUTTON_DESCRIPTION = "How we tested"
+    const val METHODOLOGY_BODY =
+        "Quality scores come from 4,352 benchmark dictations run on a Mac (1,462 English, 2,890 across 10 other languages).\n\nShort polish time is the per-phone median for 40 short dictations on Galaxy S24, Galaxy A26 5G, and Pixel 8. Longer dictations take longer."
 
     val rows: List<LocalPolishBenchmarkRow> = listOf(
-        LocalPolishBenchmarkRow(measure = "English quality", s1Mini = "87%", eg1Micro = "91%"),
-        LocalPolishBenchmarkRow(measure = "Other languages", s1Mini = "59%", eg1Micro = "69%"),
-        LocalPolishBenchmarkRow(measure = "Polish time", s1Mini = "0.8 to 1.2 s", eg1Micro = "1.3 to 2.2 s"),
+        LocalPolishBenchmarkRow(measure = "English", s1Mini = "87%", eg1Micro = "91%", winner = LocalPolishWinner.EG1_MICRO),
+        LocalPolishBenchmarkRow(measure = "Other languages", s1Mini = "59%", eg1Micro = "69%", winner = LocalPolishWinner.EG1_MICRO),
+        LocalPolishBenchmarkRow(measure = "Short polish", s1Mini = "0.8 to 1.2 s", eg1Micro = "1.3 to 2.2 s", winner = LocalPolishWinner.S1_MINI),
     )
+}
+
+private enum class BenchmarkHighlight {
+    NONE,
+    QUALITY,
+    SPEED,
+}
+
+@Composable
+private fun BenchmarkCell(
+    text: String,
+    highlight: BenchmarkHighlight,
+    isDark: Boolean,
+) {
+    when (highlight) {
+        BenchmarkHighlight.NONE -> Text(
+            text = text,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+
+        BenchmarkHighlight.QUALITY -> Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.16f else 0.12f),
+        ) {
+            Text(
+                text = text,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.SemiBold,
+                color = if (isDark) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onPrimaryContainer,
+                textAlign = TextAlign.Center,
+            )
+        }
+
+        BenchmarkHighlight.SPEED -> Surface(
+            shape = CircleShape,
+            color = brandReadyColor().copy(alpha = if (isDark) 0.15f else 0.12f),
+        ) {
+            Text(
+                text = text,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.SemiBold,
+                color = brandReadyTextColor(),
+                textAlign = TextAlign.Center,
+            )
+        }
+    }
 }
 
 @Composable
 internal fun Eg1Strengths() {
+    var showMethodology by rememberSaveable { mutableStateOf(false) }
+    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
         border = brandCardBorder(),
     ) {
-        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Turn spoken thoughts into finished text", style = MaterialTheme.typography.titleSmall)
-            Text(
-                "Drops filler, fixes grammar and punctuation, and follows mid-sentence corrections. It formats emails and spoken lists while keeping your meaning.",
-                style = MaterialTheme.typography.bodySmall,
-            )
-            HorizontalDivider()
-            Text("Android head-to-head", style = MaterialTheme.typography.titleSmall)
-            Text(LocalPolishBenchmarkFacts.CAPTION, style = MaterialTheme.typography.bodySmall)
-            val tableRows = listOf(
-                LocalPolishBenchmarkRow(measure = "Measure", s1Mini = "S1-mini", eg1Micro = "EG-1 Micro"),
-            ) + LocalPolishBenchmarkFacts.rows
-            tableRows.forEachIndexed { index, row ->
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = LocalPolishBenchmarkFacts.CARD_TITLE,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                IconButton(
+                    onClick = { showMethodology = true },
+                    modifier = Modifier.semantics {
+                        contentDescription = LocalPolishBenchmarkFacts.METHODOLOGY_BUTTON_DESCRIPTION
+                    },
+                ) {
+                    Surface(
+                        modifier = Modifier.size(28.dp),
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = "?",
+                                modifier = Modifier.clearAndSetSemantics {},
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().semantics {}.padding(bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Spacer(Modifier.weight(1.15f))
+                Text(
+                    text = "S1-mini",
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+                Text(
+                    text = "EG-1 Micro",
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+            }
+            for (row in LocalPolishBenchmarkFacts.rows) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
                 Row(
-                    Modifier.fillMaxWidth().semantics {},
+                    modifier = Modifier.fillMaxWidth().semantics {}.padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    val style = if (index == 0) MaterialTheme.typography.labelMedium else MaterialTheme.typography.bodySmall
-                    Text(row.measure, Modifier.weight(1.35f), style = style)
-                    Text(row.s1Mini, Modifier.weight(1f), style = style)
-                    Text(row.eg1Micro, Modifier.weight(1f), style = style)
+                    Text(
+                        text = row.measure,
+                        modifier = Modifier.weight(1.15f),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                        BenchmarkCell(
+                            text = row.s1Mini,
+                            highlight = if (row.winner == LocalPolishWinner.S1_MINI) BenchmarkHighlight.SPEED else BenchmarkHighlight.NONE,
+                            isDark = isDark,
+                        )
+                    }
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                        BenchmarkCell(
+                            text = row.eg1Micro,
+                            highlight = if (row.winner == LocalPolishWinner.EG1_MICRO) BenchmarkHighlight.QUALITY else BenchmarkHighlight.NONE,
+                            isDark = isDark,
+                        )
+                    }
                 }
             }
         }
+    }
+
+    if (showMethodology) {
+        AlertDialog(
+            onDismissRequest = { showMethodology = false },
+            title = { Text(LocalPolishBenchmarkFacts.METHODOLOGY_TITLE) },
+            text = {
+                Text(
+                    text = LocalPolishBenchmarkFacts.METHODOLOGY_BODY,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { showMethodology = false }) {
+                    Text("OK")
+                }
+            },
+        )
     }
 }
 

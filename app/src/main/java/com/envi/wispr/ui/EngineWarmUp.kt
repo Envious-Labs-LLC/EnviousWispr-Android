@@ -27,9 +27,9 @@ import kotlinx.coroutines.withContext
  * app, and the founder's phone pass of build 121 named that as the thing that makes people uninstall.
  * Binding the two services makes each load in its own process (`AsrService.onCreate` initialises the
  * recogniser; `warmUpWithPolicy` loads the polish model the user's policy needs), the same warm-at-
- * connect the session owner does, only earlier: while the user reads the permissions and grants them.
+ * connect the session owner does, only earlier: once required permissions are granted (#631).
  *
- * Held only while setup's permissions and practice screens are on screen, then released; setup is the
+ * Held only while setup's ready permissions, demo, and practice screens are on screen, then released; setup is the
  * user acting, not idle (`architecture-rules.md` RULE: no-idle-cost). A take holds both models only while it
  * runs (RULE: isolate-limbs, #72); after it, only the speech model can stay, for the user's "Unload model after"
  * choice (`asr/SpeechModelKeepAlive`, #37).

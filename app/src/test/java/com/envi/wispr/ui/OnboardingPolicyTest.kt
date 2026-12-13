@@ -1,5 +1,6 @@
 package com.envi.wispr.ui
 
+import com.envi.wispr.device.DeviceTier
 import com.envi.wispr.history.TranscriptEntity
 import com.envi.wispr.insertion.InsertionResults
 import com.envi.wispr.paste.AccessibilityPermissionCheck
@@ -215,5 +216,67 @@ class OnboardingPolicyTest {
         assertFalse(isSettlementTargetAtDelivery(DictationTargetPin.NO_TARGET, null, null))
         assertTrue(isSettlementTargetAtDelivery(DictationTargetPin.PINNED, "com.whatsapp:id/entry", null))
         assertFalse(isSettlementTargetAtDelivery(DictationTargetPin.INSERTION_BUSY, "x", telegram))
+    }
+
+    /** #631: unready Permissions starts neither demo-icon loads nor engine warm-up; MID and STANDARD both pre-warm once ready. */
+    @Test fun demoIconAndEngineWarmUpGatesFollowPermissionsAndDeviceTier() {
+        assertEquals(
+            listOf(
+                OnboardingStage.WELCOME,
+                OnboardingStage.DOWNLOADS,
+                OnboardingStage.PERMISSIONS,
+                OnboardingStage.DEMO,
+                OnboardingStage.PRACTICE,
+            ),
+            OnboardingStage.entries,
+        )
+        assertEquals(
+            listOf(DeviceTier.BLOCKED, DeviceTier.MID, DeviceTier.STANDARD),
+            DeviceTier.entries,
+        )
+
+        val expectedIconLoads = setOf(
+            Triple(OnboardingStage.PERMISSIONS, true, false),
+            Triple(OnboardingStage.PERMISSIONS, true, true),
+            Triple(OnboardingStage.DEMO, false, true),
+            Triple(OnboardingStage.DEMO, true, true),
+        )
+        for (stage in OnboardingStage.entries) {
+            for (permissionsReady in listOf(false, true)) {
+                for (demoShowsApps in listOf(false, true)) {
+                    val cell = Triple(stage, permissionsReady, demoShowsApps)
+                    assertEquals(
+                        "shouldLoadOnboardingDemoIcons($cell)",
+                        cell in expectedIconLoads,
+                        shouldLoadOnboardingDemoIcons(stage, permissionsReady, demoShowsApps),
+                    )
+                }
+            }
+        }
+
+        val expectedWarmUps = setOf(
+            Triple(OnboardingStage.PERMISSIONS, true, DeviceTier.MID),
+            Triple(OnboardingStage.DEMO, false, DeviceTier.MID),
+            Triple(OnboardingStage.DEMO, true, DeviceTier.MID),
+            Triple(OnboardingStage.PRACTICE, false, DeviceTier.MID),
+            Triple(OnboardingStage.PRACTICE, true, DeviceTier.MID),
+            Triple(OnboardingStage.PERMISSIONS, true, DeviceTier.STANDARD),
+            Triple(OnboardingStage.DEMO, false, DeviceTier.STANDARD),
+            Triple(OnboardingStage.DEMO, true, DeviceTier.STANDARD),
+            Triple(OnboardingStage.PRACTICE, false, DeviceTier.STANDARD),
+            Triple(OnboardingStage.PRACTICE, true, DeviceTier.STANDARD),
+        )
+        for (stage in OnboardingStage.entries) {
+            for (permissionsReady in listOf(false, true)) {
+                for (tier in DeviceTier.entries) {
+                    val cell = Triple(stage, permissionsReady, tier)
+                    assertEquals(
+                        "shouldWarmOnboardingEngines($cell)",
+                        cell in expectedWarmUps,
+                        shouldWarmOnboardingEngines(stage, permissionsReady, tier),
+                    )
+                }
+            }
+        }
     }
 }

@@ -8,8 +8,9 @@ import java.io.File
 
 /** DRIFT GUARD for three founder findings on build 121 (2026-09-14), so a later edit cannot quietly undo them. */
 class OnboardingWiringTest {
-    private val screen = File("src/main/java/com/envi/wispr/ui/OnboardingScreen.kt").readText()
-    private val warmUp = File("src/main/java/com/envi/wispr/ui/EngineWarmUp.kt").readText()
+    private val screenFile = File("src/main/java/com/envi/wispr/ui/OnboardingScreen.kt")
+    private val warmUpFile = File("src/main/java/com/envi/wispr/ui/EngineWarmUp.kt")
+    private val screen = screenFile.readText()
 
     @Test
     fun backNeverSkipsSetupAndNeverDismissesIt() {
@@ -25,15 +26,22 @@ class OnboardingWiringTest {
 
     @Test
     fun theEnginesWarmWhileThePermissionsAndPracticeScreensShow() {
-        assertTrue(screen.contains("stage == OnboardingStage.PERMISSIONS || stage == OnboardingStage.DEMO || stage == OnboardingStage.PRACTICE"))
+        val stripped = codeOnly(listOf(screenFile, warmUpFile))
+        val screenCode = stripped.getValue(screenFile)
+        val warmUpCode = stripped.getValue(warmUpFile)
+        assertTrue(screenCode.contains("val permissionsReady = readiness.setupPermissionsReady(autoPaste)"))
+        assertTrue(screenCode.contains("val warming = shouldWarmOnboardingEngines(stage, permissionsReady, DeviceTier.current)"))
         // Started and stopped with the app, not only with the screen: Home or the lock releases both.
-        assertTrue(screen.contains("LifecycleStartEffect(warming)"))
-        assertTrue(screen.contains("if (warming) model.warmEngines()"))
-        assertTrue(screen.contains("onStopOrDispose { if (warming) model.coolEngines() }"))
+        assertTrue(screenCode.contains("LifecycleStartEffect(warming)"))
+        assertTrue(screenCode.contains("if (warming) model.warmEngines()"))
+        assertTrue(screenCode.contains("onStopOrDispose { if (warming) model.coolEngines() }"))
         // Both engines, by binding, in their own processes; the polish load follows the user's policy.
-        assertTrue(warmUp.contains("EngineBindings.bind(context, EngineBindings.Engine.SPEECH, speech, Context.BIND_AUTO_CREATE)"))
-        assertTrue(warmUp.contains("EngineBindings.bind(context, EngineBindings.Engine.POLISH, polish, Context.BIND_AUTO_CREATE)"))
-        assertTrue(warmUp.contains("warmUpWithPolicy(policy)"))
+        assertTrue(warmUpCode.contains("EngineBindings.bind(context, EngineBindings.Engine.SPEECH, speech, Context.BIND_AUTO_CREATE)"))
+        assertTrue(warmUpCode.contains("EngineBindings.bind(context, EngineBindings.Engine.POLISH, polish, Context.BIND_AUTO_CREATE)"))
+        assertTrue(warmUpCode.contains("warmUpWithPolicy(policy)"))
+        val stopBody = warmUpCode.substringAfter("fun stop()")
+        assertTrue("EngineWarmUp.stop() must unbind speech", stopBody.contains("if (speechBound) EngineBindings.unbind(speech)"))
+        assertTrue("EngineWarmUp.stop() must unbind polish", stopBody.contains("if (wasPolishBound) EngineBindings.unbind(polish)"))
     }
 
     @Test

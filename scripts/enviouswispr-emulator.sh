@@ -65,14 +65,18 @@ if [[ "$("$ADB" -s "$SERIAL" shell getprop ro.kernel.qemu 2>/dev/null | tr -d '\
 fi
 
 # Verify the EmulatorController gRPC endpoint is live before mutating or reporting readiness.
+RESTART_HINT="Stop $SERIAL and rerun EW_EMULATOR_SERIAL=$SERIAL EW_AVD_NAME=$AVD_NAME scripts/enviouswispr-emulator.sh"
+if [[ "$SERIAL" == "emulator-5554" ]]; then
+  RESTART_HINT="$RESTART_HINT (or wispr_eyes.launch_emulator(restart=True))"
+fi
 if command -v grpcurl >/dev/null 2>&1 && [[ -f "$SDK_ROOT/emulator/lib/emulator_controller.proto" ]]; then
   if ! grpcurl -plaintext -import-path "$SDK_ROOT/emulator/lib" -proto emulator_controller.proto \
       "localhost:$GRPC_PORT" android.emulation.control.EmulatorController/getStatus >/dev/null 2>&1; then
-    echo "Emulator $SERIAL is running without EmulatorController gRPC on localhost:$GRPC_PORT. Restart it (e.g. wispr_eyes.launch_emulator(restart=True))." >&2
+    echo "Emulator $SERIAL is running without EmulatorController gRPC on localhost:$GRPC_PORT. $RESTART_HINT." >&2
     exit 1
   fi
 elif ! python3 -c "import socket, sys; s = socket.create_connection(('127.0.0.1', int(sys.argv[1])), 2); s.close()" "$GRPC_PORT" >/dev/null 2>&1; then
-  echo "Emulator $SERIAL is running without a listener on localhost:$GRPC_PORT. Restart it (e.g. wispr_eyes.launch_emulator(restart=True))." >&2
+  echo "Emulator $SERIAL is running without a listener on localhost:$GRPC_PORT. $RESTART_HINT." >&2
   exit 1
 fi
 

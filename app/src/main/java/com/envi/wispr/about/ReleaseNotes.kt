@@ -51,7 +51,7 @@ internal object ReleaseNotes {
             date = "December 2026",
             lines = listOf(
                 "Added measured quality and speed benchmarks comparing S1-mini and EG-1 Micro on the AI Polish screen.",
-                "On-phone AI Polish handles slow starts more reliably without getting stuck.",
+                "If AI Polish is slow to start on your phone, the app stops waiting after 12 seconds.",
                 "Guided setup stays smoother on the permissions step.",
             ),
         ),

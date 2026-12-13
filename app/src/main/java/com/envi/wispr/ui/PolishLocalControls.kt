@@ -1,6 +1,8 @@
 package com.envi.wispr.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -437,6 +439,7 @@ internal fun Eg1Strengths() {
             text = {
                 Text(
                     text = LocalPolishBenchmarkFacts.METHODOLOGY_BODY,
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
                     style = MaterialTheme.typography.bodyMedium,
                 )
             },

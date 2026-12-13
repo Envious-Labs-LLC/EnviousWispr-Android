@@ -13,6 +13,8 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasAnyChild
 import androidx.compose.ui.test.hasAnySibling
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -200,10 +202,10 @@ class Eg1LocalPolishUiDeviceTest {
 
         for (row in LocalPolishBenchmarkFacts.rows) {
             val measureNode = compose.onNodeWithText(row.measure).performScrollTo().assertIsDisplayed()
-            val s1Node = compose.onNode(hasText(row.s1Mini) and hasAnySibling(hasText(row.measure)))
+            val s1Node = compose.onNode(hasText(row.s1Mini) and hasAnyAncestor(hasAnyChild(hasText(row.measure))))
                 .performScrollTo()
                 .assertIsDisplayed()
-            val eg1Node = compose.onNode(hasText(row.eg1Micro) and hasAnySibling(hasText(row.measure)))
+            val eg1Node = compose.onNode(hasText(row.eg1Micro) and hasAnyAncestor(hasAnyChild(hasText(row.measure))))
                 .performScrollTo()
                 .assertIsDisplayed()
             val measureBounds = measureNode.fetchSemanticsNode().boundsInRoot

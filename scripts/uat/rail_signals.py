@@ -5,8 +5,8 @@ The rail is a picture of the voice: each bar a pitch band, lowest in the middle,
 (#151). A spoken sentence proves it moves; it cannot prove it moves RIGHT, because nobody knows what
 the sentence's bars should be. A pure tone can: its band is known, so the bar that must light is known,
 and so is every bar that must not. This plays a set of such sounds into the emulator's microphone
-over the emulator's gRPC `injectAudio` channel (`device-testing.md` RULE:
-feed-emulator-audio-over-grpc-injectaudio-not-blackhole: the cable is the fallback, and touching the
+over the emulator's gRPC `injectAudio` channel (`emulator.md` RULE:
+drive-and-feed-the-emulator: the cable is the fallback, and touching the
 Mac's input devices while the emulator runs can kill its microphone for the session), screen-records
 the pill for each (RULE: record-the-screen-through-a-uat-take), cuts the recording into frames,
 measures every bar's height by its pixels, and judges each sound against what the rail should have

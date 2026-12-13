@@ -197,7 +197,7 @@ propagation; gRPC deadlines guide). We do not do it today: queue time is measure
   and the destroy-time close all queue on it (`:256`, `:300`, `:624`, `:659`).
 - **The request's timer starts at worker start.** `PolishService.kt:341-343`.
 - **Counter sites (closed set).** `activeLocalRequests`: `++` `:252`; `--` `:261` (submission rollback) and `:350`
-  (worker `releaseLocal`, guarded by `localReleased`). Hard expiry does not decrement (the process ends). Read by
+  (worker `releaseLocal`, guarded by `localReleased` (removed)). Hard expiry does not decrement (the process ends). Read by
   `onDestroy` `:605, :610`. `activeModelLoads`/`modelLoading`: `:654-655`, `:672-674`. `activeQualifications`:
   `:299`, `:302`, `:790`.
 - **Short budget kills.** A cooperative `null` from `generate` records `LOCAL_TIMEOUT` (`:868-870`); `work` routes
@@ -299,8 +299,8 @@ before each stage.
    at 12 800 ms after the request call. The debug cooperative override above the shipped pair (recipe step 3,
    hard 22 s) applies only after the hand-off; before it, the shipped 12 s acceptance deadline applies.
 5. **Debug staging (`loadModel`).** `debugLoadStall` (proposed) reads `files/debug/polish-load-stall-ms`
-   (proposed), debuggable builds only, bounded like `debugStall` (1..`MAX_OVERRIDE_MS`), logs `Debug load stall of
-   <n>ms before model load`, and sleeps on the worker
+   (proposed), debuggable builds only, bounded like `debugStall` (1..`MAX_OVERRIDE_MS`), stretches a real successful
+   load to that total duration from its start (logs `Debug load stall: load held to <n>ms`), sleeping on the worker
    inside the load's own 60 s deadline. It is the only way to stage a slow load on a phone or emulator whose load is
    fast; a release build never reads it.
 
@@ -599,7 +599,10 @@ Size estimate: about 60-90 production lines, 150-220 test lines.
 1. **The model still leaves after each take.** The owner unbinds `:polish` at take end and `onDestroy` kills the
    process while a load is still running (#344). On a phone whose load exceeds about 12 s, every take answers
    not-ready and the load never completes inside a take. Today the same kill happens at 15 s after the watchdog;
-   this change makes the answer earlier and honest but does not make such a phone polish. Fixing it needs a
+   this change makes the answer earlier and honest but does not make such a phone polish. A narrow band gets
+   worse (Codex code r1): a load finishing between about 12 s and 14 s followed by a short generation could still
+   polish before the 15 s watchdog on `origin/main`; now the take answers not-ready at 12 s, the owner unbinds and
+   the load is killed, so on a phone whose loads sit in that band every take falls back. Fixing it needs a
    residency or destroy-rule decision (outside #632's scope; owned by #621's memory design).
 2. **`MIN_GENERATION_MS` is a prediction.** 2 000 ms is based on S26 generation times. A short take with 1.5 s left
    that would have polished now gets deterministic text. Observable through `polish_queue_ms` and
@@ -613,6 +616,11 @@ Size estimate: about 60-90 production lines, 150-220 test lines.
    `onDestroy` is deciding can miss the kill check, as today. The new arm cannot make it worse: after the orderly
    branch's `deadlineScheduler.shutdownNow()` the arm throws and the request rolls back through
    `settleSubmissionFailure`. Ordering admission against destruction is a pre-existing lifecycle question, not #632's.
+6. **The not-ready answer still runs language detection.** It comes from the fallback lane, whose deterministic
+   cleanup uses the ML Kit detector. If the worker is stalled inside a cold detector initialization that holds the
+   detector's lock, the lane answer waits behind it and the 15 s watchdog can still win (Codex code r1, HYPOTHETICAL:
+   needs a multi-second detector initialization overlapping the 12 s expiry; it fails loudly as `WATCHDOG_TIMEOUT`
+   with the deterministic text). Device case A measures the lane answer with a cold detector.
 
 ## 14. Open questions
 

@@ -202,8 +202,9 @@ class PolishServiceDeviceTest {
     // --- #632: the engine answers within 12 s of acceptance even behind a slow model load. A debug-only file
     // (`polish-load-stall-ms`) stages the slow load inside the real load on the real runtime. Product Outcome: when
     // these fail, a take after a slow load waits for the session's 15 s watchdog, or the engine ends its own process
-    // after a slow load. Each case first confirms its staged load really ran, so a slow real load that lands on a
-    // different branch fails as the wrong branch, never passes.
+    // after a slow load. The file stretches the real load to the staged total, so the queue time is controlled as long
+    // as the real load is shorter; each case confirms the staged load ran and asserts its branch, so a real load
+    // longer than the staged one fails as the wrong branch, never passes.
 
     private fun shell(command: String): String {
         val descriptor = InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command)
@@ -252,7 +253,7 @@ class PolishServiceDeviceTest {
     }
 
     private fun assertStagedLoadRan(loadStallMs: Long) {
-        assertTrue("The staged load never ran, so this case proves nothing", engineLog().contains("Debug load stall of ${loadStallMs}ms before model load"))
+        assertTrue("The staged load never ran, so this case proves nothing", engineLog().contains("Debug load stall: load held to ${loadStallMs}ms"))
     }
 
     @Test fun aSlowLoadIsAnsweredNotReadyBeforeTheWatchdog() = staged(13_000, null) { proxy, _, _ ->

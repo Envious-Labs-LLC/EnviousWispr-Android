@@ -529,20 +529,22 @@ class PolishService : Service() {
     }
 
     /**
-     * Debug builds only: `files/debug/polish-load-stall-ms` holds the worker inside the model load, under the load's
-     * own deadline, for that many milliseconds (#632). It is the only way to stage a slow load on a phone whose load
-     * is fast, so the acceptance deadline and the minimum generation budget can be exercised against a real runtime
-     * (`device-testing.md` FACT: the-staged-polish-timeout). A release build never reads it; bounded like
-     * [debugStall].
+     * Debug builds only: `files/debug/polish-load-stall-ms` stretches a real, successful model load to that many
+     * milliseconds from its start (#632), under the load's own deadline, so the load's total duration is the staged
+     * value whatever the phone's real load time (when it is shorter). It is the only way to stage a slow load on a
+     * phone whose load is fast, so the acceptance deadline and the minimum generation budget are exercised against a
+     * real runtime at a controlled queue time (`device-testing.md` FACT: the-staged-polish-timeout). A release build
+     * never reads it; bounded like [debugStall].
      */
-    private fun debugLoadStall() {
+    private fun debugLoadStall(loadStartedAtMs: Long) {
         val debuggable = applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
         if (!debuggable) return
         val file = File(filesDir, "debug/polish-load-stall-ms")
         val stallMs = runCatching { file.takeIf(File::isFile)?.readText()?.trim()?.toLong() }.getOrNull() ?: return
         if (stallMs < 1L || stallMs > LocalPolishBudget.MAX_OVERRIDE_MS) return
-        DebugLogger.warn(TAG, "Debug load stall of ${stallMs}ms before model load")
-        Thread.sleep(stallMs)
+        val remainingMs = stallMs - (SystemClock.elapsedRealtime() - loadStartedAtMs)
+        DebugLogger.warn(TAG, "Debug load stall: load held to ${stallMs}ms (${remainingMs.coerceAtLeast(0L)}ms added)")
+        if (remainingMs > 0L) Thread.sleep(remainingMs)
     }
 
     /**
@@ -826,7 +828,6 @@ class PolishService : Service() {
             }
         }.getOrNull()
         try {
-            debugLoadStall()
             val selection = S1ModelSelector.resolve(this, modelDescriptor)
             if (selection == null) {
                 resident.clear(); activeRuntime?.close()
@@ -856,6 +857,7 @@ class PolishService : Service() {
                     loadTiming = S1LoadTiming(completedAt - started, completedAt, faults)
                     ProcessingBackend.fromWire(runtime.activeComputeUnit)
                 }
+                debugLoadStall(started)
                 val active = checkNotNull(activeRuntime)
                 lastLoadObservation = loaded.requested to (active.failedComputeUnits to active.initializationFailed)
                 val result = "${runtimeKind.identity} on ${loaded.backend.wire}"

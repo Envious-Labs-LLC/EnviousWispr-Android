@@ -9,18 +9,24 @@ LOCAL_PROPERTIES="$PROJECT_ROOT/local.properties"
 AVD_NAME="${EW_AVD_NAME:-EnviousWispr_Android_17}"
 SERIAL="${EW_EMULATOR_SERIAL:-emulator-5554}"
 GPU_MODE="${EW_EMULATOR_GPU:-host}"
+GPU_MODE="${GPU_MODE#"${GPU_MODE%%[![:space:]]*}"}"
+GPU_MODE="${GPU_MODE%"${GPU_MODE##*[![:space:]]}"}"
+if [[ -z "$GPU_MODE" ]]; then
+  echo "Refusing empty EW_EMULATOR_GPU." >&2
+  exit 2
+fi
 APK_PATH="$PROJECT_ROOT/app/build/outputs/apk/debug/app-debug.apk"
 
-# Fail closed on non-emulator serials (e.g. a connected physical phone). Compute gRPC port as
-# console port + 3000 (emulator-5554 -> 8554, matching wispr_eyes.GRPC_ENDPOINT).
-if [[ "$SERIAL" =~ ^emulator-([0-9]+)$ ]]; then
+# Fail closed on non-emulator serials (e.g. a connected physical phone). Require a decimal even
+# console port (5554..5680, no leading zero) and compute gRPC port = console + 3000.
+if [[ "$SERIAL" =~ ^emulator-([1-9][0-9]*)$ ]]; then
   CONSOLE_PORT="${BASH_REMATCH[1]}"
   GRPC_PORT=$(( CONSOLE_PORT + 3000 ))
 else
   echo "Refusing non-emulator serial '$SERIAL' (this script only targets emulator-<port>)." >&2
   exit 2
 fi
-if (( CONSOLE_PORT < 5554 || CONSOLE_PORT > 5680 || GRPC_PORT < 1024 || GRPC_PORT > 65535 )); then
+if (( CONSOLE_PORT < 5554 || CONSOLE_PORT > 5680 || CONSOLE_PORT % 2 != 0 || GRPC_PORT < 1024 || GRPC_PORT > 65535 )); then
   echo "Invalid console/gRPC port ($CONSOLE_PORT / $GRPC_PORT) derived from '$SERIAL'." >&2
   exit 2
 fi
@@ -67,7 +73,7 @@ fi
 # Verify the EmulatorController gRPC endpoint is live before mutating or reporting readiness.
 RESTART_HINT="Stop $SERIAL and rerun EW_EMULATOR_SERIAL=$SERIAL EW_AVD_NAME=$AVD_NAME scripts/enviouswispr-emulator.sh"
 if [[ "$SERIAL" == "emulator-5554" ]]; then
-  RESTART_HINT="$RESTART_HINT (or wispr_eyes.launch_emulator(restart=True))"
+  RESTART_HINT="$RESTART_HINT (or wispr_eyes.launch_emulator(avd='$AVD_NAME', restart=True))"
 fi
 if command -v grpcurl >/dev/null 2>&1 && [[ -f "$SDK_ROOT/emulator/lib/emulator_controller.proto" ]]; then
   if ! grpcurl -plaintext -import-path "$SDK_ROOT/emulator/lib" -proto emulator_controller.proto \

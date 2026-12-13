@@ -28,6 +28,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.envi.wispr.device.DeviceTier
 import com.envi.wispr.models.ModelHealth
 import com.envi.wispr.models.ModelManifest
 import com.envi.wispr.models.ModelUiAction
@@ -59,6 +60,7 @@ internal fun OnboardingScreen(
     val model: OnboardingViewModel = viewModel()
     val downloads by model.downloads.collectAsStateWithLifecycle()
     val stage = onboardingStage(step, readiness, autoPaste)
+    val permissionsReady = readiness.setupPermissionsReady(autoPaste)
     // The downloads finishing moves setup on without a tap; store that step like every tapped one, so it is
     // restored and reported once (#563). `onboardingStepToRecord` never stores a stage behind the saved step.
     LaunchedEffect(step, stage) { onboardingStepToRecord(step, stage)?.let { onAdvance(step, it) } }
@@ -81,10 +83,10 @@ internal fun OnboardingScreen(
             OnboardingStage.WELCOME, OnboardingStage.DOWNLOADS, OnboardingStage.PERMISSIONS -> OnboardingStage.WELCOME.ordinal
         })
     }
-    // Load the speech and polish models while the user reads and grants the permissions, so the first
-    // practice take does not pay their cold start (founder, phone pass of build 121). Held only while
-    // the app is started: Home or the lock screen releases them.
-    val warming = stage == OnboardingStage.PERMISSIONS || stage == OnboardingStage.DEMO || stage == OnboardingStage.PRACTICE
+    // Load the speech and polish engines once required setup permissions are live across Permissions, Demo,
+    // and Practice on supported phone tiers (#631), so the first practice take does not pay their cold start
+    // (founder, phone pass of build 121). Held only while the app is started: Home or the lock screen releases them.
+    val warming = shouldWarmOnboardingEngines(stage, permissionsReady, DeviceTier.current)
     LifecycleStartEffect(warming) {
         if (warming) model.warmEngines()
         onStopOrDispose { if (warming) model.coolEngines() }
@@ -96,10 +98,11 @@ internal fun OnboardingScreen(
         if (stage == OnboardingStage.PRACTICE) model.enterPractice()
         onPauseOrDispose { if (stage == OnboardingStage.PRACTICE) model.leavePractice() }
     }
-    // The demo's first scene is a wall of the phone's own app icons; they load while permissions or the
-    // Apps demo scene show while started, and release synchronously on ON_STOP, scene exit, or disposal.
+    // The demo's first scene is a wall of the phone's own app icons; they prefetch on Permissions once
+    // required setup permissions are live (#631), stay loaded through the Apps demo scene while started,
+    // and release synchronously on ON_STOP, scene exit, permission loss, or disposal.
     var demoShowsApps by remember(stage) { mutableStateOf(true) }
-    val needsDemoIcons = stage == OnboardingStage.PERMISSIONS || (stage == OnboardingStage.DEMO && demoShowsApps)
+    val needsDemoIcons = shouldLoadOnboardingDemoIcons(stage, permissionsReady, demoShowsApps)
     val wallVersion by model.wallVersion.collectAsStateWithLifecycle(minActiveState = Lifecycle.State.CREATED)
     LifecycleStartEffect(needsDemoIcons) {
         if (needsDemoIcons) model.loadDemoIcons()
@@ -226,7 +229,7 @@ internal fun OnboardingScreen(
                                 TextButton(onClick = { model.resumeDownloads(mobileData = true) }, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("Use mobile data", color = accent, fontSize = 12.sp) }
                             }
                             OnboardingStage.PERMISSIONS -> {
-                                val ready = readiness.setupPermissionsReady(autoPaste)
+                                val ready = permissionsReady
                                 SetupButton("See how it works", fill, ready) { onStepChange(OnboardingStage.DEMO.ordinal) }
                                 if (!ready) Text("Enable Microphone and Accessibility to continue.", Modifier.padding(top = 10.dp).align(Alignment.CenterHorizontally), color = muted, fontSize = 12.sp, textAlign = TextAlign.Center)
                                 TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("Set up later", color = accent, fontSize = 12.sp) }

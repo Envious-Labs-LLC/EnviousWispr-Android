@@ -28,17 +28,21 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.envi.wispr.paste.AutoPasteAvailability
 import com.envi.wispr.paste.BubbleLook
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -197,9 +201,10 @@ class OnboardingBitmapHygieneDeviceTest {
             val visible = appContext.packageManager.queryIntentActivities(scopedLauncherIntent, 0)
                 .any { it.activityInfo.packageName == testPackage && it.activityInfo.name == activityClass }
             assertTrue("Expected launcher fixture $component to be visible to target app via PackageManager", visible)
-            // Scope launcher icon queries to the test package so unrelated apps cannot push the fixture past DEMO_ICON_LIMIT.
+            // Scope launcher icon queries to the test package and return 40 fixture entries so loadLauncherIcons proves truncation at DEMO_ICON_LIMIT (29).
             model.queryLauncherActivities = { pm, intent ->
-                pm.queryIntentActivities(Intent(intent).setPackage(testPackage), 0)
+                val hits = pm.queryIntentActivities(Intent(intent).setPackage(testPackage), 0)
+                if (hits.isEmpty()) emptyList() else List(40) { hits[it % hits.size] }
             }
             block()
         } finally {
@@ -417,17 +422,25 @@ class OnboardingBitmapHygieneDeviceTest {
             bmp.recycle()
         }
     }
-
+    // Readiness + auto-paste frame emitted through collectAsStateWithLifecycle() matching SettingsActivity.
+    private data class ReadinessFrame(val readiness: AppReadiness, val autoPaste: AutoPasteAvailability)
     @Test
     fun demoIconsAreClearedAndGarbageCollectibleWhileActivityIsStoppedBeforeRestart() = withLauncherIconFixture {
         val stageStep = mutableStateOf(OnboardingStage.PERMISSIONS.ordinal)
         val showBaselineOnly = mutableStateOf(true)
-        val readiness = mutableStateOf(AppReadiness(speechModelReady = true, polishModelReady = true, onboardingPolishModelReady = true, microphoneGranted = false))
+        val baseReadiness = AppReadiness(
+            speechModelReady = true,
+            polishModelReady = true,
+            onboardingPolishModelReady = true,
+            microphoneGranted = false,
+        )
+        val stateFlow = MutableStateFlow(ReadinessFrame(baseReadiness, AutoPasteAvailability.LIVE))
         var backgroundColor = Color.Unspecified
         compose.setContent {
             MaterialTheme {
                 val palette = onboardingDemoPalette(isSystemInDarkTheme())
                 backgroundColor = palette.background
+                val frame by stateFlow.collectAsStateWithLifecycle()
                 // Keep demo settled on Scene 1 (AppsScene) so Compose test clock does not auto-advance to PRACTICE.
                 CompositionLocalProvider(LocalReducedMotionOverride provides true) {
                     if (showBaselineOnly.value) {
@@ -441,8 +454,8 @@ class OnboardingBitmapHygieneDeviceTest {
                     } else {
                         OnboardingScreen(
                             step = stageStep.value,
-                            readiness = readiness.value,
-                            autoPaste = AutoPasteAvailability.LIVE,
+                            readiness = frame.readiness,
+                            autoPaste = frame.autoPaste,
                             onStepChange = { stageStep.value = it },
                             onAdvance = { _, _ -> },
                             onDismiss = {},
@@ -460,23 +473,55 @@ class OnboardingBitmapHygieneDeviceTest {
         val fallbackBaseline = sampleOverlayFreeIconWallPixels()
         compose.runOnIdle { showBaselineOnly.value = false }
 
-        // Start on PERMISSIONS, wait for icon prefetch, then advance to DEMO and verify reuse in a separate frame
-        // so local icon lists pop before GC checks.
         val model = ViewModelProvider(compose.activity)[OnboardingViewModel::class.java]
-        compose.waitUntil(timeoutMillis = 10_000) { model.iconWall.snapshot().isNotEmpty() }
+
+        // 1a. Unready PERMISSIONS (!microphoneGranted, autoPaste = LIVE): zero icon loads requested.
+        compose.onNodeWithContentDescription("Grant Microphone").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Enable Microphone and Accessibility to continue.").assertIsDisplayed()
+        compose.runOnIdle {
+            assertEquals("Unready PERMISSIONS (!mic) must request 0 icon loads", 0, model.demoIconLoadRequests)
+            assertTrue("iconWall must stay empty while !permissionsReady", model.iconWall.snapshot().isEmpty())
+            assertTrue("demoIcons must stay empty while !permissionsReady", model.demoIcons.value.isEmpty())
+        }
+
+        // 1b. Second unready PERMISSIONS state (microphoneGranted, autoPaste = NOT_PERMITTED): still zero icon loads.
+        compose.runOnIdle {
+            stateFlow.value = ReadinessFrame(baseReadiness.copy(microphoneGranted = true), AutoPasteAvailability.NOT_PERMITTED)
+        }
+        compose.onNodeWithContentDescription("Grant Accessibility").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Enable Microphone and Accessibility to continue.").assertIsDisplayed()
+        compose.runOnIdle {
+            assertEquals("Unready PERMISSIONS (!autoPaste) must request 0 icon loads", 0, model.demoIconLoadRequests)
+            assertTrue("iconWall must stay empty while !permissionsReady", model.iconWall.snapshot().isEmpty())
+            assertTrue("demoIcons must stay empty while !permissionsReady", model.demoIcons.value.isEmpty())
+        }
+
+        // 2. Flip permissionsReady = true on PERMISSIONS: prefetch runs once and truncates the 40-entry fixture at 29.
+        compose.runOnIdle {
+            stateFlow.value = ReadinessFrame(baseReadiness.copy(microphoneGranted = true), AutoPasteAvailability.LIVE)
+        }
+        compose.waitUntil(timeoutMillis = 10_000) {
+            model.iconWall.snapshot().isNotEmpty() && model.demoIcons.value.isNotEmpty()
+        }
+        compose.runOnIdle {
+            assertEquals("Ready PERMISSIONS must prefetch icons once", 1, model.demoIconLoadRequests)
+            assertEquals("Prefetched iconWall must truncate at DEMO_ICON_LIMIT (29)", 29, model.iconWall.snapshot().size)
+            assertEquals("Prefetched demoIcons must truncate at DEMO_ICON_LIMIT (29)", 29, model.demoIcons.value.size)
+        }
+
+        // 3. Advance PERMISSIONS -> DEMO inside helper so strong local icon lists pop before GC checks.
         val weakIcons = verifyPermissionsToDemoReuseAndCaptureWeakIcons(
             model = model,
             fallbackBaseline = fallbackBaseline,
             backgroundColor = backgroundColor,
         ) {
             compose.runOnIdle {
-                readiness.value = readiness.value.copy(microphoneGranted = true)
                 stageStep.value = OnboardingStage.DEMO.ordinal
             }
         }
-        assertTrue("Expected at least one loaded demo icon", weakIcons.isNotEmpty())
+        assertEquals("Expected 29 weak icon references from DEMO", 29, weakIcons.size)
 
-        // Background the Activity (ON_STOP) while keeping it alive, and assert BEFORE returning to STARTED.
+        // 4. Background the Activity (ON_STOP) while keeping it alive, and assert BEFORE returning to STARTED.
         compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
         compose.runOnIdle {
             assertTrue("iconWall must be empty while ON_STOP", model.iconWall.snapshot().isEmpty())
@@ -484,13 +529,96 @@ class OnboardingBitmapHygieneDeviceTest {
         }
         awaitCollectionWithCanary(weakIcons)
 
-        // Return to STARTED/RESUMED: demo icons reload and render onto the Canvas again.
+        // Return to STARTED/RESUMED: 29 demo icons reload and render onto the Canvas again.
         compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
         compose.onNodeWithText("99+ apps. One button.").assertIsDisplayed()
-        compose.waitUntil(timeoutMillis = 10_000) { model.iconWall.snapshot().isNotEmpty() }
+        compose.waitUntil(timeoutMillis = 10_000) {
+            model.iconWall.snapshot().size == 29 && model.demoIcons.value.size == 29
+        }
         compose.waitForIdle()
         assertIconWallRenderedNonUniformPixels(backgroundColor)
         assertIconWallRenderedLoadedIcons(model.iconWall.snapshot(), fallbackBaseline)
+
+        // 5a. Foreground permission loss on DEMO clamps to unready PERMISSIONS and clears both iconWall and demoIcons.
+        compose.runOnIdle {
+            assertTrue(model.iconWall.snapshot().isNotEmpty())
+            assertTrue(model.demoIcons.value.isNotEmpty())
+            stateFlow.value = stateFlow.value.copy(autoPaste = AutoPasteAvailability.SWITCHED_OFF_UNEXPECTEDLY)
+        }
+        compose.onNodeWithContentDescription("Grant Accessibility").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Enable Microphone and Accessibility to continue.").assertIsDisplayed()
+        compose.runOnIdle {
+            assertTrue("Foreground permission loss must clear iconWall", model.iconWall.snapshot().isEmpty())
+            assertTrue("Foreground permission loss must clear demoIcons", model.demoIcons.value.isEmpty())
+        }
+
+        // 5b. Re-grant Accessibility, confirm DEMO reloads 29 icons, then revoke across CREATED -> flow emit -> RESUMED.
+        compose.runOnIdle {
+            stateFlow.value = stateFlow.value.copy(autoPaste = AutoPasteAvailability.LIVE)
+            stageStep.value = OnboardingStage.DEMO.ordinal
+        }
+        compose.onNodeWithText("99+ apps. One button.").assertIsDisplayed()
+        compose.waitUntil(timeoutMillis = 10_000) {
+            model.iconWall.snapshot().size == 29 && model.demoIcons.value.size == 29
+        }
+        compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        stateFlow.value = stateFlow.value.copy(autoPaste = AutoPasteAvailability.SWITCHED_OFF_UNEXPECTEDLY)
+        compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        compose.onNodeWithContentDescription("Grant Accessibility").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Enable Microphone and Accessibility to continue.").assertIsDisplayed()
+        compose.runOnIdle {
+            assertTrue("Background permission loss must clear iconWall on RESUMED", model.iconWall.snapshot().isEmpty())
+            assertTrue("Background permission loss must clear demoIcons on RESUMED", model.demoIcons.value.isEmpty())
+        }
+    }
+
+    @Test
+    fun coldStartPracticeRestoreDuringServiceConnectWindowIssuesZeroDemoIconLoads() = withLauncherIconFixture {
+        val readyModelsAndMic = AppReadiness(
+            speechModelReady = true,
+            polishModelReady = true,
+            onboardingPolishModelReady = true,
+            microphoneGranted = true,
+        )
+        val stateFlow = MutableStateFlow(ReadinessFrame(readyModelsAndMic, AutoPasteAvailability.PERMITTED_NOT_RUNNING))
+        compose.setContent {
+            MaterialTheme {
+                val frame by stateFlow.collectAsStateWithLifecycle()
+                CompositionLocalProvider(LocalReducedMotionOverride provides true) {
+                    OnboardingScreen(
+                        step = OnboardingStage.PRACTICE.ordinal,
+                        readiness = frame.readiness,
+                        autoPaste = frame.autoPaste,
+                        onStepChange = {},
+                        onAdvance = { _, _ -> },
+                        onDismiss = {},
+                        onRequestMicrophone = {},
+                        onRequestNotifications = {},
+                        onOpenAccessibility = {},
+                        onComplete = {},
+                    )
+                }
+            }
+        }
+
+        val model = ViewModelProvider(compose.activity)[OnboardingViewModel::class.java]
+        compose.onNodeWithText("Access is on. Waiting for the service to connect.").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithContentDescription("Grant Accessibility").performScrollTo().assertIsDisplayed()
+        compose.runOnIdle {
+            assertEquals("Cold-start PERMITTED_NOT_RUNNING clamp must issue 0 icon loads", 0, model.demoIconLoadRequests)
+            assertTrue(model.iconWall.snapshot().isEmpty())
+            assertTrue(model.demoIcons.value.isEmpty())
+        }
+
+        compose.runOnIdle {
+            stateFlow.value = stateFlow.value.copy(autoPaste = AutoPasteAvailability.LIVE)
+        }
+        compose.onNodeWithText("Try your first dictation.").assertIsDisplayed()
+        compose.runOnIdle {
+            assertEquals("Direct restore from clamped PERMISSIONS to PRACTICE must issue 0 icon loads", 0, model.demoIconLoadRequests)
+            assertTrue(model.iconWall.snapshot().isEmpty())
+            assertTrue(model.demoIcons.value.isEmpty())
+        }
     }
 
     private fun verifyPermissionsToDemoReuseAndCaptureWeakIcons(
@@ -507,9 +635,15 @@ class OnboardingBitmapHygieneDeviceTest {
         val demoIcons = model.iconWall.snapshot()
         assertEquals(
             "Advancing PERMISSIONS -> DEMO must reuse preloaded icons without requesting another load",
+            1,
+            loadRequestsAtPermissions,
+        )
+        assertEquals(
+            "Advancing PERMISSIONS -> DEMO must reuse preloaded icons without requesting another load",
             loadRequestsAtPermissions,
             model.demoIconLoadRequests,
         )
+        assertEquals(29, demoIcons.size)
         assertEquals(preloadedIcons.size, demoIcons.size)
         assertTrue(
             "DEMO must reuse the exact ImageBitmap instances preloaded on PERMISSIONS",

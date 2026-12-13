@@ -170,12 +170,12 @@ internal class OnboardingViewModel(application: Application, private val saved: 
     }
 
     /**
-     * The permissions or practice screen is showing AND the app is started: load the engines now, so
-     * the first take is quick. Released when the screen moves on or the app stops (Home, lock), because a
-     * heavy model held while nothing is on screen is idle cost (`architecture-rules.md` RULE: no-idle-cost;
-     * Codex review round 5). A trip to Android Settings for the Accessibility grant stops the app too, so
-     * the engines reload when the user comes back; that reload starts on the permissions screen, before
-     * practice, which is still earlier than the first take.
+     * Once required setup permissions are live on the permissions screen, or while demo or practice is
+     * showing AND the app is started (#631): load the engines now, so the first take is quick. Released
+     * when the screen moves on or the app stops (Home, lock), because a heavy model held while nothing is
+     * on screen is idle cost (`architecture-rules.md` RULE: no-idle-cost; Codex review round 5). Waiting
+     * until required permissions are live avoids starting heavy process binds right before the Android
+     * Settings trip for Accessibility stops the app and discards them.
      */
     fun warmEngines() = engines.start()
 
@@ -309,7 +309,7 @@ internal class OnboardingViewModel(application: Application, private val saved: 
     companion object {
         /** The practice box's accessibility view id: its Compose test tag, exported as a resource id. */
         const val PRACTICE_FIELD_ID = "envious_practice_field"
-        const val DEMO_ICON_LIMIT = 120
+        const val DEMO_ICON_LIMIT = 29 // Prime cap so 29 distinct icons stagger diagonally across 7 columns (#631).
         /** Icons draw at 56 dp; 64 dp of pixels keeps them crisp at that size. */
         const val DEMO_ICON_PX = 64
     }

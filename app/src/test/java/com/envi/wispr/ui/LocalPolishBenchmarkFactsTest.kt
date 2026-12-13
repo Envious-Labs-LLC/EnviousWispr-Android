@@ -28,6 +28,8 @@ class LocalPolishBenchmarkFactsTest {
         val allStrings = listOf(LocalPolishBenchmarkFacts.CAPTION) +
             LocalPolishBenchmarkFacts.rows.flatMap { listOf(it.measure, it.s1Mini, it.eg1Micro) }
         assertTrue(LocalPolishBenchmarkFacts.CAPTION.isNotBlank())
+        assertTrue(LocalPolishBenchmarkFacts.CAPTION.contains("Mac"))
+        assertTrue(LocalPolishBenchmarkFacts.CAPTION.contains("40 short dictations"))
         for (text in allStrings) {
             assertFalse("Unexpected TBD placeholder in: $text", text.contains("TBD", ignoreCase = true))
             assertFalse("Unexpected pending placeholder in: $text", text.contains("pending", ignoreCase = true))

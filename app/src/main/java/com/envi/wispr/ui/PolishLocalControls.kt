@@ -46,6 +46,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.envi.wispr.models.ModelDownloadPolicy
 import com.envi.wispr.models.ModelFootprint
@@ -245,7 +246,7 @@ internal data class LocalPolishBenchmarkRow(
  */
 internal object LocalPolishBenchmarkFacts {
     const val CAPTION =
-        "Quality scored across 4,352 benchmark dictations (1,462 English, 2,890 across 10 other languages). Polish time is the typical median on Galaxy S24, Galaxy A26 5G, and Pixel 8."
+        "Quality scores come from 4,352 benchmark dictations run on a Mac (1,462 English, 2,890 across 10 other languages). Polish time is the per-phone median for 40 short dictations on Galaxy S24, Galaxy A26 5G, and Pixel 8; longer dictations take longer."
 
     val rows: List<LocalPolishBenchmarkRow> = listOf(
         LocalPolishBenchmarkRow(measure = "English quality", s1Mini = "87%", eg1Micro = "91%"),
@@ -273,7 +274,10 @@ internal fun Eg1Strengths() {
                 LocalPolishBenchmarkRow(measure = "Measure", s1Mini = "S1-mini", eg1Micro = "EG-1 Micro"),
             ) + LocalPolishBenchmarkFacts.rows
             tableRows.forEachIndexed { index, row ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    Modifier.fillMaxWidth().semantics {},
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     val style = if (index == 0) MaterialTheme.typography.labelMedium else MaterialTheme.typography.bodySmall
                     Text(row.measure, Modifier.weight(1.35f), style = style)
                     Text(row.s1Mini, Modifier.weight(1f), style = style)

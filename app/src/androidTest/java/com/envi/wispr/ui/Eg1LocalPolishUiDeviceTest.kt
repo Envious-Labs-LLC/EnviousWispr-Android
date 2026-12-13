@@ -13,6 +13,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasAnySibling
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -34,6 +35,7 @@ import com.envi.wispr.providers.PolishMode
 import com.envi.wispr.providers.ui.ProviderDiscoveryUiState
 import com.envi.wispr.providers.ui.ProviderSettingsUiState
 import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -168,9 +170,9 @@ class Eg1LocalPolishUiDeviceTest {
                     s1State = readyState,
                     eg1State = readyState,
                     discovery = ProviderDiscoveryUiState(),
-                    onSetMode = {},
-                    onSetLocalModel = {},
-                    onSetS1Control = {},
+                    onSetMode = { 0 },
+                    onSetLocalModel = { 0 },
+                    onSetS1Control = { 0 },
                     onSave = { _, _, _, _ -> 0 },
                     onClearProvider = { 0 },
                     onCheckKey = { _, _ -> 0 },
@@ -183,8 +185,33 @@ class Eg1LocalPolishUiDeviceTest {
 
         compose.onNodeWithText("Android head-to-head").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText(LocalPolishBenchmarkFacts.CAPTION).performScrollTo().assertIsDisplayed()
-        listOf("87%", "91%", "59%", "69%", "0.8 to 1.2 s", "1.3 to 2.2 s").forEach { value ->
-            compose.onNodeWithText(value).performScrollTo().assertIsDisplayed()
+        val measureHeader = compose.onNodeWithText("Measure").performScrollTo().assertIsDisplayed()
+        val s1Header = compose.onNode(hasText("S1-mini") and hasAnySibling(hasText("Measure")))
+            .performScrollTo()
+            .assertIsDisplayed()
+        val eg1Header = compose.onNode(hasText("EG-1 Micro") and hasAnySibling(hasText("Measure")))
+            .performScrollTo()
+            .assertIsDisplayed()
+        val measureHeaderLeft = measureHeader.fetchSemanticsNode().boundsInRoot.left
+        val s1HeaderLeft = s1Header.fetchSemanticsNode().boundsInRoot.left
+        val eg1HeaderLeft = eg1Header.fetchSemanticsNode().boundsInRoot.left
+        assertTrue("Columns should appear left-to-right", measureHeaderLeft < s1HeaderLeft && s1HeaderLeft < eg1HeaderLeft)
+
+        for (row in LocalPolishBenchmarkFacts.rows) {
+            val measureNode = compose.onNodeWithText(row.measure).performScrollTo().assertIsDisplayed()
+            val s1Node = compose.onNode(hasText(row.s1Mini) and hasAnySibling(hasText(row.measure)))
+                .performScrollTo()
+                .assertIsDisplayed()
+            val eg1Node = compose.onNode(hasText(row.eg1Micro) and hasAnySibling(hasText(row.measure)))
+                .performScrollTo()
+                .assertIsDisplayed()
+            val measureBounds = measureNode.fetchSemanticsNode().boundsInRoot
+            val s1Bounds = s1Node.fetchSemanticsNode().boundsInRoot
+            val eg1Bounds = eg1Node.fetchSemanticsNode().boundsInRoot
+            assertTrue("S1-mini value ${row.s1Mini} should align vertically with ${row.measure}", abs(s1Bounds.center.y - measureBounds.center.y) < 20f)
+            assertTrue("EG-1 Micro value ${row.eg1Micro} should align vertically with ${row.measure}", abs(eg1Bounds.center.y - measureBounds.center.y) < 20f)
+            assertTrue("S1-mini value ${row.s1Mini} should sit under S1-mini column", abs(s1Bounds.left - s1HeaderLeft) < 5f)
+            assertTrue("EG-1 Micro value ${row.eg1Micro} should sit under EG-1 Micro column", abs(eg1Bounds.left - eg1HeaderLeft) < 5f)
         }
         compose.onNodeWithText("TBD").assertDoesNotExist()
     }

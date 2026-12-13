@@ -47,6 +47,15 @@ internal object ReleaseNotes {
 
     val entries: List<ReleaseNote> = listOf(
         ReleaseNote(
+            version = "0.4.2",
+            date = "December 2026",
+            lines = listOf(
+                "Added measured quality and speed benchmarks comparing S1-mini and EG-1 Micro on the AI Polish screen.",
+                "If AI Polish is slow to start on your phone, the app stops waiting after 12 seconds.",
+                "Guided setup stays smoother on the permissions step.",
+            ),
+        ),
+        ReleaseNote(
             version = "0.4.1",
             date = "December 2026",
             lines = listOf(

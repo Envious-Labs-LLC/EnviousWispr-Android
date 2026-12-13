@@ -84,7 +84,7 @@ echo
 MAINREPO=""; STDERR=""; EDITPLAN=""; DIG_DIR=""; NOHOOKS=""; BRANCHREPO=""; DWT_REPO=""; UNGUARDED=""
 GATE_EXP=""; GATE_PAY=""; VICTIM=""; STAGE_B=""; STAGE_A=""
 HOOKREPO=""; REMOTE_W=""; NOHOOKS_B=""; DIG_REPO=""; SM_REPO=""; SM_FN=""; SM_SUB=""; SM_NEST=""
-RR_FN=""; RR_TMP=""
+RR_FN=""; RR_TMP=""; CODEX_GATE_REPO=""; UNGUARDED_CODEX=""; GLOBAL_GATE_REPO=""
 SENTINEL=/tmp/.ew-android-issue-9901-context-read
 # A plan basename long enough that its recovery path exceeds the 255-byte filename limit, so the
 # preservation write fails for a real reason rather than a simulated one.
@@ -107,6 +107,9 @@ cleanup() {
     [ -n "$SM_NEST" ] && rm -rf "$SM_NEST"
     [ -n "$RR_FN" ] && rm -rf "$RR_FN"
     [ -n "$RR_TMP" ] && rm -rf "$RR_TMP"
+    [ -n "$CODEX_GATE_REPO" ] && rm -rf "$CODEX_GATE_REPO"
+    [ -n "$UNGUARDED_CODEX" ] && rm -rf "$UNGUARDED_CODEX"
+    [ -n "$GLOBAL_GATE_REPO" ] && rm -rf "$GLOBAL_GATE_REPO"
     [ -n "$NOHOOKS_B" ]  && rm -rf "$NOHOOKS_B"
     [ -n "$STDERR" ]     && rm -rf "$STDERR"   # -rf for every mktemp resource, so the check can require it
     [ -n "$EDITPLAN" ]   && rm -f "$EDITPLAN"
@@ -270,6 +273,280 @@ s = s.replace("    try:\n        pass\n", "    try:\n        raise RuntimeError(
 p.write_text(s)
 PY
 assert_at "$UNGUARDED/scripts/hooks" "a crashing check fails open and silent" allow command-safety.py '{"tool_input":{"command":"adb shell input tap 540 1200"}}'
+echo
+
+echo "command-safety.py — check_codex_review_gate (anti-Hydra & Round 2+ triage)"
+CODEX_GATE_REPO=$(mktemp -d) || exit 2
+mkdir -p "$CODEX_GATE_REPO/scripts/hooks" "$CODEX_GATE_REPO/app/src/main/java/com/envi/wispr" \
+    "$CODEX_GATE_REPO/docs/feature-requests" "$CODEX_GATE_REPO/run" || exit 2
+cp "$HOOKS"/*.py "$CODEX_GATE_REPO/scripts/hooks/" || exit 2
+chmod +x "$CODEX_GATE_REPO/scripts/hooks/command-safety.py" || exit 2
+printf '__pycache__/\n*.pyc\nrun/\n' > "$CODEX_GATE_REPO/.gitignore" || exit 2
+printf 'rootProject.name = "EnviousWispr"\n' > "$CODEX_GATE_REPO/settings.gradle.kts" || exit 2
+git -C "$CODEX_GATE_REPO" init -q -b main || exit 2
+git -C "$CODEX_GATE_REPO" config user.email "t@t" || exit 2
+git -C "$CODEX_GATE_REPO" config user.name "t" || exit 2
+printf 'class Planned {\n    fun ok() = 1\n}\n' > "$CODEX_GATE_REPO/app/src/main/java/com/envi/wispr/Planned.kt" || exit 2
+git -C "$CODEX_GATE_REPO" add -A >/dev/null 2>&1 || exit 2
+git -C "$CODEX_GATE_REPO" commit -q -m "base" >/dev/null 2>&1 || exit 2
+git -C "$CODEX_GATE_REPO" update-ref refs/remotes/origin/main HEAD || exit 2
+
+git -C "$CODEX_GATE_REPO" checkout -q -b feat/101-lean >/dev/null 2>&1 || exit 2
+cat > "$CODEX_GATE_REPO/docs/feature-requests/issue-101-2026-12-12-lean.md" <<'EOF'
+# Feature Plan
+User Rubric: N/A — internal test fixture
+**Lane:** Code
+## 10. File-Level Implementation Plan
+- `app/src/main/java/com/envi/wispr/Planned.kt` & `Sibling.kt`
+## 13. Acceptance Criteria
+**Target:** Peak UID RssAnon+VmSwap under 1,192 MiB on 6 GB emulator
+## 13b. Known limits
+- Cold model reload takes 102 ms (measured).
+EOF
+printf 'class Planned {\n    fun ok() = 2\n}\n' > "$CODEX_GATE_REPO/app/src/main/java/com/envi/wispr/Planned.kt" || exit 2
+printf 'class Sibling\n' > "$CODEX_GATE_REPO/app/src/main/java/com/envi/wispr/Sibling.kt" || exit 2
+git -C "$CODEX_GATE_REPO" add -A >/dev/null 2>&1 || exit 2
+git -C "$CODEX_GATE_REPO" commit -q -m "feat: lean planned change" >/dev/null 2>&1 || exit 2
+
+cg_json() {
+    python3 -c 'import json,sys; print(json.dumps({"cwd": sys.argv[1], "tool_input": {"command": sys.argv[2]}}))' \
+        "$CODEX_GATE_REPO" "$1"
+}
+assert_cg() { assert_at "$CODEX_GATE_REPO/scripts/hooks" "$1" "$2" command-safety.py "$(cg_json "$3")"; }
+
+# 1. Clean Round 1 review, non-review commands, and quoted punctuation (`printf '%s\n' '|;' codex review`) allow.
+assert_cg "Round 1 clean committed branch review" allow \
+    "printf '' | ~/.claude/bin/codex-run $CODEX_GATE_REPO/run/lean-r1-review.txt review --base origin/main"
+assert_cg "ordinary probe exec is untouched" allow \
+    "cat p.md | ~/.claude/bin/codex-run $CODEX_GATE_REPO/run/probe-r2.txt exec --sandbox read-only"
+printf '// dirty for quoted-punctuation check\n' >> "$CODEX_GATE_REPO/app/src/main/java/com/envi/wispr/Planned.kt" || exit 2
+assert_cg "quoted punctuation in printf does not fabricate codex review" allow \
+    "printf '%s\n' '|;' codex review"
+git -C "$CODEX_GATE_REPO" checkout -q -- app/src/main/java/com/envi/wispr/Planned.kt || exit 2
+
+# 2. Dirty working tree denied on `codex review --base` (including leading `2>&1`, `&> log`, and `$'...'` env),
+#    allowed on `--uncommitted` and `.validation/` scratch.
+printf '// uncommitted edit\n' >> "$CODEX_GATE_REPO/app/src/main/java/com/envi/wispr/Planned.kt" || exit 2
+assert_cg "dirty working tree on codex review --base" deny \
+    "printf '' | ~/.claude/bin/codex-run $CODEX_GATE_REPO/run/lean-r1-review.txt review --base origin/main"
+assert_cg "dirty working tree with leading 2>&1 redirect" deny \
+    "printf '' | 2>&1 ~/.claude/bin/codex-run $CODEX_GATE_REPO/run/lean-r1-review.txt review --base origin/main"
+assert_cg "dirty working tree with spaced 2>& 1 redirect" deny \
+    "printf '' | 2>& 1 ~/.claude/bin/codex-run $CODEX_GATE_REPO/run/lean-r1-review.txt review --base origin/main"
+assert_cg "dirty working tree with clobber 2>| /dev/null redirect" deny \
+    "printf '' | 2>| /dev/null ~/.claude/bin/codex-run $CODEX_GATE_REPO/run/lean-r1-review.txt review --base origin/main"
+assert_cg "dirty working tree with leading &> file redirect" deny \
+    "printf '' | &> $CODEX_GATE_REPO/run/rev.log ~/.claude/bin/codex-run $CODEX_GATE_REPO/run/lean-r1-review.txt review --base origin/main"
+assert_cg "dirty working tree with ANSI-C $'it\\'s' env prefix" deny \
+    "printf '' | NOTE=\$'it\\'s ready' ~/.claude/bin/codex-run $CODEX_GATE_REPO/run/lean-r1-review.txt review --base origin/main"
+assert_cg "dirty working tree with --uncommitted" allow \
+    "printf '' | ~/.claude/bin/codex-run $CODEX_GATE_REPO/run/lean-r1-review.txt review --uncommitted"
+git -C "$CODEX_GATE_REPO" checkout -q -- app/src/main/java/com/envi/wispr/Planned.kt || exit 2
+mkdir -p "$CODEX_GATE_REPO/.validation/runs/1" && printf 'ok\n' > "$CODEX_GATE_REPO/.validation/runs/1/note.txt"
+assert_cg "untracked .validation/ scratch does not trip dirty check" allow \
+    "printf '' | ~/.claude/bin/codex-run $CODEX_GATE_REPO/run/lean-r1-review.txt review --base origin/main"
+rm -rf "$CODEX_GATE_REPO/.validation"
+
+# 3. Unplanned production file outside active plan §10 denied; Scope-exception unlocks.
+printf 'class Unplanned\n' > "$CODEX_GATE_REPO/app/src/main/java/com/envi/wispr/Unplanned.kt" || exit 2
+git -C "$CODEX_GATE_REPO" add -A >/dev/null 2>&1 || exit 2
+git -C "$CODEX_GATE_REPO" commit -q -m "add unplanned prod file" >/dev/null 2>&1 || exit 2
+assert_cg "unplanned production file outside plan section 10" deny \
+    "printf '' | ~/.claude/bin/codex-run $CODEX_GATE_REPO/run/lean-r1-review.txt review --base origin/main"
+git -C "$CODEX_GATE_REPO" commit -q --amend -m $'add unplanned prod file\n\nScope-exception: shared helper required by Planned.kt' >/dev/null 2>&1 || exit 2
+assert_cg "Scope-exception unlocks unplanned production file" allow \
+    "printf '' | ~/.claude/bin/codex-run $CODEX_GATE_REPO/run/lean-r1-review.txt review --base origin/main"
+git -C "$CODEX_GATE_REPO" reset -q --hard HEAD~1 >/dev/null 2>&1 || exit 2
+
+# Planned git mv rename and multi-plan parent + amendment resolution must not false-block §10 scope.
+cat > "$CODEX_GATE_REPO/docs/feature-requests/issue-101-2026-12-13-amendment.md" <<'EOF'
+# Amendment Plan
+GitHub issue: `#101`. Status: APPROVED. Parent plan: `issue-101-2026-12-12-lean.md`.
+User Rubric: N/A — internal test fixture
+**Lane:** Code
+## 10. File-Level Implementation Plan
+- `app/src/main/java/com/envi/wispr/RenamedSibling.kt`
+## 13. Acceptance Criteria
+**Target:** Peak UID RssAnon+VmSwap under 1,192 MiB on 6 GB emulator
+## 13b. Known limits
+- None.
+EOF
+git -C "$CODEX_GATE_REPO" mv app/src/main/java/com/envi/wispr/Sibling.kt app/src/main/java/com/envi/wispr/RenamedSibling.kt || exit 2
+git -C "$CODEX_GATE_REPO" add -A >/dev/null 2>&1 || exit 2
+git -C "$CODEX_GATE_REPO" commit -q -m "rename sibling under amendment plan" >/dev/null 2>&1 || exit 2
+assert_cg "planned git mv rename across parent + amendment plan" allow \
+    "printf '' | ~/.claude/bin/codex-run $CODEX_GATE_REPO/run/lean-r1-review.txt review --base origin/main"
+git -C "$CODEX_GATE_REPO" reset -q --hard HEAD~1 >/dev/null 2>&1 || exit 2
+
+# 4. Round 2+ finding-triage & Anti-Hydra new-mechanism block.
+printf 'round 1 output\n' > "$CODEX_GATE_REPO/run/lean-r1-review.txt.last" || exit 2
+# Rejecting all R1 findings as HYPOTHETICAL in adjudication.md with NO new code commit must ALLOW Round 2
+# (even though the original feature commit added Sibling.kt).
+cat > "$CODEX_GATE_REPO/run/adj.md" <<'EOF'
+- R1-1: HYPOTHETICAL - `fun <State : RecorderState>` race recorded under Known limits.
+EOF
+assert_cg "Round 2 verify with no new commit and HYPOTHETICAL adjudication" allow \
+    "cat p.md | CODEX_ADJUDICATION_FILE=$CODEX_GATE_REPO/run/adj.md ~/.claude/bin/codex-run $CODEX_GATE_REPO/run/lean-r2-verify.txt exec --sandbox read-only"
+cat > "$CODEX_GATE_REPO/run/prose-only.md" <<'EOF'
+We checked the logs and confirmed there is no reproducible crash on startup.
+EOF
+assert_cg "Round 2 prose mentioning 'no reproducible crash' is NOT triage" deny \
+    "cat p.md | CODEX_ADJUDICATION_FILE=$CODEX_GATE_REPO/run/prose-only.md ~/.claude/bin/codex-run $CODEX_GATE_REPO/run/lean-r2-verify.txt exec --sandbox read-only"
+
+printf 'class Planned {\n    fun ok() = 3\n}\n' > "$CODEX_GATE_REPO/app/src/main/java/com/envi/wispr/Planned.kt" || exit 2
+git -C "$CODEX_GATE_REPO" commit -q -am "fix review nit without triage" >/dev/null 2>&1 || exit 2
+assert_cg "Round 2 without Finding-triage" deny \
+    "cat p.md | ~/.claude/bin/codex-run $CODEX_GATE_REPO/run/lean-r2-verify.txt exec --sandbox read-only"
+assert_cg "Round 2 multiline semicolon+newline still gated" deny \
+    $'git status;\ncat p.md | ~/.claude/bin/codex-run '"$CODEX_GATE_REPO"$'/run/lean-r2-verify.txt exec --sandbox read-only'
+assert_cg "Round 2 refuter exec stays exempt" allow \
+    "cat p.md | ~/.claude/bin/codex-run $CODEX_GATE_REPO/run/lean-refuter-r2.txt exec --sandbox read-only"
+
+# Guard-removed control (validation-discipline RULE: a-guard-control-needs-the-guard-REMOVED) + crash fail-open.
+UNGUARDED_CODEX=$(mktemp -d) || exit 2
+mkdir -p "$UNGUARDED_CODEX/scripts/hooks" || exit 2
+cp "$HOOKS"/*.py "$UNGUARDED_CODEX/scripts/hooks/" || exit 2
+chmod +x "$UNGUARDED_CODEX/scripts/hooks/command-safety.py" || exit 2
+python3 - "$UNGUARDED_CODEX/scripts/hooks/command-safety.py" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1]); s = p.read_text()
+assert "        check_codex_review_gate(segments, command, payload)\n" in s
+s = s.replace("        check_codex_review_gate(segments, command, payload)\n", "        pass\n", 1)
+p.write_text(s)
+PY
+assert_at "$UNGUARDED_CODEX/scripts/hooks" "with check_codex_review_gate removed, Round 2 untriaged allows" allow command-safety.py \
+    "$(cg_json "cat p.md | ~/.claude/bin/codex-run $CODEX_GATE_REPO/run/lean-r2-verify.txt exec --sandbox read-only")"
+python3 - "$UNGUARDED_CODEX/scripts/hooks/command-safety.py" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1]); s = p.read_text()
+s = s.replace("        pass\n", "        raise RuntimeError('forced codex gate failure')\n", 1)
+p.write_text(s)
+PY
+assert_at "$UNGUARDED_CODEX/scripts/hooks" "crashing check_codex_review_gate fails open and silent" allow command-safety.py \
+    "$(cg_json "cat p.md | ~/.claude/bin/codex-run $CODEX_GATE_REPO/run/lean-r2-verify.txt exec --sandbox read-only")"
+
+# Trivial HYPOTHETICAL guard (<=40 lines, 0 new prod files) allows; REPRODUCIBLE fix allows;
+# HYPOTHETICAL adding >40 prod lines is denied (Anti-Hydra block).
+git -C "$CODEX_GATE_REPO" commit -q --amend -m $'fix null callback\n\nFinding-triage: HYPOTHETICAL - trivial null check prevents silent drop' >/dev/null 2>&1 || exit 2
+assert_cg "Round 2 small HYPOTHETICAL silent-failure guard (<=40 lines)" allow \
+    "cat p.md | ~/.claude/bin/codex-run $CODEX_GATE_REPO/run/lean-r2-verify.txt exec --sandbox read-only"
+
+python3 -c 'print("class Planned {\n" + "".join(f"    val f{i} = {i}\n" for i in range(45)) + "}")' \
+    > "$CODEX_GATE_REPO/app/src/main/java/com/envi/wispr/Planned.kt" || exit 2
+git -C "$CODEX_GATE_REPO" commit -q -am $'add giant state machine\n\nFinding-triage: HYPOTHETICAL - multi-fault race if binder dies mid-stop' >/dev/null 2>&1 || exit 2
+assert_cg "Anti-Hydra: HYPOTHETICAL commit adding >40 prod lines" deny \
+    "cat p.md | ~/.claude/bin/codex-run $CODEX_GATE_REPO/run/lean-r2-verify.txt exec --sandbox read-only"
+
+git -C "$CODEX_GATE_REPO" commit -q --amend -m $'fix double-tap stop race\n\nFinding-triage: REPRODUCIBLE - user double-taps stop button within 200ms' >/dev/null 2>&1 || exit 2
+assert_cg "Round 2 REPRODUCIBLE commit (>40 prod lines allowed)" allow \
+    "cat p.md | ~/.claude/bin/codex-run $CODEX_GATE_REPO/run/lean-r2-verify.txt exec --sandbox read-only"
+
+# Record reviewed_sha before the 60-line REPRODUCIBLE fix, then add a 1-line HYPOTHETICAL fix commit on top:
+# per-commit walk must allow the 60-line REPRODUCIBLE commit + 1-line HYPOTHETICAL commit!
+PRE_FIX_SHA=$(git -C "$CODEX_GATE_REPO" rev-parse HEAD~1)
+printf '{"exit_code":0,"head_sha_after":"%s"}\n' "$PRE_FIX_SHA" > "$CODEX_GATE_REPO/run/lean-r1-review.txt.meta.json"
+printf '// 1-line hypothetical guard\n' >> "$CODEX_GATE_REPO/app/src/main/java/com/envi/wispr/Planned.kt" || exit 2
+git -C "$CODEX_GATE_REPO" commit -q -am $'1-line null guard\n\nFinding-triage: HYPOTHETICAL - fun <Input : RecorderState> silent callback check' >/dev/null 2>&1 || exit 2
+assert_cg "60-line REPRODUCIBLE commit + 1-line HYPOTHETICAL commit both allow" allow \
+    "cat p.md | ~/.claude/bin/codex-run $CODEX_GATE_REPO/run/lean-r2-verify.txt exec --sandbox read-only"
+
+# Table `Class rationale` column mentioning REPRODUCIBLE cannot override `Class` column saying HYPOTHETICAL,
+# AND an earlier classified commit cannot let a later unclassified production fix commit through without adjudication!
+printf '// second untriaged prod commit\n' >> "$CODEX_GATE_REPO/app/src/main/java/com/envi/wispr/Planned.kt" || exit 2
+git -C "$CODEX_GATE_REPO" commit -q -am "address review - move session reset into callback" >/dev/null 2>&1 || exit 2
+assert_cg "second unclassified post-review prod commit is denied" deny \
+    "cat p.md | ~/.claude/bin/codex-run $CODEX_GATE_REPO/run/lean-r2-verify.txt exec --sandbox read-only"
+git -C "$CODEX_GATE_REPO" reset -q --hard HEAD~1 >/dev/null 2>&1 || exit 2
+
+cat > "$CODEX_GATE_REPO/run/table-hypo.md" <<'EOF'
+| ID | Class | Action |
+|---|---|---|
+|| HYPOTHETICAL | REPRODUCIBLE in a different workflow |
+EOF
+python3 -c 'print("class Planned {\n" + "".join(f"    val h{i} = {i}\n" for i in range(50)) + "}")' \
+    > "$CODEX_GATE_REPO/app/src/main/java/com/envi/wispr/Planned.kt" || exit 2
+git -C "$CODEX_GATE_REPO" commit -q -am "untrailered 50-line post-review commit" >/dev/null 2>&1 || exit 2
+assert_cg "Empty leading table cell preserves Class: HYPOTHETICAL column on 50-line commit" deny \
+    "cat p.md | CODEX_ADJUDICATION_FILE=$CODEX_GATE_REPO/run/table-hypo.md ~/.claude/bin/codex-run $CODEX_GATE_REPO/run/lean-r2-verify.txt exec --sandbox read-only"
+git -C "$CODEX_GATE_REPO" reset -q --hard HEAD~1 >/dev/null 2>&1 || exit 2
+
+# Clean `git merge origin/main` (including same-file non-conflicting auto-merge right after R1 with zero triage trailers!)
+# allows, whereas a dirty merge commit introducing its own unclassified production edit beyond auto-merge is denied!
+FEAT_TIP=$(git -C "$CODEX_GATE_REPO" rev-parse HEAD)
+ORIG_MAIN_SHA=$(git -C "$CODEX_GATE_REPO" rev-parse main)
+git -C "$CODEX_GATE_REPO" checkout -q -b feat/101-samefile-merge main || exit 2
+printf 'line1\nline2\nline3\nline4\nline5\n' > "$CODEX_GATE_REPO/app/src/main/java/com/envi/wispr/Planned.kt" || exit 2
+git -C "$CODEX_GATE_REPO" commit -q -am "seed 5 lines" >/dev/null 2>&1 || exit 2
+BASE_5=$(git -C "$CODEX_GATE_REPO" rev-parse HEAD)
+git -C "$CODEX_GATE_REPO" checkout -q main || exit 2
+git -C "$CODEX_GATE_REPO" merge -q --ff-only "$BASE_5" || exit 2
+printf 'line1\nline2\nline3\nline4\nMAIN5\n' > "$CODEX_GATE_REPO/app/src/main/java/com/envi/wispr/Planned.kt" || exit 2
+git -C "$CODEX_GATE_REPO" commit -q -am "upstream bottom edit" >/dev/null 2>&1 || exit 2
+git -C "$CODEX_GATE_REPO" update-ref refs/remotes/origin/main HEAD || exit 2
+git -C "$CODEX_GATE_REPO" checkout -q feat/101-samefile-merge || exit 2
+printf 'FEAT1\nline2\nline3\nline4\nline5\n' > "$CODEX_GATE_REPO/app/src/main/java/com/envi/wispr/Planned.kt" || exit 2
+git -C "$CODEX_GATE_REPO" commit -q -am "feature top edit" >/dev/null 2>&1 || exit 2
+R1_SF_SHA=$(git -C "$CODEX_GATE_REPO" rev-parse HEAD)
+mkdir -p "$CODEX_GATE_REPO/run-sf" || exit 2
+printf 'r1\n' > "$CODEX_GATE_REPO/run-sf/sf-r1-review.txt.last" || exit 2
+printf '{"exit_code":0,"head_sha_after":"%s"}\n' "$R1_SF_SHA" > "$CODEX_GATE_REPO/run-sf/sf-r1-review.txt.meta.json" || exit 2
+git -C "$CODEX_GATE_REPO" merge -q --no-ff -m "merge origin/main auto-merging Planned.kt" origin/main >/dev/null 2>&1 || exit 2
+assert_cg "clean same-file merge of origin/main after R1 with no triage allows" allow \
+    "cat p.md | ~/.claude/bin/codex-run $CODEX_GATE_REPO/run-sf/sf-r2-verify.txt exec --sandbox read-only"
+rm -rf "$CODEX_GATE_REPO/run-sf"
+git -C "$CODEX_GATE_REPO" checkout -q main || exit 2
+git -C "$CODEX_GATE_REPO" reset -q --hard "$ORIG_MAIN_SHA" >/dev/null 2>&1 || exit 2
+mkdir -p "$CODEX_GATE_REPO/docs" || exit 2
+printf 'upstream doc\n' > "$CODEX_GATE_REPO/docs/upstream.md" || exit 2
+git -C "$CODEX_GATE_REPO" add -A >/dev/null 2>&1 || exit 2
+git -C "$CODEX_GATE_REPO" commit -q -m "upstream docs update" >/dev/null 2>&1 || exit 2
+git -C "$CODEX_GATE_REPO" update-ref refs/remotes/origin/main HEAD || exit 2
+git -C "$CODEX_GATE_REPO" checkout -q feat/101-lean || exit 2
+git -C "$CODEX_GATE_REPO" reset -q --hard "$FEAT_TIP" >/dev/null 2>&1 || exit 2
+git -C "$CODEX_GATE_REPO" merge -q --no-commit --no-ff origin/main >/dev/null 2>&1 || exit 2
+printf 'class SneakedInMerge\n' > "$CODEX_GATE_REPO/app/src/main/java/com/envi/wispr/Planned.kt" || exit 2
+git -C "$CODEX_GATE_REPO" add -A >/dev/null 2>&1 || exit 2
+git -C "$CODEX_GATE_REPO" commit -q -m "merge with sneaked unclassified prod edit" >/dev/null 2>&1 || exit 2
+assert_cg "merge commit introducing its own unclassified prod edit is denied" deny \
+    "cat p.md | ~/.claude/bin/codex-run $CODEX_GATE_REPO/run/lean-r2-verify.txt exec --sandbox read-only"
+git -C "$CODEX_GATE_REPO" reset -q --hard "$FEAT_TIP" >/dev/null 2>&1 || exit 2
+
+# 5. Diff-growth Hydra tripwire (>+1,500 prod lines) denied without Scope-approved, allowed with Scope-approved.
+python3 -c 'print("class Planned {\n" + "".join(f"    val big{i} = {i}\n" for i in range(1520)) + "}")' \
+    > "$CODEX_GATE_REPO/app/src/main/java/com/envi/wispr/Planned.kt" || exit 2
+git -C "$CODEX_GATE_REPO" commit -q -am $'huge growth\n\nFinding-triage: REPRODUCIBLE - user dictates 10-min note' >/dev/null 2>&1 || exit 2
+assert_cg "Diff-growth Hydra tripwire (>+1,500 prod lines)" deny \
+    "cat p.md | ~/.claude/bin/codex-run $CODEX_GATE_REPO/run/lean-r2-verify.txt exec --sandbox read-only"
+git -C "$CODEX_GATE_REPO" commit -q --amend -m $'huge growth\n\nFinding-triage: REPRODUCIBLE - user dictates 10-min note\nScope-approved: founder approved single-PR migration 2026-12-12' >/dev/null 2>&1 || exit 2
+assert_cg "Scope-approved unlocks diff-growth Hydra tripwire" allow \
+    "cat p.md | ~/.claude/bin/codex-run $CODEX_GATE_REPO/run/lean-r2-verify.txt exec --sandbox read-only"
+
+# 6. Global ~/.claude/scripts/check-codex-review-gate.py enforces when checkout lacks updated command-safety.py,
+#    and defers silently when checkout's command-safety.py + .claude/settings.json already own check_codex_review_gate.
+if [ -x "$HOME/.claude/scripts/check-codex-review-gate.py" ]; then
+    GLOBAL_GATE_REPO=$(mktemp -d) || exit 2
+    mkdir -p "$GLOBAL_GATE_REPO/app/src/main/java/com/envi/wispr" "$GLOBAL_GATE_REPO/scripts/hooks" "$GLOBAL_GATE_REPO/.claude" || exit 2
+    printf '__pycache__/\n*.pyc\n.claude/\n' > "$GLOBAL_GATE_REPO/.gitignore" || exit 2
+    printf 'rootProject.name = "EnviousWispr"\n' > "$GLOBAL_GATE_REPO/settings.gradle.kts" || exit 2
+    printf '# legacy hook without gate\n' > "$GLOBAL_GATE_REPO/scripts/hooks/command-safety.py" || exit 2
+    printf '{"hooks":{}}\n' > "$GLOBAL_GATE_REPO/.claude/settings.json" || exit 2
+    git -C "$GLOBAL_GATE_REPO" init -q -b main || exit 2
+    git -C "$GLOBAL_GATE_REPO" config user.email "t@t" || exit 2
+    git -C "$GLOBAL_GATE_REPO" config user.name "t" || exit 2
+    printf 'class A\n' > "$GLOBAL_GATE_REPO/app/src/main/java/com/envi/wispr/A.kt" || exit 2
+    git -C "$GLOBAL_GATE_REPO" add -A >/dev/null 2>&1 || exit 2
+    git -C "$GLOBAL_GATE_REPO" commit -q -m "base" >/dev/null 2>&1 || exit 2
+    git -C "$GLOBAL_GATE_REPO" checkout -q -b feat/dirty >/dev/null 2>&1 || exit 2
+    printf 'dirty\n' >> "$GLOBAL_GATE_REPO/app/src/main/java/com/envi/wispr/A.kt" || exit 2
+    GG_PAY=$(python3 -c 'import json,sys; print(json.dumps({"cwd": sys.argv[1], "tool_input": {"command": "git status;\nprintf \"\" | ~/.claude/bin/codex-run /tmp/r1.txt review --base main"}}))' "$GLOBAL_GATE_REPO")
+    assert_at "$HOME/.claude/scripts" "global gate blocks dirty multiline review in unmigrated worktree" deny check-codex-review-gate.py "$GG_PAY"
+    cp "$HOOKS/command-safety.py" "$GLOBAL_GATE_REPO/scripts/hooks/command-safety.py" || exit 2
+    assert_at "$HOME/.claude/scripts" "global gate still enforces while project settings.json is unarmed" deny check-codex-review-gate.py "$GG_PAY"
+    cat > "$GLOBAL_GATE_REPO/.claude/settings.json" <<'EOF'
+{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"scripts/hooks/command-safety.py"}]}]}}
+EOF
+    assert_at "$HOME/.claude/scripts" "global gate defers once repo command-safety.py is armed for Bash" allow check-codex-review-gate.py "$GG_PAY"
+fi
 echo
 
 # THE COMMIT CHECK IS A REAL GIT HOOK NOW, so it is exercised by RUNNING COMMITS rather than by feeding
@@ -772,6 +1049,37 @@ assert "edit leaving a plan incomplete"        deny  check-plan-gates.py "$(pyth
 import json; print(json.dumps({'tool_input':{'file_path':'$EDITPLAN','old_string':'no rubric here','new_string':'still no rubric'}}))")"
 # An empty Write is an exactly-known document, not a failure to reconstruct one. The gates must judge it.
 assert "an empty plan is still judged"         deny  check-plan-gates.py "{\"tool_input\":{\"file_path\":\"$PLAN\",\"content\":\"\"}}"
+# Gate 5 (anti-loop, Status: APPROVED): requires a concrete measurable §13 Target: and a ## Known limits section.
+touch "$SENTINEL"
+TMPL_TARGET=$(grep -E '^\*\*Target:\*\*' docs/feature-requests/TEMPLATE.md | head -1)
+assert "DRAFT plan mentioning Status: APPROVED in header & body stays draft" allow check-plan-gates.py "$(python3 -c "
+import json; print(json.dumps({'tool_input':{'file_path':'$PLAN','content':'Status: DRAFT\nYou may later set Status: APPROVED after sign-off.\nUser Rubric: N/A — internal only\n**Lane:** Code\n\n## 3. Notes\nSet Status: APPROVED after Gate 2 sign-off.\n'}}))")"
+assert "APPROVED plan missing Target and Known limits" deny check-plan-gates.py "$(python3 -c "
+import json; print(json.dumps({'tool_input':{'file_path':'$PLAN','content':'**Status:** **APPROVED**\nUser Rubric: N/A — internal only\n**Lane:** Code\n'}}))")"
+assert "APPROVED plan keeping literal TEMPLATE.md Target placeholder" deny check-plan-gates.py "$(python3 -c "
+import json,sys; print(json.dumps({'tool_input':{'file_path':'$PLAN','content':'Status: APPROVED\nUser Rubric: N/A — internal only\n**Lane:** Code\n## 13. Ship criteria\n'+sys.argv[1]+'\n## 13b. Known limits\n- None.\n'}}))" "$TMPL_TARGET")"
+assert "APPROVED plan with Target outside section 13" deny check-plan-gates.py "$(python3 -c '
+import json,sys; print(json.dumps({"tool_input":{"file_path":sys.argv[1],"content":"Status: APPROVED\nUser Rubric: N/A — internal only\n**Lane:** Code\n## 4. Architecture\n**Target:** Peak RssAnon < 1,192 MiB | Verify: `SustainedDictationDeviceTest`\n## 13. Ship criteria\n- [ ] Done\n## 13b. Known limits\n- None.\n"}}))' "$PLAN")"
+assert "APPROVED plan with 'Onboarding works on the 6 GB emulator'" deny check-plan-gates.py "$(python3 -c '
+import json,sys; print(json.dumps({"tool_input":{"file_path":sys.argv[1],"content":"Status: APPROVED\nUser Rubric: N/A — internal only\n**Lane:** Code\n## 13. Ship criteria\n**Target:** Onboarding works on the 6 GB emulator.\n## 13b. Known limits\n- None.\n"}}))' "$PLAN")"
+assert "APPROVED plan with 'Under 2 seconds in normal use'" deny check-plan-gates.py "$(python3 -c '
+import json,sys; print(json.dumps({"tool_input":{"file_path":sys.argv[1],"content":"Status: APPROVED\nUser Rubric: N/A — internal only\n**Lane:** Code\n## 13. Ship criteria\n**Target:** Under 2 seconds in normal use\n## 13b. Known limits\n- None.\n"}}))' "$PLAN")"
+assert "APPROVED plan with 'Pass if onboarding works as expected on the emulator'" deny check-plan-gates.py "$(python3 -c '
+import json,sys; print(json.dumps({"tool_input":{"file_path":sys.argv[1],"content":"Status: APPROVED\nUser Rubric: N/A — internal only\n**Lane:** Code\n## 13. Ship criteria\n**Target:** Pass if onboarding works as expected on the emulator. | Verify: `wispr_eyes.py`\n## 13b. Known limits\n- None.\n"}}))' "$PLAN")"
+assert "APPROVED plan with 'Pass if performance looks better'" deny check-plan-gates.py "$(python3 -c '
+import json,sys; print(json.dumps({"tool_input":{"file_path":sys.argv[1],"content":"Status: APPROVED\nUser Rubric: N/A — internal only\n**Lane:** Code\n## 13. Ship criteria\n**Target:** Pass if performance looks better | Verify: `dumpsys meminfo`\n## 13b. Known limits\n- None.\n"}}))' "$PLAN")"
+assert "APPROVED plan with malformed double Verify: TBD | Verify: ..." deny check-plan-gates.py "$(python3 -c '
+import json,sys; print(json.dumps({"tool_input":{"file_path":sys.argv[1],"content":"Status: APPROVED\nUser Rubric: N/A — internal only\n**Lane:** Code\n## 13. Ship criteria\n**Target:** Under 2 seconds | Verify: TBD | Verify: `RecorderTest`\n## 13b. Known limits\n- None.\n"}}))' "$PLAN")"
+assert "APPROVED plan with triple-backtick empty Verify: \`\`\`" deny check-plan-gates.py "$(python3 -c '
+import json,sys; print(json.dumps({"tool_input":{"file_path":sys.argv[1],"content":"Status: APPROVED\nUser Rubric: N/A — internal only\n**Lane:** Code\n## 13. Ship criteria\n**Target:** Under 2 seconds | Verify: ```\n## 13b. Known limits\n- None.\n"}}))' "$PLAN")"
+assert "APPROVED plan with Unicode <= (≤) numeric Target + Verify" allow check-plan-gates.py "$(python3 -c '
+import json,sys; print(json.dumps({"tool_input":{"file_path":sys.argv[1],"content":"Status: APPROVED\nUser Rubric: N/A — internal only\n**Lane:** Code\n## 13. Ship criteria\n**Target:** Cold start ≤ 500 ms | Verify: `StartupBenchmark`\n## 13b. Known limits\n- None.\n"}}))' "$PLAN")"
+assert "APPROVED plan with concise Pass if + sh -n Verify command" allow check-plan-gates.py "$(python3 -c '
+import json,sys; print(json.dumps({"tool_input":{"file_path":sys.argv[1],"content":"Status: APPROVED\nUser Rubric: N/A — internal only\n**Lane:** Code\n## 13. Ship criteria\n**Target:** Pass if recorder closes | Verify: `sh -n scripts/hooks/test-hooks.sh`\n## 13b. Known limits\n- None.\n"}}))' "$PLAN")"
+assert "APPROVED plan with structured Pass if + Verify command" allow check-plan-gates.py "$(python3 -c '
+import json,sys; print(json.dumps({"tool_input":{"file_path":sys.argv[1],"content":"Status: APPROVED\nUser Rubric: N/A — internal only\n**Lane:** Code\n## 13. Ship criteria\n**Target:** Pass if tapping outside the recorder overlay closes it on the emulator | Verify: `scripts/uat/wispr_eyes.py`\n## 13b. Known limits\n- None.\n"}}))' "$PLAN")"
+assert "APPROVED plan with structured numeric Target + Verify in section 13" allow check-plan-gates.py "$(python3 -c '
+import json,sys; print(json.dumps({"tool_input":{"file_path":sys.argv[1],"content":"**Status:** **APPROVED**\nUser Rubric: N/A — internal only\n**Lane:** Code\n## 13. Ship criteria\n**Target:** StateFlow<RecorderState> peak < 1,192 MiB and > 0 sessions on 6 GB emulator | Verify: `SustainedDictationDeviceTest`\n## 13b. Known limits\n- Reload takes 102 ms (measured).\n"}}))' "$PLAN")"
 rm -f "$SENTINEL"
 echo
 

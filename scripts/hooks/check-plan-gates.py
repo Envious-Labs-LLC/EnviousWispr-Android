@@ -271,6 +271,93 @@ def main() -> int:
             "`Consolidation: none` and say why."
         )
 
+    # --- 5. Gate 2 sign-off (`Status: APPROVED`) requires a structured §13 done target and Known limits section
+    # Measured 2026-12-11 (#621): without a single measurable target + instrument and a Known limits home,
+    # Codex review rounds drifted into an open-ended 241-round redesign. Draft plans stay unconstrained.
+    # Structural completeness only (identical to Gate 0.5 User Rubric above): validates the closed 2-part
+    # schema `<numeric bound or Pass-if state transition> | Verify: \`<command/test/script>\`` inside §13;
+    # whether the chosen threshold and check are the right ones for the feature is for Step 5 grounded review.
+    header_block = re.split(r"(?m)^##\s+", body, maxsplit=1)[0]
+    header_lines = [ln for ln in header_block.splitlines()[:25] if not ln.lstrip().startswith(">")]
+    header_meta = re.sub(r"[*_`~]", "", "\n".join(header_lines))
+    status_m = re.search(
+        r"(?im)(?:^|[.|·]\s+)Status:[ \t]*(DRAFT|APPROVED|SHIPPED|BUILT|IN[- ]PROGRESS)\b"
+        r"(?=[ \t]*(?:$|[.()|·—-]))",
+        header_meta,
+    )
+    if status_m and status_m.group(1).upper() == "APPROVED":
+        placeholder_re = re.compile(
+            r"<(?:\.{2,}|…|N|n)>"
+            r"|<(?:TODO|TBD|PLACEHOLDER|YYYY-MM-DD|Short\s+Title|SMALL\s*\||DRAFT\s*\|)[^>\n]{0,160}>"
+            r"|<(?!(?:in|out|reified)\s+[A-Z])"
+            r"(?:one\s+|real\s+|user\s+|your\s+|specific\s+|concrete\s+|observable\s+|the\s+|trivial\s+|"
+            r"actual\s+|exact\s+|named\s+|numeric\s+|insert\s+|fill\s+|replace\s+|measurable\s+|"
+            r"reason\b|path\b|input\b|metric\b|number\b|issue\b|slug\b|worktree\b|"
+            r"prev\.|adjudication|clean\.|uat\.|run\b|artifact\b)[^>\n]{0,240}>"
+        )
+        sec13_m = re.search(r"(?m)^##\s+13(?:\.|\b).*$", body)
+        sec13_text = ""
+        if sec13_m:
+            after_13 = body[sec13_m.end():]
+            next_h2 = re.search(r"(?m)^##\s+", after_13)
+            raw_13 = after_13[:next_h2.start()] if next_h2 else after_13
+            sec13_text = "\n".join(ln for ln in raw_13.splitlines() if not ln.lstrip().startswith(">"))
+
+        target_m = re.search(
+            r"(?im)^[ \t]*(?:[-*][ \t]*)?\*{0,2}(?:Measurable\s+target|Target)\*{0,2}:\*{0,2}[ \t]*(\S.*)$",
+            sec13_text,
+        )
+        target_val = target_m.group(1).strip() if target_m else ""
+
+        # Closed 2-part structural schema: `<numeric bound or Pass-if state transition> | Verify: \`<check>\``
+        parts_v = re.split(r"\s*\|\s*Verify:\s*", target_val, maxsplit=1, flags=re.I)
+        criterion_part = parts_v[0].strip() if len(parts_v) == 2 else ""
+        verify_part = parts_v[1].strip() if len(parts_v) == 2 else ""
+
+        vague_pred = bool(
+            re.search(
+                r"(?i)\b(?:works?(?:\s+as\s+expected)?|looks?\s+better|is\s+(?:good|clean|fine|working|fast|better)|confirm\s+it\s+works)\b",
+                criterion_part,
+            )
+        )
+        has_bound = bool(
+            re.search(
+                r"(?:(?:[<>]=?|[≤≥])\s*\d"
+                r"|\b(?:under|below|above|within|at\s+most|at\s+least|max|min|equals?)\s+\d"
+                r"|\b(?:0|zero)\s+(?:blocking|failures?|errors?|leaks?|crashes?|regressions?|[A-Za-z_]+)\b)",
+                criterion_part,
+                re.I,
+            )
+        )
+        has_pass_if = bool(re.match(r"(?i)^Pass\s+if\s+\S.*$", criterion_part))
+        has_verify_cmd = bool(re.fullmatch(r"`[^`\n]*[^\s`][^`\n]*`", verify_part))
+
+        has_target = bool(
+            criterion_part
+            and verify_part
+            and not placeholder_re.search(target_val)
+            and not vague_pred
+            and (has_bound or has_pass_if)
+            and has_verify_cmd
+        )
+        has_known_limits = bool(
+            re.search(r"(?im)^(?:#{2,4}\s+(?:\d+[a-z]?\.\s+)?Known\s+limits\b|\*{0,2}Known\s+limits\*{0,2}:[ \t]*\S)", body)
+        )
+        if not has_target or not has_known_limits:
+            missing_parts = []
+            if not has_target:
+                missing_parts.append(
+                    "a §13 (`## 13.`) `Target: <numeric bound OR 'Pass if <concrete state transition>'> | "
+                    "Verify: `<exact command, test class, or UAT script>`` (no `<...>` placeholders or generic 'works/looks better' prose)"
+                )
+            if not has_known_limits:
+                missing_parts.append("a `## Known limits` (or `## 13b. Known limits`) section for adjudicated hypotheticals")
+            problems.append(
+                "Gate 2 stop criteria (`Status: APPROVED`) — an approved plan must declare when review stops: "
+                + " and ".join(missing_parts)
+                + "."
+            )
+
     if not problems:
         return 0
 

@@ -1,5 +1,6 @@
 package com.envi.wispr.ui
 
+import com.envi.wispr.device.DeviceTier
 import com.envi.wispr.history.TranscriptEntity
 import com.envi.wispr.insertion.InsertionResults
 import com.envi.wispr.paste.AutoPasteAvailability
@@ -335,6 +336,48 @@ private fun AppReadiness.setupModelsReady(): Boolean = speechModelReady && onboa
 /** What the permissions screen requires before the demo; notifications are optional. */
 internal fun AppReadiness.setupPermissionsReady(autoPaste: AutoPasteAvailability): Boolean =
     microphoneGranted && autoPaste == AutoPasteAvailability.LIVE
+
+/**
+ * Demo launcher icons prefetch on [OnboardingStage.PERMISSIONS] only after required setup permissions
+ * are live, stay loaded through [DemoScene.APPS], and stay empty on every other stage (#620, #631).
+ */
+internal fun shouldLoadOnboardingDemoIcons(
+    stage: OnboardingStage,
+    permissionsReady: Boolean,
+    demoShowsApps: Boolean,
+): Boolean = when (stage) {
+    OnboardingStage.WELCOME,
+    OnboardingStage.DOWNLOADS,
+    OnboardingStage.PRACTICE,
+    -> false
+    OnboardingStage.PERMISSIONS -> permissionsReady
+    OnboardingStage.DEMO -> demoShowsApps
+}
+
+/**
+ * Speech and polish setup warm-up never runs before required setup permissions are live and never runs on
+ * [DeviceTier.BLOCKED]; once permissions are live on [OnboardingStage.PERMISSIONS], both [DeviceTier.MID]
+ * and [DeviceTier.STANDARD] warm across [OnboardingStage.PERMISSIONS], [OnboardingStage.DEMO], and
+ * [OnboardingStage.PRACTICE] (#631, founder Gate 2 decision; #621 skips local polish alongside speech).
+ */
+internal fun shouldWarmOnboardingEngines(
+    stage: OnboardingStage,
+    permissionsReady: Boolean,
+    deviceTier: DeviceTier,
+): Boolean = when (deviceTier) {
+    DeviceTier.BLOCKED -> false
+    DeviceTier.MID,
+    DeviceTier.STANDARD,
+    -> when (stage) {
+        OnboardingStage.WELCOME,
+        OnboardingStage.DOWNLOADS,
+        -> false
+        OnboardingStage.PERMISSIONS -> permissionsReady
+        OnboardingStage.DEMO,
+        OnboardingStage.PRACTICE,
+        -> true
+    }
+}
 
 /** Restored navigation never bypasses the facts required by the next screen. */
 internal fun onboardingStage(step: Int, readiness: AppReadiness, autoPaste: AutoPasteAvailability): OnboardingStage {

@@ -3961,6 +3961,14 @@ def test_issue_440_uat_reliability():
                           "-gpu", "auto", "-no-boot-anim", "-allow-host-audio", "-grpc", "8554",
                       ],
                       launched_cmds)
+
+                os.environ["EW_EMULATOR_GPU"] = "   "
+                try:
+                    boot_polls["n"] = 0
+                    eyes.launch_emulator(avd="EnviousWispr_Android_17")
+                    check("launch_emulator rejects blank EW_EMULATOR_GPU", False, "it returned")
+                except eyes.Blocked as refusal:
+                    check("launch_emulator rejects blank EW_EMULATOR_GPU", "gpu mode" in str(refusal))
             finally:
                 if saved_gpu_env is None:
                     os.environ.pop("EW_EMULATOR_GPU", None)

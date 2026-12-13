@@ -11,17 +11,17 @@ SERIAL="${EW_EMULATOR_SERIAL:-emulator-5554}"
 GPU_MODE="${EW_EMULATOR_GPU:-host}"
 APK_PATH="$PROJECT_ROOT/app/build/outputs/apk/debug/app-debug.apk"
 
-# Compute gRPC port as console port + 3000 (e.g. emulator-5554 -> 8554) unless EW_GRPC_PORT is set.
-if [[ -n "${EW_GRPC_PORT:-}" ]]; then
-  GRPC_PORT="$EW_GRPC_PORT"
-elif [[ "$SERIAL" =~ ^emulator-([0-9]+)$ ]]; then
-  GRPC_PORT=$(( ${BASH_REMATCH[1]} + 3000 ))
+# Fail closed on non-emulator serials (e.g. a connected physical phone). Compute gRPC port as
+# console port + 3000 (emulator-5554 -> 8554, matching wispr_eyes.GRPC_ENDPOINT).
+if [[ "$SERIAL" =~ ^emulator-([0-9]+)$ ]]; then
+  CONSOLE_PORT="${BASH_REMATCH[1]}"
+  GRPC_PORT=$(( CONSOLE_PORT + 3000 ))
 else
-  echo "Cannot derive gRPC port from serial '$SERIAL'; set EW_GRPC_PORT explicitly." >&2
+  echo "Refusing non-emulator serial '$SERIAL' (this script only targets emulator-<port>)." >&2
   exit 2
 fi
-if ! [[ "$GRPC_PORT" =~ ^[0-9]+$ ]] || (( GRPC_PORT < 1024 || GRPC_PORT > 65535 )); then
-  echo "Invalid gRPC port '$GRPC_PORT'." >&2
+if (( CONSOLE_PORT < 5554 || CONSOLE_PORT > 5680 || GRPC_PORT < 1024 || GRPC_PORT > 65535 )); then
+  echo "Invalid console/gRPC port ($CONSOLE_PORT / $GRPC_PORT) derived from '$SERIAL'." >&2
   exit 2
 fi
 
@@ -43,7 +43,7 @@ if ! "$ADB" -s "$SERIAL" get-state >/dev/null 2>&1; then
   # -allow-host-audio permits gRPC audio injection and virtual mic use; -grpc exposes the
   # EmulatorController endpoint so wispr_eyes.py keeps the host mic resting OFF and feeds
   # deterministic PCM via injectAudio.
-  "$EMULATOR" -avd "$AVD_NAME" -gpu "$GPU_MODE" -no-boot-anim -allow-host-audio -grpc "$GRPC_PORT" \
+  "$EMULATOR" -avd "$AVD_NAME" -port "$CONSOLE_PORT" -gpu "$GPU_MODE" -no-boot-anim -allow-host-audio -grpc "$GRPC_PORT" \
     >"/tmp/${AVD_NAME}.log" 2>&1 &
 fi
 
@@ -56,6 +56,23 @@ done
 
 if [[ "$("$ADB" -s "$SERIAL" shell getprop sys.boot_completed 2>/dev/null || true)" != "1" ]]; then
   echo "Emulator did not finish booting. See /tmp/${AVD_NAME}.log" >&2
+  exit 1
+fi
+
+if [[ "$("$ADB" -s "$SERIAL" shell getprop ro.kernel.qemu 2>/dev/null | tr -d '\r' || true)" != "1" ]]; then
+  echo "Refusing '$SERIAL': target did not report ro.kernel.qemu=1." >&2
+  exit 2
+fi
+
+# Verify the EmulatorController gRPC endpoint is live before mutating or reporting readiness.
+if command -v grpcurl >/dev/null 2>&1 && [[ -f "$SDK_ROOT/emulator/lib/emulator_controller.proto" ]]; then
+  if ! grpcurl -plaintext -import-path "$SDK_ROOT/emulator/lib" -proto emulator_controller.proto \
+      "localhost:$GRPC_PORT" android.emulation.control.EmulatorController/getStatus >/dev/null 2>&1; then
+    echo "Emulator $SERIAL is running without EmulatorController gRPC on localhost:$GRPC_PORT. Restart it (e.g. wispr_eyes.launch_emulator(restart=True))." >&2
+    exit 1
+  fi
+elif ! python3 -c "import socket, sys; s = socket.create_connection(('127.0.0.1', int(sys.argv[1])), 2); s.close()" "$GRPC_PORT" >/dev/null 2>&1; then
+  echo "Emulator $SERIAL is running without a listener on localhost:$GRPC_PORT. Restart it (e.g. wispr_eyes.launch_emulator(restart=True))." >&2
   exit 1
 fi
 
@@ -73,4 +90,8 @@ fi
 "$ADB" -s "$SERIAL" shell settings put system screen_off_timeout 2147483647
 "$ADB" -s "$SERIAL" shell am start -f 0x14000000 -n com.envi.wispr/.ui.SettingsActivity
 
-echo "EnviousWispr is ready on $SERIAL ($AVD_NAME, gpu=$GPU_MODE, grpc=$GRPC_PORT). Use scripts/uat/wispr_eyes.py to drive voice takes over gRPC."
+if [[ "$SERIAL" == "emulator-5554" ]]; then
+  echo "EnviousWispr is ready on $SERIAL ($AVD_NAME, gpu=$GPU_MODE, grpc=$GRPC_PORT). Use scripts/uat/wispr_eyes.py to drive voice takes over gRPC."
+else
+  echo "EnviousWispr is ready on $SERIAL ($AVD_NAME, gpu=$GPU_MODE, grpc=$GRPC_PORT). Note: wispr_eyes.py targets emulator-5554 / localhost:8554."
+fi

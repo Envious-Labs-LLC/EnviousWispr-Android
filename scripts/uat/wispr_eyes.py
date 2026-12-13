@@ -61,12 +61,14 @@ PACKAGE = "com.envi.wispr"
 SETTINGS_ACTIVITY = f"{PACKAGE}/.ui.SettingsActivity"
 RECORDER_ACTIVITY = f"{PACKAGE}/.ui.VoiceInputActivity"
 
-# THE EMULATOR. One AVD, one serial, one PIN we set ourselves (device-testing.md FACT:
-# the-play-store-emulator-for-gmail-and-chatgpt), and one gRPC endpoint the launch opens on purpose. The
-# emulator is the only device this file ever unlocks or feeds audio to; the physical phone's PIN is the
-# founder's and nothing here holds it.
+# THE EMULATOR. Three-AVD fleet owned by `.claude/knowledge/emulator.md`, one serial, one PIN we set
+# ourselves, and one gRPC endpoint the launch opens on purpose. The emulator is the only device this
+# file ever unlocks or feeds audio to; the physical phone's PIN is the founder's and nothing here
+# holds it.
 EMULATOR_SERIAL = "emulator-5554"
-PLAY_AVD = "EnviousWispr_Android_16_Play"
+DEFAULT_AVD = "EnviousWispr_Android_17"
+PLAY_AVD = DEFAULT_AVD
+EMULATOR_GPU = "host"
 EMULATOR_PIN = "1234"
 EMULATOR_BIN = os.path.expanduser("~/Android/sdk/emulator/emulator")
 EMULATOR_PROTO_DIR = os.path.expanduser("~/Android/sdk/emulator/lib")
@@ -3508,8 +3510,8 @@ def _audio_packets(pcm_path, packets_path):
     """Chunk raw PCM into the newline-delimited JSON AudioPackets `injectAudio` streams.
 
     Every packet carries its `format` AND a `timestamp` (microseconds, ascending). A packet with no
-    timestamp crashed the emulator on 2026-09-13 (device-testing.md RULE:
-    feed-emulator-audio-over-grpc-injectaudio-not-blackhole). This is the ONLY packet builder.
+    timestamp crashed the emulator on 2026-09-13 (emulator.md RULE:
+    drive-and-feed-the-emulator). This is the ONLY packet builder.
     """
     import base64
     data = Path(pcm_path).read_bytes()
@@ -4381,13 +4383,14 @@ def open_page(url, package="com.android.chrome"):
     raise Blocked(f"{package} did not come to the front for {url}")
 
 
-def launch_emulator(avd=PLAY_AVD, restart=False):
+def launch_emulator(avd=PLAY_AVD, restart=False, gpu=None):
     """Boot the AVD with its control service on, and wait until Android says it is up.
 
     Replaces `scripts/uat/launch-grpc.sh`. A booted emulator is reused unless `restart=True`, because
     killing one that another session is driving is the one-device rule broken at the level of the
-    machine. `-allow-host-audio` and `-grpc 8554` are always passed: without the first every microphone
-    sample is zeroed by design, without the second nothing here can feed audio or read the mic switch.
+    machine. Defaults to hardware GPU (`-gpu host`, overridable via `gpu=` or `EW_EMULATOR_GPU`),
+    `-allow-host-audio` (without it every sample is zeroed by design), and `-grpc 8554` (for
+    `injectAudio` and the mic switch).
     """
     attached = {serial for serial, _ in devices()}
     if EMULATOR_SERIAL in attached and not restart:
@@ -4397,6 +4400,9 @@ def launch_emulator(avd=PLAY_AVD, restart=False):
             _grpc("getStatus")
             _rest_host_mic_off()
             return f"{EMULATOR_SERIAL} is already booted with gRPC at {GRPC_ENDPOINT}, host microphone off"
+    gpu_mode = (gpu if gpu is not None else os.environ.get("EW_EMULATOR_GPU") or EMULATOR_GPU).strip()
+    if not gpu_mode:
+        raise Blocked("gpu mode cannot be empty (expected e.g. 'host' or 'swiftshader_indirect')")
     if EMULATOR_SERIAL in attached:
         if _owed(EMULATOR_SERIAL):
             raise Blocked(f"changes are still owed to {EMULATOR_SERIAL}; restore() before restarting it")
@@ -4410,21 +4416,22 @@ def launch_emulator(avd=PLAY_AVD, restart=False):
         time.sleep(4)
     if not os.access(EMULATOR_BIN, os.X_OK):
         raise Blocked(f"{EMULATOR_BIN} is not executable; is the Android SDK installed?")
-    log = open(os.path.join(os.environ.get("TMPDIR", "/tmp"), f"{avd}.log"), "ab")
-    subprocess.Popen([EMULATOR_BIN, "-avd", avd, "-gpu", "swiftshader_indirect", "-no-boot-anim",
-                      "-allow-host-audio", "-grpc", GRPC_ENDPOINT.rsplit(":", 1)[1]],
-                     stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True)
+    log_path = os.path.join(os.environ.get("TMPDIR", "/tmp"), f"{avd}.log")
+    with open(log_path, "ab") as log:
+        subprocess.Popen([EMULATOR_BIN, "-avd", avd, "-gpu", gpu_mode, "-no-boot-anim",
+                          "-allow-host-audio", "-grpc", GRPC_ENDPOINT.rsplit(":", 1)[1]],
+                         stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True)
     for _ in range(180):
         time.sleep(1)
         code, out, _ = _run([ADB, "-s", EMULATOR_SERIAL, "shell", "getprop sys.boot_completed"], timeout=20)
         if code == 0 and out.strip() == "1":
             break
     else:
-        raise Blocked(f"{avd} did not finish booting in 180 s; its log is {log.name}")
+        raise Blocked(f"{avd} did not finish booting in 180 s; its log is {log_path}")
     device(EMULATOR_SERIAL)
     _grpc("getStatus")
     _rest_host_mic_off()
-    return f"{avd} booted as {EMULATOR_SERIAL} with gRPC at {GRPC_ENDPOINT}, host microphone off"
+    return f"{avd} booted as {EMULATOR_SERIAL} ({gpu_mode}) with gRPC at {GRPC_ENDPOINT}, host microphone off"
 
 
 CABLE = "BlackHole 2ch"

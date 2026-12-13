@@ -46,6 +46,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.envi.wispr.models.ModelDownloadPolicy
 import com.envi.wispr.models.ModelFootprint
@@ -225,6 +226,35 @@ internal fun LocalPolishDeliveryActions(
     }
 }
 
+/**
+ * Measured head-to-head benchmark row comparing S1-mini and EG-1 Micro.
+ */
+internal data class LocalPolishBenchmarkRow(
+    val measure: String,
+    val s1Mini: String,
+    val eg1Micro: String,
+)
+
+/**
+ * Measured head-to-head benchmark figures shown when EG-1 Micro is selected.
+ *
+ * Receipt: artifact:enviouswispr-android/20261213-092727-eg1-s1-head-to-head-bench-7a41/RESULTS.md
+ * - Quality (n=4,352: 1,462 English, 2,890 across 10 other languages; S1-mini vs EG-1 Micro):
+ *   English 86.8% -> 87% vs 91.4% -> 91%; other languages 58.6% -> 59% vs 68.6% -> 69%.
+ * - Polish time (paired ABBA 40-case short dictation p50 across Galaxy S24, Galaxy A26 5G, and Pixel 8):
+ *   S1-mini 0.831s to 1.181s -> 0.8 to 1.2 s; EG-1 Micro 1.283s to 2.198s -> 1.3 to 2.2 s.
+ */
+internal object LocalPolishBenchmarkFacts {
+    const val CAPTION =
+        "Quality scores come from 4,352 benchmark dictations run on a Mac (1,462 English, 2,890 across 10 other languages). Polish time is the per-phone median for 40 short dictations on Galaxy S24, Galaxy A26 5G, and Pixel 8; longer dictations take longer."
+
+    val rows: List<LocalPolishBenchmarkRow> = listOf(
+        LocalPolishBenchmarkRow(measure = "English quality", s1Mini = "87%", eg1Micro = "91%"),
+        LocalPolishBenchmarkRow(measure = "Other languages", s1Mini = "59%", eg1Micro = "69%"),
+        LocalPolishBenchmarkRow(measure = "Polish time", s1Mini = "0.8 to 1.2 s", eg1Micro = "1.3 to 2.2 s"),
+    )
+}
+
 @Composable
 internal fun Eg1Strengths() {
     Card(
@@ -239,16 +269,21 @@ internal fun Eg1Strengths() {
             )
             HorizontalDivider()
             Text("Android head-to-head", style = MaterialTheme.typography.titleSmall)
-            Text("Results pending. Both models will polish the same benchmark dictations on Android phones.", style = MaterialTheme.typography.bodySmall)
-            listOf("Measure" to "S1-mini", "English quality" to "TBD", "Other languages" to "TBD", "Polish time" to "TBD")
-                .forEachIndexed { index, (measure, s1) ->
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        val style = if (index == 0) MaterialTheme.typography.labelMedium else MaterialTheme.typography.bodySmall
-                        Text(measure, Modifier.weight(1.35f), style = style)
-                        Text(s1, Modifier.weight(1f), style = style)
-                        Text(if (index == 0) "EG-1 Micro" else "TBD", Modifier.weight(1f), style = style)
-                    }
+            Text(LocalPolishBenchmarkFacts.CAPTION, style = MaterialTheme.typography.bodySmall)
+            val tableRows = listOf(
+                LocalPolishBenchmarkRow(measure = "Measure", s1Mini = "S1-mini", eg1Micro = "EG-1 Micro"),
+            ) + LocalPolishBenchmarkFacts.rows
+            tableRows.forEachIndexed { index, row ->
+                Row(
+                    Modifier.fillMaxWidth().semantics {},
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val style = if (index == 0) MaterialTheme.typography.labelMedium else MaterialTheme.typography.bodySmall
+                    Text(row.measure, Modifier.weight(1.35f), style = style)
+                    Text(row.s1Mini, Modifier.weight(1f), style = style)
+                    Text(row.eg1Micro, Modifier.weight(1f), style = style)
                 }
+            }
         }
     }
 }

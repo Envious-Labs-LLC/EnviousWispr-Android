@@ -1,6 +1,6 @@
 # Issue #632 — Local polish answers within 12 s of acceptance, even behind a cold model load — 2026-12-12
 
-GitHub issue: `#632`. Tier: MEDIUM. Status: DRAFT.
+GitHub issue: `#632`. Tier: MEDIUM. Status: APPROVED.
 
 ## Preface — Lane + Hardware UAT declaration
 
@@ -11,6 +11,8 @@ mixed_pr: true. Lanes detected: `Code` (`app/src/main/java/com/envi/wispr/polish
 `codex-review`) and `Docs/dev-tooling` (this plan under `docs/feature-requests/`; obligation `cited-symbols`).
 Knowledge owners (`.claude/knowledge/polish-engines.md`, `telemetry.md`, `device-testing.md`) are gitignored in
 this repository and are updated in the main checkout at ship time, not carried in the PR diff.
+
+Consolidation: none. The change adds one deadline to an existing owner (`EngineDeadline` callers in `PolishService`) and consolidates no duplicated mechanism; the request count already has one owner and gains a once-only release, not a second home.
 
 **PAR rows closed:** none. This restores an Android-internal reply contract (#75); no macOS parity row covers the
 `:polish` worker queue.
@@ -586,7 +588,7 @@ Size estimate: about 60-90 production lines, 150-220 test lines.
 
 ## 13. Ship criteria specific to THIS change
 
-**Target:** Pass if a local request staged behind a 13 000 ms model load receives `LOCAL_NOT_READY` from the engine at most 12 800 ms after the request call with `generationMs` absent, an 8 500 ms load receives `LOCAL_NOT_READY` with 0 process exits, and a 3 000 ms load receives `POLISHED` within 12 000 ms | Verify: `./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.envi.wispr.polish.PolishServiceDeviceTest`
+**Target:** Pass if a local request staged behind a 13 000 ms model load receives `LOCAL_NOT_READY` from the engine at most 12 800 ms after the request call with `generationMs` absent, an 8 500 ms load receives `LOCAL_NOT_READY` with 0 process exits, and a 3 000 ms load receives `POLISHED` within 12 000 ms | Verify: `~/Android/sdk/platform-tools/adb -s emulator-5556 shell am instrument -w -e class com.envi.wispr.polish.PolishServiceDeviceTest com.envi.wispr.test/androidx.test.runner.AndroidJUnitRunner`
 
 - [ ] A slow first polish on a phone hands Meera her words at about 12 s with the "isn't ready yet" notice, not 15 s.
 - [ ] Confirmed on the Android 16 emulator with the staged-load recipe (§11.1), plus `./gradlew :app:testDebugUnitTest`
@@ -631,4 +633,4 @@ to challenge it.
 - [x] §2.5 grounded in real code before §3 was written
 - [x] §4-9 answered
 - [x] Lane declared and matching detection
-- [ ] Self-reviewed to all-clear before any reviewer saw it
+- [x] Self-reviewed to all-clear before any reviewer saw it

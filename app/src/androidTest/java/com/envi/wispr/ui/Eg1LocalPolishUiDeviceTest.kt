@@ -149,4 +149,43 @@ class Eg1LocalPolishUiDeviceTest {
             ModelDeliveryControlStore(ModelStorage.root(context)).clear(ModelManifest.eg1Micro)
         }
     }
+
+    @Test
+    fun installedEg1MicroShowsMeasuredHeadToHeadBenchmarkRows() {
+        val readyState = ModelUiState("Ready", ModelHealth.READY, action = ModelUiAction.REMOVE)
+        val settingsState = mutableStateOf(
+            ProviderSettingsUiState(
+                loading = false,
+                mode = PolishMode.OFFLINE_S1,
+                localPolishModel = LocalPolishModel.EG1_MICRO,
+            ),
+        )
+
+        compose.setContent {
+            EnviousWisprTheme {
+                PolishScreen(
+                    settings = settingsState.value,
+                    s1State = readyState,
+                    eg1State = readyState,
+                    discovery = ProviderDiscoveryUiState(),
+                    onSetMode = {},
+                    onSetLocalModel = {},
+                    onSetS1Control = {},
+                    onSave = { _, _, _, _ -> 0 },
+                    onClearProvider = { 0 },
+                    onCheckKey = { _, _ -> 0 },
+                    onKeyDraftChanged = {},
+                    onLoadCachedModels = {},
+                    onRefreshReadiness = {},
+                )
+            }
+        }
+
+        compose.onNodeWithText("Android head-to-head").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(LocalPolishBenchmarkFacts.CAPTION).performScrollTo().assertIsDisplayed()
+        listOf("87%", "91%", "59%", "69%", "0.8 to 1.2 s", "1.3 to 2.2 s").forEach { value ->
+            compose.onNodeWithText(value).performScrollTo().assertIsDisplayed()
+        }
+        compose.onNodeWithText("TBD").assertDoesNotExist()
+    }
 }

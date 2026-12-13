@@ -25,6 +25,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -477,7 +478,8 @@ class OnboardingBitmapHygieneDeviceTest {
 
         // 1a. Unready PERMISSIONS (!microphoneGranted, autoPaste = LIVE): zero icon loads requested.
         compose.onNodeWithContentDescription("Grant Microphone").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("Enable Microphone and Accessibility to continue.").assertIsDisplayed()
+        compose.onNodeWithText("Enable Microphone and Accessibility to continue.").assertExists()
+        compose.onNodeWithText("See how it works").assertIsNotEnabled()
         compose.runOnIdle {
             assertEquals("Unready PERMISSIONS (!mic) must request 0 icon loads", 0, model.demoIconLoadRequests)
             assertTrue("iconWall must stay empty while !permissionsReady", model.iconWall.snapshot().isEmpty())
@@ -489,7 +491,8 @@ class OnboardingBitmapHygieneDeviceTest {
             stateFlow.value = ReadinessFrame(baseReadiness.copy(microphoneGranted = true), AutoPasteAvailability.NOT_PERMITTED)
         }
         compose.onNodeWithContentDescription("Grant Accessibility").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("Enable Microphone and Accessibility to continue.").assertIsDisplayed()
+        compose.onNodeWithText("Enable Microphone and Accessibility to continue.").assertExists()
+        compose.onNodeWithText("See how it works").assertIsNotEnabled()
         compose.runOnIdle {
             assertEquals("Unready PERMISSIONS (!autoPaste) must request 0 icon loads", 0, model.demoIconLoadRequests)
             assertTrue("iconWall must stay empty while !permissionsReady", model.iconWall.snapshot().isEmpty())
@@ -546,7 +549,8 @@ class OnboardingBitmapHygieneDeviceTest {
             stateFlow.value = stateFlow.value.copy(autoPaste = AutoPasteAvailability.SWITCHED_OFF_UNEXPECTEDLY)
         }
         compose.onNodeWithContentDescription("Grant Accessibility").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("Enable Microphone and Accessibility to continue.").assertIsDisplayed()
+        compose.onNodeWithText("Enable Microphone and Accessibility to continue.").assertExists()
+        compose.onNodeWithText("See how it works").assertIsNotEnabled()
         compose.runOnIdle {
             assertTrue("Foreground permission loss must clear iconWall", model.iconWall.snapshot().isEmpty())
             assertTrue("Foreground permission loss must clear demoIcons", model.demoIcons.value.isEmpty())
@@ -565,7 +569,8 @@ class OnboardingBitmapHygieneDeviceTest {
         stateFlow.value = stateFlow.value.copy(autoPaste = AutoPasteAvailability.SWITCHED_OFF_UNEXPECTEDLY)
         compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
         compose.onNodeWithContentDescription("Grant Accessibility").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("Enable Microphone and Accessibility to continue.").assertIsDisplayed()
+        compose.onNodeWithText("Enable Microphone and Accessibility to continue.").assertExists()
+        compose.onNodeWithText("See how it works").assertIsNotEnabled()
         compose.runOnIdle {
             assertTrue("Background permission loss must clear iconWall on RESUMED", model.iconWall.snapshot().isEmpty())
             assertTrue("Background permission loss must clear demoIcons on RESUMED", model.demoIcons.value.isEmpty())

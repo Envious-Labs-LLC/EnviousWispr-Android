@@ -55,11 +55,7 @@ internal interface SessionHost {
     fun speechModelUsed(takeId: String)
     fun speechModelTakeEnded(takeId: String)
 
-    /**
-     * #621: true in best app experience ("Unload model after" at Never), where speech and local polish may stay loaded
-     * together; false in phone performance, where [speechModelReleaseForLocalPolish] lets speech go before polish loads.
-     */
-    fun speechModelKeepsModelsLoaded(): Boolean
+    /** #621, #639: a take with Memory saver on lets the speech hold go before local polish loads. */
     fun speechModelReleaseForLocalPolish(takeId: String)
 
     /**

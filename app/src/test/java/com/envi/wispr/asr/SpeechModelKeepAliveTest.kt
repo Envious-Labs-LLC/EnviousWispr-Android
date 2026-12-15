@@ -168,8 +168,8 @@ class SpeechModelKeepAliveTest {
         assertTrue(h.holding)
     }
 
-    /** #621 phone performance: leaving the foreground frees the idle speech model. */
-    @Test fun phonePerformanceReleasesTheHoldWhenTheAppIsBackgrounded() {
+    /** #621: leaving the foreground frees the idle speech model. */
+    @Test fun aTimedHoldIsReleasedWhenTheAppIsBackgrounded() {
         val h = holder(SpeechModelUnload.FIVE_MINUTES)
         h.take("a")
         assertTrue(h.holding)
@@ -179,7 +179,7 @@ class SpeechModelKeepAliveTest {
         assertTrue("no timer is left behind", scheduled.isEmpty())
     }
 
-    /** #621 best app experience: Never keeps the model through backgrounding. */
+    /** #621: Never keeps the model through backgrounding. */
     @Test fun neverKeepsTheHoldWhenTheAppIsBackgrounded() {
         val h = holder(SpeechModelUnload.NEVER)
         h.take("a")
@@ -188,8 +188,8 @@ class SpeechModelKeepAliveTest {
         assertFalse(binds.single().unbound)
     }
 
-    /** #621 phone performance: the hold lets go before local polish loads, and the take's end does not re-arm it. */
-    @Test fun phonePerformanceReleasesForLocalPolishAndTheTakeEndDoesNotRearm() {
+    /** #621, Memory saver: the hold lets go before local polish loads, and the take's end does not re-arm it. */
+    @Test fun theLocalPolishReleaseHoldsAndTheTakeEndDoesNotRearm() {
         val h = holder(SpeechModelUnload.FIVE_MINUTES)
         h.takeStarted("a"); h.transcriptArrived("a")
         h.releaseForLocalPolish("a")
@@ -203,12 +203,25 @@ class SpeechModelKeepAliveTest {
         assertEquals("the next take binds again", 2, binds.size)
     }
 
-    /** #621 best app experience: Never keeps speech loaded beside local polish; a stale take id changes nothing. */
-    @Test fun neverAndAStaleTakeIgnoreTheLocalPolishRelease() {
+    /** #639: the take already decided, so neither Never nor a mid-take change to it keeps speech beside local polish. */
+    @Test fun neverDoesNotOverrideATakeThatReleasesForLocalPolish() {
         val never = holder(SpeechModelUnload.NEVER)
         never.takeStarted("a"); never.transcriptArrived("a")
         never.releaseForLocalPolish("a")
-        assertTrue(never.holding)
+        assertFalse(never.holding)
+        never.takeEnded("a")
+        assertFalse(never.holding)
+        val switched = holder(SpeechModelUnload.FIVE_MINUTES)
+        switched.takeStarted("b")
+        switched.settingChanged(SpeechModelUnload.NEVER)
+        switched.transcriptArrived("b")
+        switched.releaseForLocalPolish("b")
+        switched.takeEnded("b")
+        assertFalse(switched.holding)
+        assertTrue(binds.all { it.unbound })
+    }
+
+    @Test fun aStaleTakeIgnoresTheLocalPolishRelease() {
         val timed = holder(SpeechModelUnload.FIVE_MINUTES)
         timed.takeStarted("b"); timed.transcriptArrived("b")
         timed.releaseForLocalPolish("other")

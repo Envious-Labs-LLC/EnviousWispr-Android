@@ -177,6 +177,13 @@ class SettingsSearchTest {
     }
 
     @Test
+    fun memorySaverIsFoundByNameAndPointsAtItsSwitch() {
+        val found = index.search(query = "Memory saver", developerUnlocked = false).first()
+        assertEquals("transcription-memory-saver", found.entry.id)
+        assertEquals(SettingsSearchTarget.Tab(AppDestination.Transcription, sectionHint = MEMORY_SAVER_TITLE), found.entry.target)
+    }
+
+    @Test
     fun catalogCoversEveryAppDestinationEverySettingsPageAndScreenActions() {
         val entries = SettingsSearchCatalog.entries
         assertEquals(

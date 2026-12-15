@@ -232,6 +232,7 @@ class SettingsActivity : ComponentActivity() {
                             onEnglishSpellingChanged = shellViewModel::setEnglishSpelling,
                             onAutoStopOnSilenceChanged = shellViewModel::setAutoStopOnSilenceEnabled,
                             onSilencePauseSecondsChanged = shellViewModel::setSilencePauseSeconds,
+                            onMemorySaverChanged = shellViewModel::setMemorySaver,
                             onSpeechModelUnloadChanged = shellViewModel::setSpeechModelUnload,
                             onCasualModeChanged = shellViewModel::setCasualModeEnabled,
                         ),

@@ -60,7 +60,7 @@ class PostHogSchemaTest {
         assertEquals("the two lists are disjoint", emptySet<String>(), numberOrBooleanKeys intersect ruled)
         assertEquals("every rule is for an allowed key", emptySet<String>(), ruled - PayloadSanitizer.allowedKeys)
         assertEquals("every allowed key is one or the other", PayloadSanitizer.allowedKeys, numberOrBooleanKeys + ruled)
-        assertEquals(117, PayloadSanitizer.allowedKeys.size)
+        assertEquals(118, PayloadSanitizer.allowedKeys.size)
         assertEquals(43, numberOrBooleanKeys.size)
     }
 
@@ -176,6 +176,9 @@ class PostHogSchemaTest {
         assertKept("capture_terminal", TakeFacts.MANUAL_ENDING)
         for (pick in listOf(InputDevicePick.AUTO, "7|Saurabh's AirPods Pro")) assertKept("input_device", TakeFacts.inputDeviceToken(pick))
         listOf(TakeFacts.LIVE_READY, TakeFacts.LIVE_FORCED).forEach { assertKept("live_state", it) }
+        val local = PolishPolicy.LocalS1(S1ControlSettings.DEFAULT)
+        for (saver in listOf(true, false)) assertKept("memory_mode", checkNotNull(TakeFacts.memoryModeToken(local, saver)))
+        assertFalse(kept("memory_mode", "send my private words"))
         listOf(TakeFacts.HISTORY_OK, TakeFacts.HISTORY_FAILED, TakeFacts.HISTORY_PENDING).forEach { assertKept("history_save", it) }
     }
 

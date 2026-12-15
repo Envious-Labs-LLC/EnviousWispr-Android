@@ -8,6 +8,7 @@ import com.envi.wispr.audio.InputRouteReason
 import com.envi.wispr.polish.PolishReason
 import com.envi.wispr.polish.LocalPolishDiagnostics
 import com.envi.wispr.polish.PolishContext
+import com.envi.wispr.polish.PolishPolicy
 import com.envi.wispr.device.DeviceTier
 import com.envi.wispr.ui.TerminalReason
 import com.envi.wispr.ui.TriggerSource
@@ -51,6 +52,8 @@ internal class TakeFacts(val takeId: String, val trigger: TriggerSource) {
     @Volatile private var polishDiagnostics: LocalPolishDiagnostics? = null
     @Volatile private var polishWaitMs: Long? = null
     @Volatile private var deviceTier: DeviceTier? = null
+    /** [MEMORY_FAST] or [MEMORY_SAVER] (#639): how a local-polish take was set to load its models, known at the freeze. */
+    @Volatile var memoryMode: String? = null
     /** [HISTORY_OK], [HISTORY_FAILED] or [HISTORY_PENDING], known only on the completed route. */
     @Volatile var historySave: String? = null
     /** The speech process's typed failure; reported only on an `ASR_FAILED` ending. */
@@ -130,6 +133,7 @@ internal class TakeFacts(val takeId: String, val trigger: TriggerSource) {
         polishDiagnostics = polishDiagnostics,
         polishWaitMs = polishWaitMs,
         deviceTier = deviceTier,
+        memoryMode = memoryMode,
     )
 
     companion object {
@@ -183,6 +187,12 @@ internal class TakeFacts(val takeId: String, val trigger: TriggerSource) {
         const val HISTORY_OK = "ok"
         const val HISTORY_FAILED = "failed"
         const val HISTORY_PENDING = "pending"
+
+        /** [memoryMode] for a take about to run on [policy]; null when polish is not on the phone. */
+        fun memoryModeToken(policy: PolishPolicy, memorySaver: Boolean): String? =
+            if (policy !is PolishPolicy.LocalS1) null else if (memorySaver) MEMORY_SAVER else MEMORY_FAST
+        const val MEMORY_FAST = "fast"
+        const val MEMORY_SAVER = "saver"
     }
 }
 

@@ -280,6 +280,7 @@ internal fun EnviousWisprApp(
                             onEnglishSpellingChanged = actions.transcription.onEnglishSpellingChanged,
                             onAutoStopOnSilenceChanged = actions.transcription.onAutoStopOnSilenceChanged,
                             onSilencePauseSecondsChanged = actions.transcription.onSilencePauseSecondsChanged,
+                            onMemorySaverChanged = actions.transcription.onMemorySaverChanged,
                             onSpeechModelUnloadChanged = actions.transcription.onSpeechModelUnloadChanged,
                             onCasualModeChanged = actions.transcription.onCasualModeChanged,
                         )

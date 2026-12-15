@@ -23,12 +23,12 @@ class SpeechModelUnloadTest {
         )
     }
 
-    /** #621: phone performance is the default; a user who chose Never keeps it (best app experience). */
+    /** #621: five minutes is the default; only Never keeps the idle model in the background. */
     @Test fun theDefaultIsFiveMinutesAndAnExplicitNeverIsKept() {
         assertEquals(SpeechModelUnload.FIVE_MINUTES, SpeechModelUnload.DEFAULT)
         assertEquals(SpeechModelUnload.FIVE_MINUTES, AppPreferencesState().speechModelUnload)
         listOf(null, "", "5m", "FIVE_MINUTES").forEach { assertEquals(it.toString(), SpeechModelUnload.FIVE_MINUTES, SpeechModelUnload.fromStorage(it)) }
         assertEquals(SpeechModelUnload.NEVER, SpeechModelUnload.fromStorage("never"))
-        assertEquals(listOf(SpeechModelUnload.NEVER), SpeechModelUnload.entries.filter { it.keepsModelsLoaded })
+        assertEquals(listOf(SpeechModelUnload.NEVER), SpeechModelUnload.entries.filter { it.keepsIdleModelLoaded })
     }
 }

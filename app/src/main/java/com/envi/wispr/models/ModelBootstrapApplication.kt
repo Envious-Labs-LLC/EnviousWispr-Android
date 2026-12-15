@@ -247,7 +247,7 @@ class ModelBootstrapApplication : Application() {
      * #37, #621: the speech-model hold always goes when Android says this process is about to go
      * (`TRIM_MEMORY_COMPLETE`) or, below API 34 where it is still delivered, running memory is critical. On
      * `TRIM_MEMORY_BACKGROUND` (the process left the foreground, the one level API 34+ still sends besides UI_HIDDEN)
-     * phone performance lets the idle hold go and Never keeps it. A running take keeps its own binding either way.
+     * the idle hold goes and Never keeps it. A running take keeps its own binding either way.
      * Never on UI_HIDDEN: the recorder floats over other apps, so closing EnviousWispr's own screens says nothing.
      */
     @Suppress("DEPRECATION")

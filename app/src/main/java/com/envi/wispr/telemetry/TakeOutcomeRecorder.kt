@@ -3,6 +3,7 @@ package com.envi.wispr.telemetry
 import com.envi.wispr.asr.AsrFailureReason
 import com.envi.wispr.audio.InputRouteKind
 import com.envi.wispr.audio.InputRouteReason
+import com.envi.wispr.polish.PolishPolicy
 import com.envi.wispr.polish.PolishReason
 
 /**
@@ -35,6 +36,11 @@ internal class TakeOutcomeRecorder(
 
     fun admissionObserved(sinceAcceptedMs: Long) {
         facts.admissionObservedMs = sinceAcceptedMs
+    }
+
+    /** #639: how this take will load its models, before anything binds, so an early failure still carries it. */
+    fun memoryModeFrozen(policy: PolishPolicy, memorySaver: Boolean) {
+        facts.memoryMode = TakeFacts.memoryModeToken(policy, memorySaver)
     }
 
     fun bindRequested(sinceAcceptedMs: Long) {

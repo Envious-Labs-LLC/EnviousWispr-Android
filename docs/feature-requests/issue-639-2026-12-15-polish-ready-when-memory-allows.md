@@ -1,6 +1,6 @@
 # Issue #639 — Fast dictation by default, with a Memory saver switch — 2026-12-15
 
-GitHub issue: `#639`. Tier: LARGE. Status: DRAFT (second design; the first budgeted memory per polish engine).
+GitHub issue: `#639`. Tier: LARGE. Status: APPROVED (founder, 2026-12-15; second design, the first budgeted memory per polish engine).
 
 ## Preface — Lane + Hardware UAT declaration
 
@@ -63,7 +63,7 @@ Production PostHog, 30 days to 2026-12-15, known test installs excluded, success
 
 ### 1. Producer → owner → consumer
 - `AppPreferences` stores `SpeechModelUnload`. `ModelBootstrapApplication` forwards it to `SpeechModelKeepAlive`.
-- `SpeechModelUnload.keepsModelsLoaded` (true only for Never) answers two different questions today: may both models load
+- `SpeechModelUnload.keepsModelsLoaded` (removed) (true only for Never) answers two different questions today: may both models load
   during a take, and may idle speech stay in the background.
 - Take question, read live at three places: `DictationSessionCoordinator.onPolishConnected`, the speech result handler in the
   same file, and `SpeechModelKeepAlive.releaseForLocalPolish`. Setup reads it in `EngineWarmUp`.
@@ -130,8 +130,8 @@ user may want fast takes and quick idle unloading at once, which one list cannot
 
 ## 4. Contract deltas
 
-- `SpeechModelUnload.keepsModelsLoaded`: now "idle speech may stay loaded in the background", no longer about takes.
-- `SessionHost.speechModelKeepsModelsLoaded` and the same getter on `SpeechModelKeepAlive`: removed; callers read the frozen
+- `SpeechModelUnload.keepsModelsLoaded` (removed), renamed `keepsIdleModelLoaded`: "idle speech may stay loaded in the background", no longer about takes.
+- `SessionHost.speechModelKeepsModelsLoaded` (removed) and the same getter on `SpeechModelKeepAlive`: removed; callers read the frozen
   take value.
 - `SpeechModelKeepAlive.releaseForLocalPolish`: releases for the active take without consulting the setting.
 - `dictation.terminal` gains `memory_mode` (proposed), closed values `fast` and `saver` (proposed). Recorded in `TakeFacts`
@@ -188,13 +188,14 @@ Production, under `app/src/main/java/com/envi/wispr/`:
 - `ui/SessionPreferencesSource.kt`, `ui/DictationSessionCoordinator.kt`, `ui/SessionHost.kt`,
   `ui/DictationSessionService.kt`: freeze once, use twice, remove the live question.
 - `asr/SpeechModelKeepAlive.kt`: the release contract. `ui/EngineWarmUp.kt`: the shared rule.
+- `ui/TakePolishController.kt`, `ui/PipelineLinks.kt`, `models/ModelBootstrapApplication.kt`: comments and one log line.
 - `ui/SpeechModelUnloadGroup.kt`, `ui/TranscriptionScreen.kt`, `ui/AppShell.kt`, `ui/AppActions.kt`, `ui/AppViewModel.kt`,
   `ui/SettingsActivity.kt`: the switch and copy.
 - `ui/SettingsSearchCatalog.kt`: a "Memory saver" result beside idle unload, targeting Transcription with the section
   hint "Memory saver". `SettingsSearchTest` verifies that searching for "Memory saver" returns that setting with that target.
 - `about/ReleaseNotes.kt`: for the release that ships this: "On phones with 8 GB of memory or more, on-phone AI Polish starts
   loading sooner by default. To use less memory, turn on Memory saver in Transcription."
-- `telemetry/TakeFacts.kt`, `telemetry/AnalyticsEvent.kt`, `telemetry/PostHogSchema.kt`, `telemetry/PayloadSanitizer.kt`: one property.
+- `telemetry/TakeFacts.kt`, `telemetry/TakeOutcomeRecorder.kt`, `telemetry/AnalyticsEvent.kt`, `telemetry/PostHogSchema.kt`, `telemetry/PayloadSanitizer.kt`: one property.
 
 Tests: `MemorySaverTest` (proposed), `OneHeavyModelAtATimeTest`, `DictationSessionRig`, `SpeechModelKeepAliveTest`,
 `SpeechModelUnloadTest`, `PostHogSchemaTest`, `TakeFactsTest`, `SettingsSearchTest`.

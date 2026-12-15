@@ -118,6 +118,7 @@ internal object PostHogSchema {
         "polish_reason" to ValueRule.Closed(PolishReason.entries.map { it.name }.toSet()),
         "polish_runtime" to ValueRule.Closed(com.envi.wispr.polish.S1RuntimeKind.entries.map { it.identity }.toSet()),
         "device_tier" to ValueRule.Closed(com.envi.wispr.device.DeviceTier.entries.map { it.name }.toSet()),
+        "memory_mode" to ValueRule.Closed(setOf(TakeFacts.MEMORY_FAST, TakeFacts.MEMORY_SAVER)),
         "history_save" to ValueRule.Closed(setOf(TakeFacts.HISTORY_OK, TakeFacts.HISTORY_FAILED, TakeFacts.HISTORY_PENDING)),
         "settings_fallback" to ValueRule.Shaped(SETTINGS_FALLBACK_SHAPE),
         // dictation.interrupted, onboarding.stage_reached

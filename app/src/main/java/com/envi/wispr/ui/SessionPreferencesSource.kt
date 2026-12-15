@@ -9,6 +9,7 @@ import com.envi.wispr.polish.PolishPolicy
 import com.envi.wispr.settings.AppPreferencesState
 import com.envi.wispr.settings.cleanupOptions
 import com.envi.wispr.settings.clipboardInsertionPolicy
+import com.envi.wispr.settings.memorySaverOn
 import com.envi.wispr.vad.SilenceStopDetector
 import com.envi.wispr.vocabulary.BuiltinVocabulary
 import com.envi.wispr.vocabulary.CustomTerm
@@ -42,6 +43,8 @@ internal data class SessionPreferences(
     val keepEarbudsReady: Boolean = true,
     val speechProcessing: ProcessingPreference = ProcessingPreference.DEFAULT,
     val showBluetoothTips: Boolean = true,
+    /** #639: on means speech lets go before local polish loads; off means polish loads while the user speaks. */
+    val memorySaver: Boolean = true,
 )
 
 /**
@@ -103,6 +106,7 @@ internal data class SettingsSnapshot(
     val showBluetoothTips: Boolean = true,
     val keepEarbudsReady: Boolean = true,
     val speechProcessing: ProcessingPreference = ProcessingPreference.DEFAULT,
+    val memorySaver: Boolean = true,
 )
 
 /** The vocabulary reader's snapshot, the same shape: outcome and values together. */
@@ -154,6 +158,8 @@ internal class SessionPreferencesSource(
     /** The legacy custom-term migration, run once before the terms are observed. */
     private val migrateLegacyTerms: suspend () -> Unit,
     private val log: SessionLog,
+    /** This phone's total memory, for [MemorySaver][com.envi.wispr.settings.MemorySaver]; null when unreadable. */
+    private val totalMemoryBytes: Long? = null,
 ) {
     private val settingsSnapshot = AtomicReference(SettingsSnapshot())
     private val termsSnapshot = AtomicReference(TermsSnapshot())
@@ -223,6 +229,7 @@ internal class SessionPreferencesSource(
                             showBluetoothTips = preferences.showBluetoothTips,
                             keepEarbudsReady = preferences.keepEarbudsReady,
                             speechProcessing = preferences.speechProcessing,
+                            memorySaver = preferences.memorySaverOn(totalMemoryBytes),
                         ),
                     )
                     settingsAnswered.complete(Unit)
@@ -300,5 +307,6 @@ internal class SessionPreferencesSource(
             keepEarbudsReady = start.settings.keepEarbudsReady,
             speechProcessing = start.settings.speechProcessing,
             showBluetoothTips = start.settings.showBluetoothTips,
+            memorySaver = start.settings.memorySaver,
         )
 }

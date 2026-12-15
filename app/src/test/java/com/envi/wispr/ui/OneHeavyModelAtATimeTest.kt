@@ -2,6 +2,7 @@ package com.envi.wispr.ui
 
 import com.envi.wispr.polish.PolishPolicy
 import com.envi.wispr.polish.S1ControlSettings
+import com.envi.wispr.settings.AppPreferencesState
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -10,13 +11,14 @@ import org.junit.Test
 import java.util.concurrent.TimeUnit
 
 /**
- * Harness Contract with the coordinator's DECISIONS (#621, Google Play memory limits). In phone performance (every
- * "Unload model after" choice but Never) a local-polish take never warms polish at connect and lets speech go before
- * its polish request, so the speech and polish models are never loaded together. In best app experience (Never) both
- * stay as before. When this fails, a default user's phone holds both heavy models at once and breaches Google's memory
- * limit, or a Never user waits for a reload they opted out of. The device run owns the real memory numbers.
+ * Harness Contract with the coordinator's DECISIONS (#621, #639, Google Play memory limits). With Memory saver on a
+ * local-polish take never warms polish at connect and lets speech go before its polish request, so the speech and polish
+ * models are never loaded together. With it off, polish loads while the user speaks and speech stays. The answer is the
+ * take's own, frozen at its start. When this fails, a small phone holds both heavy models at once, or everyone else waits
+ * for a load on each dictation. The device run owns the real memory numbers; `MemorySaverTest` owns who gets which.
  * REVERT: drop the `releaseSpeech` block in `onResult` (first row red); always warm at connect, or drop the load
- * before the request in `TakePolishController.prepare` (first row red: two warm-ups, or none).
+ * before the request in `TakePolishController.prepare` (first row red: two warm-ups, or none); always release in
+ * `onResult` (fast row red); read the live settings instead of the frozen take (mid-take rows red).
  */
 class OneHeavyModelAtATimeTest {
     private val rig = DictationSessionRig()
@@ -24,19 +26,26 @@ class OneHeavyModelAtATimeTest {
     @After
     fun tearDown() = rig.close()
 
-    private fun dictate(text: String = "hello world") {
+    private fun memorySaver(on: Boolean) {
+        rig.preferenceStates.value = AppPreferencesState(memorySaverChoice = on)
+    }
+
+    private fun dictate(text: String = "hello world", beforeTranscript: () -> Unit = {}) {
         val coordinator = rig.coordinator()
         coordinator.onCreated()
         rig.command(coordinator, DictationSessionService.ACTION_START)
         rig.surface.awaitShown()
         rig.command(coordinator, DictationSessionService.ACTION_STOP)
-        rig.speech.awaitRequest().onResult(text)
+        val request = rig.speech.awaitRequest()
+        beforeTranscript()
+        request.onResult(text)
         rig.polish.awaitRequest { "log: ${rig.log.lines}" }
     }
 
     private fun releasedBeforePolish(): Boolean = rig.timeline.contains("releaseSpeech")
 
-    @Test fun phonePerformanceReleasesSpeechThenLoadsLocalPolish() {
+    @Test fun memorySaverReleasesSpeechThenLoadsLocalPolish() {
+        memorySaver(on = true)
         rig.polishPolicy = PolishPolicy.LocalS1(S1ControlSettings.DEFAULT)
         rig.polish.onWarmUp = { rig.timeline += "polishWarmUp" }
         dictate()
@@ -52,9 +61,9 @@ class OneHeavyModelAtATimeTest {
         assertEquals(1, rig.polish.warmed.count { it is PolishPolicy.LocalS1 })
     }
 
-    @Test fun bestAppExperienceKeepsSpeechLoadedAndWarmsLocalPolish() {
+    @Test fun memorySaverOffKeepsSpeechLoadedAndWarmsLocalPolish() {
         rig.polishPolicy = PolishPolicy.LocalS1(S1ControlSettings.DEFAULT)
-        rig.host.keepsModelsLoaded = true
+        memorySaver(on = false)
         dictate()
         assertTrue("the warm-up ran", rig.polish.warmUpCompleted.await(5, TimeUnit.SECONDS))
         assertFalse(releasedBeforePolish())
@@ -62,7 +71,26 @@ class OneHeavyModelAtATimeTest {
         assertEquals(1, rig.polish.warmed.count { it is PolishPolicy.LocalS1 })
     }
 
-    @Test fun phonePerformanceKeepsSpeechWhenPolishIsNotLocal() {
+    @Test fun aSwitchTurnedOnMidTakeLeavesThatTakeFast() {
+        rig.polishPolicy = PolishPolicy.LocalS1(S1ControlSettings.DEFAULT)
+        memorySaver(on = false)
+        dictate { memorySaver(on = true) }
+        assertTrue("the warm-up ran", rig.polish.warmUpCompleted.await(5, TimeUnit.SECONDS))
+        assertFalse(releasedBeforePolish())
+        assertEquals(1, rig.polish.warmed.count { it is PolishPolicy.LocalS1 })
+    }
+
+    @Test fun aSwitchTurnedOffMidTakeStillReleasesSpeechForThatTake() {
+        rig.polishPolicy = PolishPolicy.LocalS1(S1ControlSettings.DEFAULT)
+        memorySaver(on = true)
+        dictate { memorySaver(on = false) }
+        assertTrue(releasedBeforePolish())
+        assertEquals(1, rig.host.speechHold.count { it.startsWith("releasedForPolish:") })
+        assertEquals(1, rig.polish.warmed.count { it is PolishPolicy.LocalS1 })
+    }
+
+    @Test fun memorySaverKeepsSpeechWhenPolishIsNotLocal() {
+        memorySaver(on = true)
         dictate()
         assertTrue("the warm-up ran", rig.polish.warmUpCompleted.await(5, TimeUnit.SECONDS))
         assertFalse(releasedBeforePolish())

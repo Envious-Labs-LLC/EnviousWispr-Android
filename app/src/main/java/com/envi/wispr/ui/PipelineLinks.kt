@@ -144,7 +144,7 @@ internal interface PipelineController {
     fun unbind()
 
     /**
-     * Unbinds only the take's speech service once its transcript is in hand (#621), so in phone performance the speech
+     * Unbinds only the take's speech service once its transcript is in hand (#621), so with Memory saver on the speech
      * model can close before local polish loads. Idempotent; [unbind] still releases the rest at the take's end.
      */
     fun releaseSpeech()

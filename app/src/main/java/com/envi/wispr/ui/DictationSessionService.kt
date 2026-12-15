@@ -38,6 +38,7 @@ import com.envi.wispr.polish.MlKitLanguageDetector
 import com.envi.wispr.polish.PolishFailureNotice
 import com.envi.wispr.providers.ProviderConfigurationRepository
 import com.envi.wispr.settings.AppPreferences
+import com.envi.wispr.settings.MemorySaver
 import com.envi.wispr.shortcuts.BubbleRequestToken
 import com.envi.wispr.shortcuts.DictationNotificationController
 import com.envi.wispr.shortcuts.DictationSurfaceState
@@ -167,11 +168,6 @@ class DictationSessionService : Service() {
             runCatching { com.envi.wispr.models.ModelBootstrapApplication.speechKeepAlive(this@DictationSessionService)?.transcriptArrived(takeId) }
         }
 
-        override fun speechModelKeepsModelsLoaded(): Boolean =
-            runCatching {
-                com.envi.wispr.models.ModelBootstrapApplication.speechKeepAlive(this@DictationSessionService)?.keepsModelsLoaded
-            }.getOrNull() ?: false
-
         override fun speechModelReleaseForLocalPolish(takeId: String) {
             runCatching { com.envi.wispr.models.ModelBootstrapApplication.speechKeepAlive(this@DictationSessionService)?.releaseForLocalPolish(takeId) }
         }
@@ -266,6 +262,7 @@ class DictationSessionService : Service() {
             terms = customTermRepository.observeTerms(),
             migrateLegacyTerms = { customTermRepository.migrateLegacySharedPreferences(applicationContext) },
             log = DebugSessionLog,
+            totalMemoryBytes = MemorySaver.totalMemoryBytes(applicationContext),
         )
         bindings = PipelineBindings(applicationContext, mainHandler, DebugSessionLog)
         val host = createHost()

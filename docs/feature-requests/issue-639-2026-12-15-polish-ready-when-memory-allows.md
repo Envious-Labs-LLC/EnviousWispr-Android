@@ -190,7 +190,8 @@ Production, under `app/src/main/java/com/envi/wispr/`:
 - `asr/SpeechModelKeepAlive.kt`: the release contract. `ui/EngineWarmUp.kt`: the shared rule.
 - `ui/SpeechModelUnloadGroup.kt`, `ui/TranscriptionScreen.kt`, `ui/AppShell.kt`, `ui/AppActions.kt`, `ui/AppViewModel.kt`,
   `ui/SettingsActivity.kt`: the switch and copy.
-- `ui/SettingsSearchCatalog.kt`: a "Memory saver" result beside idle unload, targeting Transcription.
+- `ui/SettingsSearchCatalog.kt`: a "Memory saver" result beside idle unload, targeting Transcription with the section
+  hint "Memory saver". `SettingsSearchTest` verifies that searching for "Memory saver" returns that setting with that target.
 - `about/ReleaseNotes.kt`: for the release that ships this: "On phones with 8 GB of memory or more, on-phone AI Polish starts
   loading sooner by default. To use less memory, turn on Memory saver in Transcription."
 - `telemetry/TakeFacts.kt`, `telemetry/AnalyticsEvent.kt`, `telemetry/PostHogSchema.kt`, `telemetry/PayloadSanitizer.kt`: one property.
@@ -223,6 +224,8 @@ overlap to Never.
   service soak and is not this evidence. The 6 GB emulator runs at its default.
 - **Recipe, setup:** on a disposable install, fast mode warms local polish before Practice and saver skips it; one Practice
   dictation in each; leaving setup releases its bindings.
+- **Every speed and memory take:** verify that the selected on-phone engine reports a successful polish result and that the
+  target editor contains its output exactly once. A fallback or failed take fails the run.
 - **Expected observation:** load wait gone; each take lands once with its words; no process killed for memory.
 - **Phone state to restore:** recording vibration, Memory saver, "Unload model after", any test message draft.
 
@@ -251,6 +254,7 @@ raise the 6,800 MB line in a release.
 
 ## 13b. Known limits
 
+- Codex round 2 left two findings with exact wording. Both are applied verbatim and not re-reviewed.
 - If Play sums an app's processes, some 8 GB and 12 GB phones can exceed its limit during a dictation.
 - Phones in Memory saver keep the 0.4.2 wait.
 - EG-1's first load on a phone builds a cache with a short private peak near 830 MiB, which in fast mode runs beside speech.

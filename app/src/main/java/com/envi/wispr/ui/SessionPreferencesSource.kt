@@ -45,7 +45,10 @@ internal data class SessionPreferences(
     val showBluetoothTips: Boolean = true,
     /** #639: on means speech lets go before local polish loads; off means polish loads while the user speaks. */
     val memorySaver: Boolean = true,
-)
+) {
+    /** #621, #639: this take loads on-phone polish only after speech has let go, never beside it. */
+    val deferLocalPolish: Boolean get() = memorySaver && policy is PolishPolicy.LocalS1
+}
 
 /**
  * One reader's answer (#193). A reader is a limb: it may not have answered yet, it may have answered with

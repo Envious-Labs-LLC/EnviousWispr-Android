@@ -700,8 +700,7 @@ internal class DictationSessionCoordinator(
 
     override fun onPolishConnected() {
         // Memory saver (#621, #639): local polish loads when its turn comes, never at connect beside the speech model.
-        val policy = sessionPreferences.policy
-        polish?.connected(policy, warm = policy !is PolishPolicy.LocalS1 || !sessionPreferences.memorySaver)
+        polish?.connected(sessionPreferences.policy, warm = !sessionPreferences.deferLocalPolish)
     }
 
     /**
@@ -1039,9 +1038,7 @@ internal class DictationSessionCoordinator(
                                     if (!text.isNullOrBlank()) host.speechModelUsed(current.takeId)
                                     // Memory saver (#621, #639): one heavy model at a time. Speech lets go before local
                                     // polish loads; off keeps both. The take's frozen answer, as at connect.
-                                    if (!text.isNullOrBlank() && sessionPreferences.policy is PolishPolicy.LocalS1 &&
-                                        sessionPreferences.memorySaver
-                                    ) {
+                                    if (!text.isNullOrBlank() && sessionPreferences.deferLocalPolish) {
                                         host.speechModelReleaseForLocalPolish(current.takeId)
                                         pipeline.releaseSpeech()
                                     }

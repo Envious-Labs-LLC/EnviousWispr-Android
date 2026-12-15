@@ -47,8 +47,7 @@ internal class SpeechModelKeepAlive(
         data class At(val elapsedMs: Long) : Deadline
     }
 
-    // Written on main; read off main by the polish warm-up's mode check.
-    @Volatile private var setting = SpeechModelUnload.DEFAULT
+    private var setting = SpeechModelUnload.DEFAULT
     private var registration: Registration? = null
     private var generation = 0
     private var activeTake: String? = null

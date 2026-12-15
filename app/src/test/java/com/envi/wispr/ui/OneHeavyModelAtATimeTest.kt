@@ -3,6 +3,7 @@ package com.envi.wispr.ui
 import com.envi.wispr.polish.PolishPolicy
 import com.envi.wispr.polish.S1ControlSettings
 import com.envi.wispr.settings.AppPreferencesState
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -28,6 +29,16 @@ class OneHeavyModelAtATimeTest {
 
     private fun memorySaver(on: Boolean) {
         rig.preferenceStates.value = AppPreferencesState(memorySaverChoice = on)
+    }
+
+    /** Changes the switch and returns once the settings reader holds it, so a live reread would see the new value. */
+    private fun memorySaverMidTake(on: Boolean) {
+        memorySaver(on)
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        while (runBlocking { rig.preferencesSource.awaitAnswers(0) }.settings.memorySaver != on) {
+            check(System.nanoTime() < deadline) { "the settings reader never saw memorySaver=$on" }
+            Thread.sleep(5)
+        }
     }
 
     private fun dictate(text: String = "hello world", beforeTranscript: () -> Unit = {}) {
@@ -74,7 +85,7 @@ class OneHeavyModelAtATimeTest {
     @Test fun aSwitchTurnedOnMidTakeLeavesThatTakeFast() {
         rig.polishPolicy = PolishPolicy.LocalS1(S1ControlSettings.DEFAULT)
         memorySaver(on = false)
-        dictate { memorySaver(on = true) }
+        dictate { memorySaverMidTake(on = true) }
         assertTrue("the warm-up ran", rig.polish.warmUpCompleted.await(5, TimeUnit.SECONDS))
         assertFalse(releasedBeforePolish())
         assertEquals(1, rig.polish.warmed.count { it is PolishPolicy.LocalS1 })
@@ -83,7 +94,7 @@ class OneHeavyModelAtATimeTest {
     @Test fun aSwitchTurnedOffMidTakeStillReleasesSpeechForThatTake() {
         rig.polishPolicy = PolishPolicy.LocalS1(S1ControlSettings.DEFAULT)
         memorySaver(on = true)
-        dictate { memorySaver(on = false) }
+        dictate { memorySaverMidTake(on = false) }
         assertTrue(releasedBeforePolish())
         assertEquals(1, rig.host.speechHold.count { it.startsWith("releasedForPolish:") })
         assertEquals(1, rig.polish.warmed.count { it is PolishPolicy.LocalS1 })

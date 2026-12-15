@@ -258,8 +258,8 @@ raise the 6,800 MB line in a release.
 - Codex round 2 left two findings with exact wording. Both are applied verbatim and not re-reviewed.
 - If Play sums an app's processes, some 8 GB and 12 GB phones can exceed its limit during a dictation.
 - Phones in Memory saver keep the 0.4.2 wait.
-- With storage completely full, changing any setting, Memory saver included, can close the app: no write in
-  `EnviousWisprViewModel` handles a refused save. This predates the change and needs one app-wide fix, not a per-switch one.
+- With storage completely full, changing most settings, Memory saver included, can close the app: the plain writes in
+  `EnviousWisprViewModel` do not handle a refused save (Speech processing does). This predates the change and needs one app-wide fix, not a per-switch one.
 - EG-1's first load on a phone builds a cache with a short private peak near 830 MiB, which in fast mode runs beside speech.
 
 ## 14. Open questions

@@ -95,21 +95,23 @@ Engines run in `:asr` and `:polish`. The main process decides. No engine, AIDL o
   both loaded: 1,627 MiB or more summed, against 1,192.
 - If Play sums processes, 8 GB and some 12 GB phones can exceed the limit during a take. The founder accepts that risk, with
   the check in §13.
-- 6 GB phones report about 5,900 MB and 8 GB phones about 7,600 MB, so a 6,800 MB line separates them in either MB unit.
-  Chunk 1 records the real figure on each phone tested.
+- The line is 6,800 MiB (`6_800L * 1_024 * 1_024` bytes) of `MemoryInfo.totalMem`. Raw total memory and the resolved default
+  are recorded on each phone tested.
+- Setup holds its own speech binding through Practice, so a saver take there still loads polish beside speech, as today.
 
 ## 3. Design
 
 Split the two questions. `SpeechModelUnload` answers only the idle one. A new `MemorySaver` (proposed) answers the take one.
 
-- Stored as an optional yes or no. Unset resolves: off if "Unload model after" is Never, else off when total memory is at
-  least 6,800 MB, else on. Unreadable memory means on. An explicit choice always wins.
+- Stored as an optional yes or no. An explicit choice always wins. Unset: Never resolves to fast; otherwise fast when total
+  memory is at least the line in §2.5; below it, or when the reading is missing or not positive, saver.
 - The resolved answer is frozen into `SessionPreferences` with the take's other settings. The coordinator uses that one value
   at connect and at the transcript. `EngineWarmUp` resolves the same rule for setup.
 - `SpeechModelKeepAlive.releaseForLocalPolish` stops rereading the setting. It checks the active take and releases, because
   the take already decided. This closes today's hole where a mid-take change to Never splits the decision.
 - The switch sits first in the "Speech model" group on the Transcription page:
-  - Title: "Memory saver". Subtitle: "Loads one model at a time. Uses less memory, but on-phone AI Polish takes longer."
+  - Title: "Memory saver". Subtitle: "Uses less memory by waiting to load on-phone AI Polish until transcription
+    finishes. This can make dictation slower." Rendered with the existing `SettingsToggleRow`.
   - The Never line becomes "Keeps the speech model loaded between dictations, so the app uses more memory." With Memory saver
     on it adds "On-phone AI Polish still unloads it."
 
@@ -129,9 +131,11 @@ user may want fast takes and quick idle unloading at once, which one list cannot
 ## 4. Contract deltas
 
 - `SpeechModelUnload.keepsModelsLoaded`: now "idle speech may stay loaded in the background", no longer about takes.
-- `SessionHost.speechModelKeepsModelsLoaded`: removed; callers read the frozen take value.
+- `SessionHost.speechModelKeepsModelsLoaded` and the same getter on `SpeechModelKeepAlive`: removed; callers read the frozen
+  take value.
 - `SpeechModelKeepAlive.releaseForLocalPolish`: releases for the active take without consulting the setting.
-- `dictation.terminal` gains `memory_mode` (proposed), closed values `fast` and `saver` (proposed), on takes that used local polish.
+- `dictation.terminal` gains `memory_mode` (proposed), closed values `fast` and `saver` (proposed). Recorded in `TakeFacts`
+  when preferences freeze and the frozen policy is local, so failed and cancelled takes carry it too.
 
 ## 5. State and lifecycle audit
 
@@ -160,20 +164,21 @@ user may want fast takes and quick idle unloading at once, which one list cannot
 
 | Failure mode | Origin | Caller | What the user sees | Persisted state | Retry |
 |---|---|---|---|---|---|
-| Total memory unreadable | Android | mode rule | Memory saver shown on | none | next read |
+| Total memory unreadable | Android | mode rule | Memory saver on, unless chosen otherwise or Never | none | next read |
 | Settings read fails at start | DataStore | `SessionPreferencesSource` | last read values, as today | none | next take |
 | Android kills `:polish` for memory | system | controller | cleaned text without polish | History as today | next take |
 | Android kills `:asr` for memory | system | coordinator | existing failure and recovery | recovery audio | existing |
 
 ## 8. Caller-visible signals audit
 
-`memory_mode` absent means no local polish, or an older build. `polish_queue_ms` near zero is expected for `fast`.
+`memory_mode` absent means the frozen policy was not local, the take ended before freeze, or an older build. It names the
+selected path, not a completed polish. A main-process death leaves only the existing interruption event. `polish_queue_ms` near zero is expected for `fast`.
 
 ## 9. Fallback source-of-truth audit
 
 | Failure branch (§7) | Candidate expression | Source | Why authoritative here | Acceptance predicate | If none qualifies | Consumer (§6) |
 |---|---|---|---|---|---|---|
-| Memory unreadable | Memory saver on | constant | today's shipped behaviour | always | n/a | mode rule |
+| Memory unreadable | saver | constant | today's shipped behaviour | no explicit choice and not Never | the choice, or fast for Never | mode rule |
 
 ## 10. File-by-file changes
 
@@ -185,11 +190,15 @@ Production, under `app/src/main/java/com/envi/wispr/`:
 - `asr/SpeechModelKeepAlive.kt`: the release contract. `ui/EngineWarmUp.kt`: the shared rule.
 - `ui/SpeechModelUnloadGroup.kt`, `ui/TranscriptionScreen.kt`, `ui/AppShell.kt`, `ui/AppActions.kt`, `ui/AppViewModel.kt`,
   `ui/SettingsActivity.kt`: the switch and copy.
-- `telemetry/TakeFacts.kt`, `telemetry/PostHogSchema.kt`, `telemetry/PayloadSanitizer.kt`: one property.
+- `ui/SettingsSearchCatalog.kt`: a "Memory saver" result beside idle unload, targeting Transcription.
+- `about/ReleaseNotes.kt`: for the release that ships this: "On phones with 8 GB of memory or more, on-phone AI Polish starts
+  loading sooner by default. To use less memory, turn on Memory saver in Transcription."
+- `telemetry/TakeFacts.kt`, `telemetry/AnalyticsEvent.kt`, `telemetry/PostHogSchema.kt`, `telemetry/PayloadSanitizer.kt`: one property.
 
 Tests: `MemorySaverTest` (proposed), `OneHeavyModelAtATimeTest`, `DictationSessionRig`, `SpeechModelKeepAliveTest`,
-`SpeechModelUnloadTest`, `PostHogSchemaTest`, `SustainedDictationDeviceTest` (a fast mode at the default unload time).
-Docs: `.claude/knowledge/telemetry.md` for the new property.
+`SpeechModelUnloadTest`, `PostHogSchemaTest`, `TakeFactsTest`, `SettingsSearchTest`.
+Docs: `.claude/knowledge/telemetry.md`, `.claude/rules/architecture-rules.md` and root `CLAUDE.md`, which still tie model
+overlap to Never.
 
 **Chunks.** 1: rule, wiring, release contract, telemetry, tests. 2: switch and copy. 3: measurements in §11.1.
 
@@ -197,7 +206,9 @@ Docs: `.claude/knowledge/telemetry.md` for the new property.
 
 1. `MemorySaverTest` is a product-outcome test: when it fails, a large phone waits or a small phone holds both models.
    `OneHeavyModelAtATimeTest` stays a harness contract.
-2. Reverts: ignore total memory (6 GB row red); ignore a stored Never (upgrade row red); ignore an explicit choice (choice row
+2. `MemorySaverTest` rows: one byte below the line, the exact line, unreadable memory with and without Never, an explicit
+   choice against Never. `TakeFactsTest` rows: speech failure with a frozen local mode; a cloud take with no mode.
+   Reverts: ignore total memory (6 GB row red); ignore a stored Never (upgrade row red); ignore an explicit choice (choice row
    red); reread the setting in the hold (timed-to-Never row red); always release (fast row red).
 3. Not tested: Play's P90 calculation, which only Play Console reports.
 
@@ -205,8 +216,13 @@ Docs: `.claude/knowledge/telemetry.md` for the new property.
 - **Subsystem:** heart path and Settings.
 - **Recipe, speed:** S26 through Wispr Eyes, 0.4.2 against the candidate, same model, same Messages editor, default settings:
   Stop to visible text, first take and at least ten repeats. Then Memory saver on, three takes.
-- **Recipe, memory:** real dictations on the S26, plus `SustainedDictationDeviceTest` on an 8 GB phone: anonymous memory plus
-  swap per process and summed, with total memory recorded. The 6 GB emulator at its default.
+- **Recipe, memory:** on a physical 8 GB phone and the S26, Memory saver unset and unload at five minutes, real dictations
+  through the recorder into an editor with on-phone polish. Confirm the polish load begins before the transcript. Sample
+  anonymous memory plus swap from before the trigger through insertion; report each process's own maximum and the largest
+  simultaneous sum. Record EG-1's first load with no cache on a disposable install. `SustainedDictationDeviceTest` stays a
+  service soak and is not this evidence. The 6 GB emulator runs at its default.
+- **Recipe, setup:** on a disposable install, fast mode warms local polish before Practice and saver skips it; one Practice
+  dictation in each; leaving setup releases its bindings.
 - **Expected observation:** load wait gone; each take lands once with its words; no process killed for memory.
 - **Phone state to restore:** recording vibration, Memory saver, "Unload model after", any test message draft.
 

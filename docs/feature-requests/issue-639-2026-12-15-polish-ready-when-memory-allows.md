@@ -1,6 +1,6 @@
-# Issue #639 — Keep local polish ready on phones whose Play memory limit allows it — 2026-12-15
+# Issue #639 — Fast dictation by default, with a Memory saver switch — 2026-12-15
 
-GitHub issue: `#639`. Tier: LARGE. Status: DRAFT.
+GitHub issue: `#639`. Tier: LARGE. Status: DRAFT (second design; the first budgeted memory per polish engine).
 
 ## Preface — Lane + Hardware UAT declaration
 
@@ -8,33 +8,30 @@ GitHub issue: `#639`. Tier: LARGE. Status: DRAFT.
 
 **PAR rows closed:** `none`.
 
-**Hardware UAT:** Y. On the S26, with the default "Unload model after" setting, the user dictates one sentence into
-Messages and the polished text lands about as fast as it did on 0.4.0, three times in a row, with no dictation lost.
+**Hardware UAT:** Y. On the S26 with untouched settings, the user dictates one sentence into Messages three times and the
+polished text lands without the load wait. They then turn on Memory saver, dictate again, and the text still lands.
 
 ## Preface — User Rubric
 
-1. **Who:** Priya Ramachandran, staff engineer, replying in Slack from a recent 12 GB Galaxy. She just stopped talking and is
-   looking at the text box.
+1. **Who:** Priya Ramachandran, staff engineer, replying in Slack from a recent 12 GB Galaxy. She just stopped talking.
 2. **Why:** "It used to appear right away. Now I sit and wait."
-3. **How invoked:** the side button or bubble, many times a day, already in the target app.
+3. **How invoked:** side button or bubble, many times a day, already in the target app.
 4. **Apps:** Slack, Gmail, Messages, Chrome, WhatsApp.
 5. **Natural input:** "ship it after lunch"; "can you move the sync to three"; "I'll review the PR tonight"; "tell them we're
    good on the rollout"; "thanks, that worked".
 6. **Success:** she notices nothing; the text is there.
-7. **Wrong, not broken:** text arrives correct but three seconds late, so she goes back to typing short replies.
-8. **Power-user hack:** choosing "Never", which fixes the wait but keeps the speech model loaded all day.
-9. **Control:** automatic. The "Unload model after" setting stays; no new setting.
+7. **Wrong, not broken:** correct text three seconds late, so she types short replies instead.
+8. **Power-user hack:** choosing "Never", which fixes the wait but keeps speech loaded all day.
+9. **Control:** fast by default on phones with room, plus one visible switch, Memory saver.
 
-**Cross-persona:** Priya, Aaron and Marcus want speed. Meera and Frank, on 6 GB phones, need other apps to stay alive and
-keep today's behaviour. Dr. Vasquez is unaffected: nothing new leaves the phone. Resolution: decide by the phone's own limit.
+**Cross-persona:** Priya, Aaron and Marcus want speed. Meera and Frank, on 6 GB phones, need other apps to stay alive: Memory
+saver starts on for them. Dr. Vasquez is unaffected: nothing new leaves the phone but one closed telemetry word.
 
 ## 0. TL;DR
 
-0.4.1 (#621) loads local polish only after speech is released, on every phone. The load now sits inside the user's wait: 0.8
-to 3.3 s per dictation. Google's limit rises with phone memory and the cost of polish depends on the engine, so many phones
-can hold both. This change decides once per take, from total memory, engine and dictionary use, whether both fit. If they
-fit, polish loads while the user speaks, as in 0.4.0. Otherwise nothing changes. Proof: measured private memory under the
-limit on each admitted combination, and a polish queue time near zero.
+0.4.1 (#621) made every phone load local polish only after speech is released, which adds 0.8 to 3.3 s to each dictation. The
+founder chose on 2026-12-15 to make the fast behaviour the default on phones of 8 GB and up and give everyone a memory
+switch. Phones of 6 GB and below start in Memory saver, which is today's behaviour. Idle unloading is unchanged.
 
 ## 1. Problem
 
@@ -46,243 +43,205 @@ Production PostHog, 30 days to 2026-12-15, known test installs excluded, success
 | S1-mini portable CPU | 1,287 / 0 ms (n=105) | 7,329 / 3,101 ms (n=14) | 6,112 / 2,647 ms (n=9) |
 | EG-1 Micro MNN | 2,204 / 0 ms (n=200) | 3,413 / 756 ms (n=5) | 2,732 / 908 ms (n=64) |
 
-20 of 21 installs present before and after got slower. These counts are small after the change.
+20 of 21 installs present before and after got slower. Counts after the change are small.
 
 ## 2. Goals & non-goals
 
 ### 2.1 Goals
-- **G1.** On an admitted take, local polish is warmed at connect and speech is not released for it.
-- **G2.** Admit only combinations whose measured summed `RssAnon` + `VmSwap` (external) stays under the phone's Play limit.
-- **G3.** Every other take behaves as on 0.4.2, including every 6 GB phone.
-- **G4.** Production data can tell the two modes apart.
+- **G1.** With Memory saver off, local polish loads at connect and speech is not released for it.
+- **G2.** With Memory saver on, a take behaves exactly as on 0.4.2 at the default setting.
+- **G3.** Until the user touches the switch, it is off at 8 GB and up and on below. A stored "Never" keeps its fast takes.
+- **G4.** Idle behaviour does not change: "Unload model after", its 5 minute default, and release in the background.
+- **G5.** Production data can tell the two modes apart.
 
 ### 2.2 Non-goals
-- Speeding up phones that cannot hold both. They keep the 0.4.2 wait.
-- Reducing the speech model's own memory (#627), the 12 s acceptance deadline (#632), or engine speed.
-- Changing the "Unload model after" choices, default or copy.
+- A memory budget per engine, backend or dictionary state.
+- Reducing the speech model's own memory (#627), the 12 s acceptance deadline (#632), engine speed.
+- A remote switch. Changing the default later takes a release.
 
 ## 2.5 Grounding brief
 
 ### 1. Producer → owner → consumer
-- Setting: `SpeechModelUnload.keepsModelsLoaded`, held by `SpeechModelKeepAlive`, read through
-  `SessionHost.speechModelKeepsModelsLoaded` (implemented in `DictationSessionService`).
-- Decision point 1: `DictationSessionCoordinator.onPolishConnected` passes `warm` to `TakePolishController.connected`.
-- Decision point 2: the speech result handler in `DictationSessionCoordinator` calls `speechModelReleaseForLocalPolish` and
-  `PipelineBindings.releaseSpeech`.
-- Consequence: `TakePolishController` sends `warmUpWithPolicy` at the request's turn when `warmedAtConnect` is false. The
-  load then queues ahead of the request on the single worker in `PolishService`.
-- Setup's `EngineWarmUp` reads the same setting. It holds its own bindings through Practice and stays as it is.
-- `SpeechModelKeepAlive.releaseForLocalPolish` and `SpeechModelKeepAlive.backgrounded` also read the setting.
+- `AppPreferences` stores `SpeechModelUnload`. `ModelBootstrapApplication` forwards it to `SpeechModelKeepAlive`.
+- `SpeechModelUnload.keepsModelsLoaded` (true only for Never) answers two different questions today: may both models load
+  during a take, and may idle speech stay in the background.
+- Take question, read live at three places: `DictationSessionCoordinator.onPolishConnected`, the speech result handler in the
+  same file, and `SpeechModelKeepAlive.releaseForLocalPolish`. Setup reads it in `EngineWarmUp`.
+- Idle question: `SpeechModelKeepAlive.backgrounded`.
+- `SessionPreferencesSource` freezes a take's settings into `SessionPreferences` before the coordinator binds polish.
+- `TakePolishController` sends the load just before the request when polish was not warmed at connect.
 
 ### 2. Existing authority
-No code in `app/src/main` reads total memory (`grep -rn totalMem app/src` hits test sources only). `DictionaryMemoryAdmission`
-admits by free memory, a different question. `DeviceTier` classifies processors, not memory. New authority proposed.
+`SpeechModelUnload` keeps the idle question. No code in `app/src/main` reads total memory. `DictionaryMemoryAdmission` uses
+free memory and `DeviceTier` classifies processors, so neither answers "how big is this phone".
 
 ### 3. Prior attempts and binding decisions
 - #72: warming at connect was the fastest of four measured moments.
-- #621 (founder 2026-12-11): phone performance is the default; Never is the opt-in for both models loaded. Still binding
-  as a setting. This plan narrows how phone performance is applied, on new evidence (§1) and the published limits.
-- #621 plan recorded the same limits for 12 GB and 16 GB phones but applied the 6 GB answer everywhere.
+- #621 (founder 2026-12-11): one model at a time by default, Never as the opt-in. Superseded for the take question by the
+  founder's decision of 2026-12-15; still binding for the idle question.
 
 ### 4. Boundaries
-- The decision is made in the main process. The engine runs in `:polish`, speech in `:asr`, dictionary in `:dictionary`.
-- The setting can change mid-take, so the decision is frozen per take.
-- `loadFirstS1Backend` tries CPU at once when GPU fails, in the same load, which costs about 450 MiB more.
-- `IPolishService.isLocalModelReady` is process-wide and names no backend, and setup's binding can leave a CPU fallback
-  resident for the next take, so it cannot approve an early load. Binder calls never run on main.
+Engines run in `:asr` and `:polish`. The main process decides. No engine, AIDL or model file changes.
 
 ### 5. High-risk premises
-- Limits, read 2026-12-15 from Play Console Help answer 18852573, by total memory in MB, lower bound included:
-  4800 to 6800: 1.25 GB; 6800 to 9216: 1.5 GB; 9216 to 14336: 1.75 GB; 14336 to 18432: 2 GB. Above 18432 the page prints N/A.
-  Decimal GB is assumed, the stricter reading: 1,192, 1,430, 1,668 and 1,907 MiB.
-- The page does not say whether processes are summed. Summing is the stricter reading and is kept.
-- S26 (EG-1 Micro, dictionary on, 0.4.0+367, 1,803 samples): peak 1,553 MiB = main 86, `:asr` 1,054, `:audio` 63, idle
-  `:polish` 85, `:dictionary` 265. `:polish` with EG-1 loaded peaked at 174. Speech without dictionary peaked at 1,288.
-- Polish private memory, 2026-12-13 bench process: EG-1 187 to 212 MiB, S1 GPU 361, S1 GenieX CPU 819, S1 portable 721.
-- EG-1's first load builds its weight cache with a temporary private peak near 830 MiB (2026-12-13 bench).
-- NOT VERIFIED: how Google sums processes for enforcement. Our sum is a conservative lab budget, not Play's own number.
-- NOT VERIFIED: the sum on a real phone with both loaded, for any engine. Chunk 1 measures it before any rule ships.
+- Play, from 2027-02-15: daily P90 of anonymous memory plus swap over seven days, for user-perceived services and background.
+  By total memory: 4800 to 6800 MB 1.25 GB; 6800 to 9216 1.5 GB; 9216 to 14336 1.75 GB; 14336 to 18432 2 GB. Exceeding it
+  "may affect" visibility and publishing. No credit for a user setting is stated (Play Console Help answer 18852573).
+- Play breaks the metric down by process name and assigns state per process. Whether the limit is per process or summed is
+  NOT VERIFIED; the pages do not say.
+- Play Console, read 2026-12-15, 28 days: foreground P50 79 MB, P90 105 MB, about 161 sessions, no build breakdown. Services,
+  background and cached: not enough data. So Play's own numbers cannot settle this today.
+- S26, 12 GB, EG-1 Micro, 0.4.0+367: summed peak 1,553 MiB, largest process `:asr` at 1,054. 6 GB emulator, S1 portable,
+  both loaded: 1,627 MiB or more summed, against 1,192.
+- If Play sums processes, 8 GB and some 12 GB phones can exceed the limit during a take. The founder accepts that risk, with
+  the check in §13.
+- 6 GB phones report about 5,900 MB and 8 GB phones about 7,600 MB, so a 6,800 MB line separates them in either MB unit.
+  Chunk 1 records the real figure on each phone tested.
 
 ## 3. Design
 
-One pure decision, `ModelResidency` (proposed), with two answers: both models, or one at a time.
+Split the two questions. `SpeechModelUnload` answers only the idle one. A new `MemorySaver` (proposed) answers the take one.
 
-Inputs: the user's setting, total memory, the take's local model and expected backend, and whether a learned-word checker
-will warm for this take. Rule: Never gives both. Otherwise both only if
-`speech baseline + polish cost + dictionary cost <= Play limit for this memory size`, else one at a time.
+- Stored as an optional yes or no. Unset resolves: off if "Unload model after" is Never, else off when total memory is at
+  least 6,800 MB, else on. Unreadable memory means on. An explicit choice always wins.
+- The resolved answer is frozen into `SessionPreferences` with the take's other settings. The coordinator uses that one value
+  at connect and at the transcript. `EngineWarmUp` resolves the same rule for setup.
+- `SpeechModelKeepAlive.releaseForLocalPolish` stops rereading the setting. It checks the active take and releases, because
+  the take already decided. This closes today's hole where a mid-take change to Never splits the decision.
+- The switch sits first in the "Speech model" group on the Transcription page:
+  - Title: "Memory saver". Subtitle: "Loads one model at a time. Uses less memory, but on-phone AI Polish takes longer."
+  - The Never line becomes "Keeps the speech model loaded between dictations, so the app uses more memory." With Memory saver
+    on it adds "On-phone AI Polish still unloads it."
 
-- Costs are named constants, each the highest reading from chunk 1, with the receipt cited beside it.
-- Polish cost comes from an exhaustive `when` over `S1RuntimeKind` and expected backend, so a new engine does not compile
-  until someone gives it a cost.
-- The early load tries only the first backend the frozen policy allows, so it can never load more than was budgeted. A
-  new appended call, `warmUpFirstBackend` (proposed), does this; the stored configuration stays the full one, so the later
-  request matches it. A failed early load leaves nothing resident.
-- Automatic admission keeps speech only after the early attempt reports readiness for the frozen model configuration and
-  the exact backend used to calculate its budget. A second appended call, `isLocalModelReadyOn` (proposed), answers that;
-  the process-wide ready flag is not used. The early path reuses a resident model only if that backend matches.
-- `TakePolishController` asks at the transcript, off the main thread, bounded at 250 ms. An unfinished, failed, mismatched
-  or late answer follows the one-at-a-time route: both speech bindings go, then the ordinary full-order warm-up runs.
-- A take frozen with Never uses the existing full-order warm-up at connect and keeps speech bound through transcript
-  delivery. The first-backend load and the ready check apply only to automatic memory-based admission.
-- EG-1 with no finished weight cache: one at a time, so the cache build never runs beside speech.
-- Unreadable or zero total memory, or under 6800 MB: one at a time. Above 18432 MB: the 16 GB limit is used.
-
-Expected result from today's readings, to be confirmed or corrected by chunk 1:
-
-| Phone memory | EG-1 | S1 GPU | S1 CPU | With dictionary checker |
-|---|---|---|---|---|
-| 6 GB | one | one | one | one |
-| 8 GB | measure, about 1,377 of 1,430 | one | one | one |
-| 12 GB | both | both, about 1,564 of 1,668 | one | EG-1 only if measured, about 1,642 |
-| 16 GB | both | both | one unless measured | EG-1 and S1 GPU |
-
-The coordinator freezes the answer beside the take's polish policy, before polish connects. Both decision points use it.
-
-**Bucket or pipe:** pipe. The wait is created by a rule that ignores memory size and engine. Fixing that rule removes the
-wait where it is avoidable.
+**Bucket or pipe:** pipe. One setting answered two questions, so saving memory for some phones slowed every phone.
 
 **Rejected:**
-- Restore 0.4.0 for everyone: breaks the limit on 6 GB and 8 GB phones.
-- A phone-memory cut-off alone: S1 on a CPU would exceed the 12 GB limit.
-- Start the load at Stop: still overlaps speech, and hides only part of the load.
-- Tell users to choose Never: leaves the default slow.
+- Fast on every phone: 6 GB phones measured well over the limit, and they lose other apps first.
+- Never as the default: keeps about 1 GB loaded all day, the case a P90 over a day is most likely to catch.
+- Budget per engine (first design): four more states, two new service calls, for a limit whose arithmetic is unpublished.
+- Copy only, telling users to choose Never: leaves the default slow.
 
 ## 3b. Ownership justification
 
-The decision lives in `settings`, beside `SpeechModelUnload`, because it refines what that setting means on this phone; the
-alternative was `DeviceTier`, but that answers a processor question and is fixed per process, while this varies per take.
+The rule lives in `settings`, beside `SpeechModelUnload`; the alternative was widening that setting with a new choice, but a
+user may want fast takes and quick idle unloading at once, which one list cannot express.
 
 ## 4. Contract deltas
 
-- `SessionHost.speechModelKeepsModelsLoaded` (removed) becomes `modelResidency` (proposed): "for this take, may speech and
-  polish be loaded together", no longer "did the user pick Never".
-- `SpeechModelKeepAlive.releaseForLocalPolish`: checks the active take and releases without rereading the setting, so a
-  mid-take switch to Never cannot keep speech beside polish. The setting still controls idle retention.
-- `IPolishService` gains two appended methods; nothing above them changes.
-- `SpeechModelKeepAlive.backgrounded`: unchanged. The default still lets idle speech go in the background.
-- `dictation.terminal` gains `model_residency` (proposed), closed values `both` and `one`.
+- `SpeechModelUnload.keepsModelsLoaded`: now "idle speech may stay loaded in the background", no longer about takes.
+- `SessionHost.speechModelKeepsModelsLoaded`: removed; callers read the frozen take value.
+- `SpeechModelKeepAlive.releaseForLocalPolish`: releases for the active take without consulting the setting.
+- `dictation.terminal` gains `memory_mode` (proposed), closed values `fast` and `saver` (proposed), on takes that used local polish.
 
 ## 5. State and lifecycle audit
 
-- **Setting changed mid-take:** frozen answer is used; the hold still follows the new setting at once.
+- **Switch or Never changed mid-take:** the take keeps its frozen mode; idle holding follows the new setting at once.
+- **Fast take ends:** polish leaves with its binding; speech stays for the "Unload model after" time, or goes in the background.
+- **Fast take with Immediately:** polish loads early; speech leaves at the end of the take.
+- **Saver on with Never:** speech stays loaded between takes unless local polish ran.
 - **Cancel, no speech, failure before a transcript:** polish was warmed and is unbound with the take, as in 0.4.0.
-- **Polish dies while speech runs:** existing loss latch; deterministic text is published.
-- **Speech dies while polish is loading:** existing speech failure path; unbind releases polish.
-- **After an admitted take:** polish leaves with its binding; speech stays for the user's "Unload model after" time.
-- **Early load fails or is unfinished at the transcript:** the take becomes one at a time, as designed in §3.
-- **Recovery replay and setup:** both unchanged.
-- **Model swap revokes a binding:** unchanged, owned by `EngineBindings`.
-- **Low memory signal mid-take:** hold goes; the take keeps its own binding, as today.
+- **Polish or speech dies, or Android signals critical memory:** existing paths.
+- **Upgrade:** no stored value, so the default rule applies. Never users see no change.
+- **Model swap revokes a binding; recovery replay:** unchanged.
 
 ## 6. Downstream consumer matrix
 
 | Contract delta | Consumer | Current behaviour | Required behaviour | Code change? | Verified by |
 |---|---|---|---|---|---|
-| Frozen residency | `DictationSessionCoordinator.onPolishConnected` | warms only for Never | warms when both fit | Yes | `OneHeavyModelAtATimeTest` |
-| Frozen residency | speech result handler | releases unless Never | releases only for one at a time | Yes | same |
-| Early load | `TakePolishController` | full warm-up at connect | first backend only, then a ready check | Yes | `OneHeavyModelAtATimeTest` |
-| Release contract | `SpeechModelKeepAlive` | rereads the setting | obeys the frozen take | Yes | `SpeechModelKeepAliveTest` |
-| Appended call | `PolishService` | absent | loads the first candidate only | Yes | `PolishServiceDeviceTest` |
-| `model_residency` | telemetry allowlists | absent | closed set | Yes | `PostHogSchemaTest` |
+| Frozen mode | `DictationSessionCoordinator.onPolishConnected` | warms local only for Never | warms when fast | Yes | `OneHeavyModelAtATimeTest` |
+| Frozen mode | speech result handler | releases unless Never | releases when saver | Yes | same |
+| Release contract | `SpeechModelKeepAlive` | rereads the setting | obeys the take | Yes | `SpeechModelKeepAliveTest` |
+| Idle meaning | `SpeechModelKeepAlive.backgrounded` | Never stays | unchanged | No | existing suite |
+| Mode rule | `EngineWarmUp` | reads Never | reads the same rule | Yes | `MemorySaverTest` |
+| Switch | `SpeechModelUnloadGroup` | one list | switch plus list | Yes | `MemorySaverTest`, phone pass |
+| `memory_mode` | telemetry allowlists | absent | closed set | Yes | `PostHogSchemaTest` |
 
 ## 7. Failure-mode × caller table
 
 | Failure mode | Origin | Caller | What the user sees | Persisted state | Retry |
 |---|---|---|---|---|---|
-| Total memory unreadable | `ActivityManager` (external) | coordinator | 0.4.2 wait | none | next take |
-| GPU load fails on an admitted phone | `:polish` load | controller | 0.4.2 wait, polished text | as today | speech released, full order |
+| Total memory unreadable | Android | mode rule | Memory saver shown on | none | next read |
+| Settings read fails at start | DataStore | `SessionPreferencesSource` | last read values, as today | none | next take |
 | Android kills `:polish` for memory | system | controller | cleaned text without polish | History as today | next take |
-| Android kills `:asr` for memory | system | coordinator | existing speech failure and recovery | recovery audio | existing |
+| Android kills `:asr` for memory | system | coordinator | existing failure and recovery | recovery audio | existing |
 
 ## 8. Caller-visible signals audit
 
-- `model_residency` absent means the take did not use local polish, or an older build.
-- `polish_queue_ms` near zero is expected for `both`; a high value there is a defect.
+`memory_mode` absent means no local polish, or an older build. `polish_queue_ms` near zero is expected for `fast`.
 
 ## 9. Fallback source-of-truth audit
 
 | Failure branch (§7) | Candidate expression | Source | Why authoritative here | Acceptance predicate | If none qualifies | Consumer (§6) |
 |---|---|---|---|---|---|---|
-| Memory unreadable | one at a time | constant | behaviour already in production | always | n/a | coordinator |
-| Early load not ready | `isLocalModelReadyOn` | `PolishService` | the process that owns the model | yes for the frozen configuration and budgeted backend within 250 ms | one at a time | controller |
+| Memory unreadable | Memory saver on | constant | today's shipped behaviour | always | n/a | mode rule |
 
 ## 10. File-by-file changes
 
-Production:
-- `app/src/main/java/com/envi/wispr/settings/ModelResidency.kt` (proposed): limits, costs, pure decision.
-- `app/src/main/java/com/envi/wispr/ui/SessionHost.kt`, `app/src/main/java/com/envi/wispr/ui/DictationSessionService.kt`:
-  replace the old question; read total memory.
-- `app/src/main/java/com/envi/wispr/ui/DictationSessionCoordinator.kt`: ask once, use the frozen answer twice.
-- `app/src/main/java/com/envi/wispr/ui/TakePolishController.kt`: early first-backend load and the ready check.
-- `app/src/main/java/com/envi/wispr/asr/SpeechModelKeepAlive.kt`: the release contract in §4.
-- `app/src/main/aidl/com/envi/wispr/polish/IPolishService.aidl`, `app/src/main/java/com/envi/wispr/polish/PolishService.kt`:
-  the two appended calls.
-- `app/src/main/java/com/envi/wispr/ui/PipelineLinks.kt` and `app/src/main/java/com/envi/wispr/ui/PipelineBindings.kt` expose
-  and forward both calls through the existing polish link and proxy.
-- `app/src/main/java/com/envi/wispr/telemetry/TakeFacts.kt`, `app/src/main/java/com/envi/wispr/telemetry/PostHogSchema.kt`,
-  `app/src/main/java/com/envi/wispr/telemetry/PayloadSanitizer.kt`: the one new property.
-- `app/src/main/java/com/envi/wispr/settings/SpeechModelUnload.kt`: correct the class comment.
+Production, under `app/src/main/java/com/envi/wispr/`:
+- `settings/MemorySaver.kt` (proposed): the rule and the 6,800 MB line. `settings/AppPreferences.kt`: the optional value.
+- `settings/SpeechModelUnload.kt`: class comment and the narrowed meaning.
+- `ui/SessionPreferencesSource.kt`, `ui/DictationSessionCoordinator.kt`, `ui/SessionHost.kt`,
+  `ui/DictationSessionService.kt`: freeze once, use twice, remove the live question.
+- `asr/SpeechModelKeepAlive.kt`: the release contract. `ui/EngineWarmUp.kt`: the shared rule.
+- `ui/SpeechModelUnloadGroup.kt`, `ui/TranscriptionScreen.kt`, `ui/AppShell.kt`, `ui/AppActions.kt`, `ui/AppViewModel.kt`,
+  `ui/SettingsActivity.kt`: the switch and copy.
+- `telemetry/TakeFacts.kt`, `telemetry/PostHogSchema.kt`, `telemetry/PayloadSanitizer.kt`: one property.
 
-Tests: `SustainedDictationDeviceTest` (limit by memory size, a warmed-while-speaking mode), `OneHeavyModelAtATimeTest`,
-`DictationSessionRig`, `ModelResidencyTest` (proposed), `SpeechModelKeepAliveTest`, `PolishServiceDeviceTest`, `PostHogSchemaTest`.
+Tests: `MemorySaverTest` (proposed), `OneHeavyModelAtATimeTest`, `DictationSessionRig`, `SpeechModelKeepAliveTest`,
+`SpeechModelUnloadTest`, `PostHogSchemaTest`, `SustainedDictationDeviceTest` (a fast mode at the default unload time).
+Docs: `.claude/knowledge/telemetry.md` for the new property.
 
-**Chunks.** 1: extend the device test and measure; no product change. 2: decision, wiring and telemetry with measured costs.
-**Stop rule:** a combination whose measured peak is over its limit is not admitted. If no S1 GPU or EG-1 combination passes
-on 12 GB, stop and re-plan.
+**Chunks.** 1: rule, wiring, release contract, telemetry, tests. 2: switch and copy. 3: measurements in §11.1.
 
 ## 11. Testing
 
-1. `ModelResidencyTest` is a product-outcome test: when it fails, a user waits for a needless reload or a small phone holds
-   both models. `OneHeavyModelAtATimeTest` stays a harness contract. The device test is a product-outcome test.
-2. Reverts: ignore engine cost (S1 CPU on 12 GB turns red); ignore memory size (6 GB turns red); re-read the setting at the
-   transcript or in the hold (the timed-to-Never row turns red); always release (the admitted row turns red); skip the ready
-   check (the failed early load row turns red); ignore the backend in the ready check (a repeat take against a shared service
-   with CPU already resident turns red); apply the ready check to Never (a Never take whose transcript arrives first turns red).
-3. Not tested: Google's own P90 calculation, which only Play Console reports.
+1. `MemorySaverTest` is a product-outcome test: when it fails, a large phone waits or a small phone holds both models.
+   `OneHeavyModelAtATimeTest` stays a harness contract.
+2. Reverts: ignore total memory (6 GB row red); ignore a stored Never (upgrade row red); ignore an explicit choice (choice row
+   red); reread the setting in the hold (timed-to-Never row red); always release (fast row red).
+3. Not tested: Play's P90 calculation, which only Play Console reports.
 
 ### 11.1 Hardware UAT spec
-- **Subsystem:** heart path.
-- **Recipe, screening:** `SustainedDictationDeviceTest` on an 8 GB phone, a 12 GB Snapdragon and a 16 GB phone, each engine
-  it can run, at least 12 takes. Confirm the actual model and backend from the service result.
-- **Recipe, admission:** measure the whole app from capture start through insertion on the real dictation path, first load
-  and repeat takes, with "Stop on silence" on and, where admitted, a confirmed learned-word checker warm-up. Summed
-  `RssAnon` and `VmSwap`, no fixed allowances. Record total memory and tier per phone. An unmeasured combination stays one
-  at a time.
-- **Recipe, speed:** the S26 through Wispr Eyes, 0.4.2 against the candidate, same model, same Messages editor, default
-  setting: Stop to visible text on the first take and on repeats.
-- **Expected observation:** peak at or under the budget; the measured load wait gone; each take lands once with its words.
-- **Phone state to restore:** recording vibration, "Unload model after", any test message draft.
+- **Subsystem:** heart path and Settings.
+- **Recipe, speed:** S26 through Wispr Eyes, 0.4.2 against the candidate, same model, same Messages editor, default settings:
+  Stop to visible text, first take and at least ten repeats. Then Memory saver on, three takes.
+- **Recipe, memory:** real dictations on the S26, plus `SustainedDictationDeviceTest` on an 8 GB phone: anonymous memory plus
+  swap per process and summed, with total memory recorded. The 6 GB emulator at its default.
+- **Expected observation:** load wait gone; each take lands once with its words; no process killed for memory.
+- **Phone state to restore:** recording vibration, Memory saver, "Unload model after", any test message draft.
 
 ### 11.2 Other obligations
 
 | Test | Class | Proves | Revert that turns it red |
 |---|---|---|---|
-| `ModelResidencyTest` | Product outcome | each memory size, engine and dictionary row | drop any one cost |
-| `OneHeavyModelAtATimeTest` | Harness contract | order and frozen answer | re-read at the transcript |
+| `MemorySaverTest` | Product outcome | default by size, Never, explicit choice | drop any one input |
+| `OneHeavyModelAtATimeTest` | Harness contract | order and one frozen answer | reread at the transcript |
 | `PostHogSchemaTest` | Drift guard | closed values only | add an undeclared value |
 
 ## 12. Blast radius & rollback
 
-Touched: session wiring, the speech hold, two appended polish calls, one telemetry property. Not touched: `:asr`, setup
-warm-up, engines, stored settings, models, insertion. Rollback: revert the merge; nothing is migrated.
+Touched: session wiring, the speech hold, setup warm-up, one setting, one telemetry property. Not touched: engines, AIDL,
+models, insertion, recovery. Rollback: revert the merge; a stored switch value is then ignored. To change only the default,
+raise the 6,800 MB line in a release.
 
 ## 13. Ship criteria specific to THIS change
 
-**Target:** Pass if every admitted combination's peak summed private memory is at or under its lab budget (1,668 MiB on 12 GB) and the S26's median Stop-to-text on repeat takes is at least 700 ms faster than 0.4.2 | Verify: `SustainedDictationDeviceTest`, then the admission and speed recipes in §11.1
+**Target:** Pass if the S26's median Stop-to-text on repeat takes is at least 700 ms faster than 0.4.2 at default settings, and no single process exceeds the phone's Play limit (1,668 MiB on 12 GB, 1,430 MiB on 8 GB) | Verify: the speed and memory recipes in §11.1
 
-- [ ] On the S26 at the default setting, polished text arrives without the load wait; `polish_queue_ms` is reported beside it.
-- [ ] On the 6 GB emulator, the 0.4.2 memory result is unchanged.
-- [ ] After rollout, Android vitals P90 by memory tier and app state over seven days; too little data is NOT VERIFIED.
+- [ ] The summed peak is reported beside the per-process one. Over the limit summed does not block; it goes to the founder.
+- [ ] On the 6 GB emulator at its default, the 0.4.2 memory result is unchanged.
+- [ ] By 2027-01-15, read Android vitals P90 for services and background by memory size. If a limit is exceeded, raise the
+  default line in a release before 2027-02-15. If Play still has too little data, the founder decides on the lab numbers.
 
 ## 13b. Known limits
 
-- Phones whose measured budget cannot hold both models, and unmeasured combinations, keep the 0.4.2 wait by default.
-- Play's own way of adding up an app's processes is not published, so our budget is a conservative stand-in.
-- Codex round 3 left one P2, the two files above missing from §10. It is applied; the three-round ceiling allows no re-run.
+- If Play sums an app's processes, some 8 GB and 12 GB phones can exceed its limit during a dictation.
+- Phones in Memory saver keep the 0.4.2 wait.
+- EG-1's first load on a phone builds a cache with a short private peak near 830 MiB, which in fast mode runs beside speech.
 
 ## 14. Open questions
 
-None for the founder beyond approval. 8 GB and dictionary rows are settled by measurement, not preference.
+None. The founder chose the 8 GB line and the switch on 2026-12-15.
 
 ## 15. Related
 

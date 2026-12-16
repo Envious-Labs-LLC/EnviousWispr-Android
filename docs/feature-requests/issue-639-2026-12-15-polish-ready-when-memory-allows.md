@@ -1,6 +1,6 @@
 # Issue #639 — Fast dictation by default, with a Memory saver switch — 2026-12-15
 
-GitHub issue: `#639`. Tier: LARGE. Status: APPROVED (founder, 2026-12-15; second design, the first budgeted memory per polish engine).
+GitHub issue: `#639`. Tier: LARGE. Status: SHIPPED as designed, speed target missed and accepted (founder, 2026-12-15; results in §16). Second design, the first budgeted memory per polish engine.
 
 ## Preface — Lane + Hardware UAT declaration
 
@@ -269,3 +269,32 @@ None. The founder chose the 8 GB line and the switch on 2026-12-15.
 ## 15. Related
 
 #621, #627, #632, #72, #37.
+
+## 16. Results and decision (2026-12-15)
+
+**Founder decision:** merge this change as built in Play internal 374 and drop the weight read-ahead experiment below. The 700 ms target in §13 was missed.
+
+**S26 Ultra, 12 GB, EG-1 Micro, Stop to text, median:** 373 2,090 ms (n=10); 374 default 1,817 ms (n=37); 374 with Memory saver 2,228 ms (n=21).
+
+**Rented Galaxy S25 Ultra (12 GB) and S24 (8 GB), median Stop to text with EG-1's weight pages proven absent from memory first:**
+
+| Clip | n per mode | S25 saver | S25 default | S25 read-ahead | S24 saver | S24 default | S24 read-ahead |
+|---|---|---|---|---|---|---|---|
+| 1.5 s | 3 | 1,802 | 1,346 | 1,014 | 2,489 | 1,773 | 1,432 |
+| 5 s | 10 | 2,998 | 2,018 | 1,768 | 3,402 | 2,542 | 2,244 |
+| 11 s | 3 | 3,630 | 3,127 | 2,847 | 5,170 | 4,000 | 3,451 |
+| 63 s | 2 | 14,770 | 14,646 | 14,741 | 15,399 | 15,144 | 15,330 |
+
+- All 150 measured dictations (75 a phone, 25 a mode) were inserted once, and no process crashed or was killed for memory.
+- Largest sum of private memory and swap across our processes in a measured take: 1,289 MiB on the S25 Ultra, 1,391 MiB on the S24. The load that first builds
+  EG-1's weight cache reached 1,716 and 1,814 MiB as a sum; its largest single process was not measured.
+
+**What is left of the wait.** MNN maps about 680 MiB of weights from storage on first use, after Stop.
+
+**Tried and dropped: reading those weights while the user speaks.** It saved a further 250 ms (S25 Ultra) and 349 ms (S24) at the median of
+15 matched 5 s takes, about the same at each shorter length and nothing at 63 s. It missed two of its own reliability gates: the S24's pooled median
+Stop-to-transcript was 121 ms slower than default against a 50 ms limit (matched takes differed by 0 ms at the median), and the 63 s takes were not polished, in any mode. The founder judged the
+gain too small for the added code and for reading about 700 MB earlier in every take. Code, tests and results: `artifact:enviouswispr-android/20261215-102429-polish-ready-639-689f/`
+(`parked-helper/`, `testlab/`). Before reopening it, read those results.
+
+**Found on the way, not caused by this change:** a 63 s dictation is never polished by EG-1 on either phone, in any mode. Generation reaches the 12 s hard limit, the basic cleanup is inserted about 15 s after Stop, and `:polish` is ended.

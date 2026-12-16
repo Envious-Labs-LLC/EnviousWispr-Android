@@ -118,6 +118,8 @@ class DictionaryEditJudgeDeviceTest {
                 override fun onFailure(reason: Int, detail: String?) {
                     result.completeExceptionally(IllegalStateException("Speech fixture failed ($reason)"))
                 }
+                override fun onEngineResult(text: String?, modelId: String?, start: String?, fallback: String?, loadMs: Long, decodeMs: Long, repeatStops: Int, limitHits: Int) = onResult(text)
+                override fun onEngineFailure(reason: Int, detail: String?, modelId: String?, start: String?, fallback: String?, loadMs: Long) = onFailure(reason, detail)
             })
             val raw = withTimeout(30_000) { result.await() }.trim()
             assertTrue("The real speech service must produce the known mishearing", "basil" in raw.lowercase())

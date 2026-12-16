@@ -14,6 +14,15 @@ Pinned revision: 3b80a92332b5d34c364a35a880ef049c7fede9f2
 License: CC-BY-4.0
 Changes: exported to ONNX and quantised to int8 (MatMulNBits) by Olicorne, with the <unk> output bias lowered and padded frames masked; used unmodified here.
 
+"Cohere Small": "Cohere Transcribe 2 Nano" by "Cohere Labs", ONNX conversion by whisperian with the decoder by Masterx
+Model ID: cohere-small
+Model repository: https://huggingface.co/whisperian/cohere-transcribe-2.0-nano-onnx
+Base model: https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano
+Model host: https://models.enviouslabs.co/cohere-small/518f586046076b8a28a246325b7f27f8c1add377
+Pinned revision: 518f586046076b8a28a246325b7f27f8c1add377
+License: Apache License 2.0
+Changes: converted to ONNX with a 4-bit encoder by whisperian and an 8-bit decoder by Masterx. Envious Labs renamed the weight files inside the graphs and repacked the audio filter table and vocabulary; the weights are unmodified.
+
 "EG-1 Micro" by "Envious Labs", fine-tuned from "Qwen3.5-0.8B" by Alibaba Cloud (Apache License 2.0)
 Model ID: eg1-micro
 Model host: https://models.enviouslabs.co/eg1/eg1-micro-1.0-g3d-mnn-b32

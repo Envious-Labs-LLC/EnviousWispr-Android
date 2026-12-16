@@ -7,6 +7,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import com.envi.wispr.asr.IAsrService
+import com.envi.wispr.asr.SpeechEngine
 import com.envi.wispr.models.EngineBindings
 import com.envi.wispr.models.ModelSwapGate
 import com.envi.wispr.recovery.RecoveryReplayRef
@@ -21,6 +22,7 @@ import java.util.concurrent.atomic.AtomicReference
 internal class RecoverySpeechClient(
     context: Context,
     private val replay: RecoveryReplayRef,
+    private val engine: SpeechEngine,
     private val scope: CoroutineScope,
     result: (RecoveryResult?) -> Unit,
     private val drained: () -> Unit,
@@ -44,7 +46,7 @@ internal class RecoverySpeechClient(
                 val link = PipelineBindings.recoverySpeechProxy(IAsrService.Stub.asInterface(binder),
                     post = { task -> scope.launch(Dispatchers.IO) { task.run() }; Unit }, drained = ::reportDrained)
                 proxy = link
-                val prepared = link.prepareRecovery(replay, object : RecoverySpeechListener {
+                val prepared = link.prepareRecovery(replay, engine, object : RecoverySpeechListener {
                     override fun onResult(result: RecoveryResult) = answer(result)
                     override fun onUnavailable() = answer(null)
                 })
@@ -70,7 +72,7 @@ internal class RecoverySpeechClient(
             ModelSwapGate.Admission.ADMITTED -> permit.set(true)
             ModelSwapGate.Admission.UPDATING, ModelSwapGate.Admission.NOT_IDLE -> { close(); return false }
         }
-        val bound = EngineBindings.bind(application, EngineBindings.Engine.SPEECH, connection, Context.BIND_AUTO_CREATE,
+        val bound = EngineBindings.bind(application, EngineBindings.Engine.SPEECH, connection, Context.BIND_AUTO_CREATE, engine,
             onRevoked = { answer(null); close() })
         if (!bound) close()
         return bound

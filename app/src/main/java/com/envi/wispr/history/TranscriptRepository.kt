@@ -153,7 +153,8 @@ internal class TranscriptRepository(private val dao: TranscriptDao, private val 
                 snippetWordSpacing = snippetWordSpacing,
                 createdAtMs = createdAtMs,
                 durationMs = 0L,
-                speechEngine = "Parakeet",
+                // The rescue file holds the words only, so which engine heard them is not known here (#644).
+                speechEngine = com.envi.wispr.polish.PolishEngineLabels.NOT_RECORDED,
                 polishEngine = com.envi.wispr.polish.PolishEngineLabels.NOT_RECORDED,
                 polishLatencyMs = 0L,
                 insertionResult = com.envi.wispr.insertion.InsertionResults.INSERTION_FAILED,

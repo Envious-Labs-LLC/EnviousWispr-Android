@@ -68,7 +68,7 @@ class AsrServiceShapeTest {
             assertTrue("$reason is classified inside the owned task", at > admission)
             assertTrue("$reason precedes file reading and decoding", at < fileOpen)
         }
-        assertTrue(transcribe.contains("owner.use(transcriptionBoundMs(RecordingLimits.MAX_AUDIO_BYTES), entry.request)"))
+        assertTrue(transcribe.contains("owner.use(transcriptionBoundMs(RecordingLimits.MAX_AUDIO_BYTES), entry.request, demand = chosen?.let(::demand))"))
         val metadata = transcribe.indexOf("val audioBytes = file.length()")
         val tighten = transcribe.indexOf("entry.request.tighten(transcriptionBoundMs(audioBytes))")
         assertTrue(metadata > admission && tighten > metadata && tighten < fileOpen)

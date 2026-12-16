@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.os.IBinder
 import com.envi.wispr.asr.AsrService
+import com.envi.wispr.asr.SpeechEngine
 import com.envi.wispr.polish.PolishService
 import java.util.concurrent.ConcurrentHashMap
 
@@ -40,8 +41,9 @@ internal object EngineBindings {
     /**
      * Binds [connection] to [engine] unless a swap holds the gate. [onRevoked] runs on the main thread when a swap
      * unbinds it, so the owner can forget the binding (an explicit unbind never calls `onServiceDisconnected`).
+     * [speechEngine] lets a newly created `:asr` start loading the right model before the request arrives (#644).
      */
-    fun bind(context: Context, engine: Engine, connection: ServiceConnection, flags: Int, onRevoked: () -> Unit = {}): Boolean =
+    fun bind(context: Context, engine: Engine, connection: ServiceConnection, flags: Int, speechEngine: SpeechEngine? = null, onRevoked: () -> Unit = {}): Boolean =
         ModelSwapGate.main.ifOpen {
             // A connection still waiting on its earlier bind's arrival is not reused until that one is released.
             if (held.containsKey(connection)) return@ifOpen false
@@ -74,7 +76,9 @@ internal object EngineBindings {
             }
             record = Held(context, wrapper, onRevoked)
             held[connection] = record
-            val bound = runCatching { context.bindService(Intent(context, engine.service), wrapper, flags) }.getOrDefault(false)
+            val intent = Intent(context, engine.service)
+            speechEngine?.let { intent.putExtra(AsrService.EXTRA_ENGINE, it.id) }
+            val bound = runCatching { context.bindService(intent, wrapper, flags) }.getOrDefault(false)
             if (!bound) {
                 held.remove(connection)
                 // Android asks for an unbind even when the bind was refused or threw.

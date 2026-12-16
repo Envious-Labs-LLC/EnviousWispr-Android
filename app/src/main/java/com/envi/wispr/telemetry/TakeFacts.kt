@@ -1,6 +1,7 @@
 package com.envi.wispr.telemetry
 
 import com.envi.wispr.asr.AsrFailureReason
+import com.envi.wispr.asr.SpeechRunFacts
 import com.envi.wispr.audio.AudioCaptureService
 import com.envi.wispr.audio.CaptureEnding
 import com.envi.wispr.audio.InputRouteKind
@@ -56,6 +57,10 @@ internal class TakeFacts(val takeId: String, val trigger: TriggerSource) {
     @Volatile var memoryMode: String? = null
     /** [HISTORY_OK], [HISTORY_FAILED] or [HISTORY_PENDING], known only on the completed route. */
     @Volatile var historySave: String? = null
+    /** The model the user's choice asked for (#644), known at the freeze, so a take with no answer still carries it. */
+    @Volatile var asrModelRequested: String? = null
+    /** What ran and where the time went; null when speech never answered. */
+    @Volatile var speechRun: SpeechRunFacts? = null
     /** The speech process's typed failure; reported only on an `ASR_FAILED` ending. */
     @Volatile var asrFailure: AsrFailureReason? = null
     /**
@@ -134,6 +139,8 @@ internal class TakeFacts(val takeId: String, val trigger: TriggerSource) {
         polishWaitMs = polishWaitMs,
         deviceTier = deviceTier,
         memoryMode = memoryMode,
+        asrModelRequested = asrModelRequested,
+        speechRun = speechRun,
     )
 
     companion object {

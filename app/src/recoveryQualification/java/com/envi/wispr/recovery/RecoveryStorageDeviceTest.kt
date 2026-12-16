@@ -419,6 +419,8 @@ class RecoveryStorageDeviceTest {
                     override fun onResult(text: String?) { duplicateResult.set(true); peerPid.set(Binder.getCallingPid()); duplicate.countDown() }
                     override fun onError(message: String?) { peerPid.set(Binder.getCallingPid()); duplicate.countDown() }
                     override fun onFailure(reason: Int, detail: String?) { duplicateReason.set(reason); peerPid.set(Binder.getCallingPid()); duplicate.countDown() }
+                    override fun onEngineResult(text: String?, modelId: String?, start: String?, fallback: String?, loadMs: Long, decodeMs: Long, repeatStops: Int, limitHits: Int) = onResult(text)
+                    override fun onEngineFailure(reason: Int, detail: String?, modelId: String?, start: String?, fallback: String?, loadMs: Long) = onFailure(reason, detail)
                 })
             assertTrue("duplicate submission did not settle", duplicate.await(30, TimeUnit.SECONDS))
             assertFalse("one nonce decoded a second time", duplicateResult.get())

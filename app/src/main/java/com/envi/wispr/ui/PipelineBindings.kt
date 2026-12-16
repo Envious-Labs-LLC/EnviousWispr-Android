@@ -12,6 +12,8 @@ import com.envi.wispr.models.EngineBindings
 import com.envi.wispr.asr.AsrService
 import com.envi.wispr.asr.IAsrCallback
 import com.envi.wispr.asr.IAsrService
+import com.envi.wispr.asr.SpeechEngine
+import com.envi.wispr.asr.SpeechRunFacts
 import com.envi.wispr.audio.AudioCaptureService
 import com.envi.wispr.audio.IAudioTakeService
 import com.envi.wispr.audio.IAudioSpectrumListener
@@ -94,7 +96,7 @@ internal class PipelineBindings(
         }
     }
 
-    override fun bind(listener: PipelineController.Listener): PipelineController.BindOutcome {
+    override fun bind(listener: PipelineController.Listener, engine: SpeechEngine): PipelineController.BindOutcome {
         this.listener = listener
         // The take-sized interface with a fresh identity per bind (#220), so this binding is its own epoch.
         val audioIntent = AudioCaptureService.takeBindIntent(appContext)
@@ -104,7 +106,7 @@ internal class PipelineBindings(
         if (!audioBound) return PipelineController.BindOutcome(PipelineController.BindResult.AUDIO_BIND_FAILED, polishBound = false)
 
         // Through the engine registry (#108): a take holds a swap permit, so these are never refused for a swap.
-        asrBound = EngineBindings.bind(appContext, EngineBindings.Engine.SPEECH, asrConnection, Context.BIND_AUTO_CREATE) { asrBound = false; clearSpeech() }
+        asrBound = EngineBindings.bind(appContext, EngineBindings.Engine.SPEECH, asrConnection, Context.BIND_AUTO_CREATE, engine) { asrBound = false; clearSpeech() }
         if (!asrBound) return PipelineController.BindOutcome(PipelineController.BindResult.ASR_BIND_FAILED, polishBound = false)
 
         polishBound = EngineBindings.bind(appContext, EngineBindings.Engine.POLISH, polishConnection, Context.BIND_AUTO_CREATE) { polishBound = false }
@@ -191,13 +193,13 @@ internal class PipelineBindings(
         private val active = mutableSetOf<PreparedSpeechSubmission>()
         private val port = SpeechCancelPort({ DebugLogger.warn("SpeechProxy", "Speech cancellation control failed: ${it.javaClass.simpleName}") }, drained)
 
-        override fun prepareFileForTake(audioFilePath: String, takeId: String, listener: SpeechListener): SpeechSubmission =
-            prepare(audioFilePath, takeId, listener)
+        override fun prepareFileForTake(audioFilePath: String, takeId: String, engine: SpeechEngine, listener: SpeechListener): SpeechSubmission =
+            prepareRequest(takeId, listener) { callback -> service.transcribeFileWithEngine(audioFilePath, takeId, engine.id, callback) }
 
         private fun prepare(audioFilePath: String, takeId: String, listener: SpeechListener): PreparedSpeechSubmission =
             prepareRequest(takeId, listener) { callback -> service.transcribeFileForTake(audioFilePath, takeId, callback) }
 
-        override fun prepareRecovery(replay: com.envi.wispr.recovery.RecoveryReplayRef, listener: RecoverySpeechListener): SpeechSubmission {
+        override fun prepareRecovery(replay: com.envi.wispr.recovery.RecoveryReplayRef, engine: SpeechEngine, listener: RecoverySpeechListener): SpeechSubmission {
             val typed = object : SpeechListener {
                 override fun onResult(text: String?) {
                     val result = runCatching {
@@ -210,8 +212,8 @@ internal class PipelineBindings(
             }
             val ref = replay.record
             return prepareRequest(ref.identity.takeId.toString(), typed) { callback ->
-                service.transcribeRecovery(ref.identity.takeId.toString(), ref.storeId.toString(), ref.slot,
-                    ref.identity.generation, replay.attempt.toString(), ref.identity.context.copyBytes(), callback)
+                service.transcribeRecoveryWithEngine(ref.identity.takeId.toString(), ref.storeId.toString(), ref.slot,
+                    ref.identity.generation, replay.attempt.toString(), ref.identity.context.copyBytes(), engine.id, callback)
             }
         }
 
@@ -226,6 +228,10 @@ internal class PipelineBindings(
                         override fun onResult(text: String?) = submission.onResult(text)
                         override fun onError(message: String?) = submission.onError(message)
                         override fun onFailure(reason: Int, detail: String?) = submission.onFailure(reason, detail)
+                        override fun onEngineResult(text: String?, modelId: String?, start: String?, fallback: String?, loadMs: Long, decodeMs: Long, repeatStops: Int, limitHits: Int) =
+                            submission.onEngineResult(text, SpeechRunFacts.of(modelId, start, fallback, loadMs, decodeMs, repeatStops, limitHits))
+                        override fun onEngineFailure(reason: Int, detail: String?, modelId: String?, start: String?, fallback: String?, loadMs: Long) =
+                            submission.onEngineFailure(reason, detail, SpeechRunFacts.of(modelId, start, fallback, loadMs))
                     }
                     submission = PreparedSpeechSubmission(PostingSpeechListener(post, listener),
                         issue = { issue(callback) },
@@ -303,6 +309,8 @@ internal class PostingSpeechListener(private val post: (Runnable) -> Unit, priva
     override fun onResult(text: String?) = post(Runnable { listener.onResult(text) })
     override fun onError(message: String?) = post(Runnable { listener.onError(message) })
     override fun onFailure(reason: Int, detail: String?) = post(Runnable { listener.onFailure(reason, detail) })
+    override fun onEngineResult(text: String?, facts: SpeechRunFacts) = post(Runnable { listener.onEngineResult(text, facts) })
+    override fun onEngineFailure(reason: Int, detail: String?, facts: SpeechRunFacts) = post(Runnable { listener.onEngineFailure(reason, detail, facts) })
 }
 
 /** A polish callback's values, posted to main before the owner's listener sees them (#253). */

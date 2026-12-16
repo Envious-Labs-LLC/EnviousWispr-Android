@@ -78,7 +78,9 @@ class AsrWatchdogTest {
         assertTrue(request.contains("current.task.complete()"))
         val service = java.io.File("src/main/java/com/envi/wispr/asr/AsrService.kt").readText()
         assertTrue(service.contains("releaseBoundMs = AsrBounds.RELEASE_BOUND_MS,"))
-        assertTrue(service.contains("owner.load(AsrBounds.LOAD_BOUND_MS) { initRecognizer() }"))
+        assertTrue(service.contains("owner.load(demand("))
+        assertTrue(Regex("""RecognizerOwner\.Loader<LoadedRecognizer>\(\s*AsrBounds\.LOAD_BOUND_MS,""").containsMatchIn(service))
+        assertTrue(owner.contains("watchdog.guard(loader.boundMs, \"the model load\") {"))
         assertEquals("ordinary file, byte-array and recovery work pass a sized bound", 3, Regex("""owner\.use\(transcriptionBoundMs\(""").findAll(service).count())
         assertTrue(service.contains("override fun isReady(): Boolean = owner.isReady && !watchdog.wedged"))
     }

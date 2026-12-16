@@ -72,7 +72,7 @@ internal object SentrySchema {
     fun semanticIdOf(defect: AppDefect): String = when (defect) {
         is AppDefect.VadCallWedged, AppDefect.LocalPolishDeadline, AppDefect.PolishProtocolViolation,
         AppDefect.CaptureStillRunningAfterStop, AppDefect.CaptureReleaseWedged, is AppDefect.AsrDecodeFailed,
-        AppDefect.AsrOverLimit, AppDefect.CleanupRecovered, AppDefect.LocalPolishFailed, AppDefect.PolishUnexpected,
+        AppDefect.AsrEngineOpenFailed, AppDefect.AsrOverLimit, AppDefect.CleanupRecovered, AppDefect.LocalPolishFailed, AppDefect.PolishUnexpected,
         AppDefect.PolishWatchdogTimeout, AppDefect.PolishServiceUnavailable, AppDefect.PolishPolicyUnreadable,
         AppDefect.PolishServiceDied, AppDefect.PolishCallFailed, AppDefect.TakePreparationFailed, AppDefect.HistorySaveTimedOut,
         AppDefect.HistoryQueueOverloaded, is AppDefect.HistoryContractViolation,
@@ -83,7 +83,7 @@ internal object SentrySchema {
     /** One instance of every defect type; `SentrySchemaTest` fails naming a sealed subtype missing here. */
     val defects: List<AppDefect> = listOf(
         AppDefect.VadCallWedged("start"), AppDefect.LocalPolishDeadline, AppDefect.PolishProtocolViolation,
-        AppDefect.CaptureStillRunningAfterStop, AppDefect.CaptureReleaseWedged, AppDefect.AsrDecodeFailed(null),
+        AppDefect.CaptureStillRunningAfterStop, AppDefect.CaptureReleaseWedged, AppDefect.AsrDecodeFailed(null), AppDefect.AsrEngineOpenFailed,
         AppDefect.AsrOverLimit, AppDefect.CleanupRecovered, AppDefect.LocalPolishFailed, AppDefect.PolishUnexpected,
         AppDefect.PolishWatchdogTimeout, AppDefect.PolishServiceUnavailable, AppDefect.PolishPolicyUnreadable,
         AppDefect.PolishServiceDied, AppDefect.PolishCallFailed, AppDefect.TakePreparationFailed, AppDefect.HistorySaveTimedOut,
@@ -119,6 +119,8 @@ internal object SentrySchema {
         (listOf(PolishContext.Off, PolishContext.Local, PolishContext.CloudUnconfigured) +
             Provider.entries.flatMap { provider -> listOf(false, true).map { PolishContext.Cloud(provider, it) } })
             .map { it.encode() }.toSet()
+
+    private val SPEECH_MODEL = Shape.OneOf(com.envi.wispr.asr.SpeechEngine.entries.map { it.descriptor.id }.toSet())
 
     private val processTags = setOf("main", "asr", "audio", "polish", "vad", "dictionary", "dictionaryEdit")
 
@@ -156,6 +158,8 @@ internal object SentrySchema {
         "polish_runtime" to Shape.OneOf(com.envi.wispr.polish.S1RuntimeKind.entries.map { it.identity }.toSet()),
         "device_tier" to Shape.OneOf(com.envi.wispr.device.DeviceTier.entries.map { it.name }.toSet()),
         "device.tier" to Shape.OneOf(com.envi.wispr.device.DeviceTier.entries.map { it.name }.toSet()),
+        "asr_model_id" to SPEECH_MODEL,
+        SentryBootstrap.TAG_ASR_MODEL to SPEECH_MODEL,
         "error_type" to ERROR_TYPE,
         "late" to Shape.Flag,
         "reason" to Shape.OneOf(TerminalReason.entries.map { it.name }.toSet() + DeliveryFailureReason.entries.map { it.wire }),

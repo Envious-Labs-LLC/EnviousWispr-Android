@@ -53,6 +53,17 @@ class ModelManifestTest {
      * #574: the three self-learning descriptors, each pinned to the SHA-1 of its sorted `name sha256` lines (the hosted
      * path segment), never onboarding or polish models. REVERT: change a hash or size without moving the revision.
      */
+    /** #644: the same rule for the second speech engine, which Setup never downloads. */
+    @Test fun cohereSmallIsPinnedToItsOwnFileListAndNeverPartOfSetup() {
+        val model = ModelManifest.cohereSmall
+        val lines = model.files.map { "${it.name} ${it.sha256}" }.sorted().joinToString("\n")
+        val sha1 = java.security.MessageDigest.getInstance("SHA-1").digest(lines.toByteArray()).joinToString("") { "%02x".format(it) }
+        assertEquals(sha1, model.pinnedRevision)
+        assertTrue(model.isAvailable)
+        assertFalse(model in ModelManifest.ONBOARDING)
+        assertEquals(488_472_889L, model.files.sumOf { it.expectedBytes })
+    }
+
     @Test fun dictionaryDescriptorsArePinnedToTheirOwnFileLists() {
         ModelManifest.DICTIONARY.forEach { model ->
             assertTrue(model.id, model.isAvailable)
@@ -167,6 +178,14 @@ class ModelManifestTest {
             listOf(
                 "parakeet-ultra/encoder-model.int8.onnx",
                 "parakeet-ultra/decoder_joint-model.int8.onnx",
+                "cohere-small/nano-cache-init.onnx",
+                "cohere-small/nano-cache-init.onnx.data",
+                "cohere-small/nano-decoder.onnx",
+                "cohere-small/nano-decoder.onnx.data",
+                "cohere-small/nano-encoder.onnx",
+                "cohere-small/nano-encoder.onnx.data",
+                "cohere-small/nano-frontend.f32",
+                "cohere-small/nano-vocab.txt",
                 "eg1-micro/config.json",
                 "eg1-micro/llm_config.json",
                 "eg1-micro/llm.mnn",

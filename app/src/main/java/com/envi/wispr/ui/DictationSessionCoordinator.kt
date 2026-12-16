@@ -1,6 +1,8 @@
 package com.envi.wispr.ui
 
 import com.envi.wispr.asr.AsrFailureReason
+import com.envi.wispr.asr.SpeechEngine
+import com.envi.wispr.asr.SpeechRunFacts
 import com.envi.wispr.audio.AudioCaptureService
 import com.envi.wispr.audio.CaptureEnding
 import com.envi.wispr.audio.RecordingLimits
@@ -570,7 +572,8 @@ internal class DictationSessionCoordinator(
                 val policy = takePolicy(read)
                 sessionPreferences = preferences.freeze(prepared.start, matcher, policy)
                 outcome.memoryModeFrozen(policy, sessionPreferences.memorySaver)
-                protection?.arm(sessionPreferences.cleanup, prepared.effectiveTerms) { ref ->
+                outcome.speechEngineFrozen(sessionPreferences.speechEngine)
+                protection?.arm(sessionPreferences.cleanup, prepared.effectiveTerms, sessionPreferences.speechEngine.recipeId) { ref ->
                     host.postToMain {
                         if (!destroyed.get() && take.takeId == takeId && take.arbiter.isOpen &&
                             (state.get() == SessionState.STARTING || state.get() == SessionState.RECORDING)) capture.attachRecovery(ref)
@@ -610,7 +613,7 @@ internal class DictationSessionCoordinator(
     }
 
     private fun bindPipelineServices() {
-        val outcome = pipeline.bind(this)
+        val outcome = pipeline.bind(this, sessionPreferences.speechEngine)
         when (outcome.result) {
             PipelineController.BindResult.BOUND -> {
                 // #37: only after the take's own speech bind succeeded, so the hold never creates `:asr` itself.
@@ -909,7 +912,7 @@ internal class DictationSessionCoordinator(
             // The FIRST queued write of the take (#115), on the application's worker (`TakeHistory`). The id
             // comes back through the deferred; the still-live owner attaches it to its surface from MAIN (a
             // dead surface is never called from the queue).
-            val draft = current.history.insertDraft(current.takeId, System.currentTimeMillis())
+            val draft = current.history.insertDraft(current.takeId, System.currentTimeMillis(), sessionPreferences.speechEngine.historyName)
             draft.invokeOnCompletion { cause ->
                 if (cause != null) return@invokeOnCompletion
                 val id = draft.getCompleted()
@@ -1022,13 +1025,17 @@ internal class DictationSessionCoordinator(
                         val attempt = wait.claimAttempt { pipeline.speech } ?: return@request
                         val speechService = attempt.peer
                         try {
-                            val submission = speechService.prepareFileForTake(audioFilePath, takeId, object : SpeechListener {
-                                override fun onResult(text: String?) {
+                            val submission = speechService.prepareFileForTake(audioFilePath, takeId, sessionPreferences.speechEngine, object : SpeechListener {
+                                /** The named-engine request never answers this; kept for the interface, and it names no engine. */
+                                override fun onResult(text: String?) = onEngineResult(text, SpeechRunFacts.NONE)
+
+                                override fun onEngineResult(text: String?, facts: SpeechRunFacts) {
                                     // An answer after the bound, a cancel or a destroy touches nothing (#356): not the file,
                                     // which whatever closed the wait already deleted, and not the take's facts.
                                     if (!wait.answer(attempt)) return lateSpeechAnswer()
                                     // Posted to main by the speech proxy (#253); the file delete runs on its own worker.
                                     capturedAudio.delete(audioFilePath)
+                                    outcome.speechRan(facts)
                                     outcome.asrResult(host.elapsedRealtimeMs() - asrRequestedAtMs, text?.length ?: 0)
                                     current.log.log("Transcription result received (chars=${text?.length ?: 0})")
                                     current.log.words("raw_arrived") { text.orEmpty() }
@@ -1058,9 +1065,12 @@ internal class DictationSessionCoordinator(
                                     endAsFailure(TerminalReason.ASR_FAILED)
                                 }
 
-                                override fun onFailure(reason: Int, detail: String?) {
+                                override fun onFailure(reason: Int, detail: String?) = onEngineFailure(reason, detail, SpeechRunFacts.NONE)
+
+                                override fun onEngineFailure(reason: Int, detail: String?, facts: SpeechRunFacts) {
                                     if (!wait.answer(attempt)) return lateSpeechAnswer()
                                     capturedAudio.delete(audioFilePath)
+                                    outcome.speechRan(facts)
                                     val failure = AsrFailureReason.fromCode(reason)
                                     outcome.asrFailed(failure) { host.elapsedRealtimeMs() - asrRequestedAtMs }
                                     // Claim FIRST: a cancel that already owns the take must not see its History row
@@ -1227,6 +1237,7 @@ internal class DictationSessionCoordinator(
             liveAfterMs = current.facts.liveReceivedMs,
             asrMs = current.facts.asrMs,
             acceptedAtMs = current.acceptedAtMs,
+            speechEngine = (SpeechEngine.ofModel(current.facts.speechRun?.modelId) ?: sessionPreferences.speechEngine).historyName,
         )
         // RESERVE, then commit and deliver without waiting for the History save (#277): a cancel that already
         // owns the take, or a second final callback, loses the reservation and does nothing. Under publishLock,

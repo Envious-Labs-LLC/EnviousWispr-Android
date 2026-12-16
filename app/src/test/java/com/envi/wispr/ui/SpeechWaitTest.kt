@@ -489,4 +489,19 @@ class SpeechWaitTest {
         assertTrue(rig.insertion.pastes.isEmpty())
     }
 
+    /** #644: the take asks for the chosen engine and History names the one that answered. MUTATION: write the literal "Parakeet". */
+    @Test fun historyNamesTheEngineThatRanNotTheOneAskedFor() {
+        rig.preferenceStates.value = rig.preferenceStates.value.copy(speechEngine = com.envi.wispr.asr.SpeechEngine.COHERE_SMALL)
+        stopWithTheRequestOpen()
+        assertEquals(listOf(com.envi.wispr.asr.SpeechEngine.COHERE_SMALL), rig.speech.engines.toList())
+        rig.awaitHistoryIdle()
+        assertEquals("the draft names the engine asked for", "Cohere Small", theOnlyRow().speechEngine)
+        val facts = com.envi.wispr.asr.SpeechRunFacts.of("parakeet-ultra", "cold", "not_installed", 900, 400, 0, 0)
+        rig.onMain { rig.speech.listener!!.onEngineResult("hello there", facts) }
+        rig.polish.awaitRequest()
+        rig.polish.listener!!.onOutcome(rig.polish.outcome("Hello there."))
+        assertEquals(TerminalReason.COMPLETED, rig.endings.awaitOne())
+        rig.host.awaitStopped()
+        assertEquals("Parakeet", theOnlyRow().speechEngine)
+    }
 }

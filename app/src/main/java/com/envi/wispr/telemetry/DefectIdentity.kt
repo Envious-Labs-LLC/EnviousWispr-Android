@@ -31,6 +31,9 @@ internal sealed class AppDefect(val fingerprint: String, val semanticId: String,
     /** The speech decoder call itself threw. */
     class AsrDecodeFailed(cause: Throwable?) : AppDefect("asr_decode_failed", "asr.decode_failed", cause)
 
+    /** A fully verified speech model would not open (#644); another engine answered, or none could. */
+    object AsrEngineOpenFailed : AppDefect("asr_engine_open_failed", "asr.engine_open_failed")
+
     /** The capture ceiling the capture process enforces was exceeded anyway. */
     object AsrOverLimit : AppDefect("asr_over_limit", "asr.over_limit")
 
@@ -92,7 +95,7 @@ internal sealed class AppDefect(val fingerprint: String, val semanticId: String,
         /** Every member, for the snapshot test. Update together with the sealed set. */
         fun all(): List<AppDefect> = listOf(
             VadCallWedged("test"), LocalPolishDeadline, PolishProtocolViolation, CaptureStillRunningAfterStop,
-            CaptureReleaseWedged, AsrDecodeFailed(null), AsrOverLimit, CleanupRecovered, LocalPolishFailed, PolishUnexpected,
+            CaptureReleaseWedged, AsrDecodeFailed(null), AsrEngineOpenFailed, AsrOverLimit, CleanupRecovered, LocalPolishFailed, PolishUnexpected,
             PolishWatchdogTimeout, PolishServiceUnavailable, PolishPolicyUnreadable, PolishServiceDied, PolishCallFailed,
             TakePreparationFailed, HistorySaveTimedOut, HistoryQueueOverloaded, HistoryContractViolation(null), PolishPreparationFailed, SilenceWriterExitWedged, SilentTrackReleaseUnconfirmed, DebugProbe,
         )

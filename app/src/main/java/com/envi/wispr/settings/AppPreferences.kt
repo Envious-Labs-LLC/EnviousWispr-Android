@@ -14,6 +14,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.envi.wispr.asr.SpeechEngine
 import com.envi.wispr.cleanup.CleanupOptions
 import com.envi.wispr.insertion.ClipboardInsertionPolicy
 import com.envi.wispr.paste.BubbleLook
@@ -83,6 +84,8 @@ internal data class AppPreferencesState(
     val speechModelUnload: SpeechModelUnload = SpeechModelUnload.DEFAULT,
     /** The user's own "Memory saver" choice (#639); null until they touch the switch, when [MemorySaver] decides. */
     val memorySaverChoice: Boolean? = null,
+    /** The speech engine the user chose (#644); it runs when its model is installed (`SpeechEngine.resolve`). */
+    val speechEngine: SpeechEngine = SpeechEngine.DEFAULT,
 ) {
     val hasUnreadWhatsNew: Boolean
         get() = com.envi.wispr.about.ReleaseNotes.hasUnread(
@@ -157,6 +160,7 @@ internal class AppPreferences internal constructor(
         bubbleLook = BubbleLook.fromStorage(preferences[Keys.BUBBLE_LOOK]),
         speechModelUnload = SpeechModelUnload.fromStorage(preferences[Keys.SPEECH_MODEL_UNLOAD]),
         memorySaverChoice = preferences[Keys.MEMORY_SAVER],
+        speechEngine = SpeechEngine.of(preferences[Keys.SPEECH_ENGINE]),
         fillerRemovalEnabled = preferences[Keys.FILLER_REMOVAL] ?: true,
         emojiFormatterEnabled = preferences[Keys.EMOJI_FORMATTER] ?: true,
         spokenPunctuationEnabled = preferences[Keys.SPOKEN_PUNCTUATION] ?: false,
@@ -327,6 +331,10 @@ internal class AppPreferences internal constructor(
         dataStore.edit { preferences -> preferences[Keys.SPEECH_MODEL_UNLOAD] = choice.storageKey }
     }
 
+    suspend fun setSpeechEngine(engine: SpeechEngine) {
+        dataStore.edit { preferences -> preferences[Keys.SPEECH_ENGINE] = engine.id }
+    }
+
     suspend fun setMemorySaver(on: Boolean) {
         dataStore.edit { preferences -> preferences[Keys.MEMORY_SAVER] = on }
     }
@@ -491,6 +499,7 @@ internal class AppPreferences internal constructor(
         val BUBBLE_LOOK = stringPreferencesKey("bubble_look")
         val SPEECH_MODEL_UNLOAD = stringPreferencesKey("speech_model_unload")
         val MEMORY_SAVER = booleanPreferencesKey("memory_saver")
+        val SPEECH_ENGINE = stringPreferencesKey("speech_engine")
         val FILLER_REMOVAL = booleanPreferencesKey("filler_removal_enabled")
         val EMOJI_FORMATTER = booleanPreferencesKey("emoji_formatter_enabled")
         val ENGLISH_SPELLING = stringPreferencesKey("english_spelling")

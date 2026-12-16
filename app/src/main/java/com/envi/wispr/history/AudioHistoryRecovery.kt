@@ -5,11 +5,10 @@ import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
 import com.envi.wispr.asr.AsrBounds
-import com.envi.wispr.asr.ParakeetEngine
+import com.envi.wispr.asr.SpeechEngine
 import com.envi.wispr.audio.RecordingLimits
 import com.envi.wispr.insertion.InsertionResults
 import com.envi.wispr.models.ModelStorage
-import com.envi.wispr.models.ModelManifest
 import com.envi.wispr.models.ModelSwapGate
 import com.envi.wispr.polish.PolishEngineLabels
 import com.envi.wispr.recovery.*
@@ -31,6 +30,8 @@ internal class AudioHistoryRecovery(
     private val words: RescuedWords,
     private val scope: CoroutineScope,
     private val recordings: RecordingProtectionOwner,
+    /** The user's engine, read when a replay starts; recordings made by either engine play through it (#644). */
+    private val chosenEngine: suspend () -> SpeechEngine,
     private val transform: suspend (String, FrozenRecoveryContext) -> com.envi.wispr.snippets.RecoveredSnippetText,
     private val gate: ModelSwapGate = ModelSwapGate.main,
 ) {
@@ -117,13 +118,14 @@ internal class AudioHistoryRecovery(
         }
 
         private suspend fun replay(ref: RecoveryRecordRef) {
-            if (ref.identity.takeId in recordings.pendingTakeIds() || words.hasPendingOrStoredWords(ref.identity.takeId) || ModelStorage.usable(application, ModelManifest.parakeet) == null) return
+            if (ref.identity.takeId in recordings.pendingTakeIds() || words.hasPendingOrStoredWords(ref.identity.takeId)) return
+            val engine = SpeechEngine.resolve(chosenEngine()) { ModelStorage.usable(application, it.descriptor) }?.engine ?: return
             val lease = value(store.sealOrphanOnWorker(ref)) ?: return
             var disposition: RecoveryDisposition? = null
             take = ref.identity.takeId
             try {
                 val frozen = lease.contextOnWorker()
-                if (frozen.recipeId != ParakeetEngine.RECIPE_ID || frozen.formatProvenance != "android-pcm-s16le-16000-mono-v1") return
+                if (SpeechEngine.entries.none { it.recipeId == frozen.recipeId } || frozen.formatProvenance != "android-pcm-s16le-16000-mono-v1") return
                 authenticated[ref.identity.takeId] = ref
                 currentCoroutineContext().ensureActive()
                 if (!withContext(Dispatchers.Main.immediate) { wanted() && gate.idle }) return
@@ -134,7 +136,7 @@ internal class AudioHistoryRecovery(
                 val started = withContext(Dispatchers.Main.immediate) {
                     if (!wanted() || transportDrained?.isCompleted == false) false else {
                         transportDrained = localDrain
-                        val next = RecoverySpeechClient(application, authorization, scope,
+                        val next = RecoverySpeechClient(application, authorization, engine, scope,
                             result = { answer.complete(it) }, drained = { localDrain.complete(Unit) })
                         client = next
                         next.start { wanted() }

@@ -15,4 +15,10 @@ interface IAsrCallback {
      * The legacy transcribeFile/transcribe requests keep answering onResult/onError exactly as before.
      */
     void onFailure(int reason, String detail);
+
+    // APPENDED (issue #644): the answers to transcribeFileWithEngine, with what ran. modelId is the ModelManifest id, empty when no
+    // model opened; start and fallback are SpeechRunFacts tokens, empty when unknown or none; a time of -1 was not measured.
+    void onEngineResult(String text, String modelId, String start, String fallback, long loadMs, long decodeMs,
+        int repeatStops, int limitHits);
+    void onEngineFailure(int reason, String detail, String modelId, String start, String fallback, long loadMs);
 }

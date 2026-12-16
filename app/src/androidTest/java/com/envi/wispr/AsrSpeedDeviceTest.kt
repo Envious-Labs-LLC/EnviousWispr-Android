@@ -136,6 +136,8 @@ class AsrSpeedDeviceTest {
                             override fun onResult(text: String?) = request.callback(BaselineAnswer.Words(text))
                             override fun onError(message: String?) = request.callback(BaselineAnswer.Failure(null))
                             override fun onFailure(reason: Int, detail: String?) = request.callback(BaselineAnswer.Failure(reason))
+                            override fun onEngineResult(text: String?, modelId: String?, start: String?, fallback: String?, loadMs: Long, decodeMs: Long, repeatStops: Int, limitHits: Int) = onResult(text)
+                            override fun onEngineFailure(reason: Int, detail: String?, modelId: String?, start: String?, fallback: String?, loadMs: Long) = onFailure(reason, detail)
                         })
                     } catch (error: Throwable) {
                         request.submissionError.set(error.javaClass.simpleName)
@@ -311,6 +313,8 @@ class AsrSpeedDeviceTest {
             override fun onResult(result: String?) { text = result; done.countDown() }
             override fun onError(message: String?) { failure = "error"; done.countDown() }
             override fun onFailure(reason: Int, detail: String?) { failure = "failure $reason"; done.countDown() }
+            override fun onEngineResult(text: String?, modelId: String?, start: String?, fallback: String?, loadMs: Long, decodeMs: Long, repeatStops: Int, limitHits: Int) = onResult(text)
+            override fun onEngineFailure(reason: Int, detail: String?, modelId: String?, start: String?, fallback: String?, loadMs: Long) = onFailure(reason, detail)
         })
         assertTrue("No transcript within 150 s for ${clip.name}", done.await(150, TimeUnit.SECONDS))
         val wall = SystemClock.elapsedRealtime() - started

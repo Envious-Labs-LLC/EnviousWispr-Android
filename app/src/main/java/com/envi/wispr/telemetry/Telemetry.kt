@@ -224,6 +224,16 @@ internal object Telemetry {
         postVendor("take scope start") { Sentry.configureScope { it.setTag(SentryBootstrap.TAG_TAKE_ID, takeId) } }
     }
 
+    /** The speech model open in THIS process (`:asr` only, #644); read at send time like [currentTakeId]. */
+    private val liveSpeechModel = AtomicReference<String?>(null)
+    fun currentSpeechModel(): String? = liveSpeechModel.get()
+
+    fun speechModel(modelId: String) {
+        liveSpeechModel.set(modelId)
+        if (!sentryOn) return
+        postVendor("speech model") { Sentry.configureScope { it.setTag(SentryBootstrap.TAG_ASR_MODEL, modelId) } }
+    }
+
     fun takeEnded(takeId: String) {
         liveTakeId.compareAndSet(takeId, null)
         if (!sentryOn) return

@@ -1,5 +1,7 @@
 package com.envi.wispr.ui
 
+import com.envi.wispr.asr.SpeechEngine
+import com.envi.wispr.asr.SpeechRunFacts
 import com.envi.wispr.polish.PolishOutcome
 import com.envi.wispr.polish.PolishPolicy
 import com.envi.wispr.recovery.RecoveryRecordRef
@@ -75,6 +77,9 @@ internal interface SpeechListener {
     fun onResult(text: String?)
     fun onError(message: String?)
     fun onFailure(reason: Int, detail: String?)
+    /** The answers to a request that named its engine (#644): the same answer plus what ran. */
+    fun onEngineResult(text: String?, facts: SpeechRunFacts) = onResult(text)
+    fun onEngineFailure(reason: Int, detail: String?, facts: SpeechRunFacts) = onFailure(reason, detail)
 }
 
 /** `IAsrService`, the member the owner uses. */
@@ -84,9 +89,9 @@ internal interface SpeechSubmission {
 }
 
 internal interface SpeechLink : AutoCloseable {
-    fun prepareFileForTake(audioFilePath: String, takeId: String, listener: SpeechListener): SpeechSubmission
+    fun prepareFileForTake(audioFilePath: String, takeId: String, engine: SpeechEngine, listener: SpeechListener): SpeechSubmission
     fun transcribeFileForTake(audioFilePath: String, takeId: String, listener: SpeechListener)
-    fun prepareRecovery(replay: com.envi.wispr.recovery.RecoveryReplayRef, listener: RecoverySpeechListener): SpeechSubmission
+    fun prepareRecovery(replay: com.envi.wispr.recovery.RecoveryReplayRef, engine: SpeechEngine, listener: RecoverySpeechListener): SpeechSubmission
     override fun close()
 }
 
@@ -138,7 +143,7 @@ internal interface PipelineController {
      * speech decide whether the take can run ([BindOutcome.result]); polish is a limb, so its refusal is a
      * separate fact the owner records and the take goes on to the deterministic text (#234).
      */
-    fun bind(listener: Listener): BindOutcome
+    fun bind(listener: Listener, engine: SpeechEngine): BindOutcome
 
     /** Unbinds whatever is bound and clears the links. Idempotent. */
     fun unbind()

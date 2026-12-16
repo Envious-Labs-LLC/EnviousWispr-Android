@@ -39,6 +39,9 @@ internal object PayloadSanitizer {
         "polish_provider", "polish_reason", "polish_ms", "polish_status", "history_save", "stage",
         "polish_queue_ms", "polish_generation_ms", "polish_last_load_ms", "polish_last_load_age_ms",
         "polish_last_load_major_faults", "polish_runtime", "polish_wait_ms", "device_tier", "memory_mode",
+        // #644: which speech engine was asked for, which ran, and where its time went.
+        "asr_model_requested", "asr_model_id", "asr_fallback", "asr_start", "asr_load_ms", "asr_decode_ms",
+        "asr_repeat_stops", "asr_limit_hits",
         "settings_fallback",
         // #258: the pre-capture chain, ms since the owner accepted the start command.
         "settings_answer_ms", "matcher_ready_ms", "policy_loaded_ms", "admission_observed_ms", "bind_requested_ms",

@@ -217,7 +217,11 @@ cloud. Revert the one PR.
 
 - A slow phone can still time out on the first 600 characters and get the basic cleanup.
 - Some paragraph breaks are lost at joins (13 of 39 found, against 18 whole).
-- A sentence over 1,000 characters is cut at a word and may gain a false sentence break.
+- A sentence over 1,000 characters is cut at a word and may gain a false sentence break or a stray capital letter
+  (seen once on the emulator, 2026-12-16, in one 1,247-character sentence).
+- EG-1 Micro is still polished whole, and its output cap falls as the text grows: 318 tokens at 1,475 characters (316
+  used), 1 token at 2,094 (emulator, 2026-12-16). Past that size its answer is refused and the full cleaned text is kept.
+- Speed on a physical phone is not measured. Emulator timings are not evidence.
 
 ## 14. Open questions
 

@@ -15,6 +15,10 @@ internal data class LocalPolishDiagnostics(
     val lastLoadAgeMs: Long?,
     val lastLoadMajorFaults: Long?,
     val runtime: S1RuntimeKind?,
+    /** Parts planned for this take (#641); null until generation starts. */
+    val parts: Int? = null,
+    /** Polished parts in the DELIVERED answer: 0 whenever a started take delivers the full cleaned text. */
+    val partsDone: Int? = null,
 ) : Parcelable {
     fun properties(): Map<String, Any?> = mapOf(
         "polish_queue_ms" to queueMs,
@@ -23,6 +27,8 @@ internal data class LocalPolishDiagnostics(
         "polish_last_load_age_ms" to lastLoadAgeMs,
         "polish_last_load_major_faults" to lastLoadMajorFaults,
         "polish_runtime" to runtime?.identity,
+        "polish_parts" to parts,
+        "polish_parts_done" to partsDone,
     )
 
     override fun describeContents(): Int = 0
@@ -33,6 +39,8 @@ internal data class LocalPolishDiagnostics(
         dest.writeOptionalLong(lastLoadAgeMs)
         dest.writeOptionalLong(lastLoadMajorFaults)
         dest.writeString(runtime?.name)
+        dest.writeOptionalLong(parts?.toLong())
+        dest.writeOptionalLong(partsDone?.toLong())
     }
 
     companion object {
@@ -41,6 +49,7 @@ internal data class LocalPolishDiagnostics(
             override fun createFromParcel(source: Parcel): LocalPolishDiagnostics = LocalPolishDiagnostics(
                 source.readLong(), source.readOptionalLong(), source.readOptionalLong(),
                 source.readOptionalLong(), source.readOptionalLong(), source.readString()?.let(S1RuntimeKind::valueOf),
+                source.readOptionalLong()?.toInt(), source.readOptionalLong()?.toInt(),
             )
             override fun newArray(size: Int): Array<LocalPolishDiagnostics?> = arrayOfNulls(size)
         }
@@ -62,6 +71,12 @@ internal class LocalPolishTiming(
 
     private val generation = AtomicReference<Generation>(Generation.NotStarted)
 
+    private data class Parts(val planned: Int, val accepted: Int)
+    @Volatile private var parts: Parts? = null
+
+    /** Worker thread only; an expiry snapshot reads whatever was published last. */
+    fun partsProgress(planned: Int, accepted: Int) { parts = Parts(planned, accepted) }
+
     fun <T> measureGeneration(block: () -> T): T {
         generation.set(Generation.Running(nowMs()))
         try {
@@ -74,9 +89,11 @@ internal class LocalPolishTiming(
         }
     }
 
-    fun snapshot(): LocalPolishDiagnostics {
+    /** [polishedDelivered]: the answer being delivered is the polished one, so its accepted parts count. */
+    fun snapshot(polishedDelivered: Boolean = false): LocalPolishDiagnostics {
         val sampledAt = nowMs()
         val seen = generation.get()
+        val seenParts = parts
         val duration = when (seen) {
             Generation.NotStarted -> null
             is Generation.Running -> (sampledAt - seen.startedAtMs).coerceAtLeast(0L)
@@ -86,6 +103,7 @@ internal class LocalPolishTiming(
             queueMs, duration, load?.durationMs,
             load?.let { (sampledAt - it.completedAtMs).coerceAtLeast(0L) },
             load?.majorFaults, runtime,
+            seenParts?.planned, seenParts?.let { if (polishedDelivered) it.accepted else 0 },
         )
     }
 }
@@ -102,5 +120,5 @@ private fun Parcel.readOptionalLong(): Long? = when (readInt()) {
 }
 
 /** Optional observation must never replace a text outcome. */
-internal fun LocalPolishTiming?.snapshotOrNull(): LocalPolishDiagnostics? =
-    this?.let { runCatching(it::snapshot).getOrNull() }
+internal fun LocalPolishTiming?.snapshotOrNull(polishedDelivered: Boolean = false): LocalPolishDiagnostics? =
+    this?.let { runCatching { it.snapshot(polishedDelivered) }.getOrNull() }

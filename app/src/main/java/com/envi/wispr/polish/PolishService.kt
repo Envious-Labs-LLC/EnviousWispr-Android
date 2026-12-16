@@ -913,18 +913,7 @@ class PolishService : Service() {
                 }
             }, canary = {
                 val input = "um please send the report tomorrow morning"
-                val (systemPrompt, userPrompt, maxTokens) = when (model) {
-                    LocalPolishModel.S1_MINI -> Triple(
-                        S1Config.SYSTEM_PROMPT,
-                        S1PromptBuilder.buildUserPrompt(input, S1ControlSettings.DEFAULT),
-                        S1PromptBuilder.maxOutputTokens(input),
-                    )
-                    LocalPolishModel.EG1_MICRO -> Triple(
-                        EGOneNamedLanguagePromptBuilder.systemPrompt(CleanupLanguage.Unknown),
-                        EGOneNamedLanguagePromptBuilder.buildUserPrompt(input),
-                        EGOneNamedLanguagePromptBuilder.maxOutputTokens(input),
-                    )
-                }
+                val (systemPrompt, userPrompt, maxTokens) = promptFor(model, input, S1ControlSettings.DEFAULT, CleanupLanguage.Unknown)
                 val runtime = checkNotNull(activeRuntime)
                 val generated = runtime.generate(
                     systemPrompt, userPrompt, maxTokens, LocalPolishBudget.forModel(model).cooperativeMs,
@@ -963,18 +952,6 @@ class PolishService : Service() {
             LocalPolishModel.S1_MINI -> log.log("S1 control line: ${control.controlLine()}")
             LocalPolishModel.EG1_MICRO -> log.log("EG-1 prompt language=${(language as? CleanupLanguage.Known)?.code ?: "unknown"}")
         }
-        fun promptFor(part: String): Triple<String, String, Int> = when (model) {
-            LocalPolishModel.S1_MINI -> Triple(
-                S1Config.SYSTEM_PROMPT,
-                S1PromptBuilder.buildUserPrompt(part, control),
-                S1PromptBuilder.maxOutputTokens(part),
-            )
-            LocalPolishModel.EG1_MICRO -> Triple(
-                EGOneNamedLanguagePromptBuilder.systemPrompt(language),
-                EGOneNamedLanguagePromptBuilder.buildUserPrompt(part),
-                EGOneNamedLanguagePromptBuilder.maxOutputTokens(part),
-            )
-        }
         // The hard deadline may already have won during a staged stall (#632): it owns the answer and the exit, so
         // nothing native starts.
         val expired = { generationDeadline?.current == EngineDeadline.State.EXPIRED }
@@ -988,7 +965,7 @@ class PolishService : Service() {
                 parts, cooperativeMs, SystemClock::elapsedRealtime,
                 stop = { cancelled() || expired() },
                 progress = { accepted -> timing?.partsProgress(parts.size, accepted) },
-            ) { part, remainingMs -> generatePart(runtime, promptFor(part), part, remainingMs, log) }
+            ) { part, remainingMs -> generatePart(runtime, promptFor(model, part, control, language), part, remainingMs, log) }
         }
         val result = if (timing == null) polishAll() else timing.measureGeneration(polishAll)
         return when (result) {
@@ -998,6 +975,25 @@ class PolishService : Service() {
                 result.text
             }
         }
+    }
+
+    /** The system prompt, the user prompt and the output cap for [text]: one owner for dictation and the backend check. */
+    private fun promptFor(
+        model: LocalPolishModel,
+        text: String,
+        control: S1ControlSettings,
+        language: CleanupLanguage,
+    ): Triple<String, String, Int> = when (model) {
+        LocalPolishModel.S1_MINI -> Triple(
+            S1Config.SYSTEM_PROMPT,
+            S1PromptBuilder.buildUserPrompt(text, control),
+            S1PromptBuilder.maxOutputTokens(text),
+        )
+        LocalPolishModel.EG1_MICRO -> Triple(
+            EGOneNamedLanguagePromptBuilder.systemPrompt(language),
+            EGOneNamedLanguagePromptBuilder.buildUserPrompt(text),
+            EGOneNamedLanguagePromptBuilder.maxOutputTokens(text),
+        )
     }
 
     /** One native call and its checks. A refused answer costs only that part; a timeout or an engine error ends the take. */

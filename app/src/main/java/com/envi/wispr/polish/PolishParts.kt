@@ -62,13 +62,20 @@ internal object PolishParts {
             start = at
             end = at
         }
+        var previousSentenceStart = 0
         for (next in sentenceEnds(text)) {
-            val sentence = text.substring(end, next)
-            val staysWithPrevious = correction.containsMatchIn(sentence.trimStart()) || length(end) < MIN_CHARS ||
-                text.length - end < MIN_CHARS
-            if (end > start && length(next) > if (staysWithPrevious) MAX_CHARS else TARGET_CHARS) flush(end)
+            val sentenceStart = end
+            val isCorrection = correction.containsMatchIn(text.substring(sentenceStart, next).trimStart())
+            val staysWithPrevious = isCorrection || length(end) < MIN_CHARS || text.length - end < MIN_CHARS
+            if (end > start && length(next) > if (staysWithPrevious) MAX_CHARS else TARGET_CHARS) {
+                // A correction takes the sentence it corrects along when the two fit in a part of their own.
+                val keepPair = isCorrection && previousSentenceStart > start &&
+                    text.substring(previousSentenceStart, next).trimEnd().length <= MAX_CHARS
+                flush(if (keepPair) previousSentenceStart else sentenceStart)
+            }
             while (length(next) > MAX_CHARS) flush(cut(text, start))
             end = next
+            previousSentenceStart = sentenceStart
         }
         flush(text.length)
         return parts

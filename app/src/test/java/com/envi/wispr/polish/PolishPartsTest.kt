@@ -70,6 +70,16 @@ class PolishPartsTest {
         assertTrue(holder.text.contains("on Monday. Sorry, on Tuesday"))
     }
 
+    @Test fun aCorrectionTakesItsSentenceIntoTheNextPartWhenAllThreeDoNotFit() {
+        val intro = "Here is a short update on the project before I get into the details of the plan."
+        val details = "We " + (1..110).joinToString(" ") { "detail$it" }.take(900) + " on Monday."
+        val text = "$intro $details Sorry, Tuesday."
+        assertTrue("the first two fit and all three do not", "$intro $details".length <= 1_000 && text.length > 1_000)
+        val parts = PolishParts.split(text)
+        assertEquals(listOf(intro, "$details Sorry, Tuesday."), parts.map { it.text })
+        assertEquals(text, rebuild(parts))
+    }
+
     @Test fun spokenParagraphBreaksSurviveAJoin() {
         val text = sentence(1, 60) + "\n\n" + sentence(2, 60)
         assertEquals(Result.Text(text, 2), run(PolishParts.split(text)) { Answer.Accepted(it) })

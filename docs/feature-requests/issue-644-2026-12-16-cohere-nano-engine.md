@@ -78,8 +78,8 @@ A 2 s clip on the A15 is slower: 0.93 to 1.17 s against 0.61 to 0.67. Peak resid
 6. Chinese and Japanese text gets no added spaces at joins.
 
 ### 2.2 Non-goals
-- Changing the default, Setup, or Parakeet's code path.
-- A language picker, "clean" mode, live text, NPU or GPU use.
+- Changing the default or Setup. Parakeet's CPU path stays as it is; PR C may add other chips beside it (§3.11).
+- A language picker, "clean" mode, live text.
 - Other Cohere sizes, Whisper (#571), the long-take polish timeout (#641), or Parakeet's own memory peak (#627).
 
 ## 2.5 Grounding brief
@@ -163,10 +163,10 @@ Total about 490 MB. Hosted in our bucket under `cohere-small/`. The revision is 
 - The result names the model that ran. `isCompatible` checks engine, model, revision and recipe together against the engine list.
 
 ### 3.7 Screens
-- Transcription shows two cards. The active one says "In use". The other has "Use this engine", which also starts the download.
-- Parakeet card facts: 25 languages. Cohere Small card facts: 14 languages, listed by name on the card, with the line "It does not know other languages."
-- The Languages text at the bottom follows the engine in use.
-- Each card shows its own model's files. General readiness means either engine can dictate. Setup still checks Parakeet and S1-mini.
+- The whole Transcription page is rebuilt to the reviewed prototype (`ux/` in the run folder): one Speech engine list, Recording, Text cleanup, then "Memory and processing" and "How it works" one tap away. Every setting on today's page stays reachable, except that Processing follows §3.11.
+- Each engine row has one select target and one action. "Compare languages" lists what only one engine knows and what both know.
+- Removing the engine in use names the one it switches to and the languages lost. Removing the last engine asks first.
+- General readiness means either engine can dictate. Setup still checks Parakeet and S1-mini.
 - No superlatives. Card claims come from §1.
 
 ### 3.8 Spacing
@@ -195,6 +195,25 @@ Names, numbers and closed tokens only. No audio, words or spoken language. Absen
 
 ### 3.10 Mockup before the screen is built
 The founder sees both cards before, during and after the download, and approves them before PR B's screen is written.
+
+### 3.11 Speech on the graphics chip and the AI chip
+Added by the founder on 2026-12-16: make the processing order real for speech, with rows the user can drag. This takes in #430.
+
+**Today:** `ProcessingEnvironment.speechBackends` is CPU only, so Custom order has nothing to reorder. The saved order, its fallback and its qualification record already exist and serve S1; speech reuses them.
+
+**Order of work:**
+1. **Proof, first, before the Transcription page is built.** A throwaway probe runs the shipped CPU path against each candidate on one phone per matrix. It records which chip ran each part of the model, not which one was asked for.
+   - Graphics: ONNX Runtime's WebGPU provider. The Android package we ship exposes the call but no working GPU provider has been shown in it, so this probably needs our own build.
+   - AI chip: Qualcomm's QNN package for ONNX Runtime. It covers Qualcomm phones only, and its published version (1.29.0) is older than ours (1.30.0). Our models use `MatMulNBits`, `MatMulInteger` and changing input lengths, so they probably need a fixed-length export.
+   - NNAPI is not a candidate: Android has deprecated it.
+2. **PR C**, stacked on PR B, holds only the paths that pass.
+3. **Release** A, B and C together.
+
+**A path passes, per engine and phone family, if:** it is at least 15% faster than CPU on the median warm 8 s take; peak private memory, including graphics memory, is no higher than §13 allows; errors per 100 words are within 0.1 of CPU on the benchmark clips; the endings gate holds; and a failed start falls back to CPU without losing the take.
+
+**Screen:** the Processing row appears only when the engine in use has two or more passing paths on this phone. Its sheet is one list of those paths with drag handles, plus move up and move down for screen readers. Automatic stays the default. With one path, the page shows "Runs on CPU" and no control.
+
+**If nothing passes:** PR C is dropped, the page shows "Runs on CPU", and #430 records the numbers.
 
 ### Alternatives rejected
 | Alternative | Why not |
@@ -282,6 +301,9 @@ Two stacked PRs, because the whole change passes 20 files.
 **PR B: choosing, downloading and describing it.**
 - Changed: `ui/TranscriptionScreen.kt`, `ui/ModelCards.kt`, `ui/ModelWorkViewModel.kt`, `ui/ReadinessViewModel.kt`, `ui/ReadinessDiagnostics.kt`, `ui/SettingsPages.kt`, `ui/SettingsSearchCatalog.kt`, `ui/AppViewModel.kt`, `ui/AppShell.kt`, `ui/OnboardingPolicy.kt`, `models/ModelDeliveryWorker.kt`, `models/ModelDeliveryNotification.kt`, `models/ModelBootstrapApplication.kt`, `insertion/InsertionText.kt`, `processing/ProcessingObservation.kt`, `telemetry/AppLaunchFacts.kt`.
 
+**PR C: speech on other chips, only if §3.11's proof passes.**
+- Changed: `processing/ProcessingEnvironment.kt`, `processing/ProcessingObservation.kt`, `ui/ProcessingPreferenceCard.kt`, `asr/TdtModel.kt`, `asr/CohereModel.kt`, `asr/AsrService.kt`, `app/build.gradle.kts`, the telemetry files of PR A (the chip that ran, and why it fell back).
+
 PR A does not merge to `main` before PR B is ready, so no release carries a hidden half.
 
 ## 11. Testing
@@ -334,10 +356,11 @@ Measurement rules:
 - [ ] Switching back to Parakeet works without a restart.
 - [ ] A take killed mid-way is recovered with Cohere Small in use.
 - [ ] Parakeet's speed, text and memory are unchanged on the same three phones.
+- [ ] If PR C ships: dragging a path to the top makes the next take run on it, the last-run line names the chip that really ran, and a forced failure finishes on CPU.
 - [ ] The founder's phone pass.
 
 ## 13b. Known limits
-- Cohere Small writes confident nonsense in languages outside its 14. The card says which it knows.
+- Cohere Small writes confident nonsense in languages outside its 14. "Compare languages" says which it knows.
 - In takes under about 2 s, Greek often comes out in another language, and Vietnamese, Korean and Portuguese sometimes do. Parakeet was not measured on these clips.
 - Both engines can write a few words on pure noise: 2 of 50 clips for Cohere Small, 5 of 50 for Parakeet.
 - On slow phones very short takes are slower: about 0.4 s more on a Galaxy A15.
@@ -350,4 +373,4 @@ For Gate 2:
 2. Uploading the 490 MB model to our own download server. Storage is about 1 US cent a month.
 
 ## 15. Related
-#644, #571, #36, #458, #460, #627, #641. macOS #5414. PAR-030, PAR-031, PAR-032.
+#644, #430, #571, #36, #458, #460, #627, #641. macOS #5414. PAR-030, PAR-031, PAR-032.

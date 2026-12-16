@@ -396,7 +396,7 @@ class PolishService : Service() {
                 if (claim()) expireLocal(entry, callback, requestId, raw, options, started, log, timeoutUsage, timing)
             } else if (claim()) {
                 releaseLocal()
-                entry.deliverOnce { deliver(callback, outcome.copy(diagnostics = timing.snapshotOrNull()), log) }
+                entry.deliverOnce { deliver(callback, outcome.copy(diagnostics = timing.snapshotOrNull(polishedDelivered = outcome.reason == PolishReason.POLISHED)), log) }
             }
             // else: a deadline already expired and owns the delivery (and, for generation, the exit).
         } catch (exception: Exception) {
@@ -625,7 +625,7 @@ class PolishService : Service() {
                     }
                     is GenerationEntry.Armed -> {
                         attemptedBackend = resident.loaded?.backend
-                        polishWithS1(cleaned, policy.model, policy.control, language, entered.cooperativeMs, log, timing, entered.handle) { reason ->
+                        polishWithS1(cleaned, policy.model, policy.control, language, entered.cooperativeMs, log, timing, entered.handle, { entry.cancellation.isCancelled }) { reason ->
                             attempt = reason; generationFailed = reason == PolishReason.LOCAL_FAILED
                         }
                     }
@@ -932,7 +932,7 @@ class PolishService : Service() {
                 if (generated == null) ProcessingCheckStatus.EXPIRED else {
                     val complete = runtime.lastGeneration
                     val cleaned = generated.substringAfterLast("</think>").trim()
-                    val valid = cleaned.isNotBlank() && !generated.startsWith("ERROR:") && TextSafety.refusal(input, cleaned) == null && complete != null && complete.stopReason == "eos" && !complete.reachedCap &&
+                    val valid = cleaned.isNotBlank() && !generated.startsWith("ERROR:") && TextSafety.refusal(input, cleaned) == null && complete != null && complete.stopReason == "eos" && !complete.cutOff &&
                         ProcessingBackend.fromWire(runtime.activeComputeUnit) == backend
                     if (valid) ProcessingCheckStatus.AVAILABLE else ProcessingCheckStatus.CANARY_FAILED
                 }
@@ -954,68 +954,80 @@ class PolishService : Service() {
         log: TakeLog,
         timing: LocalPolishTiming?,
         generationDeadline: EngineDeadline.Handle?,
+        cancelled: () -> Boolean,
         record: (PolishReason) -> Unit,
     ): String? {
         debugStall()
         val runtime = checkNotNull(activeRuntime) { "Local polish runtime is not loaded" }
-        val (systemPrompt, userPrompt, maxTokens) = when (model) {
-            LocalPolishModel.S1_MINI -> {
-                log.log("S1 control line: ${control.controlLine()}")
-                Triple(S1Config.SYSTEM_PROMPT, S1PromptBuilder.buildUserPrompt(rawText, control), S1PromptBuilder.maxOutputTokens(rawText))
-            }
-            LocalPolishModel.EG1_MICRO -> {
-                val langTag = (language as? CleanupLanguage.Known)?.code ?: "unknown"
-                log.log("EG-1 prompt language=$langTag")
-                Triple(
-                    EGOneNamedLanguagePromptBuilder.systemPrompt(language),
-                    EGOneNamedLanguagePromptBuilder.buildUserPrompt(rawText),
-                    EGOneNamedLanguagePromptBuilder.maxOutputTokens(rawText),
-                )
-            }
+        when (model) {
+            LocalPolishModel.S1_MINI -> log.log("S1 control line: ${control.controlLine()}")
+            LocalPolishModel.EG1_MICRO -> log.log("EG-1 prompt language=${(language as? CleanupLanguage.Known)?.code ?: "unknown"}")
         }
-        log.words("local_prompt") { userPrompt }
-        // The hard deadline may already have won during prompt build or a staged stall (#632): it owns the answer and
-        // the exit, so nothing native starts.
-        if (generationDeadline?.current == EngineDeadline.State.EXPIRED) {
+        fun promptFor(part: String): Triple<String, String, Int> = when (model) {
+            LocalPolishModel.S1_MINI -> Triple(
+                S1Config.SYSTEM_PROMPT,
+                S1PromptBuilder.buildUserPrompt(part, control),
+                S1PromptBuilder.maxOutputTokens(part),
+            )
+            LocalPolishModel.EG1_MICRO -> Triple(
+                EGOneNamedLanguagePromptBuilder.systemPrompt(language),
+                EGOneNamedLanguagePromptBuilder.buildUserPrompt(part),
+                EGOneNamedLanguagePromptBuilder.maxOutputTokens(part),
+            )
+        }
+        // The hard deadline may already have won during a staged stall (#632): it owns the answer and the exit, so
+        // nothing native starts.
+        val expired = { generationDeadline?.current == EngineDeadline.State.EXPIRED }
+        if (expired()) {
             record(PolishReason.LOCAL_TIMEOUT)
             return null
         }
+        val parts = PolishParts.split(rawText, model)
+        val polishAll = {
+            PolishParts.polish(
+                parts, cooperativeMs, SystemClock::elapsedRealtime,
+                stop = { cancelled() || expired() },
+                progress = { accepted -> timing?.partsProgress(parts.size, accepted) },
+            ) { part, remainingMs -> generatePart(runtime, promptFor(part), part, remainingMs, log) }
+        }
+        val result = if (timing == null) polishAll() else timing.measureGeneration(polishAll)
+        return when (result) {
+            is PolishParts.Result.Failed -> { record(result.reason); null }
+            is PolishParts.Result.Text -> {
+                log.log("Local polish parts: ${result.accepted}/${parts.size}")
+                result.text
+            }
+        }
+    }
+
+    /** One native call and its checks. A refused answer costs only that part; a timeout or an engine error ends the take. */
+    private fun generatePart(
+        runtime: S1Runtime,
+        prompt: Triple<String, String, Int>,
+        part: String,
+        remainingMs: Long,
+        log: TakeLog,
+    ): PolishParts.Answer {
+        val (systemPrompt, userPrompt, maxTokens) = prompt
+        log.words("local_prompt") { userPrompt }
         val output = try {
-            val generate = {
-                runtime.generate(systemPrompt, userPrompt, maxTokens, cooperativeMs)
-            }
-            val generated = if (timing == null) generate() else timing.measureGeneration(generate)
-            if (generated == null) {
-                record(PolishReason.LOCAL_TIMEOUT)
-                return null
-            }
+            val generated = runtime.generate(systemPrompt, userPrompt, maxTokens, remainingMs)
+                ?: return PolishParts.Answer.Failed(PolishReason.LOCAL_TIMEOUT)
             runtime.lastGeneration?.let { log.log(it.logLine()) }
             generated.trim()
         } catch (exception: Exception) {
             log.error("S1 generation threw", exception)
-            record(PolishReason.LOCAL_FAILED)
-            return null
+            return PolishParts.Answer.Failed(PolishReason.LOCAL_FAILED)
         }
-
         if (output.startsWith("ERROR:")) {
             log.warn("S1 generation failed")
-            record(PolishReason.LOCAL_FAILED)
-            return null
+            return PolishParts.Answer.Failed(PolishReason.LOCAL_FAILED)
         }
-
         val cleaned = output.substringAfterLast("</think>").trim()
         log.words("local_output") { cleaned }
-        if (cleaned.isBlank()) {
-            record(PolishReason.OUTPUT_REJECTED)
-            return null
-        }
-        val refusal = TextSafety.refusal(rawText, cleaned)
-        if (refusal != null) {
-            // The refusal names a rule and counts only, never words (PayloadSanitizer stays untouched).
-            log.warn("Rejected unsafe S1 output: $refusal")
-            record(PolishReason.OUTPUT_REJECTED)
-            return null
-        }
-        return cleaned
+        val answer = PolishParts.judge(part, cleaned, runtime.lastGeneration)
+        // The refusal names a rule and counts only, never words (PayloadSanitizer stays untouched).
+        if (answer is PolishParts.Answer.Refused) log.warn("Rejected unsafe S1 output: ${answer.why}")
+        return answer
     }
 }

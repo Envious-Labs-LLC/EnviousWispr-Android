@@ -1,0 +1,146 @@
+package com.envi.wispr.polish
+
+import com.envi.wispr.cleanup.PolishPipeline
+import com.envi.wispr.cleanup.TextSafety
+import java.text.BreakIterator
+import java.util.Locale
+
+/**
+ * Long local polish in sentence-bounded parts inside one request's time budget (#641). Every word of the input is in
+ * exactly one part, and a part that was refused or never run keeps its cleaned words, so nothing is dropped. Pure: the
+ * caller owns the engine, the deadline and the log.
+ */
+internal object PolishParts {
+    /** [separator] is the input's own whitespace after this part (empty where there was none). */
+    data class Part(val text: String, val separator: String)
+
+    sealed interface Answer {
+        data class Accepted(val text: String) : Answer
+        /** [why] names a rule and counts only, never words. */
+        data class Refused(val why: String) : Answer
+        data class Failed(val reason: PolishReason) : Answer
+    }
+
+    sealed interface Result {
+        data class Text(val text: String, val accepted: Int) : Result
+        data class Failed(val reason: PolishReason) : Result
+    }
+
+    /** Sentences are packed up to this; text no longer than it is one part. */
+    const val TARGET_CHARS = 600
+
+    /** The most one part may hold: a longer single sentence is cut between words. The output cap still leaves 888 tokens here. */
+    const val MAX_CHARS = 1_000
+
+    /** A shorter part than this joins its neighbour where both fit in [MAX_CHARS]. */
+    private const val MIN_CHARS = 100
+    private const val FIT_MARGIN = 1.25
+
+    private val correction = Regex(
+        "^(?:(?:um+|uh+)[,\\s]+)?(?:sorry|actually|no|wait|i mean|scratch that|correction|rather|make that|instead|never ?mind|or rather)\\b",
+        RegexOption.IGNORE_CASE,
+    )
+    private val listLine = Regex("^\\s*(?:[-*•]|\\d+[.)])\\s")
+
+    fun split(text: String, model: LocalPolishModel): List<Part> = when (model) {
+        LocalPolishModel.S1_MINI -> split(text)
+        // Not split until it passes the same device comparison (#641).
+        LocalPolishModel.EG1_MICRO -> listOf(Part(text, ""))
+    }
+
+    fun split(text: String): List<Part> {
+        if (text.length <= TARGET_CHARS) return listOf(Part(text, ""))
+        val parts = mutableListOf<Part>()
+        var start = 0
+        var end = 0
+        fun length(to: Int) = text.substring(start, to).trimEnd().length
+        fun flush(at: Int) {
+            if (at == start) return
+            val slice = text.substring(start, at)
+            val body = slice.trimEnd()
+            parts += Part(body, slice.substring(body.length))
+            start = at
+            end = at
+        }
+        for (next in sentenceEnds(text)) {
+            val sentence = text.substring(end, next)
+            val staysWithPrevious = correction.containsMatchIn(sentence.trimStart()) || length(end) < MIN_CHARS ||
+                text.length - end < MIN_CHARS
+            if (end > start && length(next) > if (staysWithPrevious) MAX_CHARS else TARGET_CHARS) flush(end)
+            while (length(next) > MAX_CHARS) flush(cut(text, start))
+            end = next
+        }
+        flush(text.length)
+        return parts
+    }
+
+    /**
+     * Runs the parts in order. The first always runs with the whole [budgetMs]; a later one runs only when this take's own
+     * measured speed says it fits in what is left, because a timeout would lose the parts already polished (#75).
+     */
+    fun polish(
+        parts: List<Part>,
+        budgetMs: Long,
+        nowMs: () -> Long,
+        stop: () -> Boolean,
+        progress: (accepted: Int) -> Unit,
+        generate: (part: String, remainingMs: Long) -> Answer,
+    ): Result {
+        val startedAt = nowMs()
+        val answers = arrayOfNulls<String>(parts.size)
+        var accepted = 0
+        var charsRun = 0
+        progress(0)
+        for ((index, part) in parts.withIndex()) {
+            // The pipeline already judged a whole take; a short leftover part is held to the same rule (#2).
+            if (parts.size > 1 && PolishPipeline.tooShortForPolish(part.text)) continue
+            val elapsed = nowMs() - startedAt
+            val remaining = budgetMs - elapsed
+            if (charsRun > 0 && (stop() || elapsed.toDouble() / charsRun * part.text.length * FIT_MARGIN > remaining)) break
+            when (val answer = generate(part.text, remaining.coerceAtLeast(1L))) {
+                is Answer.Accepted -> { answers[index] = answer.text; accepted++; progress(accepted) }
+                is Answer.Refused -> Unit
+                is Answer.Failed -> return Result.Failed(answer.reason)
+            }
+            charsRun += part.text.length
+        }
+        return if (accepted == 0) Result.Failed(PolishReason.OUTPUT_REJECTED) else Result.Text(join(parts, answers.asList()), accepted)
+    }
+
+    /** Whether one answer may replace [part]. [end] is null when the engine reported nothing about how it stopped. */
+    fun judge(part: String, answer: String, end: GenerationEnd?): Answer = when {
+        answer.isBlank() -> Answer.Refused("blank output")
+        end?.cutOff == true -> Answer.Refused("cut off at ${end.generatedTokens} tokens")
+        else -> TextSafety.refusal(part, answer)?.let(Answer::Refused) ?: Answer.Accepted(answer)
+    }
+
+    private fun join(parts: List<Part>, answers: List<String?>): String = buildString {
+        for ((index, part) in parts.withIndex()) {
+            val text = answers[index] ?: part.text
+            append(text)
+            if (index == parts.lastIndex) break
+            val next = answers[index + 1] ?: parts[index + 1].text
+            val besideList = listLine.containsMatchIn(text.substringAfterLast('\n')) || listLine.containsMatchIn(next.substringBefore('\n'))
+            append(if (besideList && "\n\n" !in part.separator) "\n\n" else part.separator)
+        }
+    }
+
+    private fun sentenceEnds(text: String): List<Int> {
+        val breaks = BreakIterator.getSentenceInstance(Locale.ROOT).apply { setText(text) }
+        breaks.first()
+        return generateSequence { breaks.next().takeIf { it != BreakIterator.DONE } }.toList()
+    }
+
+    /** Where to cut a sentence longer than [MAX_CHARS]: after a space, else at a word boundary, else between characters. */
+    private fun cut(text: String, start: Int): Int {
+        val limit = start + MAX_CHARS
+        val space = (limit - 1 downTo start + 1).firstOrNull { text[it].isWhitespace() }
+        if (space != null) return space + 1
+        for (breaks in listOf(BreakIterator.getWordInstance(Locale.ROOT), BreakIterator.getCharacterInstance(Locale.ROOT))) {
+            breaks.setText(text)
+            val at = breaks.preceding(limit + 1)
+            if (at > start) return at
+        }
+        return limit
+    }
+}

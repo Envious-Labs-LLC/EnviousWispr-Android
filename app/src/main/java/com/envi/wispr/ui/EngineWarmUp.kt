@@ -12,9 +12,13 @@ import com.envi.wispr.polish.IPolishService
 import com.envi.wispr.polish.PolishPolicy
 import com.envi.wispr.polish.PolishService
 import com.envi.wispr.providers.ProviderConfigurationRepository
+import com.envi.wispr.settings.AppPreferences
+import com.envi.wispr.settings.MemorySaver
+import com.envi.wispr.settings.memorySaverOn
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -64,10 +68,11 @@ internal class EngineWarmUp(private val context: Context, private val scope: Cor
                         return@withContext
                     }
                     if (!polishBound) return@withContext
-                    // #621 phone performance: local polish is not loaded beside the speech model; Never keeps both.
-                    val keepBoth = com.envi.wispr.models.ModelBootstrapApplication.speechKeepAlive(context)?.keepsModelsLoaded ?: false
-                    if (policy is PolishPolicy.LocalS1 && !keepBoth) {
-                        DebugLogger.log(TAG, "Polish warm-up skipped for setup: phone performance")
+                    // Memory saver (#621, #639): local polish is not loaded beside the speech model. The rule a take uses.
+                    if (policy is PolishPolicy.LocalS1 &&
+                        AppPreferences(context).state.first().memorySaverOn(MemorySaver.totalMemoryBytes(context))
+                    ) {
+                        DebugLogger.log(TAG, "Polish warm-up skipped for setup: Memory saver")
                         return@withContext
                     }
                     runCatching { service.warmUpWithPolicy(policy) }

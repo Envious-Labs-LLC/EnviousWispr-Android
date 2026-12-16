@@ -81,6 +81,8 @@ internal data class AppPreferencesState(
     val keepEarbudsReady: Boolean = true,
     /** "Unload model after" for the speech model (#37). Read live by `SpeechModelKeepAlive`; same default in `mapState`. */
     val speechModelUnload: SpeechModelUnload = SpeechModelUnload.DEFAULT,
+    /** The user's own "Memory saver" choice (#639); null until they touch the switch, when [MemorySaver] decides. */
+    val memorySaverChoice: Boolean? = null,
 ) {
     val hasUnreadWhatsNew: Boolean
         get() = com.envi.wispr.about.ReleaseNotes.hasUnread(
@@ -154,6 +156,7 @@ internal class AppPreferences internal constructor(
         speechProcessingReadError = runCatching { ProcessingPreference.decode(preferences[Keys.SPEECH_PROCESSING]) }.isFailure,
         bubbleLook = BubbleLook.fromStorage(preferences[Keys.BUBBLE_LOOK]),
         speechModelUnload = SpeechModelUnload.fromStorage(preferences[Keys.SPEECH_MODEL_UNLOAD]),
+        memorySaverChoice = preferences[Keys.MEMORY_SAVER],
         fillerRemovalEnabled = preferences[Keys.FILLER_REMOVAL] ?: true,
         emojiFormatterEnabled = preferences[Keys.EMOJI_FORMATTER] ?: true,
         spokenPunctuationEnabled = preferences[Keys.SPOKEN_PUNCTUATION] ?: false,
@@ -324,6 +327,10 @@ internal class AppPreferences internal constructor(
         dataStore.edit { preferences -> preferences[Keys.SPEECH_MODEL_UNLOAD] = choice.storageKey }
     }
 
+    suspend fun setMemorySaver(on: Boolean) {
+        dataStore.edit { preferences -> preferences[Keys.MEMORY_SAVER] = on }
+    }
+
     suspend fun setBubbleLook(look: BubbleLook) {
         dataStore.edit { preferences -> preferences[Keys.BUBBLE_LOOK] = look.storageKey }
     }
@@ -483,6 +490,7 @@ internal class AppPreferences internal constructor(
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val BUBBLE_LOOK = stringPreferencesKey("bubble_look")
         val SPEECH_MODEL_UNLOAD = stringPreferencesKey("speech_model_unload")
+        val MEMORY_SAVER = booleanPreferencesKey("memory_saver")
         val FILLER_REMOVAL = booleanPreferencesKey("filler_removal_enabled")
         val EMOJI_FORMATTER = booleanPreferencesKey("emoji_formatter_enabled")
         val ENGLISH_SPELLING = stringPreferencesKey("english_spelling")

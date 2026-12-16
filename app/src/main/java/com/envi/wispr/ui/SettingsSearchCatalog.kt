@@ -188,6 +188,16 @@ internal object SettingsSearchCatalog {
             synonymPhrases = listOf("speech processing", "compute unit"),
         ),
         SettingsSearchEntry(
+            id = "transcription-memory-saver",
+            target = SettingsSearchTarget.Tab(AppDestination.Transcription, sectionHint = "Memory saver"),
+            kind = SettingsSearchEntryKind.SETTING,
+            title = "Memory saver",
+            description = "Uses less memory by loading on-phone AI Polish after transcription",
+            breadcrumb = "Transcription · Speech model",
+            keywords = listOf("memory", "ram", "saver", "performance", "fast", "slow", "speed"),
+            synonymPhrases = listOf("save memory", "use less memory", "faster dictation"),
+        ),
+        SettingsSearchEntry(
             id = "transcription-unload",
             target = SettingsSearchTarget.Tab(AppDestination.Transcription, sectionHint = "Unload model after"),
             kind = SettingsSearchEntryKind.SETTING,

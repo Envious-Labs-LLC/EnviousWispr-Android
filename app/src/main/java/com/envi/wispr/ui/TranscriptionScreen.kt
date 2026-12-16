@@ -14,6 +14,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -23,6 +24,8 @@ import com.envi.wispr.models.ModelManifest
 import com.envi.wispr.models.ModelUiAction
 import com.envi.wispr.models.ModelUiState
 import com.envi.wispr.settings.AppPreferencesState
+import com.envi.wispr.settings.MemorySaver
+import com.envi.wispr.settings.memorySaverOn
 import com.envi.wispr.ui.theme.brandCardBorder
 
 /**
@@ -55,12 +58,14 @@ internal fun TranscriptionScreen(
     onEnglishSpellingChanged: (com.envi.wispr.cleanup.EnglishSpelling) -> Unit,
     onAutoStopOnSilenceChanged: (Boolean) -> Unit,
     onSilencePauseSecondsChanged: (Float) -> Unit,
+    onMemorySaverChanged: (Boolean) -> Unit = {},
     onSpeechModelUnloadChanged: (com.envi.wispr.settings.SpeechModelUnload) -> Unit = {},
     onCasualModeChanged: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
     val view = LocalView.current
     val parakeetState = speechModel
+    val totalMemoryBytes = remember(context) { MemorySaver.totalMemoryBytes(context) }
     fun updateWithHaptic(value: Boolean, update: (Boolean) -> Unit) {
         view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
         update(value)
@@ -104,7 +109,12 @@ internal fun TranscriptionScreen(
             error = processingError ?: if (preferences.speechProcessingReadError) "Processing preference could not be read. Automatic shown." else null,
             onSave = onProcessingChanged, onCheck = null, latestResult = latestSpeechResult,
         )
-        SpeechModelUnloadGroup(selected = preferences.speechModelUnload, onSelected = onSpeechModelUnloadChanged)
+        SpeechModelUnloadGroup(
+            memorySaver = preferences.memorySaverOn(totalMemoryBytes),
+            onMemorySaverChanged = { updateWithHaptic(it, onMemorySaverChanged) },
+            selected = preferences.speechModelUnload,
+            onSelected = onSpeechModelUnloadChanged,
+        )
         SettingsGroup("Recording") {
             SettingsToggleRow(
                 title = "Stop recording on silence",

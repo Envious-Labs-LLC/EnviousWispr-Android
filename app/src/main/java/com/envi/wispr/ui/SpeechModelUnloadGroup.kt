@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
@@ -24,19 +25,42 @@ internal const val SPEECH_MODEL_UNLOAD_LINE = "Frees memory when you are not dic
 /** Shown only for Immediately: the macOS warning, with "recording" made "dictation". */
 internal const val SPEECH_MODEL_UNLOAD_IMMEDIATELY_LINE = "Expect a reload delay on each dictation."
 
-/** Shown only for Never (#621): best app experience, the user's opt-in to keeping the speech model loaded beside cleanup. */
+/** Shown only for Never (#621). */
 internal const val SPEECH_MODEL_UNLOAD_NEVER_LINE =
-    "Fastest dictation. Keeps the speech model loaded, even while local cleanup runs, so the app uses more memory."
+    "Keeps the speech model loaded between dictations, so the app uses more memory."
+
+/** Added to the Never line while Memory saver is on (#639), which still lets speech go for on-phone polish. */
+internal const val SPEECH_MODEL_UNLOAD_NEVER_SAVER_LINE = "On-phone AI Polish still unloads it."
+
+/** The Memory saver switch (#639). It says when polish loads, not that one model is ever loaded: setup's practice holds speech. */
+internal const val MEMORY_SAVER_TITLE = "Memory saver"
+internal const val MEMORY_SAVER_LINE =
+    "Uses less memory by waiting to load on-phone AI Polish until transcription finishes. This can make dictation slower."
+
+internal fun neverLine(memorySaver: Boolean): String =
+    if (memorySaver) "$SPEECH_MODEL_UNLOAD_NEVER_LINE $SPEECH_MODEL_UNLOAD_NEVER_SAVER_LINE" else SPEECH_MODEL_UNLOAD_NEVER_LINE
 
 /**
- * "Unload model after" (#37), under the speech model's card on the Transcription page (founder 2026-10-21), as on
+ * "Memory saver" (#639), then "Unload model after" (#37), under the speech model's card on the Transcription page (founder 2026-10-21), as on
  * macOS where the picker sits with its speech engine. One choice of seven; a change applies at once to a model
  * already held and from the next transcript otherwise (`asr/SpeechModelKeepAlive`).
  */
 @Composable
-internal fun SpeechModelUnloadGroup(selected: SpeechModelUnload, onSelected: (SpeechModelUnload) -> Unit) {
+internal fun SpeechModelUnloadGroup(
+    memorySaver: Boolean,
+    onMemorySaverChanged: (Boolean) -> Unit,
+    selected: SpeechModelUnload,
+    onSelected: (SpeechModelUnload) -> Unit,
+) {
     val view = LocalView.current
     SettingsGroup("Speech model") {
+        SettingsToggleRow(
+            title = MEMORY_SAVER_TITLE,
+            subtitle = MEMORY_SAVER_LINE,
+            checked = memorySaver,
+            onCheckedChange = onMemorySaverChanged,
+        )
+        HorizontalDivider(Modifier.padding(horizontal = 18.dp))
         Text(
             "Unload model after",
             style = MaterialTheme.typography.titleSmall,
@@ -66,9 +90,9 @@ internal fun SpeechModelUnloadGroup(selected: SpeechModelUnload, onSelected: (Sp
                 }
             }
         }
-        if (selected.keepsModelsLoaded) {
+        if (selected == SpeechModelUnload.NEVER) {
             Text(
-                SPEECH_MODEL_UNLOAD_NEVER_LINE,
+                neverLine(memorySaver),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 18.dp),

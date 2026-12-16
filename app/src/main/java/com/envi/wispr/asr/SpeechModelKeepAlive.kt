@@ -47,8 +47,7 @@ internal class SpeechModelKeepAlive(
         data class At(val elapsedMs: Long) : Deadline
     }
 
-    // Written on main; read off main by the polish warm-up's mode check.
-    @Volatile private var setting = SpeechModelUnload.DEFAULT
+    private var setting = SpeechModelUnload.DEFAULT
     private var registration: Registration? = null
     private var generation = 0
     private var activeTake: String? = null
@@ -59,8 +58,6 @@ internal class SpeechModelKeepAlive(
 
     internal val holding: Boolean get() = registration != null
 
-    /** Best app experience: the user chose Never, so speech and local polish may both stay loaded (#621). */
-    internal val keepsModelsLoaded: Boolean get() = setting.keepsModelsLoaded
     internal val currentDeadline: Deadline? get() = deadline
 
     /** A take's own speech bind succeeded. Binds here, and only here, unless the user chose Immediately. */
@@ -120,17 +117,18 @@ internal class SpeechModelKeepAlive(
         release("low memory")
     }
 
-    /** The app went to the background (#621): phone performance lets the idle model go; Never keeps it. */
+    /** The app went to the background (#621): the idle model goes; Never keeps it. */
     fun backgrounded() {
-        if (!setting.keepsModelsLoaded) release("background")
+        if (!setting.keepsIdleModelLoaded) release("background")
     }
 
     /**
-     * Local polish is about to load for [takeId] (#621): in phone performance the hold lets go now, so the take's end
-     * cannot re-arm it and the speech model is not resident beside polish. The next take binds again.
+     * Local polish is about to load for [takeId], a take running with Memory saver on (#621, #639): the hold lets go now,
+     * so the take's end cannot re-arm it and the speech model is not resident beside polish. The take already decided,
+     * so the setting is not asked again. The next take binds again.
      */
     fun releaseForLocalPolish(takeId: String) {
-        if (setting.keepsModelsLoaded || takeId != activeTake) return
+        if (takeId != activeTake) return
         takeDeadline = null
         release("local polish")
     }

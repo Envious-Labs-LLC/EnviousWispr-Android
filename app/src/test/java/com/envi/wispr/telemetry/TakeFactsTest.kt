@@ -5,7 +5,9 @@ import com.envi.wispr.audio.InputRouteKind
 import com.envi.wispr.audio.InputRouteReason
 import com.envi.wispr.models.ModelManifest
 import com.envi.wispr.polish.LocalPolishModel
+import com.envi.wispr.polish.PolishPolicy
 import com.envi.wispr.polish.PolishReason
+import com.envi.wispr.polish.S1ControlSettings
 import com.envi.wispr.settings.AppPreferencesState
 import com.envi.wispr.paste.BubbleLook
 import com.envi.wispr.ui.TerminalReason
@@ -41,6 +43,19 @@ class TakeFactsTest {
         for (key in expected.keys) assertNull("No dictated prose under $key", PayloadSanitizer.sanitizeValue(key, "send my private words"))
         facts.recordPolish(PolishReason.POLISHED, 20, 200, "cloud:GEMINI", diagnostics, 600, com.envi.wispr.device.DeviceTier.MID)
         assertEquals(emptyMap<String, Any?>(), facts.terminal(TerminalReason.COMPLETED).properties().filterKeys { it in expected })
+    }
+
+    /** #639: the mode is known at the freeze, so a take that fails before polish still says how it loaded its models. */
+    @Test fun theMemoryModeRidesOnEveryEndingOfALocalPolishTakeAndNoOther() {
+        val local = PolishPolicy.LocalS1(S1ControlSettings.DEFAULT)
+        for ((saver, expected) in mapOf(true to "saver", false to "fast")) {
+            val facts = TakeFacts("t", TriggerSource.TILE)
+            facts.memoryMode = TakeFacts.memoryModeToken(local, saver)
+            for (ending in listOf(TerminalReason.ASR_FAILED, TerminalReason.CANCELLED_PROCESSING, TerminalReason.COMPLETED)) {
+                assertEquals(expected, facts.terminal(ending).properties()["memory_mode"])
+            }
+        }
+        for (policy in listOf(PolishPolicy.Off, PolishPolicy.CloudUnconfigured)) assertNull(TakeFacts.memoryModeToken(policy, true))
     }
 
     @Test

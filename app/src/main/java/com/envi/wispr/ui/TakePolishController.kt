@@ -130,7 +130,7 @@ internal class TakePolishController(
      * reconnect does not un-lose it.
      */
     @Volatile private var lost: PolishReason? = null
-    /** #621: true once connect sent the warm-up; phone performance skips it, so the request's own turn loads the model. */
+    /** #621: true once connect sent the warm-up; Memory saver skips it, so the request's own turn loads the model. */
     @Volatile private var warmedAtConnect = false
 
     /** One polish-failure defect per take, whichever failure is observed first (#234). */
@@ -182,7 +182,7 @@ internal class TakePolishController(
             return
         }
         val warmed = link()
-        if (!warm) log.log("Polish warm-up skipped: phone performance loads local polish after speech")
+        if (!warm) log.log("Polish warm-up skipped: Memory saver loads local polish after speech")
         if (warmed != null && warm) {
             warmedAtConnect = true
             scope.launch(Dispatchers.IO) {
@@ -282,7 +282,7 @@ internal class TakePolishController(
                 return@launch
             }
             try {
-                // #621 phone performance: speech has let go by now, so local polish loads here, queued ahead of the
+                // Memory saver (#621): speech has let go by now, so local polish loads here, queued ahead of the
                 // request on the engine's single worker. Without it the engine answers LOCAL_NOT_READY.
                 if (!warmedAtConnect && takePreferences.policy is PolishPolicy.LocalS1) {
                     runCatching { checkNotNull(service).warmUpWithPolicy(takePreferences.policy) }

@@ -569,6 +569,7 @@ internal class DictationSessionCoordinator(
                 }
                 val policy = takePolicy(read)
                 sessionPreferences = preferences.freeze(prepared.start, matcher, policy)
+                outcome.memoryModeFrozen(policy, sessionPreferences.memorySaver)
                 protection?.arm(sessionPreferences.cleanup, prepared.effectiveTerms) { ref ->
                     host.postToMain {
                         if (!destroyed.get() && take.takeId == takeId && take.arbiter.isOpen &&
@@ -698,9 +699,8 @@ internal class DictationSessionCoordinator(
     }
 
     override fun onPolishConnected() {
-        // #621 phone performance: local polish loads when its turn comes, never at connect beside the speech model.
-        val policy = sessionPreferences.policy
-        polish?.connected(policy, warm = policy !is PolishPolicy.LocalS1 || host.speechModelKeepsModelsLoaded())
+        // Memory saver (#621, #639): local polish loads when its turn comes, never at connect beside the speech model.
+        polish?.connected(sessionPreferences.policy, warm = !sessionPreferences.deferLocalPolish)
     }
 
     /**
@@ -1036,11 +1036,9 @@ internal class DictationSessionCoordinator(
                                     outcome.asrDone()
                                     // #37: an accepted transcript with words starts the "Unload model after" countdown.
                                     if (!text.isNullOrBlank()) host.speechModelUsed(current.takeId)
-                                    // #621 phone performance: one heavy model at a time. Speech lets go before local polish
-                                    // loads; best app experience (Never) keeps both.
-                                    if (!text.isNullOrBlank() && sessionPreferences.policy is PolishPolicy.LocalS1 &&
-                                        !host.speechModelKeepsModelsLoaded()
-                                    ) {
+                                    // Memory saver (#621, #639): one heavy model at a time. Speech lets go before local
+                                    // polish loads; off keeps both. The take's frozen answer, as at connect.
+                                    if (!text.isNullOrBlank() && sessionPreferences.deferLocalPolish) {
                                         host.speechModelReleaseForLocalPolish(current.takeId)
                                         pipeline.releaseSpeech()
                                     }

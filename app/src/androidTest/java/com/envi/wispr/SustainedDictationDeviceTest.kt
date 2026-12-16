@@ -51,11 +51,11 @@ import org.junit.runner.RunWith
  * The last-load observations are historical context, not additive stages of the current request.
  * Arguments: `takes` (default 40), `firebaseS1Fixture=true`. Fixtures in /data/local/tmp as in [AsrSpeedDeviceTest].
  *
- * #621 (Google Play memory limits): `mode=phone` runs the new default instead, phone performance. Each take lets
+ * #621 (Google Play memory limits): `mode=phone` runs a take with Memory saver on (#639). Each take lets
  * speech go once its transcript is in hand (the hold and the take's own bind, as the session does) before the polish
  * bind, never warms polish beside speech, and fails when the app's whole private memory (RssAnon + VmSwap summed over
  * its processes, Google's measure) while polish runs exceeds Google's 6 GB tier limit, or when speech stays loaded for
- * all of polish. `mode=never` (the default argument) is best app experience, the shape above.
+ * all of polish. `mode=never` (the default argument) keeps both loaded, the shape above.
  */
 @RunWith(AndroidJUnit4::class)
 class SustainedDictationDeviceTest {
@@ -76,9 +76,8 @@ class SustainedDictationDeviceTest {
         val hold = checkNotNull(ModelBootstrapApplication.speechKeepAlive(context)) { "no application hold in this process" }
         val phone = InstrumentationRegistry.getArguments().getString("mode") == "phone"
         val setting = if (phone) SpeechModelUnload.DEFAULT else SpeechModelUnload.NEVER
-        assertEquals("the mode under test", phone, !setting.keepsModelsLoaded)
         onMain { hold.settingChanged(setting) }
-        report("mode", "${if (phone) "phone performance" else "best app experience"} setting=${setting.storageKey} uidLimitMiB=$SIX_GB_TIER_LIMIT_MIB")
+        report("mode", "${if (phone) "memory saver" else "both loaded"} setting=${setting.storageKey} uidLimitMiB=$SIX_GB_TIER_LIMIT_MIB")
 
         var firstAsrPid: Int? = null
         val failures = mutableListOf<String>()
@@ -96,7 +95,7 @@ class SustainedDictationDeviceTest {
                     val asrMs = SystemClock.elapsedRealtime() - started
                     if (transcript.isNullOrBlank()) failures += "take $n: no transcript" else onMain { hold.transcriptArrived(takeId) }
                     if (phone) {
-                        // As the session does in phone performance: the hold and the take's own bind go before polish.
+                        // As the session does with Memory saver on: the hold and the take's own bind go before polish.
                         onMain { hold.releaseForLocalPolish(takeId) }
                         asr.close()
                     }
@@ -147,7 +146,7 @@ class SustainedDictationDeviceTest {
                 }
                 report("held$n", "${hold.holding}")
                 if (!phone && !hold.holding) failures += "take $n: the hold let go"
-                if (phone && hold.holding) failures += "take $n: phone performance kept the speech hold beside polish"
+                if (phone && hold.holding) failures += "take $n: Memory saver kept the speech hold beside polish"
                 SystemClock.sleep(GAP_MS)
             }
         } finally {
@@ -247,8 +246,8 @@ class SustainedDictationDeviceTest {
         val done = CountDownLatch(1)
         var outcome: PolishOutcome? = null
         val policy = PolishPolicy.LocalS1(S1ControlSettings.DEFAULT)
-        // The load is sent just before the request, which queues behind it on the engine's worker: at connect in best
-        // app experience, at the request's own turn (after speech let go) in phone performance (#621).
+        // The load is sent just before the request, which queues behind it on the engine's worker: at connect with
+        // Memory saver off, at the request's own turn (after speech let go) with it on (#621, #639).
         service.warmUpWithPolicy(policy)
         service.polishRequest(requestId, text, true, true, false, policy, object : IPolishCallback.Stub() {
             override fun onOutcome(delivered: PolishOutcome?) { outcome = delivered; done.countDown() }

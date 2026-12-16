@@ -27,7 +27,7 @@ internal class TdtRecipe(private val runner: TdtRunner) {
     internal data class Token(val id: Int, val frame: Int, val duration: Int)
 
     /** What one transcription did, for the decode log line. Counts only: never words. */
-    internal data class Result(val text: String, val windows: Int, val repairs: Int)
+    internal data class Result(override val text: String, override val windows: Int, override val repairs: Int) : SpeechDecoding
 
     private val vocab = runner.vocab
     private val blank = runner.blankId

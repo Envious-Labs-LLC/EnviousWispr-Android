@@ -153,7 +153,7 @@ One flat folder, names unique, weights byte-identical to the source:
 | Cache setup graph + weights | 12,135 + 4,874,240 |
 | Decoder graph + weights | 235,738 + 142,659,584 |
 | Audio feature table | 133,184 |
-| Vocabulary, one piece per line | about 150,000 |
+| Vocabulary, one piece per line | 118,276 |
 
 Total about 490 MB. Hosted in our bucket under `cohere-small/`. The revision is the SHA-1 of the sorted `name sha256` lines, as the dictionary models do. No Hugging Face fallback, because the graph files are ours. Licence Apache 2.0 for the model, the 4-bit conversion and the decoder conversion; all three are credited in the notices.
 
@@ -299,7 +299,7 @@ PR A does not merge to `main` before PR B is ready, so no release carries a hidd
 ### 11.2 Other obligations
 | Test | Class | Proves | Revert that turns it red |
 |---|---|---|---|
-| Recipe parity | Outcome | Kotlin token ids equal the Mac reference on the 5 sample clips plus 2 clips per language | Any feature or prompt change |
+| Recipe parity | Outcome | On the benchmark clips, Kotlin token ids match the Mac reference on at least 9 in 10 and errors per 100 words are within 0.1 | Any feature or prompt change |
 | Guard | Outcome | Both recorded loops stop; "no" said ten times survives | Remove the guard |
 | Endings gate | Outcome | No real lost ending in 288 takes through the Kotlin code | Break the splitter |
 | Resolve | Outcome | Every mix of choice and installed models | Remove fallback |

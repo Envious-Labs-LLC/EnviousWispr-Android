@@ -153,6 +153,8 @@ internal object SentrySchema {
         "polish_last_load_age_ms" to Shape.Number,
         "polish_last_load_major_faults" to Shape.Number,
         "polish_wait_ms" to Shape.Number,
+        "polish_parts" to Shape.Number,
+        "polish_parts_done" to Shape.Number,
         "polish_runtime" to Shape.OneOf(com.envi.wispr.polish.S1RuntimeKind.entries.map { it.identity }.toSet()),
         "device_tier" to Shape.OneOf(com.envi.wispr.device.DeviceTier.entries.map { it.name }.toSet()),
         "device.tier" to Shape.OneOf(com.envi.wispr.device.DeviceTier.entries.map { it.name }.toSet()),

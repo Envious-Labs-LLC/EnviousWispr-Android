@@ -137,7 +137,7 @@ internal fun BrandIconTile(
 @Composable
 internal fun SettingsSliderRow(
     title: String,
-    subtitle: String,
+    subtitle: String? = null,
     value: Float,
     valueRange: ClosedFloatingPointRange<Float>,
     steps: Int,
@@ -163,7 +163,7 @@ internal fun SettingsSliderRow(
                 color = MaterialTheme.colorScheme.primary,
             )
         }
-        Text(
+        if (subtitle != null) Text(
             subtitle,
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -191,7 +191,7 @@ internal fun SettingsSliderRow(
 @Composable
 internal fun SettingsToggleRow(
     title: String,
-    subtitle: String,
+    subtitle: String? = null,
     checked: Boolean,
     enabled: Boolean = true,
     icon: (@Composable () -> Unit)? = null,
@@ -213,7 +213,7 @@ internal fun SettingsToggleRow(
         icon?.let { BrandIconTile { it() } }
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.titleMedium)
-            Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Switch(
             checked = checked,
@@ -354,109 +354,6 @@ internal fun StatusDot(
             .background(color)
             .let { mod -> if (decorative) mod else mod.semantics { contentDescription = label } },
     )
-}
-
-/** Soundwave bars glyph for speech engine cards. */
-@Composable
-internal fun WaveformGlyph(
-    modifier: Modifier = Modifier.size(22.dp),
-    color: Color = MaterialTheme.colorScheme.primary,
-) {
-    Canvas(modifier) {
-        val stroke = 2.4.dp.toPx()
-        val bars = listOf(0.2f to 0.42f, 0.4f to 0.78f, 0.6f to 0.56f, 0.8f to 0.70f)
-        bars.forEach { (xFraction, heightFraction) ->
-            val topY = (1f - heightFraction) * 0.5f * size.height
-            val bottomY = size.height - topY
-            drawLine(color, Offset(size.width * xFraction, topY), Offset(size.width * xFraction, bottomY), stroke, StrokeCap.Round)
-        }
-    }
-}
-
-/** Funnel glyph for filler-word filtering. */
-@Composable
-internal fun FilterGlyph(
-    modifier: Modifier = Modifier.size(22.dp),
-    color: Color = MaterialTheme.colorScheme.primary,
-) {
-    Canvas(modifier) {
-        val stroke = 2.dp.toPx()
-        val path = Path().apply {
-            moveTo(size.width * 0.14f, size.height * 0.22f)
-            lineTo(size.width * 0.86f, size.height * 0.22f)
-            lineTo(size.width * 0.58f, size.height * 0.54f)
-            lineTo(size.width * 0.58f, size.height * 0.82f)
-            lineTo(size.width * 0.42f, size.height * 0.88f)
-            lineTo(size.width * 0.42f, size.height * 0.54f)
-            close()
-        }
-        drawPath(path, color, style = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
-    }
-}
-
-/** Smiley glyph for spoken emoji formatting. */
-@Composable
-internal fun EmojiGlyph(
-    modifier: Modifier = Modifier.size(22.dp),
-    color: Color = MaterialTheme.colorScheme.primary,
-) {
-    Canvas(modifier) {
-        val stroke = 2.dp.toPx()
-        drawCircle(color, radius = size.minDimension * 0.38f, style = Stroke(stroke))
-        drawCircle(color, radius = stroke * 0.55f, center = Offset(size.width * 0.38f, size.height * 0.42f))
-        drawCircle(color, radius = stroke * 0.55f, center = Offset(size.width * 0.62f, size.height * 0.42f))
-        val smile = Path().apply {
-            moveTo(size.width * 0.34f, size.height * 0.58f)
-            cubicTo(size.width * 0.42f, size.height * 0.72f, size.width * 0.58f, size.height * 0.72f, size.width * 0.66f, size.height * 0.58f)
-        }
-        drawPath(smile, color, style = Stroke(stroke, cap = StrokeCap.Round))
-    }
-}
-
-/** Comma/punctuation glyph for spoken punctuation formatting. */
-@Composable
-internal fun PunctuationGlyph(
-    modifier: Modifier = Modifier.size(22.dp),
-    color: Color = MaterialTheme.colorScheme.primary,
-) {
-    Canvas(modifier) {
-        val stroke = 2.2.dp.toPx()
-        drawCircle(color, radius = size.minDimension * 0.16f, center = Offset(size.width * 0.36f, size.height * 0.38f))
-        val tail = Path().apply {
-            moveTo(size.width * 0.48f, size.height * 0.42f)
-            cubicTo(size.width * 0.50f, size.height * 0.64f, size.width * 0.38f, size.height * 0.78f, size.width * 0.28f, size.height * 0.82f)
-        }
-        drawPath(tail, color, style = Stroke(stroke, cap = StrokeCap.Round))
-        drawCircle(color, radius = size.minDimension * 0.10f, center = Offset(size.width * 0.70f, size.height * 0.68f))
-    }
-}
-
-/** Chat line glyph for Casual mode (text without a trailing full stop). */
-@Composable
-internal fun CasualGlyph(
-    modifier: Modifier = Modifier.size(22.dp),
-    color: Color = MaterialTheme.colorScheme.primary,
-) {
-    Canvas(modifier) {
-        val stroke = 2.2.dp.toPx()
-        val bubble = Path().apply {
-            moveTo(size.width * 0.22f, size.height * 0.24f)
-            lineTo(size.width * 0.78f, size.height * 0.24f)
-            quadraticTo(size.width * 0.86f, size.height * 0.24f, size.width * 0.86f, size.height * 0.34f)
-            lineTo(size.width * 0.86f, size.height * 0.64f)
-            quadraticTo(size.width * 0.86f, size.height * 0.74f, size.width * 0.78f, size.height * 0.74f)
-            lineTo(size.width * 0.44f, size.height * 0.74f)
-            lineTo(size.width * 0.24f, size.height * 0.88f)
-            lineTo(size.width * 0.28f, size.height * 0.74f)
-            lineTo(size.width * 0.22f, size.height * 0.74f)
-            quadraticTo(size.width * 0.14f, size.height * 0.74f, size.width * 0.14f, size.height * 0.64f)
-            lineTo(size.width * 0.14f, size.height * 0.34f)
-            quadraticTo(size.width * 0.14f, size.height * 0.24f, size.width * 0.22f, size.height * 0.24f)
-            close()
-        }
-        drawPath(bubble, color, style = Stroke(stroke, join = StrokeJoin.Round))
-        drawLine(color, Offset(size.width * 0.32f, size.height * 0.49f), Offset(size.width * 0.68f, size.height * 0.49f), stroke, StrokeCap.Round)
-    }
 }
 
 /** Small leading glyph rendered inside fact chips (#52). */

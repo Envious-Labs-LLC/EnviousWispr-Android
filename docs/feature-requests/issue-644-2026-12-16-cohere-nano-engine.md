@@ -219,6 +219,17 @@ Added by the founder on 2026-12-16: make the processing order real for speech, w
 
 **If nothing passes:** PR C is dropped, the page shows "Runs on CPU", and #430 records the numbers.
 
+**Result, 2026-12-16: nothing passes, so PR C is dropped.** Matrix `matrix-2fommmqupi9sf`, ONNX Runtime 1.30.0 as shipped, which does contain a working WebGPU provider.
+
+| Path | Galaxy S25 | Pixel 8 | Verdict |
+|---|---|---|---|
+| CPU, 10 s clip, warm | 343 to 367 ms | 678 to 800 ms | Baseline, no graphics memory |
+| Encoder on graphics chip | 281 to 289 ms, same words, 970 MB of graphics memory | Fails on the first clip, both rounds (`Failed to wait for the operation`) | Fails memory and reliability |
+| Whole model on graphics chip | 983 to 1,254 ms, same words, 1,049 MB | Same failure | Fails speed, memory and reliability |
+| AI chip (Qualcomm) | Not measured | Not a Qualcomm phone | Needs a fixed-length export and a second, larger download; not attempted |
+
+The placement report also failed on the Pixel 8, so no per-operation table exists for it. The 8 s median in the bar was read from the 10 s clip.
+
 ### Alternatives rejected
 | Alternative | Why not |
 |---|---|

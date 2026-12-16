@@ -152,7 +152,7 @@ private fun PlusGlyph(color: Color = MaterialTheme.colorScheme.primary) {
 
 /** The vertical three-dot "more options" mark on a term row. */
 @Composable
-private fun KebabGlyph() {
+internal fun KebabGlyph() {
     val color = MaterialTheme.colorScheme.onSurfaceVariant
     Canvas(Modifier.size(20.dp)) {
         val radius = size.minDimension * 0.07f

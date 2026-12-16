@@ -149,7 +149,6 @@ class SettingsActivity : ComponentActivity() {
 
         setContent {
             val shell by shellViewModel.state.collectAsStateWithLifecycle()
-            val processingWrite by shellViewModel.processingWrite.collectAsStateWithLifecycle()
             val readiness by readinessViewModel.state.collectAsStateWithLifecycle()
             val history by historyViewModel.state.collectAsStateWithLifecycle()
             val dictionary by dictionaryViewModel.state.collectAsStateWithLifecycle()
@@ -225,7 +224,7 @@ class SettingsActivity : ComponentActivity() {
                             onApplyContacts = dictionaryViewModel::applyContactsImport,
                         ),
                         transcription = TranscriptionActions(
-                            onProcessingChanged = shellViewModel::setSpeechProcessing,
+                            onSpeechEngineChanged = shellViewModel::setSpeechEngine,
                             onFillerRemovalChanged = shellViewModel::setFillerRemovalEnabled,
                             onEmojiFormatterChanged = shellViewModel::setEmojiFormatterEnabled,
                             onSpokenPunctuationChanged = shellViewModel::setSpokenPunctuationEnabled,
@@ -279,7 +278,6 @@ class SettingsActivity : ComponentActivity() {
                 EnviousWisprApp(
                     state = AppUiState(
                         shell = shell,
-                        processingWrite = processingWrite,
                         readiness = readiness,
                         history = history,
                         dictionary = dictionary,

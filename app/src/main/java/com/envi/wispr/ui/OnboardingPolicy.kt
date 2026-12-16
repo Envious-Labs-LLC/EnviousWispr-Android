@@ -552,6 +552,7 @@ internal class TakeDeliveryObserver(
 /** A slow file check cannot overwrite a newer permission answer. */
 internal fun AppReadiness.withVerifiedModels(checked: AppReadiness): AppReadiness = copy(
     speechModelReady = checked.speechModelReady,
+    speechEnginesReady = checked.speechEnginesReady,
     polishModelReady = checked.polishModelReady,
     onboardingPolishModelReady = checked.onboardingPolishModelReady,
     eg1PolishModelReady = checked.eg1PolishModelReady,

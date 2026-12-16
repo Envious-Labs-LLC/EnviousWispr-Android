@@ -22,7 +22,7 @@ internal data class ProcessingObservation(
 ) {
     val operationKind: String get() = "user-dictation"
     val speechBackend: ProcessingBackend get() = ProcessingBackend.CPU
-    fun speechDisplayLine(): String = "${DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(completedAtMs))}: Parakeet used CPU"
+    fun speechDisplayLine(): String = "${DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(completedAtMs))}: Speech used CPU"
     fun displayLine(): String {
         val route = when (val context = PolishContext.decode(contextToken)) {
             PolishContext.Off -> "AI polish off"

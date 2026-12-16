@@ -61,7 +61,7 @@ class PostHogSchemaTest {
         assertEquals("the two lists are disjoint", emptySet<String>(), numberOrBooleanKeys intersect ruled)
         assertEquals("every rule is for an allowed key", emptySet<String>(), ruled - PayloadSanitizer.allowedKeys)
         assertEquals("every allowed key is one or the other", PayloadSanitizer.allowedKeys, numberOrBooleanKeys + ruled)
-        assertEquals(126, PayloadSanitizer.allowedKeys.size)
+        assertEquals(127, PayloadSanitizer.allowedKeys.size)
         assertEquals(47, numberOrBooleanKeys.size)
     }
 

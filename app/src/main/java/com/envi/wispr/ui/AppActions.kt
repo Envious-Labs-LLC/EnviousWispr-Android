@@ -103,7 +103,7 @@ internal class DictionaryActions(
 )
 
 internal class TranscriptionActions(
-    val onProcessingChanged: (ProcessingPreference) -> Unit = {},
+    val onSpeechEngineChanged: (com.envi.wispr.asr.SpeechEngine) -> Unit = {},
     val onFillerRemovalChanged: (Boolean) -> Unit,
     val onEmojiFormatterChanged: (Boolean) -> Unit,
     val onSpokenPunctuationChanged: (Boolean) -> Unit,

@@ -73,6 +73,7 @@ internal object PostHogSchema {
             AppLaunchFacts.SILENCE_PAUSE_SECONDS to ValueRule.Closed(setOf(AppLaunchFacts.UNKNOWN)),
             AppLaunchFacts.INPUT_DEVICE to ValueRule.Closed(setOf(TakeFacts.INPUT_AUTO, TakeFacts.INPUT_PICKED, AppLaunchFacts.UNKNOWN)),
             AppLaunchFacts.BUBBLE_LOOK to ValueRule.Closed(lower(BubbleLook.entries) + AppLaunchFacts.UNKNOWN),
+            AppLaunchFacts.SPEECH_ENGINE to ValueRule.Closed(SpeechEngine.entries.map { it.id }.toSet() + AppLaunchFacts.UNKNOWN),
             AppLaunchFacts.POLISH_POLICY to ValueRule.Closed(PolishContext.TOKENS + AppLaunchFacts.UNKNOWN),
             AppLaunchFacts.LOCAL_POLISH_MODEL to ValueRule.Closed(LocalPolishModel.entries.map { it.wire }.toSet() + AppLaunchFacts.UNKNOWN),
         )

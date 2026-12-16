@@ -1,5 +1,6 @@
 package com.envi.wispr.ui
 
+import com.envi.wispr.asr.SpeechEngine
 import com.envi.wispr.device.DeviceTier
 import com.envi.wispr.history.TranscriptEntity
 import com.envi.wispr.insertion.InsertionResults
@@ -75,6 +76,7 @@ class OnboardingPolicyTest {
         val granted = AppReadiness(microphoneGranted = true, notificationsGranted = true, accessibility = AccessibilityPermissionCheck.GRANTED)
         val checkedBeforeGrant = AppReadiness(
             speechModelReady = true,
+            speechEnginesReady = SpeechEngine.entries.toSet(),
             polishModelReady = true,
             onboardingPolishModelReady = true,
             eg1PolishModelReady = true,
@@ -83,6 +85,7 @@ class OnboardingPolicyTest {
         assertEquals(
             granted.copy(
                 speechModelReady = true,
+                speechEnginesReady = SpeechEngine.entries.toSet(),
                 polishModelReady = true,
                 onboardingPolishModelReady = true,
                 eg1PolishModelReady = true,

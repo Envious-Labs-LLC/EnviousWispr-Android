@@ -6,7 +6,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
 import com.envi.wispr.models.ModelDescriptor
-import com.envi.wispr.models.ModelManifest
+import com.envi.wispr.asr.SpeechEngine
 import com.envi.wispr.models.ModelStorage
 import com.envi.wispr.polish.LocalPolishModel
 import com.envi.wispr.polish.PolishContext
@@ -65,7 +65,7 @@ internal object AppLaunchFacts {
         selectedLocalModel: LocalPolishModel?,
         isUsable: (ModelDescriptor) -> Boolean,
     ): Boolean =
-        isUsable(ModelManifest.parakeet) &&
+        SpeechEngine.entries.any { isUsable(it.descriptor) } &&
             selectedLocalModel != null &&
             isUsable(selectedLocalModel.descriptor())
 
@@ -98,6 +98,7 @@ internal object AppLaunchFacts {
             KEEP_EARBUDS_READY to onOff(state.keepEarbudsReady),
             DYNAMIC_COLOR to onOff(state.dynamicColorEnabled),
             BUBBLE_LOOK to state.bubbleLook.name.lowercase(),
+            SPEECH_ENGINE to state.speechEngine.id,
             POLISH_POLICY to polishPolicy,
             LOCAL_POLISH_MODEL to localPolishModel,
         )
@@ -122,6 +123,7 @@ internal object AppLaunchFacts {
     const val KEEP_EARBUDS_READY = "keep_earbuds_ready"
     const val DYNAMIC_COLOR = "dynamic_color"
     const val BUBBLE_LOOK = "bubble_look"
+    const val SPEECH_ENGINE = "speech_engine"
     const val POLISH_POLICY = "polish_policy"
     const val LOCAL_POLISH_MODEL = "local_polish_model"
 
@@ -132,7 +134,7 @@ internal object AppLaunchFacts {
     )
 
     /** Every persisted setting the projection reports; [POLISH_POLICY] and [LOCAL_POLISH_MODEL] are the repository's, read separately. */
-    private val SETTING_KEYS: List<String> = ON_OFF_SETTINGS + listOf(SILENCE_PAUSE_SECONDS, INPUT_DEVICE, BUBBLE_LOOK)
+    private val SETTING_KEYS: List<String> = ON_OFF_SETTINGS + listOf(SILENCE_PAUSE_SECONDS, INPUT_DEVICE, BUBBLE_LOOK, SPEECH_ENGINE)
 
     /** Every name a `settings.changed` row can carry. */
     val SETTING_NAMES: List<String> = SETTING_KEYS + POLISH_POLICY + LOCAL_POLISH_MODEL

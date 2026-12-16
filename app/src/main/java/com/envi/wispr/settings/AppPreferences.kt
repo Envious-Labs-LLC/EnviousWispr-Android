@@ -311,10 +311,6 @@ internal class AppPreferences internal constructor(
         dataStore.edit { it[Keys.REVIEW_PROMPT_LAST_ASKED_MS] = nowMs }
     }
 
-    suspend fun setSpeechProcessing(value: ProcessingPreference) {
-        dataStore.edit { it[Keys.SPEECH_PROCESSING] = value.encode() }
-    }
-
     suspend fun setDynamicColorEnabled(enabled: Boolean) {
         dataStore.edit { preferences ->
             preferences[Keys.DYNAMIC_COLOR] = enabled

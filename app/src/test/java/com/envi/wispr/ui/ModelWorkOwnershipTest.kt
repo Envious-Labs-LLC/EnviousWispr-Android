@@ -39,7 +39,7 @@ class ModelWorkOwnershipTest {
         assertTrue(shell.contains("PolishStatusBadge(polishStatusChip(providerSettings, activePolishState))"))
         assertTrue(shell.contains("s1State = polishS1State,"))
         assertTrue(shell.contains("eg1State = polishEg1State,"))
-        assertTrue(shell.contains("speechModel = state.models.speech,"))
+        assertTrue(shell.contains("SpeechEngine.entries.associateWith(state.models::speechEngine),"))
         assertTrue(shell.contains("actions.shell.onShowModels(if (settingsPage == null) destination else null)"))
         assertTrue(shell.contains("onStopOrDispose { actions.shell.onShowModels(null) }"))
     }

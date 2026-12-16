@@ -12,12 +12,7 @@ import org.junit.Test
  */
 class FillerCopyTest {
     @Test fun everyWordTheSettingNamesIsAWordCleanupActuallyRemoves() {
-        val named = Regex("such as (.+)\\.").find(FILLER_TOGGLE_SUBTITLE)
-            ?.groupValues?.get(1)
-            ?.split(",", " and ")
-            ?.map { it.trim() }
-            ?.filter { it.isNotEmpty() }
-            .orEmpty()
+        val named = FILLER_TOGGLE_SUBTITLE.split(",").map { it.trim() }.filter { it.isNotEmpty() }
         assertTrue("The subtitle names no example words: $FILLER_TOGGLE_SUBTITLE", named.isNotEmpty())
 
         named.forEach { word ->

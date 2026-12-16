@@ -1,5 +1,6 @@
 package com.envi.wispr.asr
 
+import com.envi.wispr.text.UnspacedWriting
 import java.io.ByteArrayOutputStream
 import java.io.File
 
@@ -28,16 +29,10 @@ internal class CohereText(private val pieces: List<String>) {
             val out = StringBuilder()
             for (part in parts) {
                 if (part.isEmpty()) continue
-                if (out.isNotEmpty() && !unspaced(out.codePointBefore(out.length)) && !unspaced(part.codePointAt(0))) out.append(' ')
+                if (out.isNotEmpty() && !UnspacedWriting.endsAt(out) && !UnspacedWriting.startsAt(part)) out.append(' ')
                 out.append(part)
             }
             return out.toString()
-        }
-
-        internal fun unspaced(codePoint: Int): Boolean = when (Character.UnicodeScript.of(codePoint)) {
-            Character.UnicodeScript.HAN, Character.UnicodeScript.HIRAGANA, Character.UnicodeScript.KATAKANA -> true
-            // CJK punctuation and the full-width forms that belong to no one script.
-            else -> codePoint in 0x3001..0x303F || codePoint == 0x30FC || codePoint in 0xFF01..0xFF65
         }
     }
 }

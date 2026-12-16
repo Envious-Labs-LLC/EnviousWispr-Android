@@ -1,5 +1,6 @@
 package com.envi.wispr.ui
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -22,7 +23,10 @@ class AppNavigationShapeTest {
         assertTrue(
             // #378: the one filter is the page's own visibility (the hidden Developer page until unlocked).
             "the drawer no longer takes every visible page of a group, so a page can vanish from the menu",
-            source.contains("SettingsPage.entries.filter { it.group == group && it.visible(developerUnlocked) }"),
+            source.contains("SettingsPage.entries.filter { it.group == group && it.visible(developerUnlocked) && it.inDrawer }"),
         )
+        // #644: the one page its own tab opens; the Transcription screen carries its link.
+        assertEquals(listOf(SettingsPage.MemoryAndProcessing), SettingsPage.entries.filterNot { it.inDrawer })
+        assertTrue(File("src/main/java/com/envi/wispr/ui/TranscriptionScreen.kt").readText().contains("onClick = onOpenMemoryAndProcessing"))
     }
 }

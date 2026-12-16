@@ -267,12 +267,11 @@ internal fun EnviousWisprApp(
                             onApplyContacts = actions.dictionary.onApplyContacts,
                         )
                         AppDestination.Transcription -> TranscriptionScreen(
-                            speechModel = state.models.speech,
+                            engineStates = com.envi.wispr.asr.SpeechEngine.entries.associateWith(state.models::speechEngine),
+                            readiness = readiness,
                             preferences = preferences,
-                            onProcessingChanged = actions.transcription.onProcessingChanged,
-                            processingSaving = state.processingWrite.saving,
-                            processingError = state.processingWrite.error,
-                            latestSpeechResult = providerSettings.latestProcessingResult?.speechDisplayLine(),
+                            onSpeechEngineChanged = actions.transcription.onSpeechEngineChanged,
+                            onOpenMemoryAndProcessing = { settingsPageName = SettingsPage.MemoryAndProcessing.name },
                             onRefreshReadiness = actions.shell.onRefreshReadiness,
                             onFillerRemovalChanged = actions.transcription.onFillerRemovalChanged,
                             onEmojiFormatterChanged = actions.transcription.onEmojiFormatterChanged,
@@ -280,8 +279,6 @@ internal fun EnviousWisprApp(
                             onEnglishSpellingChanged = actions.transcription.onEnglishSpellingChanged,
                             onAutoStopOnSilenceChanged = actions.transcription.onAutoStopOnSilenceChanged,
                             onSilencePauseSecondsChanged = actions.transcription.onSilencePauseSecondsChanged,
-                            onMemorySaverChanged = actions.transcription.onMemorySaverChanged,
-                            onSpeechModelUnloadChanged = actions.transcription.onSpeechModelUnloadChanged,
                             onCasualModeChanged = actions.transcription.onCasualModeChanged,
                         )
                         AppDestination.Polish -> PolishScreen(
@@ -322,6 +319,12 @@ internal fun EnviousWisprApp(
                             onKeepEarbudsReadyChanged = actions.microphone.onKeepEarbudsReadyChanged,
                         )
                         SettingsPage.Sounds -> SoundsPage(preferences, actions.sounds)
+                        SettingsPage.MemoryAndProcessing -> MemoryAndProcessingPage(
+                            preferences = preferences,
+                            latestSpeechResult = providerSettings.latestProcessingResult?.speechDisplayLine(),
+                            onMemorySaverChanged = actions.transcription.onMemorySaverChanged,
+                            onSpeechModelUnloadChanged = actions.transcription.onSpeechModelUnloadChanged,
+                        )
                         SettingsPage.Snippets -> SnippetsPage()
                         SettingsPage.Clipboard -> ClipboardPage(
                             preferences = preferences,
@@ -333,6 +336,7 @@ internal fun EnviousWisprApp(
                             readiness = readiness,
                             autoPaste = autoPaste,
                             providerSettings = providerSettings,
+                            speechEngine = preferences.speechEngine,
                             modelWorkRefreshTick = state.storageRefreshTick,
                             onboardingComplete = preferences.onboardingComplete,
                             onContinueSetup = actions.onboarding.onResume,

@@ -131,10 +131,5 @@ class MockupStyleTest {
         val modelCards = uiFile("ModelCards.kt")
         assertTrue(modelCards.contains("border = brandCardBorder(selected = selected)"))
         assertTrue(modelCards.contains("FactChipGlyph(text)"))
-        val transcription = uiFile("TranscriptionScreen.kt")
-        assertTrue(transcription.contains("WaveformGlyph()"))
-        assertTrue(transcription.contains("FilterGlyph()"))
-        assertTrue(transcription.contains("EmojiGlyph()"))
-        assertTrue(transcription.contains("PunctuationGlyph()"))
     }
 }

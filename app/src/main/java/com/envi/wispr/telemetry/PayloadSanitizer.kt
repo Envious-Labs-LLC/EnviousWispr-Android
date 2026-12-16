@@ -55,7 +55,7 @@ internal object PayloadSanitizer {
         "mic_granted", "onboarding_complete", "custom_words_count", "install_source", "test_lab", "filler_removal", "emoji_formatter",
         "spoken_punctuation", "auto_copy_to_clipboard", "restore_clipboard_after_paste", "smart_insertion",
         "auto_stop_on_silence", "silence_pause_seconds", "show_bluetooth_tips", "keep_earbuds_ready",
-        "dynamic_color", "bubble_look", "polish_policy", "local_polish_model", "setting", "from", "to",
+        "dynamic_color", "bubble_look", "speech_engine", "polish_policy", "local_polish_model", "setting", "from", "to",
         // app.launched, why auto-paste may have gone off (#622)
         "auto_paste_state", "service_bound", "last_service_stop", "previous_exit_reason", "previous_exit_age_h",
         "a11y_shortcut_on", "battery_unrestricted", "background_restricted", "standby_bucket",

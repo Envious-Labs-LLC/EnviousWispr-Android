@@ -165,6 +165,7 @@ Total about 490 MB. Hosted in our bucket under `cohere-small/`. The revision is 
 ### 3.7 Screens
 - The whole Transcription page is rebuilt to the reviewed prototype (`ux/` in the run folder): one Speech engine list, Recording, Text cleanup, then "Memory and processing" and "How it works" one tap away. Every setting on today's page stays reachable, except that Processing follows §3.11.
 - Each engine row has one select target and one action. "Compare languages" lists what only one engine knows and what both know.
+- "How it works" is seven cards the user flips or swipes through, each with a short looping animation of the feature and one line of text. Animations are drawn in Compose, stop when the system turns animations off, and every card has Back and Next buttons for screen readers.
 - Removing the engine in use names the one it switches to and the languages lost. Removing the last engine asks first.
 - General readiness means either engine can dictate. Setup still checks Parakeet and S1-mini.
 - No superlatives. Card claims come from §1.

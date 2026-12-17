@@ -34,7 +34,7 @@ class TakeNoticesTest {
         TerminalReason.AUDIO_BIND_FAILED to "Microphone service could not be connected",
         TerminalReason.ASR_BIND_FAILED to "Speech service could not be connected",
         TerminalReason.CAPTURE_START_NO_MICROPHONE to "No microphone found. Please connect one.",
-        TerminalReason.CAPTURE_START_EARBUDS_REFUSED to "Earbuds could not be used.",
+        TerminalReason.CAPTURE_START_EARBUDS_REFUSED to "Earbuds could not be used. Pick your phone in Microphone settings.",
         TerminalReason.CAPTURE_START_FAILED to "Microphone capture could not start safely",
         TerminalReason.START_EXCEPTION to "Failed to start recording",
         TerminalReason.CAPTURE_ENDED_BEFORE_LIVE to "Microphone capture stopped unexpectedly. Try again.",

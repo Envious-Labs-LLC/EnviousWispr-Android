@@ -846,7 +846,7 @@ class DictationSessionCoordinatorTest {
 
         assertEquals(TerminalReason.CAPTURE_START_EARBUDS_REFUSED, rig.endings.awaitOne())
         rig.host.awaitStopped()
-        assertTrue(rig.host.events.contains("toast:Earbuds could not be used."))
+        assertTrue(rig.host.events.contains("toast:Earbuds could not be used. Pick your phone in Microphone settings."))
     }
 
     // #213 row 17: a capture process that ends itself during the start (to recover a recorder that was never

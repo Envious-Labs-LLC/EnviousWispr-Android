@@ -26,7 +26,7 @@ internal object CaptureNotices {
     const val EARBUDS_SILENT = "Earbuds are not sending sound."
 
     /** The earbuds are connected and only the phone would have recorded; by rule the take does not start. */
-    const val EARBUDS_UNUSABLE = "Earbuds could not be used."
+    const val EARBUDS_UNUSABLE = "Earbuds could not be used. Pick your phone in Microphone settings."
 }
 
 /**

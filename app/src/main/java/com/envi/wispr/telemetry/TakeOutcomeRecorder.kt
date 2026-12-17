@@ -107,6 +107,16 @@ internal class TakeOutcomeRecorder(
         )
     }
 
+    /**
+     * The user cancelled a live recording [sinceAcceptedMs] after the take was accepted. How long they had been
+     * recording tells a slip of the finger from lost words (#30); read from the clock, because a cancelled file is
+     * discarded unread. The ending is stamped by its own owner.
+     */
+    fun cancelledWhileRecording(sinceAcceptedMs: Long) {
+        val live = facts.liveReceivedMs ?: return
+        facts.recordingSeconds = (sinceAcceptedMs - live).coerceAtLeast(0L) / 1000.0
+    }
+
     /** The speech result's two facts, stamped first, as before. */
     fun asrResult(asrMs: Long, chars: Int) {
         facts.asrMs = asrMs

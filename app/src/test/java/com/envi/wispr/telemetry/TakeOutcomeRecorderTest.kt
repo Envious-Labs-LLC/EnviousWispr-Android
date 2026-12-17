@@ -51,6 +51,17 @@ class TakeOutcomeRecorderTest {
         assertEquals(TakeFacts.captureEndingToken(AudioCaptureService.TERMINAL_REASON_SILENCE), other.captureTerminal)
     }
 
+    /** A cancelled recording says how long it ran (#30); one that never went live has no length, never a zero. */
+    @Test fun aCancelledRecordingCarriesItsLengthOnlyOnceLive() {
+        recorder.cancelledWhileRecording(900L)
+        assertEquals(null, facts.recordingSeconds)
+        recorder.live(InputRouteKind.PHONE.code, 0, 120L, { 340L }, forced = false)
+        recorder.cancelledWhileRecording(5_840L)
+        assertEquals(5.5, facts.recordingSeconds!!, 0.0)
+        assertEquals("the ending belongs to its own owner", null, facts.captureTerminal)
+        assertEquals(listOf("t1:RECORDING"), stages)
+    }
+
     /** MUTATION m2: `polishDone` no longer raises the defect its reason names. */
     @Test fun aPolishFailureRaisesExactlyOneDefectAndAnOrdinaryPolishNone() {
         recorder.polishDone(PolishReason.POLISHED, 400L, 0, "local")

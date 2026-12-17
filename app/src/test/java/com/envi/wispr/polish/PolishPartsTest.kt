@@ -106,6 +106,17 @@ class PolishPartsTest {
         assertEquals(Result.Text("OK. ${parts[1].text} OK.", 2), result)
     }
 
+    @Test fun aPartTurnedIntoOneBulletKeepsItsWords() {
+        val parts = PolishParts.split(longText, PolishParts.S1_SIZE).take(2)
+        val bullet = "It is done.\n\n- The plumber came."
+        val result = run(parts) { if (it == parts[0].text) Answer.Accepted(bullet) else Answer.Accepted("OK.") }
+        assertEquals(Result.Text("${parts[0].text} OK.", 1), result)
+        assertEquals("a whole take is not judged by this", Result.Text(bullet, 1), run(parts.take(1)) { Answer.Accepted(bullet) })
+        val listed = PolishParts.Part("Buy this.\n- milk", "\n\n")
+        assertEquals("the speaker's own item stays", Result.Text("Buy this:\n- Milk\n\nOK.", 2),
+            run(listOf(listed, parts[1])) { if (it == listed.text) Answer.Accepted("Buy this:\n- Milk") else Answer.Accepted("OK.") })
+    }
+
     @Test fun noAcceptedPartIsARejectedAnswerAndAFailureEndsTheTake() {
         val parts = PolishParts.split(longText, PolishParts.S1_SIZE)
         assertEquals(Result.Failed(PolishReason.OUTPUT_REJECTED), run(parts) { Answer.Refused("x") })

@@ -117,7 +117,9 @@ internal object PolishParts {
             val remaining = budgetMs - elapsed
             if (charsRun > 0 && (stop() || elapsed.toDouble() / charsRun * part.text.length * FIT_MARGIN > remaining)) break
             when (val answer = generate(part.text, remaining.coerceAtLeast(1L))) {
-                is Answer.Accepted -> { answers[index] = answer.text; accepted++; progress(accepted) }
+                is Answer.Accepted -> if (parts.size == 1 || !addsLoneListItem(part.text, answer.text)) {
+                    answers[index] = answer.text; accepted++; progress(accepted)
+                }
                 is Answer.Refused -> Unit
                 is Answer.Failed -> return Result.Failed(answer.reason)
             }
@@ -132,6 +134,10 @@ internal object PolishParts {
         end?.cutOff == true -> Answer.Refused("cut off at ${end.generatedTokens} tokens")
         else -> TextSafety.refusal(part, answer)?.let(Answer::Refused) ?: Answer.Accepted(answer)
     }
+
+    /** A part sees "First," without the rest of the list, or a "first" that starts none, and answers with one bullet. */
+    private fun addsLoneListItem(part: String, answer: String): Boolean =
+        answer.lineSequence().count(listLine::containsMatchIn) == 1 && part.lineSequence().none(listLine::containsMatchIn)
 
     private fun join(parts: List<Part>, answers: List<String?>): String = buildString {
         for ((index, part) in parts.withIndex()) {

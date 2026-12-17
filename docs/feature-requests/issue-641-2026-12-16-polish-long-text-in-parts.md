@@ -228,6 +228,8 @@ cloud. Revert the one PR.
 - EG-1 Micro can still time out on a slower phone when one sentence runs past about 500 characters.
 - On a phone that finishes 1,000 characters whole (the S25 Ultra, 9.2 s), EG-1 Micro in parts now polishes about three quarters of
   such a take in 6.6 s instead of all of it.
+- A part whose answer turns plain words into a single bullet keeps the basic cleanup, so a spoken list that falls across two
+  parts with one item in each stays prose.
 - For S1-mini, Stop-to-insertion time on a physical phone is not measured. Emulator timings are not evidence.
 
 ## 14. Open questions
@@ -291,3 +293,8 @@ Final run, same three phones, whole against 250 / 700, two rounds each (parts po
 Text up to 500 characters therefore stays whole. The 355 and 483 character texts finished whole on all three phones, 0.2 to
 1.0 s sooner than in parts, and whole text keeps its paragraphs. The 500 limit was added after this run and was not itself run
 on a phone; below it the app does what the whole-text column shows.
+
+Emulator, 2026-12-17, spoken into Google Messages: 483 characters in one part and 1,019, 1,475, 2,094 and 1,247 (one sentence) in
+4, 7, 9 and 3 parts. Every part was polished and each text reached the editor once, with its ending. In the 1,019 one, the speech
+engine heard "light first. The plumber" as "First, the plumber", and that part came back as a one-item list. The same happened in 1
+of 102 real dictations on the Mac and never with whole text, so such a part now keeps its basic cleanup.

@@ -315,7 +315,6 @@ internal fun EnviousWisprApp(
                             preferences = preferences,
                             onRequestMicrophone = actions.permissions.onRequestMicrophone,
                             onInputDevicePickChanged = actions.microphone.onInputDevicePickChanged,
-                            onShowBluetoothTipsChanged = actions.microphone.onShowBluetoothTipsChanged,
                             onKeepEarbudsReadyChanged = actions.microphone.onKeepEarbudsReadyChanged,
                         )
                         SettingsPage.Sounds -> SoundsPage(preferences, actions.sounds)

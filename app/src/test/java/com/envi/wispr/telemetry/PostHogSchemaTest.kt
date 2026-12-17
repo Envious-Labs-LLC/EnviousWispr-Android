@@ -62,7 +62,7 @@ class PostHogSchemaTest {
         assertEquals("the two lists are disjoint", emptySet<String>(), numberOrBooleanKeys intersect ruled)
         assertEquals("every rule is for an allowed key", emptySet<String>(), ruled - PayloadSanitizer.allowedKeys)
         assertEquals("every allowed key is one or the other", PayloadSanitizer.allowedKeys, numberOrBooleanKeys + ruled)
-        assertEquals(141, PayloadSanitizer.allowedKeys.size)
+        assertEquals(140, PayloadSanitizer.allowedKeys.size)
         assertEquals(53, numberOrBooleanKeys.size)
     }
 
@@ -231,12 +231,12 @@ class PostHogSchemaTest {
         val on = AppPreferencesState(
             dynamicColorEnabled = true, fillerRemovalEnabled = true, emojiFormatterEnabled = true, spokenPunctuationEnabled = true,
             autoCopyToClipboard = true, restoreClipboardAfterPaste = true, smartInsertionEnabled = true, autoStopOnSilenceEnabled = true,
-            inputDevicePick = "7|Pixel Buds", showBluetoothTips = true, keepEarbudsReady = true,
+            inputDevicePick = "7|Pixel Buds", keepEarbudsReady = true,
         )
         val off = AppPreferencesState(
             dynamicColorEnabled = false, fillerRemovalEnabled = false, emojiFormatterEnabled = false, spokenPunctuationEnabled = false,
             autoCopyToClipboard = false, restoreClipboardAfterPaste = false, smartInsertionEnabled = false, autoStopOnSilenceEnabled = false,
-            showBluetoothTips = false, keepEarbudsReady = false,
+            keepEarbudsReady = false,
         )
         val projections = listOf(on, off, null).map { AppLaunchFacts.settingsProjection(it, "local") }
         for (projection in projections) {

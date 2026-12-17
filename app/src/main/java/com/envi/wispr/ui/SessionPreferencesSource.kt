@@ -43,7 +43,6 @@ internal data class SessionPreferences(
     val inputDevicePick: String = InputDevicePick.AUTO,
     val keepEarbudsReady: Boolean = true,
     val speechProcessing: ProcessingPreference = ProcessingPreference.DEFAULT,
-    val showBluetoothTips: Boolean = true,
     /** #639: on means speech lets go before local polish loads; off means polish loads while the user speaks. */
     val memorySaver: Boolean = true,
     /** The speech engine this take asks for (#644). */
@@ -109,7 +108,6 @@ internal data class SettingsSnapshot(
     val autoStopOnSilence: Boolean = false,
     val silencePauseSeconds: Float = SilenceStopDetector.DEFAULT_PAUSE_SECONDS,
     val inputDevicePick: String = InputDevicePick.AUTO,
-    val showBluetoothTips: Boolean = true,
     val keepEarbudsReady: Boolean = true,
     val speechProcessing: ProcessingPreference = ProcessingPreference.DEFAULT,
     val memorySaver: Boolean = true,
@@ -233,7 +231,6 @@ internal class SessionPreferencesSource(
                             autoStopOnSilence = preferences.autoStopOnSilenceEnabled,
                             silencePauseSeconds = preferences.silencePauseSeconds,
                             inputDevicePick = preferences.inputDevicePick,
-                            showBluetoothTips = preferences.showBluetoothTips,
                             keepEarbudsReady = preferences.keepEarbudsReady,
                             speechProcessing = preferences.speechProcessing,
                             memorySaver = preferences.memorySaverOn(totalMemoryBytes),
@@ -314,7 +311,6 @@ internal class SessionPreferencesSource(
             inputDevicePick = start.settings.inputDevicePick,
             keepEarbudsReady = start.settings.keepEarbudsReady,
             speechProcessing = start.settings.speechProcessing,
-            showBluetoothTips = start.settings.showBluetoothTips,
             memorySaver = start.settings.memorySaver,
             speechEngine = start.settings.speechEngine,
         )

@@ -250,7 +250,6 @@ class SettingsActivity : ComponentActivity() {
                         ),
                         microphone = MicrophoneActions(
                             onInputDevicePickChanged = shellViewModel::setInputDevicePick,
-                            onShowBluetoothTipsChanged = shellViewModel::setShowBluetoothTips,
                             onKeepEarbudsReadyChanged = shellViewModel::setKeepEarbudsReady,
                         ),
                         clipboard = ClipboardActions(

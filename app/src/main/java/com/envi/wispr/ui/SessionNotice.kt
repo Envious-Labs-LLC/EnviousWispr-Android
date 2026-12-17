@@ -30,7 +30,6 @@ internal enum class SessionNotice(val line: String, val timing: NoticeTiming) {
      * words for a state macOS has already worded is how the two products drift apart.
      */
     SILENCE_UNAVAILABLE("Auto-stop on silence is unavailable right now", NoticeTiming.WHILE_RECORDING),
-    BLUETOOTH_TIP(CaptureNotices.BLUETOOTH_TIP, NoticeTiming.WHILE_RECORDING),
 
     /**
      * Shown on the recorder in the last minute of a take, so the user can finish the sentence
@@ -69,12 +68,8 @@ internal class SessionNoticePresenter(
     private val scope: CoroutineScope,
     private val mainDispatcher: CoroutineDispatcher,
     private val log: SessionLog,
-    /** Process-scoped in production: the Service stops itself after every take, so a per-Service gate would reset. */
-    private val tipGate: BluetoothTipGate = BluetoothTipGate.PROCESS,
 ) {
     @Volatile private var silenceNoticeShown = false
-    /** The take proceeded on earbuds that sent nothing; said once, before any other microphone line. */
-    @Volatile private var forcedNoticeShown = false
     /** One warning per take, latched so the last minute is not announced ten times a second. */
     @Volatile private var durationWarningShown = false
 
@@ -82,12 +77,10 @@ internal class SessionNoticePresenter(
     fun beginTake() {
         silenceNoticeShown = false
         durationWarningShown = false
-        forcedNoticeShown = false
     }
 
-    /** The take proceeds on earbuds that sent nothing. Said before the Bluetooth tip; the forced latch stops the tip replacing it. */
+    /** The take proceeds on earbuds that sent nothing. The owner asks once, at live. */
     fun sayEarbudsSilent() {
-        forcedNoticeShown = true
         say(SessionNotice.EARBUDS_SILENT)
     }
 
@@ -101,25 +94,6 @@ internal class SessionNoticePresenter(
         if (status != AudioCaptureService.SILENCE_STATUS_UNAVAILABLE) return
         silenceNoticeShown = true
         say(SessionNotice.SILENCE_UNAVAILABLE)
-    }
-
-    /**
-     * The one-time line about the microphone, decided from the kind code the capture process reports: the Bluetooth
-     * tip (once per app process, tips on, take started on Bluetooth). It never reads the display label. A pick that
-     * was not connected has no line of its own (#173, the Mac rule): the take records through Auto, the History card
-     * names what recorded, and a Bluetooth take reached that way is an ordinary Bluetooth take for the tip.
-     *
-     * The recorder has ONE notice slot and the last write wins, so the tip is never said in a take that already
-     * carries the auto-stop warning or the forced notice: a capture warning outranks a nudge. The tip's
-     * once-per-process allowance is spent only when the tip is actually said, so a take that had to say something
-     * else leaves it for the next Bluetooth take (Codex review 5, 2026-09-17).
-     */
-    fun sayBluetoothTipIfDue(routeKind: Int, tipsEnabled: Boolean) {
-        if (silenceNoticeShown || forcedNoticeShown) return
-        if (tipGate.shouldShow(routeKind, tipsEnabled)) {
-            log.log("Bluetooth tip shown")
-            say(SessionNotice.BLUETOOTH_TIP)
-        }
     }
 
     /**

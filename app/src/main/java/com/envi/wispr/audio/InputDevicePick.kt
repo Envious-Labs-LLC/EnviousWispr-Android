@@ -84,8 +84,8 @@ internal object InputDeviceLabels {
 }
 
 /**
- * The kind of device a take started on, as the app process reads it over the binder. It decides the
- * Bluetooth tip; the app never infers the route from its own device list or from the label.
+ * The kind of device a take started on, as the app process reads it over the binder for
+ * the take's report; the app never infers the route from its own device list or from the label.
  */
 internal enum class InputRouteKind(val code: Int) {
     NONE(0),
@@ -143,8 +143,9 @@ internal class EffectiveDevice(startReason: InputRouteReason) {
 
     /**
      * The kind of device the take STARTED on, latched from the first OBSERVED device, never from the
-     * requested target: a refused Bluetooth preference that starts on the phone is a phone take, and the
-     * Bluetooth tip must not spend itself on it (Codex, 2026-09-17). NONE until the first observation.
+     * requested target: a refused Bluetooth preference that starts on the phone is a phone take.
+     * A cold earbud start also latches the phone, before the link opens; [currentKind] has the earbuds by then.
+     * NONE until the first observation.
      */
     val kind: InputRouteKind
         get() = startKind

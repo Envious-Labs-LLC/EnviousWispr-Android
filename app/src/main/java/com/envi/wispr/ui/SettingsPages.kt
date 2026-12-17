@@ -413,6 +413,7 @@ internal fun PermissionsPage(
     readiness: AppReadiness,
     autoPaste: AutoPasteAvailability,
     providerSettings: ProviderSettingsUiState = ProviderSettingsUiState(),
+    speechEngine: com.envi.wispr.asr.SpeechEngine = com.envi.wispr.asr.SpeechEngine.DEFAULT,
     modelWorkRefreshTick: Int = 0,
     onboardingComplete: Boolean,
     onContinueSetup: () -> Unit,
@@ -476,7 +477,7 @@ internal fun PermissionsPage(
             }
         }
     }
-    val speechRow = ReadinessDiagnostics.speechModelRow(readiness)
+    val speechRow = ReadinessDiagnostics.speechModelRow(readiness, speechEngine)
     val polishRow = ReadinessDiagnostics.polishAndProviderRow(readiness, providerSettings)
     val storageRow = ReadinessDiagnostics.storageRow(storageReadiness, readiness, providerSettings)
     val onContinue = {

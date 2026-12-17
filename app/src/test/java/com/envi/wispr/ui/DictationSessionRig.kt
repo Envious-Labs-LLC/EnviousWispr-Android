@@ -773,7 +773,7 @@ internal class DictationSessionRig {
 
     /** The speech process: the test answers the request by hand, as a binder thread would. */
     class FakeSpeech : SpeechLink {
-        override fun prepareRecovery(replay: com.envi.wispr.recovery.RecoveryReplayRef, listener: RecoverySpeechListener): SpeechSubmission =
+        override fun prepareRecovery(replay: com.envi.wispr.recovery.RecoveryReplayRef, engine: com.envi.wispr.asr.SpeechEngine, listener: RecoverySpeechListener): SpeechSubmission =
             error("ordinary dictation fixture does not stage audio recovery")
         @Volatile var listener: SpeechListener? = null
         private val requested = CountDownLatch(1)
@@ -851,8 +851,11 @@ internal class DictationSessionRig {
             } catch (failure: Throwable) { registration.close(); throw failure }
         }
 
-        override fun prepareFileForTake(audioFilePath: String, takeId: String, listener: SpeechListener): SpeechSubmission =
-            prepare(audioFilePath, takeId, listener).also { onPrepared?.invoke(it) }
+        val engines = CopyOnWriteArrayList<com.envi.wispr.asr.SpeechEngine>()
+        override fun prepareFileForTake(audioFilePath: String, takeId: String, engine: com.envi.wispr.asr.SpeechEngine, listener: SpeechListener): SpeechSubmission {
+            engines += engine
+            return prepare(audioFilePath, takeId, listener).also { onPrepared?.invoke(it) }
+        }
 
         override fun transcribeFileForTake(audioFilePath: String, takeId: String, listener: SpeechListener) {
             val submission = prepare(audioFilePath, takeId, listener)
@@ -975,7 +978,7 @@ internal class DictationSessionRig {
         private val speechPeers = CopyOnWriteArrayList<SpeechLink>().also { peers -> speech?.let { peers += it } }
         fun finishSpeechFixture() { speechPeers.filterIsInstance<FakeSpeech>().distinct().forEach { it.finishFixture() } }
 
-        override fun bind(listener: PipelineController.Listener): PipelineController.BindOutcome {
+        override fun bind(listener: PipelineController.Listener, engine: com.envi.wispr.asr.SpeechEngine): PipelineController.BindOutcome {
             this.listener = listener
             (speech as? FakeSpeech)?.reopenForBinding()
             speech?.let { if (!speechPeers.contains(it)) speechPeers += it }

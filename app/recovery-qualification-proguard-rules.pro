@@ -13,6 +13,8 @@
 -keep class com.envi.wispr.asr.AsrBounds { *; }
 -keep class com.envi.wispr.asr.AsrFailureReason { *; }
 -keep class com.envi.wispr.asr.ParakeetEngine { *; }
+-keep class com.envi.wispr.asr.SpeechEngine { *; }
+-keep class com.envi.wispr.asr.SpeechEngine$* { *; }
 -keep class com.envi.wispr.asr.ParakeetEngine$* { *; }
 -keep class com.envi.wispr.audio.RecordingLimits { *; }
 -keep class com.envi.wispr.debug.DebugLogger { *; }

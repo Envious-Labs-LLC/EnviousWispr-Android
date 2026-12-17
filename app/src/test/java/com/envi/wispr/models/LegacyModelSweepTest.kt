@@ -97,6 +97,8 @@ class LegacyModelSweepTest {
         override fun onResult(text: String) { if (throws) throw IllegalStateException("binder died"); results += text; afterResult() }
         override fun onError(message: String) = Unit
         override fun onFailure(reason: Int, detail: String) = Unit
+        override fun onEngineResult(text: String, modelId: String, start: String, fallback: String, loadMs: Long, decodeMs: Long, repeatStops: Int, limitHits: Int) = onResult(text)
+        override fun onEngineFailure(reason: Int, detail: String, modelId: String, start: String, fallback: String, loadMs: Long) = Unit
         override fun asBinder(): IBinder? = null
     }
 
@@ -117,8 +119,9 @@ class LegacyModelSweepTest {
     /** Harness contract on the source: the service routes its result through [AsrService.deliverResult] with the sweep. */
     @Test fun theServiceSweepsThroughTheDeliveryRule() {
         val service = File("src/main/java/com/envi/wispr/asr/AsrService.kt").readText()
-        assertEquals(1, Regex("""deliverResult\(callback, resultText, onDelivered = \{\s*request\.check\(\)\s*if \(route == ResultRoute\.Ordinary\) sweepLegacyModelOnce\(\)\s*request\.check\(\)\s*\}\)""").findAll(service).count())
-        assertTrue("ordinary callers still receive plain text", service.contains("ResultRoute.Ordinary -> rawText"))
+        assertEquals(1, Regex("""deliverResult\(callback, resultText, ran, onDelivered = \{\s*request\.check\(\)\s*if \(route !is ResultRoute\.Recovery\) sweepLegacyModelOnce\(rec\.engine\)\s*request\.check\(\)\s*\}\)""").findAll(service).count())
+        assertTrue("ordinary callers still receive plain text", service.contains("ResultRoute.Ordinary, is ResultRoute.Engine -> rawText"))
+        assertTrue("only Parakeet's own result retires its predecessor (#644)", service.contains("if (legacySwept || engine != SpeechEngine.PARAKEET) return"))
         assertEquals("called from exactly one place", 1, Regex("""sweepLegacyModelOnce(\(\)|\b)""").findAll(service).count() - 1)
         assertFalse("no direct onResult outside the rule", Regex("""callback\??\.onResult""").containsMatchIn(service.replace("callback.onResult(text)", "")))
     }

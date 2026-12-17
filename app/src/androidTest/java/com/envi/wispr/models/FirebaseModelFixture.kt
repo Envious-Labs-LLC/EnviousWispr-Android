@@ -36,6 +36,9 @@ internal object FirebaseModelFixture {
         stageModel(context, ModelManifest.parakeet, "firebase-parakeet-")
     }
 
+    /** The second speech engine (#644). */
+    fun stageCohereSmall(context: Context) = stageModel(context, ModelManifest.cohereSmall, "firebase-cohere-")
+
     private fun stageModel(context: Context, model: ModelDescriptor, tempPrefix: String) {
         val source = Files.createTempDirectory(context.cacheDir.toPath(), tempPrefix).toFile()
         val copied = mutableListOf<File>()

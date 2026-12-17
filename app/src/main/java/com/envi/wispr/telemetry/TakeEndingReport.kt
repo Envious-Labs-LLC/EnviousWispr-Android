@@ -15,7 +15,8 @@ internal fun recordTakeEnding(takeFacts: TakeFacts, reason: TerminalReason) {
     DebugSessionLog.log("Take terminal: ${reason.name} (${reason.result.wire}) start: $start")
     Telemetry.breadcrumb("take", "terminal", mapOf("take_id" to takeFacts.takeId, "reason" to reason.name, "result" to reason.result.wire))
     TelemetryChannels.defectOf(reason, takeFacts.asrFailure)?.let { defect ->
-        Telemetry.defect(defect, mapOf("take_id" to takeFacts.takeId, "reason" to reason.name, "asr_failure_reason" to takeFacts.asrFailure?.name))
+        Telemetry.defect(defect, mapOf("take_id" to takeFacts.takeId, "reason" to reason.name, "asr_failure_reason" to takeFacts.asrFailure?.name,
+            "asr_model_id" to takeFacts.speechRun?.modelId))
     }
     Telemetry.journal?.terminal(takeFacts.terminal(reason))
     Telemetry.takeEnded(takeFacts.takeId)

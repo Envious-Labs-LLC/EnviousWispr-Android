@@ -1,5 +1,6 @@
 package com.envi.wispr.ui
 
+import com.envi.wispr.asr.SpeechEngine
 import com.envi.wispr.processing.ProcessingPreference
 import com.envi.wispr.audio.InputDevicePick
 import com.envi.wispr.audio.RecordingSoundPairing
@@ -45,6 +46,8 @@ internal data class SessionPreferences(
     val showBluetoothTips: Boolean = true,
     /** #639: on means speech lets go before local polish loads; off means polish loads while the user speaks. */
     val memorySaver: Boolean = true,
+    /** The speech engine this take asks for (#644). */
+    val speechEngine: SpeechEngine = SpeechEngine.DEFAULT,
 ) {
     /** #621, #639: this take loads on-phone polish only after speech has let go, never beside it. */
     val deferLocalPolish: Boolean get() = memorySaver && policy is PolishPolicy.LocalS1
@@ -110,6 +113,7 @@ internal data class SettingsSnapshot(
     val keepEarbudsReady: Boolean = true,
     val speechProcessing: ProcessingPreference = ProcessingPreference.DEFAULT,
     val memorySaver: Boolean = true,
+    val speechEngine: SpeechEngine = SpeechEngine.DEFAULT,
 )
 
 /** The vocabulary reader's snapshot, the same shape: outcome and values together. */
@@ -233,6 +237,7 @@ internal class SessionPreferencesSource(
                             keepEarbudsReady = preferences.keepEarbudsReady,
                             speechProcessing = preferences.speechProcessing,
                             memorySaver = preferences.memorySaverOn(totalMemoryBytes),
+                            speechEngine = preferences.speechEngine,
                         ),
                     )
                     settingsAnswered.complete(Unit)
@@ -311,5 +316,6 @@ internal class SessionPreferencesSource(
             speechProcessing = start.settings.speechProcessing,
             showBluetoothTips = start.settings.showBluetoothTips,
             memorySaver = start.settings.memorySaver,
+            speechEngine = start.settings.speechEngine,
         )
 }

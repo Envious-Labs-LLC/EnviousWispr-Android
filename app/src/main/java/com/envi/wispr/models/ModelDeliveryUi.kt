@@ -33,7 +33,10 @@ internal fun modelUiState(
     removed: Boolean = false,
     /** The queued work requires Wi-Fi and the phone is not on Wi-Fi now (#108). */
     waitingForWifi: Boolean = false,
+    /** The unfinished work is a removal. It waits for a take in progress and offers no action, so nothing can cancel it half way. */
+    removing: Boolean = false,
 ): ModelUiState {
+    if (removing) return ModelUiState("Removing", ModelHealth.NOT_READY)
     val normalizedWork = workState?.uppercase()
     val normalizedProgress = progressState?.uppercase()
     val safeBytes = bytes.coerceAtLeast(0L)

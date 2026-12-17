@@ -81,6 +81,15 @@ class InsertionTextTest {
         assertEquals("don", InsertionText.smartPayload("'t", "don", 0, 0))
     }
 
+    /** #644. Chinese and Japanese put no space between sentences; Korean does. */
+    @Test
+    fun smartInsertionAddsNoSpaceBesideChineseOrJapanese() {
+        assertEquals("今日は晴れです。", InsertionText.smartPayload("", "今日は晴れです。", 0, 0))
+        assertEquals("明日も。", InsertionText.smartPayload("今日は晴れです。", "明日も。", 8, 8))
+        assertEquals("你好", InsertionText.smartPayload("他说世界", "你好", 2, 2))
+        assertEquals(" 안녕하세요 ", InsertionText.smartPayload("네", "안녕하세요", 1, 1))
+    }
+
     @Test
     fun smartInsertionDropsARepeatedWordAtTheLeftSeam() {
         val plan = InsertionText.smartPayloadPlan("see see", "see today", 7, 7)

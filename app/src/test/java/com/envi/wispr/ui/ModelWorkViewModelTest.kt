@@ -117,6 +117,8 @@ class ModelWorkViewModelTest {
     private val eg1Download = ModelDeliveryWorker.downloadWorkName(ModelManifest.eg1Micro)
     private val eg1Adoption = ModelDeliveryWorker.adoptionWorkName(ModelManifest.eg1Micro)
     private val parakeetDownload = ModelDeliveryWorker.downloadWorkName(ModelManifest.parakeet)
+    private val cohereDownload = ModelDeliveryWorker.downloadWorkName(ModelManifest.cohereSmall)
+    private val cohereAdoption = ModelDeliveryWorker.adoptionWorkName(ModelManifest.cohereSmall)
     private val parakeetAdoption = ModelDeliveryWorker.adoptionWorkName(ModelManifest.parakeet)
 
     @Before fun setUp() = Dispatchers.setMain(mainDispatcher)
@@ -283,7 +285,7 @@ class ModelWorkViewModelTest {
 
     /** Row 6: one refresh per new finished snapshot; the same snapshot twice gives one. MUTATION: drop `distinctUntilChanged`. */
     @Test fun oneRefreshPerNewFinishedSnapshot() = runTest {
-        listOf(s1Download, s1Adoption, eg1Download, eg1Adoption, parakeetDownload, parakeetAdoption).forEach { check(stream(it).tryEmit(emptyList())) }
+        listOf(s1Download, s1Adoption, eg1Download, eg1Adoption, parakeetDownload, parakeetAdoption, cohereDownload, cohereAdoption).forEach { check(stream(it).tryEmit(emptyList())) }
         val vm = viewModel()
         var signals = 0
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.finished.collect { signals++ } }
@@ -302,7 +304,7 @@ class ModelWorkViewModelTest {
 
     /** Row 6d: a finish later in a work chain signals, not only its first item. MUTATION: read only the first item. */
     @Test fun aFinishLaterInAChainSignals() = runTest {
-        listOf(s1Download, s1Adoption, eg1Download, eg1Adoption, parakeetDownload, parakeetAdoption).forEach { check(stream(it).tryEmit(emptyList())) }
+        listOf(s1Download, s1Adoption, eg1Download, eg1Adoption, parakeetDownload, parakeetAdoption, cohereDownload, cohereAdoption).forEach { check(stream(it).tryEmit(emptyList())) }
         val vm = viewModel()
         var signals = 0
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.finished.collect { signals++ } }

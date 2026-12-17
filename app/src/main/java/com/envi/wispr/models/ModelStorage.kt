@@ -19,6 +19,9 @@ internal object ModelStorage {
     /** A pinned revision this build can load is installed and verified (#108): the question for "can I dictate". */
     fun usable(context: Context, model: ModelDescriptor): ModelDescriptor? = ModelDeliveryStore(root(context)).usableDescriptor(model)
 
+    /** [usable] for screens: it does not re-read unchanged files or wait for a transfer. Never the check before loading a model. */
+    fun installed(context: Context, model: ModelDescriptor): ModelDescriptor? = ModelDeliveryStore(root(context)).installedDescriptor(model)
+
     /**
      * Ensures [directory] exists without racing concurrent callers (#502): calls `mkdirs()` directly and checks
      * `isDirectory` afterwards, so a second caller whose `mkdirs()` returns false because another worker created

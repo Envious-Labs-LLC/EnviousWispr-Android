@@ -74,6 +74,8 @@ internal class AsrQualificationIpc(
         override fun onResult(text: String?) = finish(Reply.Words(text))
         override fun onError(message: String?) = finish(Reply.Failure(null))
         override fun onFailure(reason: Int, detail: String?) = finish(Reply.Failure(reason))
+        override fun onEngineResult(text: String?, modelId: String?, start: String?, fallback: String?, loadMs: Long, decodeMs: Long, repeatStops: Int, limitHits: Int) = onResult(text)
+        override fun onEngineFailure(reason: Int, detail: String?, modelId: String?, start: String?, fallback: String?, loadMs: Long) = onFailure(reason, detail)
         fun words(clip: AsrQualificationInputs.Clip, step: AsrQualificationBudget.Step): String {
             step.await(done, "complete speech callback")
             val text = (reply.get() as? Reply.Words)?.text

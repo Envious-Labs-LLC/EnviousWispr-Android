@@ -211,6 +211,8 @@ class DictionaryPipelineBench {
             override fun onResult(text: String?) { result.complete(text.orEmpty()) }
             override fun onError(message: String?) { result.completeExceptionally(IllegalStateException("speech error")) }
             override fun onFailure(reason: Int, detail: String?) { result.completeExceptionally(IllegalStateException("speech failure $reason")) }
+            override fun onEngineResult(text: String?, modelId: String?, start: String?, fallback: String?, loadMs: Long, decodeMs: Long, repeatStops: Int, limitHits: Int) = onResult(text)
+            override fun onEngineFailure(reason: Int, detail: String?, modelId: String?, start: String?, fallback: String?, loadMs: Long) = onFailure(reason, detail)
         })
         return withTimeout(30_000) { result.await() }.trim()
     }

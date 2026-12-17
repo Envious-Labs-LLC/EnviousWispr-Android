@@ -38,6 +38,7 @@ internal object SentryBootstrap {
     const val TAG_BUILD_TYPE = "app.build_type"
     const val TAG_DISTINCT_ID = "analytics.distinct_id"
     const val TAG_TAKE_ID = "dictation.take_id"
+    const val TAG_ASR_MODEL = "asr.model"
     const val TAG_IDENTITY = "error.identity"
 
     fun start(context: Context, dsn: String, config: TelemetryConfig, installId: String?) {
@@ -190,6 +191,9 @@ internal object SentryBootstrap {
         val deviceTier = (event.getExtra("device_tier") as? String)
             ?.takeIf { SentrySchema.judge("device.tier", it) is SentrySchema.Verdict.Keep }
         if (deviceTier != null) event.setTag("device.tier", deviceTier)
+        val speechModel = (event.getExtra("asr_model_id") as? String)
+            ?.takeIf { SentrySchema.judge(TAG_ASR_MODEL, it) is SentrySchema.Verdict.Keep } ?: Telemetry.currentSpeechModel()
+        if (speechModel != null) event.setTag(TAG_ASR_MODEL, speechModel)
         event.tags?.let { tags -> event.tags = judged(tags).mapValues { (_, v) -> v.toString() }.toMutableMap() }
         event.extras?.let { extras -> event.extras = judged(extras).toMutableMap() }
         sanitizeContexts(event.contexts)

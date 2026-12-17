@@ -87,6 +87,7 @@ class TelemetryContractsTest {
             "capture_still_running_after_stop" to "capture.still_running_after_stop",
             "capture_release_wedged" to "capture.release_wedged",
             "asr_decode_failed" to "asr.decode_failed",
+            "asr_engine_open_failed" to "asr.engine_open_failed",
             "asr_over_limit" to "asr.over_limit",
             "cleanup_recovered" to "polish.cleanup_recovered",
             "local_polish_failed" to "polish.local_failed",

@@ -51,6 +51,7 @@ internal object ModelManifest {
     private const val s1Repo = "superwhisper/s1-mini-GGUF"
     private const val s1Revision = "34add00a48a2e5d24e5a4ee5405a99620a3a240c"
     private const val eg1Revision = "eg1-micro-1.0-g3d-mnn-b32"
+    private const val COHERE_SMALL_REVISION = "518f586046076b8a28a246325b7f27f8c1add377"
     private const val DICTIONARY_LEARNING_REVISION = "fe87cdf8defeb5d242d7318ab5a6f4088dfd0ef5"
     private const val DICTIONARY_CHECK_S1_REVISION = "0bb4dd4aa43c7ca37c8dd4e48be97842b143bcf6"
     private const val DICTIONARY_CHECK_MICRO_REVISION = "d370abf6eb9edd40bbab244620edc27025985be9"
@@ -76,6 +77,31 @@ internal object ModelManifest {
         ModelFile("decoder_joint-model.int8.onnx", 18203490, "667ffde2242a560923cba6bc7f69ef03d736f8a36ca9588f2e6f9fa818cf2fc1", hosted("parakeet-ultra", parakeetRevision, "decoder_joint-model.int8.onnx")),
         ModelFile("vocab.txt", 93939, "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d", hosted("parakeet-ultra", parakeetRevision, "vocab.txt"), resolve(parakeetRepo, parakeetRevision, "vocab.txt")),
     ))
+    /**
+     * The optional second speech engine (#644): Cohere Transcribe 2 Nano (450M, 14 languages) with a 4-bit encoder and an int8
+     * decoder, decoded by `CohereEngine`. The weights are the published ONNX conversions unchanged; the graph files only had
+     * their weight file names rewritten to share one folder, so our host is the one source. The revision is the SHA-1 of the
+     * sorted `name sha256` lines (`ModelManifestTest`). Never in [ONBOARDING]: it downloads only when picked.
+     */
+    val cohereSmall = ModelDescriptor(
+        id = "cohere-small",
+        engineId = "onnxruntime",
+        displayName = "Cohere Small",
+        creator = "Cohere Labs",
+        license = "Apache License 2.0",
+        notice = "THIRD_PARTY_NOTICES.txt",
+        pinnedRevision = COHERE_SMALL_REVISION,
+        files = listOf(
+            ModelFile("nano-cache-init.onnx", 12_135L, "c6c99aed25f5dc0e0fb6e1d8515dcdb636169baa31408b798a0675ab9429db7e", hosted("cohere-small", COHERE_SMALL_REVISION, "nano-cache-init.onnx")),
+            ModelFile("nano-cache-init.onnx.data", 4_874_240L, "dd3593f02f13bdce47c0c2be0ec510dc55cc22c811b76e6c7292ec7f773187ab", hosted("cohere-small", COHERE_SMALL_REVISION, "nano-cache-init.onnx.data")),
+            ModelFile("nano-decoder.onnx", 235_738L, "7f6fe575593ccd5b3cf1edc264f02a33b406db86c718ea949cc8c3ffa9fd5b09", hosted("cohere-small", COHERE_SMALL_REVISION, "nano-decoder.onnx")),
+            ModelFile("nano-decoder.onnx.data", 142_659_584L, "71b41f9a8fc277cb8a7b84960341ade869e37b64f9707d37a914aab3163d3ae6", hosted("cohere-small", COHERE_SMALL_REVISION, "nano-decoder.onnx.data")),
+            ModelFile("nano-encoder.onnx", 531_124L, "7991ad2e8964eb368a067ba4083e1ef26b78c1b0dcd0c9f50384185e28643c88", hosted("cohere-small", COHERE_SMALL_REVISION, "nano-encoder.onnx")),
+            ModelFile("nano-encoder.onnx.data", 339_908_608L, "1d7d711fcf022efc109bc9bc76b683fb4dba174cc4af4b61cfe3155ff1b0b8f1", hosted("cohere-small", COHERE_SMALL_REVISION, "nano-encoder.onnx.data")),
+            ModelFile("nano-frontend.f32", 133_184L, "9146ac7cbdcc9daa9d28e4ef7ee9959b44a6990a30e8af2698ead4ab49176f9f", hosted("cohere-small", COHERE_SMALL_REVISION, "nano-frontend.f32")),
+            ModelFile("nano-vocab.txt", 118_276L, "658f83146a74e2735e671067333ec33ae7c1134486f5b3586ca7079954dd5fd3", hosted("cohere-small", COHERE_SMALL_REVISION, "nano-vocab.txt")),
+        ),
+    )
     val s1 = ModelDescriptor("s1-mini", "llama.cpp", "S1-mini", "Superwhisper", "Apache License 2.0", "THIRD_PARTY_NOTICES.txt", s1Revision, listOf(
         ModelFile("s1-mini-q4_k_m.gguf", 484219808, "3b41ebe2502cbd03e811d5d16b022f5ab551eda58d62597d152f89535003c634", hosted("s1", s1Revision, "s1-mini-q4_k_m.gguf"), resolve(s1Repo, s1Revision, "s1-mini-q4_k_m.gguf")),
     ))
@@ -160,7 +186,7 @@ internal object ModelManifest {
 
     val ONBOARDING = listOf(parakeet, s1)
     val LOCAL_POLISH = listOf(s1, eg1Micro)
-    val all = listOf(parakeet, s1, eg1Micro) + DICTIONARY
+    val all = listOf(parakeet, cohereSmall, s1, eg1Micro) + DICTIONARY
 
     fun localPolish(id: String?): ModelDescriptor = LOCAL_POLISH.firstOrNull { it.id == id } ?: s1
 }

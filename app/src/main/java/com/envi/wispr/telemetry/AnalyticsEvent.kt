@@ -123,6 +123,8 @@ internal sealed class AnalyticsEvent(val name: String) {
         val polishWaitMs: Long? = null,
         val deviceTier: com.envi.wispr.device.DeviceTier? = null,
         val memoryMode: String? = null,
+        val asrModelRequested: String? = null,
+        val speechRun: com.envi.wispr.asr.SpeechRunFacts? = null,
     ) : AnalyticsEvent("dictation.terminal") {
         override fun properties(): Map<String, Any?> = mapOf(
             "take_id" to takeId,
@@ -155,6 +157,14 @@ internal sealed class AnalyticsEvent(val name: String) {
             "bind_requested_ms" to bindRequestedMs,
             "live_received_ms" to liveReceivedMs,
             "memory_mode" to memoryMode,
+            "asr_model_requested" to asrModelRequested,
+            "asr_model_id" to speechRun?.modelId,
+            "asr_fallback" to speechRun?.fallback?.wire,
+            "asr_start" to speechRun?.start?.wire,
+            "asr_load_ms" to speechRun?.loadMs,
+            "asr_decode_ms" to speechRun?.decodeMs,
+            "asr_repeat_stops" to speechRun?.repeatStops,
+            "asr_limit_hits" to speechRun?.limitHits,
         ) + localPolishProperties(polishDiagnostics, polishWaitMs, deviceTier)
     }
 

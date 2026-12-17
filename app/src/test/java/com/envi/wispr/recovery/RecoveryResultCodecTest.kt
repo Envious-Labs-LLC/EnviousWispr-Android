@@ -76,4 +76,15 @@ class RecoveryResultCodecTest {
         assertThrows(RecoveryResultException::class.java) { RecoveryResultCodec.encode(value.copy(rawText = "x".repeat(65_537))) }
         assertThrows(RecoveryResultException::class.java) { RecoveryResultCodec.decode("EWR-RESULT-1:" + "A".repeat(220_001), replay) }
     }
+
+    /** #644. MUTATION: check the recipe and the model separately. */
+    @Test fun eitherEnginesOwnPairIsAcceptedAndAMixIsRefused() {
+        val cohere = RecoveryModelIdentity.loaded(com.envi.wispr.asr.SpeechEngine.COHERE_SMALL, com.envi.wispr.models.ModelManifest.cohereSmall)
+        val decoded = RecoveryResultCodec.decode(RecoveryResultCodec.encode(value.copy(model = cohere)), replay)
+        assertEquals("Cohere Small", decoded.model.displayName)
+        for (mixed in listOf(cohere.copy(recipeId = model.recipeId), model.copy(recipeId = cohere.recipeId), cohere.copy(pinnedRevision = model.pinnedRevision))) {
+            val wire = RecoveryResultCodec.encode(value.copy(model = mixed))
+            assertThrows(RecoveryResultException::class.java) { RecoveryResultCodec.decode(wire, replay) }
+        }
+    }
 }

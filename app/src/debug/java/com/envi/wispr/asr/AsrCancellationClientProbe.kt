@@ -28,6 +28,8 @@ class AsrCancellationClientProbe : Service() {
         override fun onResult(text: String?) { }
         override fun onError(message: String?) { }
         override fun onFailure(reason: Int, detail: String?) { }
+        override fun onEngineResult(text: String?, modelId: String?, start: String?, fallback: String?, loadMs: Long, decodeMs: Long, repeatStops: Int, limitHits: Int) { }
+        override fun onEngineFailure(reason: Int, detail: String?, modelId: String?, start: String?, fallback: String?, loadMs: Long) { }
     }
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {

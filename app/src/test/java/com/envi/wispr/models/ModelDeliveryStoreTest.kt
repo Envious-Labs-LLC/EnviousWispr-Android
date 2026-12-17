@@ -553,6 +553,68 @@ class ModelDeliveryStoreTest {
         } finally { root.deleteRecursively() }
     }
 
+    // ---- #644: a screen's answer is immediate, and still refuses changed files
+
+    /** REVERT: answer `installedDescriptor` under the transfer's lock; the screen then waits out the whole download. */
+    @Test fun aScreenLearnsWhatIsInstalledWhileAModelDownloads() {
+        val root = Files.createTempDirectory("screen-answer").toFile()
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val executor = java.util.concurrent.Executors.newFixedThreadPool(2)
+        val previous = descriptor(oldBytes, R1)
+        val current = descriptor(newBytes, R2).copy(previous = listOf(previous))
+        fun blocked() = executor.submit<DownloadStatus> {
+            ModelDeliveryStore(root).download(current, ModelTransport { _, _ ->
+                entered.countDown(); check(release.await(30, java.util.concurrent.TimeUnit.SECONDS))
+                TransportResponse(ByteArrayInputStream(newBytes), false)
+            })
+        }
+        fun answer() = executor.submit<ModelDescriptor?> { ModelDeliveryStore(root).installedDescriptor(current) }.get(10, java.util.concurrent.TimeUnit.SECONDS)
+        try {
+            assertEquals("nothing installed yet", null, answer())
+            assertEquals(DownloadState.READY, ModelDeliveryStore(root).download(previous, ModelTransport { _, _ -> TransportResponse(ByteArrayInputStream(oldBytes), false) }).state)
+            val update = blocked()
+            assertTrue(entered.await(10, java.util.concurrent.TimeUnit.SECONDS))
+            assertEquals("the installed revision, during its update", previous, answer())
+            release.countDown()
+            assertEquals(DownloadState.READY, update.get(10, java.util.concurrent.TimeUnit.SECONDS).state)
+            assertEquals("the new revision, as soon as it is in place", current, answer())
+        } finally { release.countDown(); executor.shutdownNow(); root.deleteRecursively() }
+    }
+
+    /** REVERT: remember an adoption as checked; only its sources were hashed, so a damaged copy would read as installed. */
+    @Test fun anAdoptedCopyIsCheckedBeforeAScreenTrustsIt() {
+        val root = Files.createTempDirectory("adopted-copy").toFile()
+        val legacy = Files.createTempDirectory("legacy-copy").toFile()
+        try {
+            val model = descriptor(newBytes, R2)
+            java.io.File(legacy, "model.bin").writeBytes(newBytes)
+            val store = ModelDeliveryStore(root)
+            val adopted = store.adoptExisting(model, legacy) { mutation ->
+                java.io.File(root, ".demo.adopt/model.bin").writeBytes(ByteArray(newBytes.size) { 'x'.code.toByte() })
+                mutation()
+            }
+            assertEquals(DownloadState.READY, adopted.state)
+            assertEquals(null, store.installedDescriptor(model))
+        } finally { root.deleteRecursively(); legacy.deleteRecursively() }
+    }
+
+    /** REVERT: trust a remembered check without comparing the installation stamp. */
+    @Test fun aRememberedCheckEndsWhenTheFilesChange() {
+        val root = Files.createTempDirectory("remembered").toFile()
+        try {
+            val model = descriptor(newBytes, R2)
+            val store = ModelDeliveryStore(root)
+            assertEquals(DownloadState.READY, store.download(model, ModelTransport { _, _ -> TransportResponse(ByteArrayInputStream(newBytes), false) }).state)
+            assertEquals(model, store.installedDescriptor(model))
+            val file = java.io.File(root, "demo/model.bin")
+            assertTrue(file.delete()); file.writeBytes(ByteArray(newBytes.size) { 'x'.code.toByte() })
+            assertEquals("same size, different bytes", null, store.installedDescriptor(model))
+            assertTrue(store.remove(model))
+            assertEquals("removed", null, store.installedDescriptor(model))
+        } finally { root.deleteRecursively() }
+    }
+
     /** The current revision wins when both would verify: current first. */
     @Test fun theCurrentRevisionIsPreferred() {
         val root = Files.createTempDirectory("current-first").toFile()

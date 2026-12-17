@@ -137,6 +137,33 @@ internal class ModelDeliveryStore(
         (listOf(model) + model.previous).firstOrNull { verifies(finalDirectory(model), it) }
     }
 
+    /**
+     * [usableDescriptor] for screens (#644): a full check in this process stands while the files keep their
+     * [installationStamp], and a missing model answers at once. So a screen neither re-reads gigabytes after every change
+     * nor waits for the transfer that holds this model's lock. Loading a model still takes the full check.
+     */
+    fun installedDescriptor(model: ModelDescriptor): ModelDescriptor? {
+        val final = finalDirectory(model)
+        if (!Files.exists(final.toPath(), LinkOption.NOFOLLOW_LINKS)) return null
+        return remembered(model) ?: synchronized(lock(model)) {
+            // Asked again: another screen's check may have finished while this one waited.
+            remembered(model) ?: (listOf(model) + model.previous).firstOrNull { candidate ->
+                val before = stampOf(candidate)
+                verifies(final, candidate).also { if (it) remember(candidate, before) }
+            }
+        }
+    }
+
+    private fun remembered(model: ModelDescriptor): ModelDescriptor? = FULLY_CHECKED[finalDirectory(model).canonicalPath]
+        ?.takeIf { (it.model == model || it.model in model.previous) && stampOf(it.model) == it.stamp }?.model
+
+    /** Keeps a full check only when the files did not change under it. Call holding the model's lock. */
+    private fun remember(model: ModelDescriptor, before: String?) {
+        if (before != null && stampOf(model) == before) FULLY_CHECKED[finalDirectory(model).canonicalPath] = Checked(model, before)
+    }
+
+    private class Checked(val model: ModelDescriptor, val stamp: String)
+
     /** [directory] holds exactly [model]'s files plus its receipt, every size and hash matching. */
     private fun verifies(directory: File, model: ModelDescriptor): Boolean {
         val receipt = File(directory, RECEIPT)
@@ -222,20 +249,22 @@ internal class ModelDeliveryStore(
     }
 
     /** Cheap installation identity for reusing an already verified native instance. Not first-load verification. */
-    fun installationStamp(model: ModelDescriptor): String? = synchronized(lock(model)) {
+    fun installationStamp(model: ModelDescriptor): String? = synchronized(lock(model)) { stampOf(model) }
+
+    private fun stampOf(model: ModelDescriptor): String? = runCatching {
         val directory = finalDirectory(model)
         val receipt = File(directory, RECEIPT)
         val names = directory.listFiles()?.map { it.name }?.toSet()
         if (!model.isAvailable || Files.isSymbolicLink(directory.toPath()) || names != model.files.map { it.name }.toSet() + RECEIPT ||
-            !receipt.isFile || receipt.readText() != receiptText(model)) return null
+            !receipt.isFile || receipt.readText() != receiptText(model)) return@runCatching null
         val parts = model.files.map { entry ->
             val file = File(directory, entry.name)
-            if (!file.isFile || Files.isSymbolicLink(file.toPath()) || file.length() != entry.expectedBytes) return null
+            if (!file.isFile || Files.isSymbolicLink(file.toPath()) || file.length() != entry.expectedBytes) return@runCatching null
             val attributes = Files.readAttributes(file.toPath(), java.nio.file.attribute.BasicFileAttributes::class.java)
             "${entry.name}:${attributes.fileKey()}:${attributes.lastModifiedTime()}:${attributes.size()}"
         }
         receiptText(model) + "|" + parts.joinToString("|")
-    }
+    }.getOrNull() // Files can be renamed away mid-read when no lock is held.
 
     /** True when an admitted model belongs to an older pinned manifest revision. */
     fun needsUpdate(model: ModelDescriptor): Boolean = runCatching {
@@ -262,7 +291,7 @@ internal class ModelDeliveryStore(
         val staging = File(root, ".${model.id}.download")
         // A revision an earlier attempt finished but could not apply (#108): nothing to fetch, only the admission.
         if (verifies(staging, model)) {
-            return try { admitStaged(model, staging, admission) } catch (e: IOException) {
+            return try { admitStaged(model, staging, stagedFilesHashed = true, admission) } catch (e: IOException) {
                 DownloadStatus(DownloadState.FAILED, total, total, message = "model download interrupted", reason = DeliveryFailureReason.of(e))
             }
         }
@@ -379,7 +408,7 @@ internal class ModelDeliveryStore(
             // leave enough identity to reuse the verified files on the next attempt (#493).
             File(staging, RECEIPT).writeText(receiptText(model))
             if (!stamp.delete()) throw ModelDeliveryException(DeliveryFailureReason.STAGING_FAILED, "could not finalize staging verification")
-            admitStaged(model, staging, admission)
+            admitStaged(model, staging, stagedFilesHashed = true, admission)
         } catch (e: IOException) {
             // Transport and storage interruptions keep the .part file for a later range resume. The
             // reason is read off the exception, which was typed where the cause was decided (#176).
@@ -389,7 +418,7 @@ internal class ModelDeliveryStore(
     }
 
     /** The complete [staging] folder replaces final through [admission]; STAGED when the admission could not run now. */
-    private fun admitStaged(model: ModelDescriptor, staging: File, admission: (mutation: () -> Boolean) -> Boolean?): DownloadStatus {
+    private fun admitStaged(model: ModelDescriptor, staging: File, stagedFilesHashed: Boolean, admission: (mutation: () -> Boolean) -> Boolean?): DownloadStatus {
         val total = model.files.sumOf { it.expectedBytes }
         val admitted = admission {
             onInstalledFilesChanging(model)
@@ -402,6 +431,8 @@ internal class ModelDeliveryStore(
                 throw ModelDeliveryException(DeliveryFailureReason.ADMISSION_FAILED, "could not admit model atomically")
             }
             ModelTree.delete(old)
+            // A rename keeps the identity of the files that were hashed.
+            if (stagedFilesHashed) remember(model, stampOf(model))
             true
         } ?: return DownloadStatus(DownloadState.STAGED, total, total)
         return if (admitted) DownloadStatus(DownloadState.READY, total, total) else DownloadStatus(DownloadState.STAGED, total, total)
@@ -499,8 +530,8 @@ internal class ModelDeliveryStore(
                 Files.copy(source.toPath(), File(staging, entry.name).toPath())
             }
             File(staging, RECEIPT).writeText(receiptText(model))
-            // The same gated admission as a download (#108); after STAGED, a later attempt copies again.
-            admitStaged(model, staging, admission)
+            // The sources were hashed, not these copies. The same gated admission as a download (#108); after STAGED, a later attempt copies again.
+            admitStaged(model, staging, stagedFilesHashed = false, admission)
         } catch (_: IOException) {
             ModelTree.delete(staging)
             DownloadStatus(DownloadState.FAILED, message = "legacy model adoption failed")
@@ -518,6 +549,8 @@ internal class ModelDeliveryStore(
         const val RECEIPT = ".verified-receipt"
         /** Which manifest revision the staging partials belong to. Staging-only; never admitted. */
         const val STAGING_REVISION = ".staging-revision"
+        /** This process's full checks, by final folder. Never persisted, so each start checks again. */
+        val FULLY_CHECKED = java.util.concurrent.ConcurrentHashMap<String, Checked>()
     }
 
     private fun quarantine(staging: File, stamp: Long) {

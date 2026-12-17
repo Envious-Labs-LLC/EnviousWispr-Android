@@ -197,7 +197,7 @@ class HistoryWriteQueueTest {
         val held = HeldQueue(capacity = 2, ordinaryLimit = 1)
         held.hold("held")
         val history = com.envi.wispr.ui.TakeHistory(held.queue)
-        val draft = history.insertDraft("take-1", 1_000L)
+        val draft = history.insertDraft("take-1", 1_000L, speechEngine = "Parakeet")
         val cause = kotlinx.coroutines.runBlocking {
             kotlinx.coroutines.withTimeout(2_000L) { runCatching { draft.await() }.exceptionOrNull() }
         }
@@ -233,7 +233,7 @@ class HistoryWriteQueueTest {
         )
         val slot = com.envi.wispr.ui.SaveSlot()
         val publication = com.envi.wispr.ui.Publication(
-            finalText = "Words.", engine = "Fake", originalText = "words", latencyMs = 0L, durationMs = 1L, captureDevice = "",
+            speechEngine = "Parakeet", finalText = "Words.", engine = "Fake", originalText = "words", latencyMs = 0L, durationMs = 1L, captureDevice = "",
             polishFacts = com.envi.wispr.polish.PolishPublicationFacts.from(com.envi.wispr.polish.PolishReason.POLISHED, 0, com.envi.wispr.polish.PolishContext.Off),
         )
         finalizer.enqueueSave(com.envi.wispr.ui.TakeHistory(held.queue), publication, slot, "take-1")

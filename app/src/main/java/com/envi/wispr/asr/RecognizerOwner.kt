@@ -26,7 +26,8 @@ internal class RecognizerOwner<R : Any>(
     @Volatile private var ready = false
     /** Native worker only. No global model singleton and no owner-owned executor shutdown. */
     private var recognizer: R? = null
-    private class Loader<T>(val boundMs: Long, val open: () -> T?)
+    /** How to open a model, and which open model already answers the demand (#644). */
+    class Loader<T>(val boundMs: Long, val fits: (T) -> Boolean = { true }, val open: () -> T?)
     /** The open the service handed [load]; a [use] that finds no model retries through it (#562). */
     @Volatile private var loader: Loader<R>? = null
     /** Finished load attempts. Written by the worker alone; read at demand time to coalesce attempts. */
@@ -60,8 +61,9 @@ internal class RecognizerOwner<R : Any>(
      * failed open (no verified model yet, a throw, a null) left every take on `MODEL_NOT_LOADED` for the life of the
      * process, and the keep-alive (#37) can hold that process for good.
      */
-    fun load(boundMs: Long, open: () -> R?) {
-        val loader = Loader(boundMs, open)
+    fun load(boundMs: Long, open: () -> R?) = load(Loader(boundMs, open = open))
+
+    fun load(loader: Loader<R>) {
         this.loader = loader
         attempt(loader)
     }
@@ -73,17 +75,20 @@ internal class RecognizerOwner<R : Any>(
      * never in a loop. Admission refusal after close and the in-worker [life] checks keep a load out of a closed owner.
      * [mayOpen] is read on the worker immediately before the open, so a request cancelled while queued never parks the
      * worker on a model open; a skipped attempt is not counted, so it cannot use up a live request's retry.
+     * A model that does not fit the demand is freed BEFORE the next one opens, so two are never in memory together (#644).
      */
     private fun attempt(loader: Loader<R>, mayOpen: () -> Boolean = { true }) {
         val asked = loadsFinished
         generation.enqueue {
-            if (life != Life.Open || recognizer != null || loadsFinished != asked) return@enqueue
+            val current = recognizer
+            if (life != Life.Open || if (current != null) loader.fits(current) else loadsFinished != asked) return@enqueue
             var opened = false
             try {
                 watchdog.guard(loader.boundMs, "the model load") {
                     if (life == Life.Open && mayOpen()) {
                         opened = true
-                        recognizer = loader.open()
+                        if (current != null) replace(current)
+                        if (current == null || (life == Life.Open && mayOpen())) recognizer = loader.open()
                         // Under the close lock: once close() has cleared readiness, a late open cannot set it again.
                         synchronized(lock) { ready = life == Life.Open && recognizer != null }
                     }
@@ -98,10 +103,18 @@ internal class RecognizerOwner<R : Any>(
         }
     }
 
-    /** [allowed] is the caller's own admission (a revoked recovery), read with the request's before any model open. */
-    fun use(boundMs: Long, request: AsrRequest, allowed: () -> Boolean = { true }, work: (R?) -> () -> Unit) {
+    private fun replace(current: R) {
+        synchronized(lock) { ready = false }
+        recognizer = null
+        try { free(current) } catch (failure: Throwable) {
+            throw if (failure is AsrCleanupFailure) failure else AsrCleanupFailure(failure)
+        }
+    }
+
+    /** [demand] names the model this request wants; without one it uses whatever is open. [allowed] is the caller's own admission (a revoked recovery), read with the request's before any model open. */
+    fun use(boundMs: Long, request: AsrRequest, allowed: () -> Boolean = { true }, demand: Loader<R>? = null, work: (R?) -> () -> Unit) {
         // Queued AHEAD of the work on the same FIFO worker, so the work reads the model this attempt opened.
-        if (!ready) loader?.let { attempt(it) { request.canStartModelLoad() && allowed() } }
+        (demand ?: loader.takeIf { !ready })?.let { attempt(it) { request.canStartModelLoad() && allowed() } }
         val admitted = generation.enqueue {
             if (!request.claim(boundMs)) return@enqueue
             try {

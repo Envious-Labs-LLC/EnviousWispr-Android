@@ -1,6 +1,8 @@
 package com.envi.wispr.telemetry
 
 import com.envi.wispr.asr.AsrFailureReason
+import com.envi.wispr.asr.SpeechEngine
+import com.envi.wispr.asr.SpeechRunFacts
 import com.envi.wispr.audio.InputRouteKind
 import com.envi.wispr.audio.InputRouteReason
 import com.envi.wispr.polish.PolishPolicy
@@ -41,6 +43,22 @@ internal class TakeOutcomeRecorder(
     /** #639: how this take will load its models, before anything binds, so an early failure still carries it. */
     fun memoryModeFrozen(policy: PolishPolicy, memorySaver: Boolean) {
         facts.memoryMode = TakeFacts.memoryModeToken(policy, memorySaver)
+    }
+
+    /** #644: the engine this take asks for, before anything binds, so an ending without an answer still carries it. */
+    fun speechEngineFrozen(engine: SpeechEngine) {
+        facts.asrModelRequested = engine.descriptor.id
+    }
+
+    /**
+     * #644: what answered. A model that would not open is our defect, raised once per open: a warm take repeats the
+     * fallback as a fact, never as a second report.
+     */
+    fun speechRan(run: SpeechRunFacts) {
+        facts.speechRun = run
+        if (run.fallback == SpeechRunFacts.Fallback.OPEN_FAILED && run.start != SpeechRunFacts.Start.WARM) {
+            defect(AppDefect.AsrEngineOpenFailed, mapOf("take_id" to takeId, "asr_model_id" to facts.asrModelRequested))
+        }
     }
 
     fun bindRequested(sinceAcceptedMs: Long) {

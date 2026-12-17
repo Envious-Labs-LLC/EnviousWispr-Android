@@ -1,5 +1,6 @@
 package com.envi.wispr.ui
 
+import com.envi.wispr.asr.SpeechEngine
 import com.envi.wispr.history.HistoryRow
 import com.envi.wispr.history.WriteKind
 import com.envi.wispr.history.HistoryQueueFullException
@@ -56,7 +57,7 @@ internal class TakeHistory(private val historyWrites: HistoryWriteQueue?) : Hist
      * ownership, so destroy cannot cancel it and every later write of the row is queued behind it. The id
      * comes back through the returned deferred.
      */
-    fun insertDraft(takeId: String, createdAtMs: Long): CompletableDeferred<Long> {
+    fun insertDraft(takeId: String, createdAtMs: Long, speechEngine: String): CompletableDeferred<Long> {
         val draft = CompletableDeferred<Long>()
         draftCreation = draft
         val admitted = historyWrites?.enqueue("draft insert", WriteKind.ORDINARY) { repository ->
@@ -67,7 +68,7 @@ internal class TakeHistory(private val historyWrites: HistoryWriteQueue?) : Hist
                         finalText = "",
                         createdAtMs = createdAtMs,
                         durationMs = 0L,
-                        speechEngine = "Parakeet",
+                        speechEngine = speechEngine,
                         polishEngine = PolishEngineLabels.NOT_RECORDED,
                         polishLatencyMs = 0L,
                         insertionResult = "pending",
@@ -212,6 +213,8 @@ internal class Publication(
     /** `host.elapsedRealtimeMs()` when the owner accepted the take; 0 means unknown, and no end-to-end is written. */
     val acceptedAtMs: Long = 0L,
     val snippetWordSpacing: Boolean? = null,
+    /** `SpeechEngine.historyName` of the engine that ran (#644). */
+    val speechEngine: String,
 )
 
 /** Where a delivered take's words went, as the owner logs it; [clipboard] is the measured copy, when one was made. */
@@ -330,7 +333,7 @@ internal class SessionFinalizer(
     ) {
         // Written ahead of everything else (#288): until History answers SAVED, the words are also on this phone.
         history.rescueOutcome = { rescuedWords.outcome(takeId) }
-        history.rescue = rescuedWords.keep(takeId, publication.finalText, saved, publication.snippetWordSpacing)
+        history.rescue = rescuedWords.keep(takeId, publication.finalText, saved, publication.snippetWordSpacing, SpeechEngine.ofHistoryName(publication.speechEngine))
         // Taken IMMEDIATELY before the enqueue (#304), so the refusal path has it too.
         val enqueuedAtMs = host.elapsedRealtimeMs()
         val admitted = historyWrites.enqueue("finalize", WriteKind.TERMINAL) { repository ->
@@ -342,7 +345,7 @@ internal class SessionFinalizer(
                             id = existingId,
                             originalText = publication.originalText,
                             finalText = publication.finalText,
-                            speechEngine = "Parakeet",
+                            speechEngine = publication.speechEngine,
                             polishEngine = publication.engine,
                             polishLatencyMs = publication.latencyMs,
                             insertionResult = "pending",
@@ -488,7 +491,7 @@ internal class SessionFinalizer(
                 finalText = publication.finalText,
                 createdAtMs = System.currentTimeMillis(),
                 durationMs = publication.durationMs,
-                speechEngine = "Parakeet",
+                speechEngine = publication.speechEngine,
                 polishEngine = publication.engine,
                 polishLatencyMs = publication.latencyMs,
                 insertionResult = "pending",

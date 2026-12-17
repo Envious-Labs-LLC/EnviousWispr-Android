@@ -159,7 +159,7 @@ internal fun workUiState(info: WorkInfo?, ready: Boolean, model: com.envi.wispr.
         !store.finalDirectory(model).exists()
     val waitingForWifi = info?.state == WorkInfo.State.ENQUEUED &&
         com.envi.wispr.models.ModelDownloadPolicy.requiresWifi(info.constraints) && !com.envi.wispr.models.ModelDownloadPolicy.onWifi(context)
-    return modelUiState(ready, info?.state?.name, progressState, bytes, total, reason, controls.name, stale, removed, waitingForWifi)
+    return modelUiState(ready, info?.state?.name, progressState, bytes, total, reason, controls.name, stale, removed, waitingForWifi, removing = info != null && ModelDeliveryWorker.isRemoving(info))
 }
 
 internal fun preferredModelWork(download: List<WorkInfo>, adoption: List<WorkInfo>): WorkInfo? {

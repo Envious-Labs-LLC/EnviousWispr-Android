@@ -201,6 +201,9 @@ class VoicePipelineDeviceTest {
                     asrError = "typed failure $reason on a legacy request"
                     asrFinished.countDown()
                 }
+
+                override fun onEngineResult(text: String?, modelId: String?, start: String?, fallback: String?, loadMs: Long, decodeMs: Long, repeatStops: Int, limitHits: Int) = onFailure(-1, null)
+                override fun onEngineFailure(reason: Int, detail: String?, modelId: String?, start: String?, fallback: String?, loadMs: Long) = onFailure(reason, detail)
             })
             assertTrue("ASR callback timed out", asrFinished.await(30, TimeUnit.SECONDS))
             assertTrue("ASR returned no text: $asrError", rawText.isNotBlank())

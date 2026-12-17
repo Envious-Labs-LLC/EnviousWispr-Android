@@ -48,6 +48,7 @@ class PostHogSchemaTest {
         "live_received_ms", "latency_ms", "recovered", "opened",
         "polish_queue_ms", "polish_generation_ms", "polish_last_load_ms", "polish_last_load_age_ms",
         "polish_last_load_major_faults", "polish_wait_ms", "polish_parts", "polish_parts_done",
+        "asr_load_ms", "asr_decode_ms", "asr_repeat_stops", "asr_limit_hits",
         "is_fresh_install", "models_ready", "accessibility_granted", "mic_granted", "onboarding_complete",
         "custom_words_count", "test_lab", "service_bound", "a11y_shortcut_on", "battery_unrestricted", "background_restricted",
         "elapsed_s", "duration_s", "first_run", "referral_click_s", "referral_install_s",
@@ -60,8 +61,8 @@ class PostHogSchemaTest {
         assertEquals("the two lists are disjoint", emptySet<String>(), numberOrBooleanKeys intersect ruled)
         assertEquals("every rule is for an allowed key", emptySet<String>(), ruled - PayloadSanitizer.allowedKeys)
         assertEquals("every allowed key is one or the other", PayloadSanitizer.allowedKeys, numberOrBooleanKeys + ruled)
-        assertEquals(120, PayloadSanitizer.allowedKeys.size)
-        assertEquals(45, numberOrBooleanKeys.size)
+        assertEquals(129, PayloadSanitizer.allowedKeys.size)
+        assertEquals(49, numberOrBooleanKeys.size)
     }
 
     @Test

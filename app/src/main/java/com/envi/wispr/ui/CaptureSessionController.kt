@@ -1,6 +1,7 @@
 package com.envi.wispr.ui
 
 import android.os.DeadObjectException
+import com.envi.wispr.audio.EarbudFacts
 import com.envi.wispr.audio.LiveGate
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -14,6 +15,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal sealed interface CaptureEvent {
     /** The capture process published live: the route is ready (or forced). */
     data class Live(val forced: Boolean, val routeKind: Int, val routeReason: Int, val liveAfterMs: Long) : CaptureEvent
+    data class Earbuds(val facts: EarbudFacts) : CaptureEvent
 
     /** A heartbeat from the capture loop. */
     data class Tick(val elapsedMs: Long) : CaptureEvent
@@ -303,6 +305,11 @@ internal class CaptureSessionController(
             host.postToMain { if (ours(takeId)) { rearmSilenceBound(); events(CaptureEvent.Closed(resourcesClosed)) } }
         }
 
+        /** A report, not a sign of life: the one event that leaves the silence bound where it is. */
+        override fun onEarbudFacts(takeId: String, facts: EarbudFacts) {
+            host.postToMain { if (ours(takeId)) { events(CaptureEvent.Earbuds(facts)) } }
+        }
+
         override fun onEnded(ending: TakeEnding) {
             host.postToMain {
                 if (ours(ending.takeId)) {
@@ -317,7 +324,7 @@ internal class CaptureSessionController(
         if (silenceBoundArmed.compareAndSet(false, true)) host.postToMainDelayed(TAKE_SILENT_BOUND_MS, silenceBound)
     }
 
-    /** Main thread. Every event from the capture process pushes the bound out; nothing else does. */
+    /** Main thread. Every event from the capture process but the earbud report pushes the bound out; nothing else does. */
     private fun rearmSilenceBound() {
         if (!silenceBoundArmed.get()) return
         host.cancelMainDelayed(silenceBound)

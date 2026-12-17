@@ -2,6 +2,7 @@ package com.envi.wispr.ui
 
 import com.envi.wispr.asr.SpeechEngine
 import com.envi.wispr.asr.SpeechRunFacts
+import com.envi.wispr.audio.EarbudFacts
 import com.envi.wispr.polish.PolishOutcome
 import com.envi.wispr.polish.PolishPolicy
 import com.envi.wispr.recovery.RecoveryRecordRef
@@ -29,6 +30,7 @@ internal interface TakeListener {
     fun onLive(takeId: String, forced: Boolean, routeKind: Int, routeReason: Int, liveAfterMs: Long)
     fun onTick(takeId: String, elapsedMs: Long)
     fun onSilenceStatus(takeId: String, status: Int)
+    fun onEarbudFacts(takeId: String, facts: EarbudFacts)
     fun onEnded(ending: TakeEnding)
 }
 

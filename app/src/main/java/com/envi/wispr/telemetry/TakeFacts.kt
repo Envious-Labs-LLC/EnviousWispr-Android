@@ -4,6 +4,7 @@ import com.envi.wispr.asr.AsrFailureReason
 import com.envi.wispr.asr.SpeechRunFacts
 import com.envi.wispr.audio.AudioCaptureService
 import com.envi.wispr.audio.CaptureEnding
+import com.envi.wispr.audio.EarbudFacts
 import com.envi.wispr.audio.InputRouteKind
 import com.envi.wispr.audio.InputRouteReason
 import com.envi.wispr.polish.PolishReason
@@ -42,6 +43,8 @@ internal class TakeFacts(val takeId: String, val trigger: TriggerSource) {
     @Volatile var recordingSeconds: Double? = null
     /** `auto` or `picked`: whether the user chose a microphone. The product name never leaves. */
     @Volatile var inputDevice: String? = null
+    /** The earbuds the take asked for, as closed values (#656); null when it asked for none. */
+    @Volatile var earbuds: EarbudFacts? = null
     @Volatile var asrMs: Long? = null
     @Volatile var asrChars: Int? = null
     @Volatile var peakAmplitude: Float? = null
@@ -120,6 +123,7 @@ internal class TakeFacts(val takeId: String, val trigger: TriggerSource) {
         captureTerminal = captureTerminal,
         recordingSeconds = recordingSeconds,
         inputDevice = inputDevice,
+        earbuds = earbuds,
         asrMs = asrMs,
         asrChars = asrChars,
         peakAmplitude = peakAmplitude,

@@ -7,6 +7,7 @@ import android.content.ServiceConnection
 import android.os.Handler
 import android.os.IBinder
 import android.os.DeadObjectException
+import com.envi.wispr.audio.EarbudFacts
 import com.envi.wispr.debug.DebugLogger
 import com.envi.wispr.models.EngineBindings
 import com.envi.wispr.asr.AsrService
@@ -169,6 +170,7 @@ internal class PipelineBindings(
                 override fun onLive(takeId: String?, forced: Boolean, routeKind: Int, routeReason: Int, liveAfterMs: Long) = listener.onLive(takeId.orEmpty(), forced, routeKind, routeReason, liveAfterMs)
                 override fun onTick(takeId: String?, elapsedMs: Long) = listener.onTick(takeId.orEmpty(), elapsedMs)
                 override fun onSilenceStatus(takeId: String?, status: Int) = listener.onSilenceStatus(takeId.orEmpty(), status)
+                override fun onEarbudFacts(takeId: String?, codes: IntArray?) = listener.onEarbudFacts(takeId.orEmpty(), EarbudFacts.decode(codes ?: IntArray(0)))
                 override fun onEnded(takeId: String?, terminalReason: Int, startFailure: Int, audioFilePath: String?, silenceStatus: Int, takePeakAmplitude: Float, effectiveInputDevice: String?) =
                     listener.onEnded(TakeEnding(takeId.orEmpty(), terminalReason, startFailure, audioFilePath?.takeIf { it.isNotEmpty() }, silenceStatus, takePeakAmplitude, effectiveInputDevice.orEmpty()))
             }

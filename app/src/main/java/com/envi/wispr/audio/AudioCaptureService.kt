@@ -678,7 +678,8 @@ class AudioCaptureService : Service() {
                     takeEvents.publishLive(
                         active.takeId,
                         forced,
-                        effective?.kind?.code ?: InputRouteKind.NONE.code,
+                        // What is recording NOW: a cold earbud start opens on the phone and moves before the gate does.
+                        effective?.currentKind?.code ?: InputRouteKind.NONE.code,
                         effective?.reasonCode() ?: InputRouteReason.AUTO.code,
                         (active.route.liveAtMs - active.route.startedAtMs).coerceAtLeast(0L),
                         // The route's own announce, posted by the event worker (#327); a forced gate announced itself.

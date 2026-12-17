@@ -432,6 +432,23 @@ class DictationSessionCoordinatorTest {
     }
 
     /**
+     * Drift Guard: once the ending has arrived, the capture process has nothing left to say, so the bound goes while
+     * the take is still being transcribed. It used to stay and log a capture failure on every take whose words took
+     * over three seconds. REVERT: drop `disarmSilenceBound` from the ending.
+     */
+    @Test
+    fun theSilenceBoundGoesWithTheEndingNotWithTheBinding() {
+        val coordinator = rig.coordinator()
+        startAndGoLive(coordinator)
+        rig.command(coordinator, DictationSessionService.ACTION_STOP)
+        rig.speech.awaitRequest()
+        assertTrue(
+            "no silence bound while transcribing: ${rig.host.delayed.map { it.first }}",
+            rig.host.delayed.none { it.first == CaptureSessionController.TAKE_SILENT_BOUND_MS },
+        )
+    }
+
+    /**
      * Drift Guard (#115): an ending that arrives after the bound already ended the take changes nothing;
      * the take has one ending. REVERT: drop the state check in the ending handler.
      */
@@ -555,8 +572,7 @@ class DictationSessionCoordinatorTest {
         rig.host.awaitStopped()
         rig.capture.awaitFinishTake()
         assertEquals(listOf("listenForTake", "start", "listen", "stop", "finishTake"), rig.capture.events.toList())
-        // The bound was pending through the whole healthy take; it goes with the binding.
-        // REVERT: drop the cancel from `disarmSilenceBound`.
+        // The bound was pending until the take's own ending. REVERT: drop the cancel from `disarmSilenceBound`.
         assertTrue("no bound left armed after an ordinary take", rig.host.delayed.isEmpty())
     }
 

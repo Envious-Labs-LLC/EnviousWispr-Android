@@ -398,6 +398,10 @@ Real speech on the Mac with the app's own engine code: ten English conversations
 
 **Dictation plus on-phone polish, Memory saver, 9 takes** (`SustainedDictationDeviceTest`, limit 1,192 MiB). Both engines pass on the Pixel 8 (8 GB), with a polish peak of 1,007 MiB for Cohere Small and 1,019 for Parakeet. Both fail on the Galaxy A15, which reports 3,559 MB and is below the 6 GB this test targets: Parakeet reached 1,642 MiB during polish, Cohere Small 1,116 (1,249 during speech), and polish timed out on 4 takes with each engine.
 
+The supported low end is 6 GB (4 GB phones are excluded in the Play device catalog), so the A15 does not gate. On a 6 GB Sony Xperia 10 VI, Cohere Small passes with a 976 MiB peak and all 9 takes polished.
+
+**Whole app, 10 minute take on the emulator:** Cohere Small decoded it in 13.5 s and all 9,855 characters were inserted into Google Messages, verified in the message box. On-phone polish with EG-1 Micro failed on it and the cleaned words went in, because EG-1 Micro still gets long text in one piece (#641).
+
 **Part length kept at 35 s.** Parts of 12, 16 and 20 s fixed most losses when the language changes inside one take, but 12 and 16 s roughly doubled stray full stops in English conversation, and 20 s still lost 21 words in a row.
 
 ## 13b. Known limits

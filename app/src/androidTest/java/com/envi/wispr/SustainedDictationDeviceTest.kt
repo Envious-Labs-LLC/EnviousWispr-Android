@@ -59,7 +59,7 @@ import org.junit.runner.RunWith
  * all of polish. `mode=never` (the default argument) keeps both loaded, the shape above.
  *
  * #644: `engine=cohere_small` runs the same takes on Cohere Small through the request dictation sends, and fails when another
- * engine answers. `clips` names the synthetic clips, comma separated (default `asr-short,asr-medium,asr-long`).
+ * engine answers. `clips` names the synthetic clips, joined by `+` (default `asr-short+asr-medium+asr-long`).
  */
 @RunWith(AndroidJUnit4::class)
 class SustainedDictationDeviceTest {
@@ -78,7 +78,7 @@ class SustainedDictationDeviceTest {
         report("engine", engine.id)
         if (engine == SpeechEngine.COHERE_SMALL) FirebaseModelFixture.stageCohereSmall(context) else stageParakeet()
         FirebaseModelFixture.stageS1IfRequested(context)
-        val clips = (InstrumentationRegistry.getArguments().getString("clips") ?: "asr-short,asr-medium,asr-long").split(',').map { copyFromTmp("$it.pcm", context.cacheDir) }
+        val clips = (InstrumentationRegistry.getArguments().getString("clips") ?: "asr-short+asr-medium+asr-long").split('+').map { copyFromTmp("$it.pcm", context.cacheDir) }
         val hold = checkNotNull(ModelBootstrapApplication.speechKeepAlive(context)) { "no application hold in this process" }
         val phone = InstrumentationRegistry.getArguments().getString("mode") == "phone"
         val setting = if (phone) SpeechModelUnload.DEFAULT else SpeechModelUnload.NEVER

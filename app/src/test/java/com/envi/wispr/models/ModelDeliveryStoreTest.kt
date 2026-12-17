@@ -582,6 +582,23 @@ class ModelDeliveryStoreTest {
         } finally { release.countDown(); executor.shutdownNow(); root.deleteRecursively() }
     }
 
+    /** REVERT: remember an adoption as checked; only its sources were hashed, so a damaged copy would read as installed. */
+    @Test fun anAdoptedCopyIsCheckedBeforeAScreenTrustsIt() {
+        val root = Files.createTempDirectory("adopted-copy").toFile()
+        val legacy = Files.createTempDirectory("legacy-copy").toFile()
+        try {
+            val model = descriptor(newBytes, R2)
+            java.io.File(legacy, "model.bin").writeBytes(newBytes)
+            val store = ModelDeliveryStore(root)
+            val adopted = store.adoptExisting(model, legacy) { mutation ->
+                java.io.File(root, ".demo.adopt/model.bin").writeBytes(ByteArray(newBytes.size) { 'x'.code.toByte() })
+                mutation()
+            }
+            assertEquals(DownloadState.READY, adopted.state)
+            assertEquals(null, store.installedDescriptor(model))
+        } finally { root.deleteRecursively(); legacy.deleteRecursively() }
+    }
+
     /** REVERT: trust a remembered check without comparing the installation stamp. */
     @Test fun aRememberedCheckEndsWhenTheFilesChange() {
         val root = Files.createTempDirectory("remembered").toFile()

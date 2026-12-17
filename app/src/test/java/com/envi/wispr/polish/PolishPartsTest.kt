@@ -117,11 +117,20 @@ class PolishPartsTest {
             run(listOf(listed, parts[1])) { if (it == listed.text) Answer.Accepted("Buy this:\n- Milk") else Answer.Accepted("OK.") })
     }
 
-    @Test fun noAcceptedPartIsARejectedAnswerAndAFailureEndsTheTake() {
+    @Test fun aTimeoutKeepsThePartsAlreadyPolished() {
+        val parts = PolishParts.split(longText, PolishParts.S1_SIZE)
+        val seen = mutableListOf<String>()
+        val result = run(parts, seen = seen) { if (it == parts[0].text) Answer.Accepted("Polished.") else Answer.Failed(PolishReason.LOCAL_TIMEOUT) }
+        assertEquals(Result.Text("Polished." + longText.removePrefix(parts[0].text), 1, timedOut = true), result)
+        assertEquals("nothing runs after a timeout", parts.take(2).map { it.text }, seen)
+    }
+
+    @Test fun noAcceptedPartIsARejectedAnswerAndAnEngineErrorEndsTheTake() {
         val parts = PolishParts.split(longText, PolishParts.S1_SIZE)
         assertEquals(Result.Failed(PolishReason.OUTPUT_REJECTED), run(parts) { Answer.Refused("x") })
-        val timedOut = run(parts) { if (it == parts[0].text) Answer.Accepted(it) else Answer.Failed(PolishReason.LOCAL_TIMEOUT) }
-        assertEquals(Result.Failed(PolishReason.LOCAL_TIMEOUT), timedOut)
+        assertEquals(Result.Failed(PolishReason.LOCAL_TIMEOUT), run(parts) { Answer.Failed(PolishReason.LOCAL_TIMEOUT) })
+        val broken = run(parts) { if (it == parts[0].text) Answer.Accepted(it) else Answer.Failed(PolishReason.LOCAL_FAILED) }
+        assertEquals(Result.Failed(PolishReason.LOCAL_FAILED), broken)
     }
 
     @Test fun aShortLeftoverPartIsNeverSentToTheModel() {

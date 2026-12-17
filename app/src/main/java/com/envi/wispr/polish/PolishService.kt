@@ -355,6 +355,8 @@ class PolishService : Service() {
         // publish and unbind before this worker's finally, and destroy must not read that as work in flight.
         fun releaseLocal() { release?.release() }
         var timing: LocalPolishTiming? = null
+        // A later part ran out of time after others were accepted (#641): their text is delivered and the engine still ends.
+        var timedOutAfterParts = false
         try {
             val budget = budgetFor()
             val captured = (effectivePolicy as? PolishPolicy.LocalS1)?.let(::configuration)
@@ -388,12 +390,14 @@ class PolishService : Service() {
             } else if (poisoned.get()) {
                 fallbackOutcome(requestId, raw, options, log, PolishReason.LOCAL_FAILED)
             } else {
-                run(requestId, raw, options, effectivePolicy, entry, started, enterNative, log, timing)
+                run(requestId, raw, options, effectivePolicy, entry, started, enterNative, log, timing) { timedOutAfterParts = true }
             }
             if (outcome.reason == PolishReason.LOCAL_TIMEOUT) {
                 // The cooperative timeout returned: the same winning path as the hard timer, once this worker holds
                 // the generation deadline; a hard expiry that won already owns the delivery and the exit.
                 if (claim()) expireLocal(entry, callback, requestId, raw, options, started, log, timeoutUsage, timing)
+            } else if (timedOutAfterParts) {
+                if (claim()) expireLocal(entry, callback, requestId, raw, options, started, log, timeoutUsage, timing, outcome)
             } else if (claim()) {
                 releaseLocal()
                 entry.deliverOnce { deliver(callback, outcome.copy(diagnostics = timing.snapshotOrNull(polishedDelivered = outcome.reason == PolishReason.POLISHED)), log) }
@@ -402,7 +406,9 @@ class PolishService : Service() {
         } catch (exception: Exception) {
             log.error("Polish failed", exception)
             val fallback = fallbackOutcome(requestId, raw, options, log, PolishReason.UNEXPECTED, SystemClock.elapsedRealtime() - started)
-            if (claim()) {
+            if (timedOutAfterParts) {
+                if (claim()) expireLocal(entry, callback, requestId, raw, options, started, log, processing = null, timing, fallback)
+            } else if (claim()) {
                 releaseLocal()
                 entry.deliverOnce { deliver(callback, fallback.copy(diagnostics = timing.snapshotOrNull()), log) }
             }
@@ -460,7 +466,8 @@ class PolishService : Service() {
 
     /**
      * The winning expiry path for a local generation, cooperative or hard (#75): poison first, so a request
-     * entering during delivery already sees it; deliver the deterministic text synchronously; then end this
+     * entering during delivery already sees it; deliver [kept], the answer holding the parts accepted before a
+     * cooperative timeout (#641), or else the deterministic text, synchronously; then end this
      * process after the reply has returned, because a wedged native generation cannot be interrupted and
      * the runtime is never reused after a coroutine cancellation either. Runs on the worker for the
      * cooperative case and on the deadline thread for the hard case; `deliverOnce` picks one.
@@ -475,6 +482,7 @@ class PolishService : Service() {
         log: TakeLog,
         processing: ProcessingUsage?,
         timing: LocalPolishTiming?,
+        kept: PolishOutcome? = null,
     ) {
         expireOnce(
             entry,
@@ -483,10 +491,11 @@ class PolishService : Service() {
                 log.warn("Local polish deadline expired for request $requestId; engine process will end")
             },
             deliver = {
-                val diagnostics = timing.snapshotOrNull()
+                val diagnostics = timing.snapshotOrNull(polishedDelivered = kept?.reason == PolishReason.POLISHED)
                 deliver(
                     callback,
-                    fallbackOutcome(requestId, raw, options, log, PolishReason.LOCAL_TIMEOUT, SystemClock.elapsedRealtime() - started).copy(processing = processing?.copy(generationStamp = ProcessingEvidenceStamp.now(this)), diagnostics = diagnostics),
+                    kept?.copy(diagnostics = diagnostics)
+                        ?: fallbackOutcome(requestId, raw, options, log, PolishReason.LOCAL_TIMEOUT, SystemClock.elapsedRealtime() - started).copy(processing = processing?.copy(generationStamp = ProcessingEvidenceStamp.now(this)), diagnostics = diagnostics),
                     log,
                 )
             },
@@ -593,6 +602,7 @@ class PolishService : Service() {
         enterNative: (() -> GenerationEntry)?,
         log: TakeLog,
         timing: LocalPolishTiming?,
+        onTimedOutAfterParts: () -> Unit,
     ): PolishOutcome {
         // What the model adapter learned about its own failure, recorded before it hands null back
         // to the pipeline, which cannot tell a thrown adapter from a blank answer.
@@ -625,7 +635,7 @@ class PolishService : Service() {
                     }
                     is GenerationEntry.Armed -> {
                         attemptedBackend = resident.loaded?.backend
-                        polishWithS1(cleaned, policy.model, policy.control, language, entered.cooperativeMs, log, timing, entered.handle, { entry.cancellation.isCancelled }) { reason ->
+                        polishWithS1(cleaned, policy.model, policy.control, language, entered.cooperativeMs, log, timing, entered.handle, { entry.cancellation.isCancelled }, onTimedOutAfterParts) { reason ->
                             attempt = reason; generationFailed = reason == PolishReason.LOCAL_FAILED
                         }
                     }
@@ -944,6 +954,7 @@ class PolishService : Service() {
         timing: LocalPolishTiming?,
         generationDeadline: EngineDeadline.Handle?,
         cancelled: () -> Boolean,
+        onTimedOutAfterParts: () -> Unit,
         record: (PolishReason) -> Unit,
     ): String? {
         debugStall()
@@ -971,7 +982,8 @@ class PolishService : Service() {
         return when (result) {
             is PolishParts.Result.Failed -> { record(result.reason); null }
             is PolishParts.Result.Text -> {
-                log.log("Local polish parts: ${result.accepted}/${parts.size}")
+                log.log("Local polish parts: ${result.accepted}/${parts.size}${if (result.timedOut) ", then out of time" else ""}")
+                if (result.timedOut) onTimedOutAfterParts()
                 result.text
             }
         }
@@ -996,7 +1008,7 @@ class PolishService : Service() {
         )
     }
 
-    /** One native call and its checks. A refused answer costs only that part; a timeout or an engine error ends the take. */
+    /** One native call and its checks. A refused answer costs only that part; an engine error, or a timeout before any part was accepted, ends the take. */
     private fun generatePart(
         runtime: S1Runtime,
         prompt: Triple<String, String, Int>,

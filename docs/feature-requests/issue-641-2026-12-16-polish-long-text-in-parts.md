@@ -107,12 +107,13 @@ Field data, 2026-11-05 to 2026-12-15, test installs excluded; lab on an M5 Max C
    part after the first, the loop stops if this take's measured time per character times 1.25 says the part will not fit, if the
    request was cancelled, or if the hard deadline expired. Parts not run keep their cleaned words.
 4. **A refused part** (blank, capped or unsafe) keeps its cleaned words and the loop continues. If no part was accepted, the
-   take is `OUTPUT_REJECTED`. A timeout or an engine error in any part behaves exactly as today.
+   take is `OUTPUT_REJECTED`. An engine error in any part, or a timeout
+   before any part was accepted, behaves exactly as today. A later part's timeout keeps the accepted parts (section 17).
 5. **Joining:** the original separator between the two ranges (including newlines, and nothing where there was none), raised to
    a blank line when either side of the join is a list line. The joined text still passes the pipeline's `TextSafety.refusal`.
 6. **Telemetry:** two numbers, `polish_parts` (proposed) and `polish_parts_done` (proposed). No text. Both go to PostHog and Sentry.
 
-**Rejected:** a larger budget (#510); skipping by past speed (back-test above); keeping partial text after a timeout (GenieX
+**Rejected:** a larger budget (#510); skipping by past speed (back-test above); reusing the engine after a timeout (GenieX
 cannot prove it stopped, #75); 750 (leaves more takes whole); a hard
 600-character cut inside a sentence (73 texts with their sentence marks removed kept the same share of words cut or whole, but
 the cut produced false sentence breaks, for example "critical we get their Sign-off before").
@@ -153,7 +154,7 @@ large. The loop stays in `polishWithS1` because only it holds the runtime, promp
 |---|---|---|---|---|---|
 | Cut-off answer | any engine | `polishWithS1` | That part in cleaned words | Final text | None |
 | No time for a part | loop | `polishWithS1` | Polished start, cleaned remainder | Final text | None |
-| Timeout in a part | engine | `work` | Cleaned text, as today | Final text | None |
+| Timeout in a part | engine | `work` | The parts already accepted, else cleaned text; the process ends either way | Final text | None |
 | Engine error | engine | `polishWithS1` | Cleaned text, as today | Final text | None |
 
 ## 8. Caller-visible signals audit
@@ -180,7 +181,7 @@ large. The loop stays in `polishWithS1` because only it holds the runtime, promp
 
 1. Product outcome: words lost, or a cut-off ending inserted. Schema and parcel rows are drift guards.
 2. Reverts are named below and will be performed.
-3. Not tested: partial text after a GenieX timeout, because it is not offered.
+3. Parts kept after a timeout: `PolishPartsTest` for the loop, rented phones for the delivery and the engine restart.
 
 ### 11.1 Hardware UAT spec
 - **Subsystem:** limb, on the path to insertion.
@@ -298,3 +299,15 @@ Emulator, 2026-12-17, spoken into Google Messages: 483 characters in one part an
 4, 7, 9 and 3 parts. Every part was polished and each text reached the editor once, with its ending. In the 1,019 one, the speech
 engine heard "light first. The plumber" as "First, the plumber", and that part came back as a one-item list. The same happened in 1
 of 102 real dictations on the Mac and never with whole text, so such a part now keeps its basic cleanup.
+
+## 17. Keeping finished parts after a timeout (2026-12-17)
+
+Spoken takes on a rented Galaxy S25 Ultra (speaker to microphone to editor, matrix-2b8ubpbr42btp): one of two 1,475-character
+takes finished three parts in 6.1 s, started a fourth that the fit check expected to fit, and ran out of time. All three were
+thrown away after the full 10 s wait. The speed of earlier parts cannot promise the next one, so a larger margin alone would only
+make this rarer and would skip parts that fit.
+
+- A cooperative timeout after at least one accepted part delivers the joined text. The joined text still passes the safety check.
+- `expireLocal` still delivers once, poisons the engine and ends `:polish`, so no engine is reused after a timeout (#75).
+- A hard expiry (12 s) still delivers the cleaned text: the worker may be stuck, so it has nothing to hand over.
+- The take is `POLISHED`; `polish_parts_done` below `polish_parts` shows it was partial.

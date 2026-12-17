@@ -22,7 +22,8 @@ internal object PolishParts {
     }
 
     sealed interface Result {
-        data class Text(val text: String, val accepted: Int) : Result
+        /** [timedOut]: a later part ran out of time, so the caller must not reuse the engine (#75). */
+        data class Text(val text: String, val accepted: Int, val timedOut: Boolean = false) : Result
         data class Failed(val reason: PolishReason) : Result
     }
 
@@ -95,7 +96,7 @@ internal object PolishParts {
 
     /**
      * Runs the parts in order. The first always runs with the whole [budgetMs]; a later one runs only when this take's own
-     * measured speed says it fits in what is left, because a timeout would lose the parts already polished (#75).
+     * measured speed says it fits in what is left. If one still runs out of time, the parts already accepted are kept.
      */
     fun polish(
         parts: List<Part>,
@@ -109,6 +110,7 @@ internal object PolishParts {
         val answers = arrayOfNulls<String>(parts.size)
         var accepted = 0
         var charsRun = 0
+        var timedOut = false
         progress(0)
         for ((index, part) in parts.withIndex()) {
             // The pipeline already judged a whole take; a short leftover part is held to the same rule (#2).
@@ -121,11 +123,15 @@ internal object PolishParts {
                     answers[index] = answer.text; accepted++; progress(accepted)
                 }
                 is Answer.Refused -> Unit
-                is Answer.Failed -> return Result.Failed(answer.reason)
+                is Answer.Failed -> {
+                    if (accepted == 0 || answer.reason != PolishReason.LOCAL_TIMEOUT) return Result.Failed(answer.reason)
+                    timedOut = true
+                    break
+                }
             }
             charsRun += part.text.length
         }
-        return if (accepted == 0) Result.Failed(PolishReason.OUTPUT_REJECTED) else Result.Text(join(parts, answers.asList()), accepted)
+        return if (accepted == 0) Result.Failed(PolishReason.OUTPUT_REJECTED) else Result.Text(join(parts, answers.asList()), accepted, timedOut)
     }
 
     /** Whether one answer may replace [part]. [end] is null when the engine reported nothing about how it stopped. */

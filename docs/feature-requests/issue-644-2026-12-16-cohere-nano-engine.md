@@ -386,7 +386,29 @@ Measurement rules:
 
 A Parakeet recording replayed through Cohere Small on the minified release build on the emulator (`RecoveryStorageDeviceTest`, case f).
 
+**Long takes, 2026-12-16** (`SpeechEnginesDeviceTest.longDictationsComeBackWhole`, `matrix-2j4pfmjy54h66`, synthetic voice). Takes of 2, 5, 10, 10 and 10 minutes in a row on each engine pass on all three phones. Both engines return 1,757 of 1,773 script words on the 10 minute script, with no part hitting its length limit.
+
+| Phone | 10 min decode, Cohere Small | 10 min decode, Parakeet | Peak speech memory in 10 min takes, Cohere Small / Parakeet |
+|---|---|---|---|
+| Galaxy S25 | 28 to 31 s | 44 to 45 s | 619 / 989 MB |
+| Pixel 8 | 54 to 66 s | 91 to 93 s | 586 / 972 MB |
+| Galaxy A15 | 123 to 124 s | 136 to 137 s | 578 / 1,049 MB |
+
+Real speech on the Mac with the app's own engine code: ten English conversations of 9 to 10 minutes score 12.11 errors per 100 words, against 12.02 for the same clips one at a time.
+
+**Dictation plus on-phone polish, Memory saver, 9 takes** (`SustainedDictationDeviceTest`, limit 1,192 MiB). Both engines pass on the Pixel 8 (8 GB), with a polish peak of 1,007 MiB for Cohere Small and 1,019 for Parakeet. Both fail on the Galaxy A15, which reports 3,559 MB and is below the 6 GB this test targets: Parakeet reached 1,642 MiB during polish, Cohere Small 1,116 (1,249 during speech), and polish timed out on 4 takes with each engine.
+
+The supported low end is 6 GB (4 GB phones are excluded in the Play device catalog), so the A15 does not gate. On a 6 GB Sony Xperia 10 VI, Cohere Small passes with a 976 MiB peak and all 9 takes polished.
+
+**Whole app, 10 minute take on the emulator:** Cohere Small decoded it in 13.5 s and all 9,855 characters were inserted into Google Messages, verified in the message box. On-phone polish with EG-1 Micro failed on it and the cleaned words went in, because EG-1 Micro still gets long text in one piece (#641).
+
+**Part length kept at 35 s.** Parts of 12, 16 and 20 s fixed most losses when the language changes inside one take, but 12 and 16 s roughly doubled stray full stops in English conversation, and 20 s still lost 21 words in a row.
+
 ## 13b. Known limits
+- Changing language every sentence inside one take can lose whole sentences with Cohere Small: 13.5 errors per 100 words on a Spanish and German recording, 52 words lost in a row. Parakeet scored 7.1 and lost none. Separate takes are fine.
+- In long takes Cohere Small can rarely lose a sentence: one of 15 words in Greek and one of 13 in Korean, in about 10 minutes each.
+- If the app stops between download and install, then restarts offline, the engine can stay unselectable until the screen refreshes.
+- A model file damaged in place while the app runs still shows as ready until the app restarts. The engine checks the files in full and refuses it.
 - Cohere Small writes confident nonsense in languages outside its 14. "Compare languages" says which it knows.
 - In takes under about 2 s, Greek often comes out in another language, and Vietnamese, Korean and Portuguese sometimes do. Parakeet was not measured on these clips.
 - Both engines can write a few words on pure noise: 2 of 50 clips for Cohere Small, 5 of 50 for Parakeet.

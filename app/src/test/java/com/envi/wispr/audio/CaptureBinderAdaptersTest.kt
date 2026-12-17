@@ -120,6 +120,7 @@ class CaptureBinderAdaptersTest {
         override fun onLive(takeId: String?, forced: Boolean, routeKind: Int, routeReason: Int, liveAfterMs: Long) = Unit
             override fun onTick(takeId: String?, elapsedMs: Long) = Unit
             override fun onSilenceStatus(takeId: String?, status: Int) = Unit
+            override fun onEarbudFacts(takeId: String?, codes: IntArray?) = Unit
             override fun onEnded(takeId: String?, terminalReason: Int, startFailure: Int, audioFilePath: String?, silenceStatus: Int, takePeakAmplitude: Float, effectiveInputDevice: String?) = Unit
         }
         first.registerTakeListener(late)

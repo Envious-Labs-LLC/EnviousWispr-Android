@@ -750,6 +750,7 @@ internal class DictationSessionCoordinator(
     private fun onCaptureEvent(event: CaptureEvent) {
         when (event) {
             is CaptureEvent.Live -> publishLive(event.forced, event.routeKind, event.routeReason, event.liveAfterMs)
+            is CaptureEvent.Earbuds -> take.outcome.earbuds(event.facts)
             is CaptureEvent.Tick -> onTakeTick(event.elapsedMs)
             is CaptureEvent.SilenceStatus -> publishSilenceNoticeIfNeeded(event.status)
             is CaptureEvent.Closed -> {
@@ -1327,6 +1328,7 @@ internal class DictationSessionCoordinator(
             surface.showProcessing()
             take.arbiter.reserve(Claimants.CANCEL)
         } ?: return
+        take.outcome.cancelledWhileRecording(host.elapsedRealtimeMs() - take.acceptedAtMs)
         cancelCaptureAndFinish(cancel, TerminalReason.CANCELLED_RECORDING)
     }
 

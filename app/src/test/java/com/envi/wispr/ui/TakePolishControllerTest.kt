@@ -250,6 +250,19 @@ class TakePolishControllerTest {
         assertEquals(listOf(AppDefect.PolishServiceDied), defects.map { it.first })
     }
 
+    /**
+     * Observability Contract (#641): the engine ends its process after a timeout that kept polished parts, so a disconnect
+     * after the answer is not a defect. MUTATION: report `PolishServiceDied` for a claimed request.
+     */
+    @Test fun aDisconnectAfterTheAnswerReportsNothing() {
+        controller.prepare("hello world", preferences)
+        link.awaitRequest().onOutcome(link.outcome("Hello world."))
+        assertTrue(awaitHandedBack() is PreparedText.Polished)
+        controller.disconnected()
+        assertEquals(1, prepared.size)
+        assertEquals(emptyList<AppDefect>(), defects.map { it.first })
+    }
+
     /** Row c. MUTATION: pass a blank answer through as the polished text. */
     @Test fun aBlankAnswerGivesTheDeterministicTextAndOneViolation() {
         controller.prepare("hello world", preferences)

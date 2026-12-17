@@ -5,6 +5,7 @@ import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioRouting
+import android.os.Build
 import android.os.SystemClock
 import com.envi.wispr.debug.TakeLog
 import java.util.concurrent.atomic.AtomicBoolean
@@ -18,6 +19,8 @@ internal class ResolvedRoute(
     val needsBluetooth: Boolean,
     /** The communication sink selected for a Bluetooth target; null otherwise or when none was found. */
     val sink: AudioDeviceInfo?,
+    /** What Android answered to the link request; null off Bluetooth (#656). */
+    val request: EarbudRequest? = null,
 )
 
 /** A warm hold's route on its way to the next take, with the identity the hold was keeping. */
@@ -94,24 +97,30 @@ internal class TakeRoute(
             val target = resolution.target ?: run { handedOver?.route?.release(); return null }
             var reason = resolution.reason
             var sinkInfo: AudioDeviceInfo? = null
+            var request: EarbudRequest? = null
 
             if (InputDeviceResolver.needsBluetoothRoute(target)) {
                 val opened = runCatching {
                     val available = audioManager.availableCommunicationDevices
                     val sink = InputDeviceResolver.communicationSinkFor(target, available.map(InputDeviceCandidate::from))
-                        ?: return@runCatching false
+                        ?: run { request = EarbudRequest.NO_SINK; return@runCatching false }
                     sinkInfo = available.first { it.id == sink.id }
                     val held = handedOver != null && handedOver.sinkType == sink.type && handedOver.sinkName == sink.name
                     if (held) {
                         hold.adoptCommunicationFrom(handedOver!!.route)
                         log.log("route adopt=${target.label} from the warm hold")
+                        request = EarbudRequest.ADOPTED
                         true
                     } else {
                         handedOver?.route?.release()
-                        audioManager.setCommunicationDevice(sinkInfo!!).also { if (it) hold.markCommunicationSet() }
+                        audioManager.setCommunicationDevice(sinkInfo!!).also {
+                            if (it) hold.markCommunicationSet()
+                            request = if (it) EarbudRequest.ACCEPTED else EarbudRequest.DECLINED
+                        }
                     }
                 }.getOrElse { e ->
                     log.warn("setCommunicationDevice threw: ${e.javaClass.simpleName}")
+                    request = EarbudRequest.THREW
                     false
                 }
                 if (!opened) {
@@ -130,6 +139,7 @@ internal class TakeRoute(
                 reason = reason,
                 needsBluetooth = InputDeviceResolver.needsBluetoothRoute(target),
                 sink = sinkInfo,
+                request = request,
             )
         }
     }
@@ -283,6 +293,67 @@ internal class TakeRoute(
         liveAtMs = SystemClock.elapsedRealtime()
     }
 
+    @Volatile private var audioMode: AudioModeKind? = null
+    @Volatile private var otherRecorder: Boolean? = null
+    @Volatile private var commDevice: CommDeviceKind? = null
+    @Volatile private var resetDone: Boolean? = null
+
+    /** What this take knows about its earbuds so far (#656); null when it did not ask for any. Any thread. */
+    fun earbudFacts(): EarbudFacts? {
+        if (!targetBluetooth) return null
+        return EarbudFacts(
+            family = EarbudFamily.of(resolved.info.productName?.toString().orEmpty(), Build.MODEL.orEmpty()),
+            link = EarbudLink.of(resolved.info.type),
+            request = resolved.request,
+            audioMode = audioMode,
+            otherRecorder = otherRecorder,
+            commDevice = commDevice,
+            resetDone = resetDone,
+            route = effective.currentKind,
+            left = sinkGone,
+        )
+    }
+
+    /**
+     * Route thread, OUTSIDE the session lock and never on the start path: each read is a call into the system.
+     * A failed read leaves its fact unmeasured; nothing here can touch the take.
+     */
+    private fun readAudioState(audioManager: AudioManager, ownSessionId: Int) {
+        runCatching { audioMode = AudioModeKind.of(audioManager.mode) }
+        runCatching { otherRecorder = audioManager.activeRecordingConfigurations.any { it.clientAudioSessionId != ownSessionId } }
+    }
+
+    private fun readCommDevice(audioManager: AudioManager) {
+        runCatching {
+            val device = audioManager.communicationDevice
+            commDevice = when {
+                device == null -> CommDeviceKind.NONE
+                EarbudLink.of(device.type) != null -> CommDeviceKind.EARBUDS
+                device.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE || device.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> CommDeviceKind.PHONE
+                else -> CommDeviceKind.OTHER
+            }
+        }
+    }
+
+    /**
+     * Read the phone's audio state on the route thread and hand the facts over at once (#656): a user who gives
+     * up before the deadline ends the take before its ending could carry them. Read again when a deadline passes.
+     */
+    fun reportEarbuds(audioManager: AudioManager, ownSessionId: Int, report: (EarbudFacts) -> Unit) {
+        onDeadline = {
+            readAudioState(audioManager, ownSessionId)
+            readCommDevice(audioManager)
+        }
+        scheduler.post {
+            if (closed.get()) return@post
+            readAudioState(audioManager, ownSessionId)
+            earbudFacts()?.let(report)
+        }
+    }
+
+    /** Set before [armDeadline] posts, read on the route thread. */
+    @Volatile private var onDeadline: () -> Unit = {}
+
     /**
      * The live deadline runs on the route thread as a clock, so a blocked read cannot starve it. First
      * miss: reset the communication device once, if the sink is still there. Second miss: proceed without
@@ -301,12 +372,14 @@ internal class TakeRoute(
     ) {
         val runnable = object : Runnable {
             override fun run() {
+                if (gate.state == LiveGate.State.WAITING) onDeadline()
                 locked {
                     if (!stillWaiting()) return@locked
                     when (gate.deadlinePassed()) {
                         LiveGate.DeadlineAction.NONE -> return@locked
                         LiveGate.DeadlineAction.RESET -> {
                             val reset = reset(audioManager)
+                            resetDone = reset
                             log.warn("route reset=${effective.label()} performed=$reset after ${LiveGate.DEADLINE_MS} ms")
                             deadline = this
                             scheduler.postDelayed(this, LiveGate.DEADLINE_MS)

@@ -55,7 +55,7 @@ internal fun ProcessingPreferenceCard(
                 return@options
             }
         }
-        Text(if (preference.automatic) "Keeps the current defaults. Experimental model paths are not selected automatically." else "Try checked options in your order. Your saved order stays intact when an option is unavailable.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(if (preference.automatic) "Keeps the current defaults. Experimental model paths are not selected automatically." else "Tries checked options in your order. If none is checked on this version of Android, it tries every supported option in that order.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         available.forEachIndexed { index, backend ->
             Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("${index + 1}", Modifier.width(28.dp), color = MaterialTheme.colorScheme.primary)
@@ -66,7 +66,7 @@ internal fun ProcessingPreferenceCard(
                 }
             }
         }
-        if (available.isEmpty()) Text("No checked option for this model yet. Automatic retains its existing behavior.", style = MaterialTheme.typography.bodyMedium)
+        if (available.isEmpty()) Text("No checked option for this model yet.", style = MaterialTheme.typography.bodyMedium)
         if (available.size < ProcessingBackend.entries.size) {
             HorizontalDivider()
             Text("Other choices", style = MaterialTheme.typography.titleSmall)
@@ -83,7 +83,7 @@ internal fun ProcessingPreferenceCard(
                             status == ProcessingCheckStatus.MODEL_MISSING -> "Download the model first."
                             status == ProcessingCheckStatus.EXPIRED -> "The check did not finish. Try again."
                             status != null -> "This option did not pass its model check."
-                            else -> "Check this model on this device before choosing it."
+                            else -> "Not checked on this phone yet."
                         }
                         Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -116,7 +116,7 @@ internal fun ProcessingPreferenceCard(
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("Processing preference", style = MaterialTheme.typography.titleSmall)
-                    Text(if (preference.automatic) "Automatic" else available.joinToString(" → ") { it.shortLabel }.ifEmpty { "Custom order. No checked option available." }, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+                    Text(if (preference.automatic) "Automatic" else available.joinToString(" → ") { it.shortLabel }.ifEmpty { "Custom order" }, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
                 }
                 TextButton(enabled = enabled, onClick = { open = true }) { Text("Change") }
             }

@@ -3,6 +3,7 @@ package com.envi.wispr.telemetry
 import com.envi.wispr.asr.AsrFailureReason
 import com.envi.wispr.asr.SpeechEngine
 import com.envi.wispr.asr.SpeechRunFacts
+import com.envi.wispr.audio.EarbudFacts
 import com.envi.wispr.audio.InputRouteKind
 import com.envi.wispr.audio.InputRouteReason
 import com.envi.wispr.polish.PolishPolicy
@@ -65,6 +66,11 @@ internal class TakeOutcomeRecorder(
         facts.bindRequestedMs = sinceAcceptedMs
     }
 
+    /** What the capture process knows of the take's earbuds (#656); each report replaces the one before it. */
+    fun earbuds(known: EarbudFacts) {
+        facts.earbuds = known
+    }
+
     /** The capture process's ending, as it arrives on main, before the owner classifies it. */
     fun captureEnded(peakAmplitude: Float, silenceStatus: Int) {
         facts.peakAmplitude = peakAmplitude
@@ -105,6 +111,16 @@ internal class TakeOutcomeRecorder(
             "take", "stopped",
             mapOf("take_id" to takeId, "capture_terminal" to facts.captureTerminal, "recording_s" to facts.recordingSeconds, "silence_stop_status" to facts.silenceStopStatus),
         )
+    }
+
+    /**
+     * The user cancelled a live recording [sinceAcceptedMs] after the take was accepted. How long they had been
+     * recording tells a slip of the finger from lost words (#30); read from the clock, because a cancelled file is
+     * discarded unread. The ending is stamped by its own owner.
+     */
+    fun cancelledWhileRecording(sinceAcceptedMs: Long) {
+        val live = facts.liveReceivedMs ?: return
+        facts.recordingSeconds = (sinceAcceptedMs - live).coerceAtLeast(0L) / 1000.0
     }
 
     /** The speech result's two facts, stamped first, as before. */

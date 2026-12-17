@@ -1,6 +1,7 @@
 package com.envi.wispr.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
@@ -24,6 +25,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -74,9 +76,26 @@ internal fun OnboardingScreen(
     val fill = if (dark) Color(0xFF6B4FD1) else Color(0xFF241432)
     val green = if (dark) Color(0xFF5CC99A) else Color(0xFF087D55)
     val border = demoPalette.border
+    val leavePermissions = { exit: SetupExit ->
+        if (stage == OnboardingStage.PERMISSIONS) model.permissionReport.left(exit, readiness, autoPaste)
+    }
+    val activity = LocalActivity.current
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        // Turning the phone stops the activity too, and the user is still on the screen.
+        if (activity?.isChangingConfigurations != true) leavePermissions(SetupExit.AWAY)
+    }
+    // Going on is read from the screen, not the button: a lost permission that comes back restores a later step by itself.
+    var shownStage by remember { mutableStateOf(stage) }
+    LaunchedEffect(stage) {
+        if (shownStage == OnboardingStage.PERMISSIONS && stage > OnboardingStage.PERMISSIONS) {
+            model.permissionReport.left(SetupExit.CONTINUED, readiness, autoPaste)
+        }
+        shownStage = stage
+    }
     // Back goes ONE screen back, and at the welcome it is Android's own back (the app closes); it never
     // skips setup (founder, phone pass of build 121). "Set up later" is the one way to dismiss setup.
     BackHandler(enabled = stage != OnboardingStage.WELCOME) {
+        leavePermissions(SetupExit.BACK)
         onStepChange(when (stage) {
             OnboardingStage.PRACTICE -> OnboardingStage.DEMO.ordinal
             OnboardingStage.DEMO -> OnboardingStage.PERMISSIONS.ordinal
@@ -164,6 +183,9 @@ internal fun OnboardingScreen(
                                     }
                                 }
                                 Text(if (index == 0) "Both models will be ready before we continue." else "Speech recognition is ready. Finishing AI polish.", Modifier.padding(top = 16.dp), color = muted, fontSize = 12.sp, textAlign = TextAlign.Center)
+                                // The download is a foreground job, so it carries on behind other apps (#642).
+                                // PAUSE also covers waiting for Wi-Fi, when nothing is downloading yet.
+                                if (state?.action == ModelUiAction.PAUSE && !state.offersMobileData) Text("You can use other apps while this downloads.", Modifier.padding(top = 6.dp), color = muted, fontSize = 12.sp, textAlign = TextAlign.Center)
                                 if (model.downloadMessage.isNotEmpty()) Text(model.downloadMessage, Modifier.padding(top = 12.dp), color = muted)
                             }
                             OnboardingStage.PERMISSIONS -> {
@@ -171,9 +193,9 @@ internal fun OnboardingScreen(
                                 // fake text box on a permissions page terrible. The lips are introduced where they are
                                 // real, beside the practice box.
                                 SetupHeading("Your models are ready.\nLet’s try them.", "Allow EnviousWispr to hear your words and put the polished text where you need it.", muted)
-                                PermissionRow("Microphone", "To hear your voice for transcription.", SetupPermission.MICROPHONE, readiness.microphoneGranted, surface, muted, accent, green, onRequestMicrophone)
-                                PermissionRow("Accessibility", accessibilityRowCopy(autoPaste), SetupPermission.ACCESSIBILITY, autoPaste == AutoPasteAvailability.LIVE, surface, muted, accent, green, onOpenAccessibility)
-                                PermissionRow("Notifications", "Recording controls in your notification panel.", SetupPermission.NOTIFICATIONS, readiness.notificationsGranted, surface, muted, accent, green, onRequestNotifications)
+                                PermissionRow("Microphone", "To hear your voice for transcription.", SetupPermission.MICROPHONE, readiness.microphoneGranted, surface, muted, accent, green) { model.permissionReport.ask(SetupPermission.MICROPHONE); onRequestMicrophone() }
+                                PermissionRow("Accessibility", accessibilityRowCopy(autoPaste), SetupPermission.ACCESSIBILITY, autoPaste == AutoPasteAvailability.LIVE, surface, muted, accent, green) { model.permissionReport.ask(SetupPermission.ACCESSIBILITY); onOpenAccessibility() }
+                                PermissionRow("Notifications", "Recording controls in your notification panel.", SetupPermission.NOTIFICATIONS, readiness.notificationsGranted, surface, muted, accent, green) { model.permissionReport.ask(SetupPermission.NOTIFICATIONS); onRequestNotifications() }
                                 if (!readiness.notificationsGranted) Text("Notifications are optional. You can enable them later.", Modifier.padding(top = 14.dp), color = muted, fontSize = 12.sp, textAlign = TextAlign.Center)
                             }
                             OnboardingStage.PRACTICE -> {
@@ -232,7 +254,7 @@ internal fun OnboardingScreen(
                                 val ready = permissionsReady
                                 SetupButton("See how it works", fill, ready) { onStepChange(OnboardingStage.DEMO.ordinal) }
                                 if (!ready) Text("Enable Microphone and Accessibility to continue.", Modifier.padding(top = 10.dp).align(Alignment.CenterHorizontally), color = muted, fontSize = 12.sp, textAlign = TextAlign.Center)
-                                TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("Set up later", color = accent, fontSize = 12.sp) }
+                                TextButton(onClick = { leavePermissions(SetupExit.LATER); onDismiss() }, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("Set up later", color = accent, fontSize = 12.sp) }
                             }
                             OnboardingStage.PRACTICE -> {
                                 val settled = !model.practicing

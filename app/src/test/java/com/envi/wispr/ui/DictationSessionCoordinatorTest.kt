@@ -667,6 +667,19 @@ class DictationSessionCoordinatorTest {
         assertTrue("no sentence for a cancel the user asked for", rig.host.events.none { it.startsWith("toast") })
     }
 
+    /** Product Outcome (#30): a cancelled recording reports how long it ran. MUTATION: drop `cancelledWhileRecording`. */
+    @Test
+    fun cancelWhileRecordingReportsHowLongItRan() {
+        rig.host.clock = { 1_000L }
+        val coordinator = rig.coordinator()
+        startAndGoLive(coordinator)
+        rig.host.clock = { 8_000L }
+        rig.command(coordinator, DictationSessionService.ACTION_CANCEL)
+
+        assertEquals(TerminalReason.CANCELLED_RECORDING, rig.endings.awaitOne())
+        assertEquals(7.0, rig.endings.facts.single().recordingSeconds!!, 0.0)
+    }
+
     @Test
     fun cancelWhileProcessingBeatsLatePolish() {
         val coordinator = rig.coordinator()

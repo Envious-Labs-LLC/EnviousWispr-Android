@@ -22,6 +22,8 @@ import com.envi.wispr.ui.OnboardingStage
 import com.envi.wispr.ui.PracticeLesson
 import com.envi.wispr.ui.PracticeOutcome
 import com.envi.wispr.ui.PreferenceRead
+import com.envi.wispr.ui.SetupExit
+import com.envi.wispr.ui.SetupPermission
 import com.envi.wispr.ui.TerminalReason
 import com.envi.wispr.ui.TerminalResult
 import com.envi.wispr.ui.TriggerSource
@@ -114,6 +116,12 @@ internal object PostHogSchema {
         "trigger_source" to ValueRule.Closed(TriggerSource.entries.map { it.wire }.toSet()),
         "route_kind" to ValueRule.Closed(lower(InputRouteKind.entries)),
         "route_reason" to ValueRule.Closed(lower(InputRouteReason.entries)),
+        "earbud_family" to ValueRule.Closed(lower(com.envi.wispr.audio.EarbudFamily.entries)),
+        "earbud_link" to ValueRule.Closed(lower(com.envi.wispr.audio.EarbudLink.entries)),
+        "earbud_request" to ValueRule.Closed(lower(com.envi.wispr.audio.EarbudRequest.entries)),
+        "earbud_audio_mode" to ValueRule.Closed(lower(com.envi.wispr.audio.AudioModeKind.entries)),
+        "earbud_comm_device" to ValueRule.Closed(lower(com.envi.wispr.audio.CommDeviceKind.entries)),
+        "earbud_route" to ValueRule.Closed(lower(InputRouteKind.entries)),
         "live_state" to ValueRule.Closed(setOf(TakeFacts.LIVE_READY, TakeFacts.LIVE_FORCED)),
         "silence_stop_status" to ValueRule.Closed(TakeFacts.SILENCE_STATUS_TOKENS),
         "capture_terminal" to ValueRule.Closed(TakeFacts.CAPTURE_ENDING_TOKENS),
@@ -151,6 +159,10 @@ internal object PostHogSchema {
         "setting" to ValueRule.Closed(AppLaunchFacts.SETTING_NAMES.toSet()),
         "from" to settingChangeValue,
         "to" to settingChangeValue,
+
+        // onboarding.permissions_left (#642)
+        "setup_exit" to ValueRule.Closed(lower(SetupExit.entries)),
+        "setup_asked" to ValueRule.Closed(lower(SetupPermission.entries)),
 
         // onboarding.practice, model_delivery.terminal
         "lesson" to ValueRule.Closed(lower(PracticeLesson.entries)),

@@ -1,6 +1,12 @@
 package com.envi.wispr.telemetry
 
 import com.envi.wispr.asr.AsrFailureReason
+import com.envi.wispr.audio.AudioModeKind
+import com.envi.wispr.audio.CommDeviceKind
+import com.envi.wispr.audio.EarbudFacts
+import com.envi.wispr.audio.EarbudFamily
+import com.envi.wispr.audio.EarbudLink
+import com.envi.wispr.audio.EarbudRequest
 import com.envi.wispr.audio.InputRouteKind
 import com.envi.wispr.audio.InputRouteReason
 import com.envi.wispr.models.ModelManifest
@@ -94,6 +100,29 @@ class TakeFactsTest {
         assertEquals(mapOf("take_id" to "t", "polish_status" to 7), failed.defectData)
         assertNull("a polished take names no defect", facts.recordPolish(PolishReason.POLISHED, 900L, 0, "cloud:GEMINI").defect)
         assertEquals("cloud:GEMINI", facts.polishProvider)
+    }
+
+    /** #656: a refused earbud take has no live facts, so its row must say what the earbuds did. */
+    @Test
+    fun aRefusedEarbudTakeNamesItsEarbudsAndTheLastReportStands() {
+        val facts = TakeFacts("t", TriggerSource.BUBBLE_TAP)
+        val recorder = TakeOutcomeRecorder(facts, defect = { _, _ -> }, advance = { _, _ -> }, breadcrumb = { _, _, _ -> }, started = {})
+        recorder.earbuds(EarbudFacts(family = EarbudFamily.AIRPODS_PRO, link = EarbudLink.CLASSIC))
+        recorder.earbuds(
+            EarbudFacts(
+                EarbudFamily.AIRPODS_PRO, EarbudLink.CLASSIC, EarbudRequest.ACCEPTED, AudioModeKind.IN_CALL, true,
+                CommDeviceKind.PHONE, true, InputRouteKind.PHONE, false,
+            ),
+        )
+        assertEquals(
+            mapOf(
+                "take_id" to "t", "result" to "failed", "reason" to "CAPTURE_START_EARBUDS_REFUSED", "trigger_source" to "bubble_tap",
+                "earbud_family" to "airpods_pro", "earbud_link" to "classic", "earbud_request" to "accepted",
+                "earbud_audio_mode" to "in_call", "earbud_other_recorder" to true, "earbud_comm_device" to "phone",
+                "earbud_reset" to true, "earbud_route" to "phone", "earbuds_left" to false,
+            ),
+            facts.terminal(TerminalReason.CAPTURE_START_EARBUDS_REFUSED).properties().filterValues { it != null },
+        )
     }
 
     @Test

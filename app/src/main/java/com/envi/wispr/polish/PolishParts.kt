@@ -22,17 +22,28 @@ internal object PolishParts {
     }
 
     sealed interface Result {
-        data class Text(val text: String, val accepted: Int) : Result
+        /** [timedOut]: a later part ran out of time, so the caller must not reuse the engine (#75). */
+        data class Text(val text: String, val accepted: Int, val timedOut: Boolean = false) : Result
         data class Failed(val reason: PolishReason) : Result
     }
 
-    /** Sentences are packed up to this; text no longer than it is one part. */
-    const val TARGET_CHARS = 600
+    /**
+     * How text is cut, in characters. Text up to [whole] is one part. In longer text, sentences are packed up to [target];
+     * [most] is the limit: a longer single sentence is cut between words.
+     */
+    data class Size(val whole: Int, val target: Int, val most: Int)
 
-    /** The most one part may hold: a longer single sentence is cut between words. The output cap still leaves 888 tokens here. */
-    const val MAX_CHARS = 1_000
+    /** Chosen per model on rented phones (#641). The output cap still leaves 888 tokens at 1,000 characters. */
+    val S1_SIZE = Size(whole = 600, target = 600, most = 1_000)
 
-    /** A shorter part than this joins its neighbour where both fit in [MAX_CHARS]. */
+    /**
+     * Smaller: EG-1 Micro runs on the processor alone, where a slower phone has time for about 500 characters in all. Up to
+     * that, one part is faster and keeps its paragraphs. A sentence up to 700 is never cut, because EG-1 Micro finishes a
+     * sentence that was cut short with words of its own.
+     */
+    val EG1_SIZE = Size(whole = 500, target = 250, most = 700)
+
+    /** A shorter part than this joins its neighbour where both fit in [Size.most]. */
     private const val MIN_CHARS = 100
     private const val FIT_MARGIN = 1.25
 
@@ -42,14 +53,16 @@ internal object PolishParts {
     )
     private val listLine = Regex("^\\s*(?:[-*•]|\\d+[.)])\\s")
 
-    fun split(text: String, model: LocalPolishModel): List<Part> = when (model) {
-        LocalPolishModel.S1_MINI -> split(text)
-        // Not split until it passes the same device comparison (#641).
-        LocalPolishModel.EG1_MICRO -> listOf(Part(text, ""))
-    }
+    fun split(text: String, model: LocalPolishModel): List<Part> = split(
+        text,
+        when (model) {
+            LocalPolishModel.S1_MINI -> S1_SIZE
+            LocalPolishModel.EG1_MICRO -> EG1_SIZE
+        },
+    )
 
-    fun split(text: String): List<Part> {
-        if (text.length <= TARGET_CHARS) return listOf(Part(text, ""))
+    fun split(text: String, size: Size): List<Part> {
+        if (text.length <= size.whole) return listOf(Part(text, ""))
         val parts = mutableListOf<Part>()
         var start = 0
         var end = 0
@@ -67,13 +80,13 @@ internal object PolishParts {
             val sentenceStart = end
             val isCorrection = correction.containsMatchIn(text.substring(sentenceStart, next).trimStart())
             val staysWithPrevious = isCorrection || length(end) < MIN_CHARS || text.length - end < MIN_CHARS
-            if (end > start && length(next) > if (staysWithPrevious) MAX_CHARS else TARGET_CHARS) {
+            if (end > start && length(next) > if (staysWithPrevious) size.most else size.target) {
                 // A correction takes the sentence it corrects along when the two fit in a part of their own.
                 val keepPair = isCorrection && previousSentenceStart > start &&
-                    text.substring(previousSentenceStart, next).trimEnd().length <= MAX_CHARS
+                    text.substring(previousSentenceStart, next).trimEnd().length <= size.most
                 flush(if (keepPair) previousSentenceStart else sentenceStart)
             }
-            while (length(next) > MAX_CHARS) flush(cut(text, start))
+            while (length(next) > size.most) flush(cut(text, start, size.most))
             end = next
             previousSentenceStart = sentenceStart
         }
@@ -83,7 +96,7 @@ internal object PolishParts {
 
     /**
      * Runs the parts in order. The first always runs with the whole [budgetMs]; a later one runs only when this take's own
-     * measured speed says it fits in what is left, because a timeout would lose the parts already polished (#75).
+     * measured speed says it fits in what is left. If one still runs out of time, the parts already accepted are kept.
      */
     fun polish(
         parts: List<Part>,
@@ -97,6 +110,7 @@ internal object PolishParts {
         val answers = arrayOfNulls<String>(parts.size)
         var accepted = 0
         var charsRun = 0
+        var timedOut = false
         progress(0)
         for ((index, part) in parts.withIndex()) {
             // The pipeline already judged a whole take; a short leftover part is held to the same rule (#2).
@@ -105,13 +119,19 @@ internal object PolishParts {
             val remaining = budgetMs - elapsed
             if (charsRun > 0 && (stop() || elapsed.toDouble() / charsRun * part.text.length * FIT_MARGIN > remaining)) break
             when (val answer = generate(part.text, remaining.coerceAtLeast(1L))) {
-                is Answer.Accepted -> { answers[index] = answer.text; accepted++; progress(accepted) }
+                is Answer.Accepted -> if (parts.size == 1 || !addsLoneListItem(part.text, answer.text)) {
+                    answers[index] = answer.text; accepted++; progress(accepted)
+                }
                 is Answer.Refused -> Unit
-                is Answer.Failed -> return Result.Failed(answer.reason)
+                is Answer.Failed -> {
+                    if (accepted == 0 || answer.reason != PolishReason.LOCAL_TIMEOUT) return Result.Failed(answer.reason)
+                    timedOut = true
+                    break
+                }
             }
             charsRun += part.text.length
         }
-        return if (accepted == 0) Result.Failed(PolishReason.OUTPUT_REJECTED) else Result.Text(join(parts, answers.asList()), accepted)
+        return if (accepted == 0) Result.Failed(PolishReason.OUTPUT_REJECTED) else Result.Text(join(parts, answers.asList()), accepted, timedOut)
     }
 
     /** Whether one answer may replace [part]. [end] is null when the engine reported nothing about how it stopped. */
@@ -120,6 +140,10 @@ internal object PolishParts {
         end?.cutOff == true -> Answer.Refused("cut off at ${end.generatedTokens} tokens")
         else -> TextSafety.refusal(part, answer)?.let(Answer::Refused) ?: Answer.Accepted(answer)
     }
+
+    /** A part sees "First," without the rest of the list, or a "first" that starts none, and answers with one bullet. */
+    private fun addsLoneListItem(part: String, answer: String): Boolean =
+        answer.lineSequence().count(listLine::containsMatchIn) == 1 && part.lineSequence().none(listLine::containsMatchIn)
 
     private fun join(parts: List<Part>, answers: List<String?>): String = buildString {
         for ((index, part) in parts.withIndex()) {
@@ -138,9 +162,9 @@ internal object PolishParts {
         return generateSequence { breaks.next().takeIf { it != BreakIterator.DONE } }.toList()
     }
 
-    /** Where to cut a sentence longer than [MAX_CHARS]: after a space, else at a word boundary, else between characters. */
-    private fun cut(text: String, start: Int): Int {
-        val limit = start + MAX_CHARS
+    /** Where to cut a sentence longer than [most]: after a space, else at a word boundary, else between characters. */
+    private fun cut(text: String, start: Int, most: Int): Int {
+        val limit = start + most
         val space = (limit - 1 downTo start + 1).firstOrNull { text[it].isWhitespace() }
         if (space != null) return space + 1
         for (breaks in listOf(BreakIterator.getWordInstance(Locale.ROOT), BreakIterator.getCharacterInstance(Locale.ROOT))) {

@@ -14,7 +14,6 @@ import com.envi.wispr.providers.ProviderConfigurationRepository
 import com.envi.wispr.providers.ProviderKeyCheck
 import com.envi.wispr.providers.SecretStore
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -100,7 +99,7 @@ class LocalTimeoutQualificationTest {
         assertEquals("an older identity's late load failure replaced the current evidence", saved, prefs.values["s1_processing_qualification"])
     }
 
-    @Test fun aRealRuntimeFailureStillTakesEveryStandardRouteOutOfACustomPriority() {
+    @Test fun aRealRuntimeFailureIsRecordedAndTheNextTakeTriesAgain() {
         stageQualifiedCustomPriority()
         // The load observation's own producer: the runtime could not initialise, so no generation ran.
         val failedLoad = ProcessingUsage(null, context, custom, false, "", runtimeFailed = true, modelId = LocalPolishModel.S1_MINI.wire,
@@ -108,40 +107,45 @@ class LocalTimeoutQualificationTest {
         repository().recordProcessing(observation(1, PolishReason.LOCAL_NOT_READY, failedLoad))
 
         assertEquals(emptySet<ProcessingBackend>(), repository().loadS1Qualification().backends)
-        val refused = nextTakeLoads(custom).exceptionOrNull()
-        assertTrue("a runtime that cannot start was loaded again: $refused", refused is IllegalArgumentException)
-        assertEquals("No qualified processing path", refused?.message)
+        assertEquals("one failed start turned local polish off for good", Result.success(gpu), nextTakeLoads(custom))
     }
 
-    @Test fun aRuntimeFailedSupportCheckStillTakesEveryStandardRouteOutOfACustomPriority() {
+    @Test fun aRuntimeFailedSupportCheckIsRecordedAndTheNextTakeTriesAgain() {
         stageQualifiedCustomPriority()
         val accepted = repository().acceptQualification(ProcessingCheckResult(1, gpu, context, ProcessingCheckStatus.RUNTIME_FAILED, stamp(200))) { true }
 
         assertEquals(emptySet<ProcessingBackend>(), accepted?.backends)
         assertEquals(emptySet<ProcessingBackend>(), repository().loadS1Qualification().backends)
-        assertEquals("No qualified processing path", nextTakeLoads(custom).exceptionOrNull()?.message)
+        assertEquals("one failed check turned local polish off for good", Result.success(gpu), nextTakeLoads(custom))
     }
 
-    @Test fun evidenceAnEarlierTimeoutPoisonedRecoversThroughRetryWithoutLosingTheCustomOrder() {
+    @Test fun evidenceAnEarlierTimeoutPoisonedRecoversOnTheNextTakeWithoutAnySetting() {
         repository().setS1Processing(custom)
         // Byte-for-byte what a timeout wrote before #559 over a GPU+CPU qualification at retry revision 0.
         prefs.values["s1_processing_qualification"] = "$context;;cpu:0,gpu:0;cpu=1:200,gpu=1:200"
-        val locked = nextTakeLoads(custom).exceptionOrNull()
-        assertEquals("the poisoned record was not staged", "No qualified processing path", locked?.message)
+        assertEquals("the poisoned record was not staged", emptySet<ProcessingBackend>(), repository().loadS1Qualification().backends)
+        assertEquals("the phone stayed without local polish", Result.success(gpu), nextTakeLoads(custom))
 
-        // "Retry preferred option next time" is a saved preference write; it removes no evidence and no setting.
-        val retried = custom.retry()
-        repository().setS1Processing(retried)
-        assertEquals(retried, repository().loadS1Processing())
-        assertEquals(listOf(gpu, cpu, ProcessingBackend.NPU), repository().loadS1Processing().customOrder?.backends)
-        assertEquals("retry did not reopen the proven routes", Result.success(gpu), nextTakeLoads(retried))
-
-        val polished = ProcessingUsage(gpu, context, retried, true, "", modelId = LocalPolishModel.S1_MINI.wire,
-            artifactStamp = "installed", artifactSha256 = sha, generationStamp = stamp(300))
-        repository().recordProcessing(observation(2, PolishReason.POLISHED, polished))
+        recordPolished(gpu, stamp(300))
         assertEquals(setOf(gpu), repository().loadS1Qualification().backends)
-        assertEquals("the first polished take after retry did not keep local polish loadable", Result.success(gpu), nextTakeLoads(retried))
+        assertEquals(custom, repository().loadS1Processing())
+        assertEquals("the first polished take did not keep local polish loadable", Result.success(gpu), nextTakeLoads(custom))
     }
+
+    @Test fun anAndroidUpdateLeavesACustomPriorityAbleToPolishAndProvesTheRouteAgain() {
+        repository().setS1Processing(custom)
+        // The evidence carries the Android build it was gathered on; after an update it names another one.
+        repository().setS1Qualification(ProcessingQualification.of("c".repeat(64), setOf(gpu, cpu)))
+        assertEquals("an Android update turned local polish off", Result.success(gpu), nextTakeLoads(custom))
+
+        recordPolished(gpu, stamp(300))
+        assertEquals(context, repository().loadS1Qualification().contextId)
+        assertEquals(setOf(gpu), repository().loadS1Qualification().backends)
+    }
+
+    private fun recordPolished(backend: ProcessingBackend, at: ProcessingEvidenceStamp) =
+        repository().recordProcessing(observation(2, PolishReason.POLISHED, ProcessingUsage(backend, context, custom, true, "",
+            modelId = LocalPolishModel.S1_MINI.wire, artifactStamp = "installed", artifactSha256 = sha, generationStamp = at)))
 
     private object NoSecrets : SecretStore {
         override fun put(provider: Provider, secret: String) = error("no key is written by these rows")

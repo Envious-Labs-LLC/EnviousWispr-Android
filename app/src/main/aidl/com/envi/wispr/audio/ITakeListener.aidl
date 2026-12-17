@@ -49,4 +49,11 @@ interface ITakeListener {
     // APPENDED. Never reorder or rename anything above this line (architecture-rules.md RULE:
     // aidl-is-append-only): an older installed test APK calls these methods through the app's own
     // generated classes (#330), so a removed or renamed one fails when that test invokes it.
+
+    /**
+     * What an earbud take knows about its link (#656), for usage reports only: EarbudFacts.encode's closed codes,
+     * never the earbuds' name. Sent when first read and again before onEnded; the last one stands. Never sent for
+     * a take that did not ask for earbuds.
+     */
+    oneway void onEarbudFacts(String takeId, in int[] codes);
 }

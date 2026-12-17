@@ -30,7 +30,7 @@ internal sealed class AnalyticsEvent(val name: String) {
          */
         val NAMES: Set<String> = setOf(
             "app.launched", "install_referrer.received", "dictation.terminal", "insertion.terminal", "dictation.interrupted", "dictation.refused",
-            "onboarding.stage_reached", "onboarding.completed", "onboarding.practice", "model_delivery.terminal",
+            "onboarding.stage_reached", "onboarding.permissions_left", "onboarding.completed", "onboarding.practice", "model_delivery.terminal",
             "settings.changed", "api_key.changed", "api_key.validation_completed",
             "review_prompt.requested", "review_link.opened",
         )
@@ -125,6 +125,7 @@ internal sealed class AnalyticsEvent(val name: String) {
         val memoryMode: String? = null,
         val asrModelRequested: String? = null,
         val speechRun: com.envi.wispr.asr.SpeechRunFacts? = null,
+        val earbuds: com.envi.wispr.audio.EarbudFacts? = null,
     ) : AnalyticsEvent("dictation.terminal") {
         override fun properties(): Map<String, Any?> = mapOf(
             "take_id" to takeId,
@@ -165,6 +166,15 @@ internal sealed class AnalyticsEvent(val name: String) {
             "asr_decode_ms" to speechRun?.decodeMs,
             "asr_repeat_stops" to speechRun?.repeatStops,
             "asr_limit_hits" to speechRun?.limitHits,
+            "earbud_family" to earbuds?.family?.name?.lowercase(),
+            "earbud_link" to earbuds?.link?.name?.lowercase(),
+            "earbud_request" to earbuds?.request?.name?.lowercase(),
+            "earbud_audio_mode" to earbuds?.audioMode?.name?.lowercase(),
+            "earbud_other_recorder" to earbuds?.otherRecorder,
+            "earbud_comm_device" to earbuds?.commDevice?.name?.lowercase(),
+            "earbud_reset" to earbuds?.resetDone,
+            "earbud_route" to earbuds?.route?.name?.lowercase(),
+            "earbuds_left" to earbuds?.left,
         ) + localPolishProperties(polishDiagnostics, polishWaitMs, deviceTier)
     }
 
@@ -218,6 +228,23 @@ internal sealed class AnalyticsEvent(val name: String) {
 
     class OnboardingStageReached(val stage: String, val elapsedSeconds: Double) : AnalyticsEvent("onboarding.stage_reached") {
         override fun properties(): Map<String, Any?> = mapOf("stage" to stage, "elapsed_s" to elapsedSeconds)
+    }
+
+    /** Leaving the permissions screen (#642): how, what was allowed by then, and the last permission asked for (absent: none). */
+    class OnboardingPermissionsLeft(
+        val exit: String,
+        val micGranted: Boolean,
+        val accessibilityGranted: Boolean,
+        val notificationsGranted: Boolean,
+        val asked: String?,
+    ) : AnalyticsEvent("onboarding.permissions_left") {
+        override fun properties(): Map<String, Any?> = mapOf(
+            "setup_exit" to exit,
+            "mic_granted" to micGranted,
+            "accessibility_granted" to accessibilityGranted,
+            "notifications_granted" to notificationsGranted,
+            "setup_asked" to asked,
+        )
     }
 
     class OnboardingCompleted(val elapsedSeconds: Double) : AnalyticsEvent("onboarding.completed") {

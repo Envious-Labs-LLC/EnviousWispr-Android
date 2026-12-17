@@ -338,6 +338,33 @@ private fun AppReadiness.setupModelsReady(): Boolean = SpeechEngine.PARAKEET in 
 internal fun AppReadiness.setupPermissionsReady(autoPaste: AutoPasteAvailability): Boolean =
     microphoneGranted && autoPaste == AutoPasteAvailability.LIVE
 
+/** How the user left the permissions screen. AWAY: the app stopped showing, which includes the trip to Android's settings. */
+internal enum class SetupExit { CONTINUED, LATER, BACK, AWAY }
+
+/**
+ * Reports which permissions were on each time the permissions screen was left (#642). An install that never comes
+ * back ends on the row that says where it stopped. The same AWAY twice in a row is sent once.
+ */
+internal class SetupPermissionReport(private val capture: (AnalyticsEvent) -> Unit) {
+    private var asked: SetupPermission? = null
+    private var lastAway: List<Any?>? = null
+
+    fun ask(permission: SetupPermission) { asked = permission }
+
+    fun left(exit: SetupExit, readiness: AppReadiness, autoPaste: AutoPasteAvailability) {
+        val accessibility = autoPaste == AutoPasteAvailability.LIVE || autoPaste == AutoPasteAvailability.PERMITTED_NOT_RUNNING
+        val facts = listOf(readiness.microphoneGranted, accessibility, readiness.notificationsGranted, asked)
+        if (exit == SetupExit.AWAY && facts == lastAway) return
+        lastAway = facts.takeIf { exit == SetupExit.AWAY }
+        capture(
+            AnalyticsEvent.OnboardingPermissionsLeft(
+                exit.name.lowercase(), readiness.microphoneGranted, accessibility, readiness.notificationsGranted,
+                asked?.name?.lowercase(),
+            ),
+        )
+    }
+}
+
 /**
  * Demo launcher icons prefetch on [OnboardingStage.PERMISSIONS] only after required setup permissions
  * are live, stay loaded through [DemoScene.APPS], and stay empty on every other stage (#620, #631).

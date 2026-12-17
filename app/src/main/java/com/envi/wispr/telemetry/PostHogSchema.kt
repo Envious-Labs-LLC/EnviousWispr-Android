@@ -22,6 +22,8 @@ import com.envi.wispr.ui.OnboardingStage
 import com.envi.wispr.ui.PracticeLesson
 import com.envi.wispr.ui.PracticeOutcome
 import com.envi.wispr.ui.PreferenceRead
+import com.envi.wispr.ui.SetupExit
+import com.envi.wispr.ui.SetupPermission
 import com.envi.wispr.ui.TerminalReason
 import com.envi.wispr.ui.TerminalResult
 import com.envi.wispr.ui.TriggerSource
@@ -151,6 +153,10 @@ internal object PostHogSchema {
         "setting" to ValueRule.Closed(AppLaunchFacts.SETTING_NAMES.toSet()),
         "from" to settingChangeValue,
         "to" to settingChangeValue,
+
+        // onboarding.permissions_left (#642)
+        "setup_exit" to ValueRule.Closed(lower(SetupExit.entries)),
+        "setup_asked" to ValueRule.Closed(lower(SetupPermission.entries)),
 
         // onboarding.practice, model_delivery.terminal
         "lesson" to ValueRule.Closed(lower(PracticeLesson.entries)),

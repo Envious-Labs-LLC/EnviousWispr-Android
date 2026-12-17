@@ -21,7 +21,17 @@ class OnboardingWiringTest {
         assertTrue(back.contains("OnboardingStage.PRACTICE -> OnboardingStage.DEMO.ordinal"))
         assertTrue(back.contains("OnboardingStage.DEMO -> OnboardingStage.PERMISSIONS.ordinal"))
         // "Set up later" remains the one dismissal.
-        assertTrue(screen.contains("TextButton(onClick = onDismiss"))
+        assertTrue(screen.contains("TextButton(onClick = { leavePermissions(SetupExit.LATER); onDismiss() }"))
+        assertEquals("one dismissal", 1, Regex("""\bonDismiss\b""").findAll(screen.substringAfter(") {\n    val model")).count())
+    }
+
+    /** Every way off the permissions screen is reported (#642); turning the phone is not one. */
+    @Test
+    fun everyWayOffThePermissionsScreenIsReported() {
+        for (exit in SetupExit.entries) assertEquals("$exit", 1, Regex("SetupExit\\.$exit\\b").findAll(screen).count())
+        assertTrue(screen.contains("if (shownStage == OnboardingStage.PERMISSIONS && stage > OnboardingStage.PERMISSIONS)"))
+        assertTrue(screen.contains("if (activity?.isChangingConfigurations != true) leavePermissions(SetupExit.AWAY)"))
+        for (asked in SetupPermission.entries) assertTrue("$asked", screen.contains("model.permissionReport.ask(SetupPermission.$asked)"))
     }
 
     @Test

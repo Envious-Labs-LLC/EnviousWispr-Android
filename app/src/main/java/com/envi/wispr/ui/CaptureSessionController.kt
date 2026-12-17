@@ -73,8 +73,8 @@ internal class CaptureSessionController(
          * How long the capture process may stay SILENT before the take treats it as unresponsive (#115).
          * The capture loop heartbeats once a second from its first read; three missed beats is a process
          * that is frozen or wedged, not slow (the emulator's measured gaps are recorded in the #115 plan).
-         * Armed before the take's listener is registered and disarmed when the binding is released, so it
-         * also covers a command outstanding after the ending; no timer exists outside a take.
+         * Armed before the take's listener is registered and disarmed when the take's own ending is
+         * claimed, or with the binding for a take that ends without one; no timer exists outside a take.
          */
         const val TAKE_SILENT_BOUND_MS = 3_000L
 

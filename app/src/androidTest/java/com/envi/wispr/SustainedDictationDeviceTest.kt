@@ -16,6 +16,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.envi.wispr.asr.AsrService
 import com.envi.wispr.asr.IAsrCallback
 import com.envi.wispr.asr.IAsrService
+import com.envi.wispr.asr.SpeechEngine
 import com.envi.wispr.debug.DebugLogger
 import com.envi.wispr.models.DownloadState
 import com.envi.wispr.models.FirebaseModelFixture
@@ -56,6 +57,9 @@ import org.junit.runner.RunWith
  * bind, never warms polish beside speech, and fails when the app's whole private memory (RssAnon + VmSwap summed over
  * its processes, Google's measure) while polish runs exceeds Google's 6 GB tier limit, or when speech stays loaded for
  * all of polish. `mode=never` (the default argument) keeps both loaded, the shape above.
+ *
+ * #644: `engine=cohere_small` runs the same takes on Cohere Small through the request dictation sends, and fails when another
+ * engine answers. `clips` names the synthetic clips, comma separated (default `asr-short,asr-medium,asr-long`).
  */
 @RunWith(AndroidJUnit4::class)
 class SustainedDictationDeviceTest {
@@ -70,9 +74,11 @@ class SustainedDictationDeviceTest {
         report("device", "${Build.MANUFACTURER} ${Build.MODEL} api=${Build.VERSION.SDK_INT} soc=${Build.SOC_MANUFACTURER}/${Build.SOC_MODEL} ram=${totalRam}MB takes=$takes")
         // #464: the main process's runtime choice, to compare with `:polish`'s "Local S1 runtime" log line.
         report("runtime", "${com.envi.wispr.polish.S1RuntimeKind.current.identity} (${com.envi.wispr.polish.S1RuntimeKind.reason})")
-        stageParakeet()
+        val engine = SpeechEngine.of(InstrumentationRegistry.getArguments().getString("engine"))
+        report("engine", engine.id)
+        if (engine == SpeechEngine.COHERE_SMALL) FirebaseModelFixture.stageCohereSmall(context) else stageParakeet()
         FirebaseModelFixture.stageS1IfRequested(context)
-        val clips = listOf("asr-short", "asr-medium", "asr-long").map { copyFromTmp("$it.pcm", context.cacheDir) }
+        val clips = (InstrumentationRegistry.getArguments().getString("clips") ?: "asr-short,asr-medium,asr-long").split(',').map { copyFromTmp("$it.pcm", context.cacheDir) }
         val hold = checkNotNull(ModelBootstrapApplication.speechKeepAlive(context)) { "no application hold in this process" }
         val phone = InstrumentationRegistry.getArguments().getString("mode") == "phone"
         val setting = if (phone) SpeechModelUnload.DEFAULT else SpeechModelUnload.NEVER
@@ -90,7 +96,7 @@ class SustainedDictationDeviceTest {
                 try {
                     onMain { hold.takeStarted(takeId) }
                     val speechPeak = PeakSampler().also { it.start() }
-                    val transcript = transcribe(asr.service, clip, takeId)
+                    val transcript = transcribe(asr.service, engine, clip, takeId)
                     val speechPhasePeak = speechPeak.stop()
                     val asrMs = SystemClock.elapsedRealtime() - started
                     if (transcript.isNullOrBlank()) failures += "take $n: no transcript" else onMain { hold.transcriptArrived(takeId) }
@@ -230,17 +236,22 @@ class SustainedDictationDeviceTest {
         return fields.sumOf { checkNotNull(it) }
     }
 
-    private fun transcribe(asr: IAsrService, clip: File, takeId: String): String? {
+    private fun transcribe(asr: IAsrService, engine: SpeechEngine, clip: File, takeId: String): String? {
         val done = CountDownLatch(1)
         var text: String? = null
-        asr.transcribeFileForTake(clip.path, takeId, object : IAsrCallback.Stub() {
+        var answeredBy: String? = null
+        asr.transcribeFileWithEngine(clip.path, takeId, engine.id, object : IAsrCallback.Stub() {
             override fun onResult(result: String?) { text = result; done.countDown() }
             override fun onError(message: String?) = done.countDown()
             override fun onFailure(reason: Int, detail: String?) = done.countDown()
-            override fun onEngineResult(text: String?, modelId: String?, start: String?, fallback: String?, loadMs: Long, decodeMs: Long, repeatStops: Int, limitHits: Int) = onResult(text)
+            override fun onEngineResult(text: String?, modelId: String?, start: String?, fallback: String?, loadMs: Long, decodeMs: Long, repeatStops: Int, limitHits: Int) {
+                if (modelId != engine.descriptor.id) answeredBy = modelId.orEmpty()
+                onResult(text)
+            }
             override fun onEngineFailure(reason: Int, detail: String?, modelId: String?, start: String?, fallback: String?, loadMs: Long) = onFailure(reason, detail)
         })
         assertTrue("No transcript within 150 s for $takeId", done.await(150, TimeUnit.SECONDS))
+        assertEquals("another engine answered $takeId", null, answeredBy)
         return text
     }
 

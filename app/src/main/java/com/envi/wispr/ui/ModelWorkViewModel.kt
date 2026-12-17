@@ -212,7 +212,7 @@ internal class ModelWorkViewModel(
                 readiness = readiness,
                 // The card shows the CURRENT revision (#108): readiness now means "can dictate", which a previous
                 // revision mid-update satisfies, so it only triggers the refresh and the card reads current on io.
-                project = { info, _, model -> workUiState(info, com.envi.wispr.models.ModelStorage.isReady(appContext, model), model, appContext) },
+                project = { info, _, model -> workUiState(info, com.envi.wispr.models.ModelStorage.installed(appContext, model) == model, model, appContext) },
             ) as T
         }
     }

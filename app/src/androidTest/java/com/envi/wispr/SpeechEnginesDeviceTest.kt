@@ -12,6 +12,7 @@ import android.os.SystemClock
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.envi.wispr.asr.AsrBounds
 import com.envi.wispr.asr.AsrService
 import com.envi.wispr.asr.IAsrCallback
 import com.envi.wispr.asr.IAsrService
@@ -35,7 +36,7 @@ class SpeechEnginesDeviceTest {
     private val context = ApplicationProvider.getApplicationContext<Context>()
     private val activities = context.getSystemService(ActivityManager::class.java)
 
-    private data class Answer(val text: String, val model: String?, val start: String?, val fallback: String?, val loadMs: Long, val decodeMs: Long, val wallMs: Long)
+    private data class Answer(val text: String, val model: String?, val start: String?, val fallback: String?, val loadMs: Long, val decodeMs: Long, val wallMs: Long, val limitHits: Int)
 
     @Test
     fun cohereSmallKeepsUpWithParakeetThroughTheShippedService() {
@@ -84,6 +85,52 @@ class SpeechEnginesDeviceTest {
         assertTrue("Cohere Small's peak memory is above Parakeet's: $peak", peak.getValue(SpeechEngine.COHERE_SMALL).max() <= peak.getValue(SpeechEngine.PARAKEET).max())
     }
 
+    /**
+     * Product Outcome: a dictation up to the ten minute limit comes back whole, inside the take's own time limit, on either
+     * engine, and three such takes in a row do not grow the speech process. Each synthetic clip `nb-l<seconds>.pcm` has its
+     * script beside it; sentence k carries its number, so a lost stretch shows in the reported text.
+     */
+    @Test
+    fun longDictationsComeBackWhole() {
+        report("long.device", "${Build.MANUFACTURER} ${Build.MODEL} api=${Build.VERSION.SDK_INT} soc=${Build.SOC_MODEL}")
+        FirebaseModelFixture.stageParakeet(context)
+        FirebaseModelFixture.stageCohereSmall(context)
+        val names = listOf("nb-l120", "nb-l300", "nb-l600", "nb-l600", "nb-l600")
+        val clips = names.distinct().associateWith { FirebaseModelFixture.copyFromTmp("$it.pcm", context.cacheDir) }
+        val scripts = names.distinct().associateWith { name ->
+            FirebaseModelFixture.copyFromTmp("$name.txt", context.cacheDir).let { file -> file.readText().also { file.delete() } }
+        }
+        val connected = CountDownLatch(1)
+        var service: IAsrService? = null
+        val connection = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName?, binder: IBinder?) { service = IAsrService.Stub.asInterface(binder); connected.countDown() }
+            override fun onServiceDisconnected(name: ComponentName?) = Unit
+        }
+        context.bindService(Intent(context, AsrService::class.java), connection, Context.BIND_AUTO_CREATE)
+        val failures = mutableListOf<String>()
+        try {
+            assertTrue("AsrService did not connect", connected.await(30, TimeUnit.SECONDS))
+            for (engine in listOf(SpeechEngine.COHERE_SMALL, SpeechEngine.PARAKEET)) {
+                val peaks = mutableListOf<Long>()
+                names.forEachIndexed { n, name ->
+                    val sampler = Sampler().also { it.start() }
+                    val answer = try { ask(checkNotNull(service), engine, clips.getValue(name)) } finally { peaks += sampler.stop() / 1024 }
+                    val words = answer.text.split(Regex("\\s+")).size
+                    val expected = scripts.getValue(name).split(Regex("\\s+")).size
+                    report("long.${engine.id}.$n", "$name wall=${answer.wallMs} decode=${answer.decodeMs} words=$words of $expected limitHits=${answer.limitHits} peakPrivateMB=${peaks.last()}")
+                    answer.text.chunked(1_500).forEachIndexed { part, text -> report("long.${engine.id}.$n.text$part", text) }
+                    if (words < expected * 0.95) failures += "${engine.id} $name: $words words of $expected"
+                    if (answer.limitHits > 0) failures += "${engine.id} $name: ${answer.limitHits} parts reached the output limit"
+                }
+                if (peaks.last() > peaks[2] + 50) failures += "${engine.id}: speech memory grew over three ten minute takes: $peaks"
+            }
+        } finally {
+            context.unbindService(connection)
+            clips.values.forEach { it.delete() }
+        }
+        assertEquals("Long dictation failures", emptyList<String>(), failures)
+    }
+
     private fun ask(asr: IAsrService, engine: SpeechEngine, clip: File): Answer {
         val done = CountDownLatch(1)
         var answer: Answer? = null
@@ -94,12 +141,13 @@ class SpeechEnginesDeviceTest {
             override fun onError(message: String?) { failure = "untyped error"; done.countDown() }
             override fun onFailure(reason: Int, detail: String?) { failure = "untyped failure $reason"; done.countDown() }
             override fun onEngineResult(text: String?, modelId: String?, start: String?, fallback: String?, loadMs: Long, decodeMs: Long, repeatStops: Int, limitHits: Int) {
-                answer = Answer(text.orEmpty(), modelId, start, fallback, loadMs, decodeMs, SystemClock.elapsedRealtime() - started)
+                answer = Answer(text.orEmpty(), modelId, start, fallback, loadMs, decodeMs, SystemClock.elapsedRealtime() - started, limitHits)
                 done.countDown()
             }
             override fun onEngineFailure(reason: Int, detail: String?, modelId: String?, start: String?, fallback: String?, loadMs: Long) { failure = "failure $reason"; done.countDown() }
         })
-        assertTrue("No transcript within 150 s for ${clip.name}", done.await(150, TimeUnit.SECONDS))
+        val bound = AsrBounds.requestBoundMs(clip.length() / 32)
+        assertTrue("No transcript for ${clip.name} within the take's own $bound ms", done.await(bound, TimeUnit.MILLISECONDS))
         assertEquals("Transcription failed for ${clip.name}", null, failure)
         return checkNotNull(answer).also {
             assertEquals("The engine asked for did not answer", engine.descriptor.id, it.model)

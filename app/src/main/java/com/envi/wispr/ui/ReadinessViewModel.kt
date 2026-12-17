@@ -159,14 +159,14 @@ internal fun readAppReadiness(
 
     // "Can I dictate" (#108): a previous revision still verifies while its update downloads. The model cards keep
     // reading the current revision through ModelWorkViewModel, so they still offer the update.
-    val speechEngines = SpeechEngine.entries.filterTo(mutableSetOf()) { ModelStorage.usable(context, it.descriptor) != null }
-    val s1Ready = ModelStorage.usable(context, ModelManifest.s1) != null
-    val eg1Ready = ModelStorage.usable(context, ModelManifest.eg1Micro) != null
-    val selectedPolishReady = when (polishModel.id) {
-        ModelManifest.s1.id -> s1Ready
-        ModelManifest.eg1Micro.id -> eg1Ready
-        else -> ModelStorage.usable(context, polishModel) != null
-    }
+    // Checked side by side: the first check after the app starts reads every byte of each, gigabytes in all, and no engine
+    // can be picked until it answers (#644).
+    val installed = (SpeechEngine.entries.map { it.descriptor } + ModelManifest.s1 + ModelManifest.eg1Micro + polishModel).distinct()
+        .parallelStream().filter { ModelStorage.installed(context, it) != null }.map { it.id }.collect(java.util.stream.Collectors.toSet())
+    val speechEngines = SpeechEngine.entries.filterTo(mutableSetOf()) { it.descriptor.id in installed }
+    val s1Ready = ModelManifest.s1.id in installed
+    val eg1Ready = ModelManifest.eg1Micro.id in installed
+    val selectedPolishReady = polishModel.id in installed
 
     return AppReadiness(
         microphoneGranted = ContextCompat.checkSelfPermission(

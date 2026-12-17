@@ -200,10 +200,12 @@ internal class TakePolishController(
     /**
      * Polish died (#234), after the owner's gate (a live state, not destroyed, nothing committed). It is a
      * limb, so the take never ends for it: the loss is latched and reported once, and the deterministic text
-     * is prepared now if a request was open (this path claims it first), else when speech answers.
+     * is prepared now if a request was open (this path claims it first), else when speech answers. Once the request has
+     * its answer nothing was lost: the engine ends its own process after a timeout that kept polished parts (#641).
      */
     fun disconnected() {
         var text = ""
+        var answered = false
         val claimedOpen = synchronized(lock) {
             if (lost == null) lost = PolishReason.SERVICE_DIED
             text = transcript()
@@ -214,9 +216,11 @@ internal class TakePolishController(
                         recordWait()
                     }
                 }
-                Decision.Undecided, Decision.Claimed -> false
+                Decision.Undecided -> false
+                Decision.Claimed -> { answered = true; false }
             }
         }
+        if (answered) return
         reportFailure(AppDefect.PolishServiceDied)
         if (claimedOpen) fallBack(text, preferences(), PolishReason.SERVICE_DIED)
     }

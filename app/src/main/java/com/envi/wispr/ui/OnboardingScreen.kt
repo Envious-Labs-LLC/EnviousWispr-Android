@@ -84,6 +84,14 @@ internal fun OnboardingScreen(
         // Turning the phone stops the activity too, and the user is still on the screen.
         if (activity?.isChangingConfigurations != true) leavePermissions(SetupExit.AWAY)
     }
+    // Going on is read from the screen, not the button: a lost permission that comes back restores a later step by itself.
+    var shownStage by remember { mutableStateOf(stage) }
+    LaunchedEffect(stage) {
+        if (shownStage == OnboardingStage.PERMISSIONS && stage > OnboardingStage.PERMISSIONS) {
+            model.permissionReport.left(SetupExit.CONTINUED, readiness, autoPaste)
+        }
+        shownStage = stage
+    }
     // Back goes ONE screen back, and at the welcome it is Android's own back (the app closes); it never
     // skips setup (founder, phone pass of build 121). "Set up later" is the one way to dismiss setup.
     BackHandler(enabled = stage != OnboardingStage.WELCOME) {
@@ -244,7 +252,7 @@ internal fun OnboardingScreen(
                             }
                             OnboardingStage.PERMISSIONS -> {
                                 val ready = permissionsReady
-                                SetupButton("See how it works", fill, ready) { leavePermissions(SetupExit.CONTINUED); onStepChange(OnboardingStage.DEMO.ordinal) }
+                                SetupButton("See how it works", fill, ready) { onStepChange(OnboardingStage.DEMO.ordinal) }
                                 if (!ready) Text("Enable Microphone and Accessibility to continue.", Modifier.padding(top = 10.dp).align(Alignment.CenterHorizontally), color = muted, fontSize = 12.sp, textAlign = TextAlign.Center)
                                 TextButton(onClick = { leavePermissions(SetupExit.LATER); onDismiss() }, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("Set up later", color = accent, fontSize = 12.sp) }
                             }

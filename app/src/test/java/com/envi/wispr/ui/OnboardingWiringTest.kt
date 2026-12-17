@@ -28,7 +28,8 @@ class OnboardingWiringTest {
     /** Every way off the permissions screen is reported (#642); turning the phone is not one. */
     @Test
     fun everyWayOffThePermissionsScreenIsReported() {
-        for (exit in SetupExit.entries) assertEquals("$exit", 1, Regex("leavePermissions\\(SetupExit\\.$exit\\)").findAll(screen).count())
+        for (exit in SetupExit.entries) assertEquals("$exit", 1, Regex("SetupExit\\.$exit\\b").findAll(screen).count())
+        assertTrue(screen.contains("if (shownStage == OnboardingStage.PERMISSIONS && stage > OnboardingStage.PERMISSIONS)"))
         assertTrue(screen.contains("if (activity?.isChangingConfigurations != true) leavePermissions(SetupExit.AWAY)"))
         for (asked in SetupPermission.entries) assertTrue("$asked", screen.contains("model.permissionReport.ask(SetupPermission.$asked)"))
     }
@@ -56,7 +57,7 @@ class OnboardingWiringTest {
     @Test
     fun theDemoPlaysBetweenThePermissionsAndPractice() {
         // "Try dictation" opens the demo; the demo's end and its Skip both open practice.
-        assertTrue(screen.contains("SetupButton(\"See how it works\", fill, ready) { leavePermissions(SetupExit.CONTINUED); onStepChange(OnboardingStage.DEMO.ordinal) }"))
+        assertTrue(screen.contains("SetupButton(\"See how it works\", fill, ready) { onStepChange(OnboardingStage.DEMO.ordinal) }"))
         assertTrue(screen.contains("onStepChange(OnboardingStage.PRACTICE.ordinal)"))
         // Setup calls the button one thing, the founder's word (2026-09-14).
         val copy = Regex("\"[^\"]*\"").findAll(screen).map { it.value }.joinToString("\n")

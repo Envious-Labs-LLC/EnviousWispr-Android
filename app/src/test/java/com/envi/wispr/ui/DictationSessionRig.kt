@@ -181,7 +181,7 @@ internal class DictationSessionRig {
     ): DictationSessionCoordinator = DictationSessionCoordinator(
         host = host,
         surface = surface,
-        notices = SessionNoticePresenter(surface, insertion, host, scope, mainDispatcher, log, BluetoothTipGate()),
+        notices = SessionNoticePresenter(surface, insertion, host, scope, mainDispatcher, log),
         insertion = insertion,
         log = log,
         preferences = preferences,
@@ -614,7 +614,7 @@ internal class DictationSessionRig {
             push { it.onLive(takeId, false, liveRouteKind, 0, 120L); it.onTick(takeId, 0L) }
         }
 
-        /** The route kind every live event carries (`InputRouteKind.code`); 0 unless a row needs the Bluetooth tip (#256). */
+        /** The route kind every live event carries (`InputRouteKind.code`); 0 unless a row sets it. */
         @Volatile var liveRouteKind = 0
 
         override fun startCaptureForTake(autoStopOnSilence: Boolean, pauseSeconds: Float, inputDevicePick: String, keepEarbudsReady: Boolean, takeId: String): Boolean {

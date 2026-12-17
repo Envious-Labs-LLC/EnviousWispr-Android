@@ -1,7 +1,6 @@
 package com.envi.wispr.ui
 
 import com.envi.wispr.audio.AudioCaptureService
-import com.envi.wispr.audio.InputRouteKind
 import com.envi.wispr.audio.RecordingLimits
 import com.envi.wispr.polish.PolishFailure
 import com.envi.wispr.polish.PolishFailureNotice
@@ -20,7 +19,7 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 class SessionNoticePresenterTest {
     private val rig = DictationSessionRig()
-    private val presenter = SessionNoticePresenter(rig.surface, rig.insertion, rig.host, rig.scope, rig.mainDispatcher, DictationSessionRig.FakeLog(), BluetoothTipGate())
+    private val presenter = SessionNoticePresenter(rig.surface, rig.insertion, rig.host, rig.scope, rig.mainDispatcher, DictationSessionRig.FakeLog())
 
     @After fun tearDown() = rig.close()
 
@@ -66,7 +65,7 @@ class SessionNoticePresenterTest {
                 throw IllegalStateException("toast broke")
             }
         }
-        SessionNoticePresenter(rig.surface, rig.insertion, broken, rig.scope, rig.mainDispatcher, DictationSessionRig.FakeLog(), BluetoothTipGate())
+        SessionNoticePresenter(rig.surface, rig.insertion, broken, rig.scope, rig.mainDispatcher, DictationSessionRig.FakeLog())
             .say(SessionNotice.EARBUDS_SILENT)
         rig.onMain { }
         rig.onMain { }
@@ -80,7 +79,6 @@ class SessionNoticePresenterTest {
             Triple(SessionNotice.DURATION_REACHED, "Reached the 10 minute limit. Working on what you said.", NoticeTiming.AFTER_RECORDER),
             Triple(SessionNotice.EARBUDS_SILENT, "Earbuds are not sending sound.", NoticeTiming.WHILE_RECORDING),
             Triple(SessionNotice.SILENCE_UNAVAILABLE, "Auto-stop on silence is unavailable right now", NoticeTiming.WHILE_RECORDING),
-            Triple(SessionNotice.BLUETOOTH_TIP, "Recording through your earbuds", NoticeTiming.WHILE_RECORDING),
             Triple(SessionNotice.MODEL_UPDATING, "A model is updating. Try again in a moment.", NoticeTiming.AFTER_RECORDER),
             Triple(SessionNotice.DURATION_WARNING, "Recording stops in under a minute (10 minute limit)", NoticeTiming.WHILE_RECORDING),
         )
@@ -97,7 +95,7 @@ class SessionNoticePresenterTest {
      */
     @Test fun aPolishFailureIsTheToastThenTheNotificationOnMain() {
         val held = HeldPosts()
-        SessionNoticePresenter(rig.surface, rig.insertion, held, rig.scope, rig.mainDispatcher, DictationSessionRig.FakeLog(), BluetoothTipGate())
+        SessionNoticePresenter(rig.surface, rig.insertion, held, rig.scope, rig.mainDispatcher, DictationSessionRig.FakeLog())
             .sayPolishFailure(PolishFailureNotice.notice(PolishFailure.KEY_REJECTED, null))
         assertEquals("nothing is said before the one post runs", emptyList<String>(), held.said)
         assertEquals("one post", 1, held.posts.size)
@@ -108,7 +106,7 @@ class SessionNoticePresenterTest {
     /** Row 8 (#293): a take's failure sentence is one toast from the service, on main. MUTATION m2: drop the toast. */
     @Test fun aFailureSentenceIsOneToast() {
         val held = HeldPosts()
-        SessionNoticePresenter(rig.surface, rig.insertion, held, rig.scope, rig.mainDispatcher, DictationSessionRig.FakeLog(), BluetoothTipGate())
+        SessionNoticePresenter(rig.surface, rig.insertion, held, rig.scope, rig.mainDispatcher, DictationSessionRig.FakeLog())
             .sayFailure("Microphone service stopped unexpectedly")
         assertEquals("nothing is said before the one post runs", emptyList<String>(), held.said)
         assertEquals("one post", 1, held.posts.size)
@@ -140,7 +138,7 @@ class SessionNoticePresenterTest {
         // Since #329 the owner hands over the publication's facts and the presenter picks the notice.
         assertEquals(1, Regex("""\bnotices\.sayPolishFailureIfAny\(payload\.polishFacts\)""").findAll(owner).count())
         assertEquals(1, Regex("""\bnotices\.sayFailure\(line\)""").findAll(owner).count())
-        // Since #309 the owner says only the cap-reached line directly; the four once-per-take lines are said inside the
+        // Since #309 the owner says only the cap-reached line directly; the once-per-take lines are said inside the
         // presenter's own methods. Together the two files say every notice. #108 adds the refused start's line.
         assertEquals(2, Regex("""\bnotices\.say\(SessionNotice\.""").findAll(owner).count())
         val presenterSource = java.io.File("src/main/java/com/envi/wispr/ui/SessionNotice.kt").readText()
@@ -150,27 +148,12 @@ class SessionNoticePresenterTest {
 
     // ---- #309: the once-per-take lines, decided by the presenter on main
 
-    private val bluetooth = InputRouteKind.BLUETOOTH.code
 
-    private fun selecting(gate: BluetoothTipGate = BluetoothTipGate(), log: DictationSessionRig.FakeLog = DictationSessionRig.FakeLog()) =
-        SessionNoticePresenter(rig.surface, rig.insertion, rig.host, rig.scope, rig.mainDispatcher, log, gate)
+    private fun selecting(log: DictationSessionRig.FakeLog = DictationSessionRig.FakeLog()) =
+        SessionNoticePresenter(rig.surface, rig.insertion, rig.host, rig.scope, rig.mainDispatcher, log)
 
-    /** Row 9: the forced line outranks the tip and leaves the gate unspent for a later take. MUTATION m1. */
-    @Test fun aForcedTakeSaysNoTipAndLeavesTheGateForTheNextTake() {
-        rig.insertion.bound = true
-        val gate = BluetoothTipGate()
-        val presenter = selecting(gate)
-        rig.onMain {
-            presenter.beginTake()
-            presenter.sayEarbudsSilent()
-            presenter.sayBluetoothTipIfDue(bluetooth, tipsEnabled = true)
-        }
-        assertEquals(listOf("notice:${SessionNotice.EARBUDS_SILENT.line}"), notices())
-        assertTrue("the gate was not spent", gate.shouldShow(bluetooth, tipsEnabled = true))
-    }
-
-    /** Row 10: the auto-stop line is said once a take, only for the unavailable status, and outranks the tip. MUTATION m2. */
-    @Test fun theSilenceLineIsOncePerTakeOnlyWhenUnavailableAndOutranksTheTip() {
+    /** Row 10: the auto-stop line is said once a take, only for the unavailable status. MUTATION m2. */
+    @Test fun theSilenceLineIsOncePerTakeOnlyWhenUnavailable() {
         rig.insertion.bound = true
         val presenter = selecting()
         rig.onMain {
@@ -179,7 +162,6 @@ class SessionNoticePresenterTest {
             presenter.saySilenceUnavailableIfDue(AudioCaptureService.SILENCE_STATUS_LOST_AFTER_READY)
             presenter.saySilenceUnavailableIfDue(AudioCaptureService.SILENCE_STATUS_UNAVAILABLE)
             presenter.saySilenceUnavailableIfDue(AudioCaptureService.SILENCE_STATUS_UNAVAILABLE)
-            presenter.sayBluetoothTipIfDue(bluetooth, tipsEnabled = true)
         }
         assertEquals(listOf("notice:${SessionNotice.SILENCE_UNAVAILABLE.line}"), notices())
         rig.onMain {
@@ -209,35 +191,18 @@ class SessionNoticePresenterTest {
         assertEquals(2, notices().size)
     }
 
-    /** Row 12: the tip once per gate, only on Bluetooth with tips on. */
-    @Test fun theTipIsSaidOnceOnBluetoothWithTipsOn() {
-        rig.insertion.bound = true
-        val presenter = selecting()
-        rig.onMain {
-            presenter.beginTake()
-            presenter.sayBluetoothTipIfDue(bluetooth, tipsEnabled = false)
-            presenter.sayBluetoothTipIfDue(InputRouteKind.PHONE.code, tipsEnabled = true)
-            presenter.sayBluetoothTipIfDue(bluetooth, tipsEnabled = true)
-            presenter.beginTake()
-            presenter.sayBluetoothTipIfDue(bluetooth, tipsEnabled = true)
-        }
-        assertEquals(listOf("notice:${SessionNotice.BLUETOOTH_TIP.line}"), notices())
-    }
-
     /** Row 13: the log line comes before the line is shown, so a failing display still leaves it. MUTATION m6. */
-    @Test fun theTipIsLoggedEvenWhenTheRecorderThrows() {
+    @Test fun theDurationWarningIsLoggedEvenWhenTheRecorderThrows() {
         rig.insertion.bound = true
         val log = DictationSessionRig.FakeLog()
         val broken = object : RecorderSurface by rig.surface {
             override fun showNotice(text: String) = throw IllegalStateException("overlay gone")
         }
-        val presenter = SessionNoticePresenter(broken, rig.insertion, rig.host, rig.scope, rig.mainDispatcher, log, BluetoothTipGate())
+        val presenter = SessionNoticePresenter(broken, rig.insertion, rig.host, rig.scope, rig.mainDispatcher, log)
         rig.onMain {
             presenter.beginTake()
-            runCatching { presenter.sayBluetoothTipIfDue(bluetooth, tipsEnabled = true) }
             runCatching { presenter.sayDurationWarningIfDue(RecordingLimits.WARNING_AT_MS) }
         }
-        assertEquals(1, log.count("Bluetooth tip shown"))
         assertEquals(1, log.count("Duration warning shown"))
     }
 
@@ -252,7 +217,7 @@ class SessionNoticePresenterTest {
         val recording = silence.indexOf("if (state.get() != SessionState.RECORDING) return")
         val say = silence.indexOf("notices.saySilenceUnavailableIfDue(status)")
         assertTrue("both of the owner's checks run before the presenter is asked", off >= 0 && recording > off && say > recording)
-        for (gone in listOf("silenceNoticeShown", "forcedNoticeShown", "durationWarningShown", "tipGate", "fun recordTakeEnding")) {
+        for (gone in listOf("silenceNoticeShown", "durationWarningShown", "fun recordTakeEnding")) {
             assertFalse("the owner no longer holds $gone", owner.contains(gone))
         }
     }

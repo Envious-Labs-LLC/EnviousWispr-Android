@@ -164,14 +164,14 @@ class TakeFactsTest {
         val state = AppPreferencesState(
             fillerRemovalEnabled = true, emojiFormatterEnabled = false, spokenPunctuationEnabled = true, autoCopyToClipboard = false,
             restoreClipboardAfterPaste = true, smartInsertionEnabled = false, autoStopOnSilenceEnabled = true, silencePauseSeconds = 2.5f,
-            inputDevicePick = "7|Saurabh's AirPods Pro", showBluetoothTips = false, keepEarbudsReady = true, dynamicColorEnabled = true,
+            inputDevicePick = "7|Saurabh's AirPods Pro", keepEarbudsReady = true, dynamicColorEnabled = true,
             bubbleLook = BubbleLook.DEFAULT,
         )
         assertEquals(
             mapOf(
                 "filler_removal" to "on", "emoji_formatter" to "off", "spoken_punctuation" to "on", "auto_copy_to_clipboard" to "off",
                 "restore_clipboard_after_paste" to "on", "smart_insertion" to "off", "auto_stop_on_silence" to "on", "silence_pause_seconds" to 2.5f,
-                "input_device" to "picked", "show_bluetooth_tips" to "off", "keep_earbuds_ready" to "on", "dynamic_color" to "on",
+                "input_device" to "picked", "keep_earbuds_ready" to "on", "dynamic_color" to "on",
                 "bubble_look" to BubbleLook.DEFAULT.name.lowercase(), "polish_policy" to "local", "local_polish_model" to "s1-mini",
                 "speech_engine" to "parakeet",
             ),
@@ -186,7 +186,7 @@ class TakeFactsTest {
     @Test
     fun anUnreadablePreferencesStoreProjectsEverySettingAsUnknown() {
         val projection = AppLaunchFacts.settingsProjection(null, "unknown")
-        assertEquals(16, projection.size)
+        assertEquals(15, projection.size)
         assertEquals(setOf("unknown"), projection.values.toSet())
     }
 

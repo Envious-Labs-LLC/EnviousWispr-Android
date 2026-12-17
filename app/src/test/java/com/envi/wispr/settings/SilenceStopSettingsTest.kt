@@ -68,7 +68,7 @@ class SilenceStopSettingsTest {
         assertTrue(body.contains("notices.saySilenceUnavailableIfDue(status)"))
         val due = read("ui/SessionNotice.kt")
             .substringAfter("fun saySilenceUnavailableIfDue(")
-            .substringBefore("fun sayBluetoothTipIfDue(")
+            .substringBefore("fun sayDurationWarningIfDue(")
         assertTrue("shown once per take", due.contains("if (silenceNoticeShown) return") && due.contains("silenceNoticeShown = true"))
         assertTrue("and only for the unavailable state", due.contains("!= AudioCaptureService.SILENCE_STATUS_UNAVAILABLE) return"))
     }
@@ -99,7 +99,7 @@ class SilenceStopSettingsTest {
             .substringBefore("private fun stopAndTranscribe(")
         val due = read("ui/SessionNotice.kt")
             .substringAfter("fun saySilenceUnavailableIfDue(")
-            .substringBefore("fun sayBluetoothTipIfDue(")
+            .substringBefore("fun sayDurationWarningIfDue(")
         assertTrue(
             "the silence notice must go through the shared chooser, not pick a surface itself",
             notice.contains("notices.saySilenceUnavailableIfDue(status)") && due.contains("say(SessionNotice.SILENCE_UNAVAILABLE)"),

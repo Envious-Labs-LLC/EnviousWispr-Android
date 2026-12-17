@@ -47,10 +47,14 @@ internal object ReleaseNotes {
 
     val entries: List<ReleaseNote> = listOf(
         ReleaseNote(
-            version = "0.4.3",
+            version = "0.5.0",
             date = "December 2026",
             lines = listOf(
-                "Simplified the EG-1 Micro comparison card on the AI Polish screen with highlighted scores and a tappable ? button for testing details.",
+                "New: Cohere Small, an optional 490 MB speech engine for 14 languages, including Japanese, Chinese, Korean and Arabic.",
+                "A new Transcription page, with short films that show how it works.",
+                "Faster AI Polish on phones with 8 GB of memory or more. Turn on Memory saver to use less memory.",
+                "S1-mini now polishes longer dictations in parts.",
+                "A simpler EG-1 Micro comparison on the AI Polish screen.",
             ),
         ),
         ReleaseNote(

@@ -144,8 +144,7 @@ internal class ModelDeliveryStore(
      */
     fun installedDescriptor(model: ModelDescriptor): ModelDescriptor? {
         val final = finalDirectory(model)
-        // An admission that recovery may still finish is waited for; its answer is about to change.
-        if (!Files.exists(final.toPath(), LinkOption.NOFOLLOW_LINKS) && !interruptedAdmission(model)) return null
+        if (!Files.exists(final.toPath(), LinkOption.NOFOLLOW_LINKS)) return null
         return remembered(model) ?: synchronized(lock(model)) {
             // Asked again: another screen's check may have finished while this one waited.
             remembered(model) ?: (listOf(model) + model.previous).firstOrNull { candidate ->

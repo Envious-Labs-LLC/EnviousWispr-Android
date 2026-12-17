@@ -78,6 +78,25 @@ class TestlabRunTest(unittest.TestCase):
         )
         self.assertEqual(tl.full_device("model=frankel,version=36"), "model=frankel,version=36,locale=en,orientation=portrait")
 
+    def test_a_result_is_read_over_the_storage_api_and_never_with_gcloud_storage(self):
+        folder = tl.parse_submission((DATA / "submit.txt").read_text())[1]
+        device = {"androidModelId": "e1q", "androidVersionId": "36"}
+        asked = []
+
+        def fake(_project, url, method="GET"):
+            asked.append(url)
+            return (DATA / "pass.xml").read_bytes()
+
+        with mock.patch.object(tl, "google", fake), mock.patch.object(tl, "sh", side_effect=AssertionError("ran a command")):
+            self.assertEqual(tl.phone_report("personal", folder, device), (True, "1 passed"))
+        self.assertEqual(asked, [
+            "https://storage.googleapis.com/storage/v1/b/test-lab-2crxayvf4t0aq-nvbxw8j14cj7a/o/"
+            "2026-11-02_21%3A58%3A26.955894_XVWN%2Fe1q-36-en-portrait%2Ftest_result_1.xml?alt=media"])
+
+    def test_an_unreadable_result_is_an_error_and_never_a_failed_phone(self):
+        with mock.patch.object(tl, "google", side_effect=OSError("HTTP Error 403")), self.assertRaises(OSError):
+            tl.phone_report("personal", "gs://b/run", {"androidModelId": "e1q", "androidVersionId": "36"})
+
     def test_build_submit_cmd_omits_other_files_when_absent(self):
         args = tl.parse_args([
             "run", "--project", "business", "--app", "app.apk", "--test", "test.apk",

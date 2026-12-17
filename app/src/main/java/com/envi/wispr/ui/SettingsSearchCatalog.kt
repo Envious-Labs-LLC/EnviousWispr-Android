@@ -572,16 +572,6 @@ internal object SettingsSearchCatalog {
             synonymPhrases = listOf("galaxy buds", "bluetooth delay", "keep earbuds warm"),
         ),
         SettingsSearchEntry(
-            id = "microphone-bluetooth-tips",
-            target = SettingsSearchTarget.Page(SettingsPage.Microphone, sectionHint = "Show Bluetooth tips"),
-            kind = SettingsSearchEntryKind.SETTING,
-            title = "Show Bluetooth tips",
-            description = "Show a one-time reminder on the recorder when earbuds are your microphone",
-            breadcrumb = "Microphone · When using Bluetooth",
-            keywords = listOf("bluetooth", "tips", "reminder", "hint", "earbuds"),
-            synonymPhrases = listOf("bluetooth reminder", "earbuds tip"),
-        ),
-        SettingsSearchEntry(
             id = "page-sounds",
             target = SettingsSearchTarget.Page(SettingsPage.Sounds),
             kind = SettingsSearchEntryKind.DESTINATION,

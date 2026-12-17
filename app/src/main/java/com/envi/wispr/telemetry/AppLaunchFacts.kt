@@ -94,7 +94,6 @@ internal object AppLaunchFacts {
             AUTO_STOP_ON_SILENCE to onOff(state.autoStopOnSilenceEnabled),
             SILENCE_PAUSE_SECONDS to state.silencePauseSeconds,
             INPUT_DEVICE to TakeFacts.inputDeviceToken(state.inputDevicePick),
-            SHOW_BLUETOOTH_TIPS to onOff(state.showBluetoothTips),
             KEEP_EARBUDS_READY to onOff(state.keepEarbudsReady),
             DYNAMIC_COLOR to onOff(state.dynamicColorEnabled),
             BUBBLE_LOOK to state.bubbleLook.name.lowercase(),
@@ -119,7 +118,6 @@ internal object AppLaunchFacts {
     const val AUTO_STOP_ON_SILENCE = "auto_stop_on_silence"
     const val SILENCE_PAUSE_SECONDS = "silence_pause_seconds"
     const val INPUT_DEVICE = "input_device"
-    const val SHOW_BLUETOOTH_TIPS = "show_bluetooth_tips"
     const val KEEP_EARBUDS_READY = "keep_earbuds_ready"
     const val DYNAMIC_COLOR = "dynamic_color"
     const val BUBBLE_LOOK = "bubble_look"
@@ -127,10 +125,10 @@ internal object AppLaunchFacts {
     const val POLISH_POLICY = "polish_policy"
     const val LOCAL_POLISH_MODEL = "local_polish_model"
 
-    /** The ten settings projected as [ON] or [OFF]. */
+    /** The nine settings projected as [ON] or [OFF]. */
     val ON_OFF_SETTINGS: List<String> = listOf(
         FILLER_REMOVAL, EMOJI_FORMATTER, SPOKEN_PUNCTUATION, AUTO_COPY_TO_CLIPBOARD, RESTORE_CLIPBOARD_AFTER_PASTE,
-        SMART_INSERTION, AUTO_STOP_ON_SILENCE, SHOW_BLUETOOTH_TIPS, KEEP_EARBUDS_READY, DYNAMIC_COLOR,
+        SMART_INSERTION, AUTO_STOP_ON_SILENCE, KEEP_EARBUDS_READY, DYNAMIC_COLOR,
     )
 
     /** Every persisted setting the projection reports; [POLISH_POLICY] and [LOCAL_POLISH_MODEL] are the repository's, read separately. */

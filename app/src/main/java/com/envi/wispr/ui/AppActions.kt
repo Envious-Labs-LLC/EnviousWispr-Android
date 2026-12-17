@@ -131,7 +131,6 @@ internal class PolishActions(
 
 internal class MicrophoneActions(
     val onInputDevicePickChanged: (InputDevicePick) -> Unit,
-    val onShowBluetoothTipsChanged: (Boolean) -> Unit,
     val onKeepEarbudsReadyChanged: (Boolean) -> Unit,
 )
 

@@ -38,7 +38,6 @@ internal fun MicrophonePage(
     preferences: AppPreferencesState,
     onRequestMicrophone: () -> Unit,
     onInputDevicePickChanged: (InputDevicePick) -> Unit,
-    onShowBluetoothTipsChanged: (Boolean) -> Unit,
     onKeepEarbudsReadyChanged: (Boolean) -> Unit,
 ) {
     val view = LocalView.current
@@ -102,16 +101,6 @@ internal fun MicrophonePage(
                 onCheckedChange = {
                     view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                     onKeepEarbudsReadyChanged(it)
-                },
-            )
-            HorizontalDivider(Modifier.padding(horizontal = 18.dp))
-            SettingsToggleRow(
-                title = "Show Bluetooth tips",
-                subtitle = "A one-time reminder on the recorder when earbuds are your microphone.",
-                checked = preferences.showBluetoothTips,
-                onCheckedChange = {
-                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                    onShowBluetoothTipsChanged(it)
                 },
             )
         }

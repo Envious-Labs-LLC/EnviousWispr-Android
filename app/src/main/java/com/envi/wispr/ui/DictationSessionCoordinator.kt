@@ -104,7 +104,6 @@ internal class DictationSessionCoordinator(
     private val preparationBoundMs: Long = PREPARATION_BOUND_MS,
     /** The vocabulary matcher's compile (#290): production's own, a test throws or holds it. */
     private val compileMatcher: (List<CustomTerm>) -> StructuredTermRestorer.Matcher = StructuredTermRestorer::compile,
-    /** Process-scoped on purpose: the tip's once-per-process allowance outlives the Service instance. */
     /** The one first-wins gate on the polish answer; production mints ids off the device clock, a test off the JVM's. */
     private val polishLedger: PolishRequestLedger = PolishRequestLedger(),
     /** The arbiter's sink: where a committed ending goes. Production records it to telemetry. */
@@ -927,8 +926,6 @@ internal class DictationSessionCoordinator(
             soundCue.live(sessionPreferences.recordingSoundsEnabled, sessionPreferences.recordingSoundPairing)
             current.log.log("Recording started (live after $liveAfterMs ms, forced=$forced)")
             if (forced) notices.sayEarbudsSilent()
-            // Once, at live, from the pushed route kind (#115): the tip needs nothing more.
-            notices.sayBluetoothTipIfDue(routeKind, sessionPreferences.showBluetoothTips)
             // After show() stamped the take's serial, which the picture is judged against.
             capture.listenForPicture()
             if (stopAfterRecording) {

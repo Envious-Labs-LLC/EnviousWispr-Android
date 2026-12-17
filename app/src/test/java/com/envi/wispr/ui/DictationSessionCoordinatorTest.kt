@@ -1544,14 +1544,14 @@ class DictationSessionCoordinatorTest {
         assertEquals(listOf("notice:Auto-stop on silence is unavailable right now"), pills())
     }
 
-    /** A take that goes live on Bluetooth with tips on hears the tip once. */
+    /** The blue lips say it: a take live on earbuds shows no line (founder 2026-12-17). */
     @Test
-    fun theBluetoothTipIsThePillForATakeLiveOnBluetooth() {
+    fun aTakeLiveOnBluetoothShowsNoLine() {
         rig.capture.liveRouteKind = com.envi.wispr.audio.InputRouteKind.BLUETOOTH.code
         val coordinator = rig.coordinator()
         startAndGoLive(coordinator)
         rig.capture.settle()
-        assertEquals(listOf("notice:Recording through your earbuds"), pills())
+        assertEquals(emptyList<String>(), pills())
     }
 
     /** The last minute of a take is announced on the pill. */

@@ -73,8 +73,6 @@ internal data class AppPreferencesState(
     val silencePauseSeconds: Float = SilenceStopDetector.DEFAULT_PAUSE_SECONDS,
     /** "auto", or "<type>|<name>": the microphone the user picked. Crosses the binder as-is. */
     val inputDevicePick: String = InputDevicePick.AUTO,
-    /** The one-time Bluetooth line on the recorder, and the settings note. On, like macOS. */
-    val showBluetoothTips: Boolean = true,
     /**
      * After a take on earbuds, keep the link open for 30 s with silent playback so the next take starts
      * at once (founder 2026-09-18). Frozen per take; crosses the binder on the start call. On by default.
@@ -177,7 +175,6 @@ internal class AppPreferences internal constructor(
         ),
         // Stored as the string the binder carries; garbage reads as Auto at the parse, never here.
         inputDevicePick = preferences[Keys.INPUT_DEVICE_PICK] ?: InputDevicePick.AUTO,
-        showBluetoothTips = preferences[Keys.SHOW_BLUETOOTH_TIPS] ?: true,
         keepEarbudsReady = preferences[Keys.KEEP_EARBUDS_READY] ?: true,
     )
 
@@ -394,10 +391,6 @@ internal class AppPreferences internal constructor(
         dataStore.edit { preferences -> preferences[Keys.INPUT_DEVICE_PICK] = pick.serialize() }
     }
 
-    suspend fun setShowBluetoothTips(enabled: Boolean) {
-        dataStore.edit { preferences -> preferences[Keys.SHOW_BLUETOOTH_TIPS] = enabled }
-    }
-
     suspend fun setKeepEarbudsReady(enabled: Boolean) {
         dataStore.edit { preferences -> preferences[Keys.KEEP_EARBUDS_READY] = enabled }
     }
@@ -514,7 +507,6 @@ internal class AppPreferences internal constructor(
         val AUTO_STOP_ON_SILENCE = booleanPreferencesKey("auto_stop_on_silence_enabled")
         val SILENCE_PAUSE_SECONDS = floatPreferencesKey("silence_pause_seconds")
         val INPUT_DEVICE_PICK = stringPreferencesKey("input_device_pick")
-        val SHOW_BLUETOOTH_TIPS = booleanPreferencesKey("show_bluetooth_tips")
         val KEEP_EARBUDS_READY = booleanPreferencesKey("keep_earbuds_ready")
         val DEVELOPER_UNLOCKED = booleanPreferencesKey("developer_unlocked")
         val DETAILED_LOG = booleanPreferencesKey("developer_detailed_log")

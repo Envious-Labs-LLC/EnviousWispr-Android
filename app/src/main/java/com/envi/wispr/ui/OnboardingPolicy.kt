@@ -1,5 +1,6 @@
 package com.envi.wispr.ui
 
+import com.envi.wispr.asr.SpeechEngine
 import com.envi.wispr.device.DeviceTier
 import com.envi.wispr.history.TranscriptEntity
 import com.envi.wispr.insertion.InsertionResults
@@ -330,8 +331,8 @@ internal class PracticeTakeFollower(
     }
 }
 
-/** The models guided setup downloads before anything else. */
-private fun AppReadiness.setupModelsReady(): Boolean = speechModelReady && onboardingPolishModelReady
+/** The models guided setup downloads before anything else: Parakeet itself, not just any engine that can dictate (#644). */
+private fun AppReadiness.setupModelsReady(): Boolean = SpeechEngine.PARAKEET in speechEnginesReady && onboardingPolishModelReady
 
 /** What the permissions screen requires before the demo; notifications are optional. */
 internal fun AppReadiness.setupPermissionsReady(autoPaste: AutoPasteAvailability): Boolean =

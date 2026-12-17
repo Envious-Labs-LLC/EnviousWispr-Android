@@ -22,6 +22,8 @@ internal enum class SpeechEngine(val id: String, val descriptor: ModelDescriptor
 
         fun ofModel(modelId: String?): SpeechEngine? = entries.firstOrNull { it.descriptor.id == modelId }
 
+        fun ofHistoryName(name: String): SpeechEngine? = entries.firstOrNull { it.historyName == name }
+
         /** [chosen] when its model is usable, else the other engine's, else null. The one fallback rule (plan §3.2). */
         fun resolve(chosen: SpeechEngine, usable: (SpeechEngine) -> ModelDescriptor?): Resolved? =
             (listOf(chosen) + entries.filter { it != chosen }).firstNotNullOfOrNull { engine ->

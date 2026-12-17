@@ -35,6 +35,14 @@ class HowItWorksTest {
         assertFalse(filmsMayPlay(foreground = true, takeActive = false, batterySaver = false, reducedMotion = true))
     }
 
+    /** A screen reader hears every caption: in the film's description while it plays, or as text below a still. */
+    @Test fun aScreenReaderHearsEveryCaption() {
+        howItWorksCards(SpeechEngine.COHERE_SMALL).forEach { card ->
+            card.captions.forEach { assertTrue(card.title, it.text in card.spoken(captionsShown = false)) }
+            assertEquals(card.description, card.spoken(captionsShown = true))
+        }
+    }
+
     /** The download cost the plan allows (§3.7): 1.5 MB a film, 10 MB in all. */
     @Test fun theFilmsStayLight() {
         val films = File("src/main/res/raw").listFiles { file -> file.name.startsWith("how_") }.orEmpty()

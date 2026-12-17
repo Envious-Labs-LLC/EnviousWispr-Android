@@ -2,6 +2,7 @@ package com.envi.wispr.ui
 
 import android.system.Os
 import android.system.OsConstants
+import com.envi.wispr.asr.SpeechEngine
 import com.envi.wispr.history.TranscriptRepository
 import com.envi.wispr.history.RecoveredWordsRecord
 import com.envi.wispr.history.RecoverySaveOutcome
@@ -81,7 +82,7 @@ internal class RescuedWords(
      * Writes [text] ahead of delivery for [takeId] and settles it on [save]'s SAVED answer, after the write, so a late
      * write cannot recreate a settled record. Returns the write's outcome; never blocks.
      */
-    fun keep(takeId: String, text: String, save: SaveSlot, snippetWordSpacing: Boolean? = null): Deferred<RescueOutcome> {
+    fun keep(takeId: String, text: String, save: SaveSlot, snippetWordSpacing: Boolean? = null, engine: SpeechEngine? = null): Deferred<RescueOutcome> {
         if (!TAKE_ID.matches(takeId)) {
             warn("Rescue refused an unexpected take id shape")
             return scope.async { RescueOutcome.FAILED }
@@ -93,7 +94,7 @@ internal class RescuedWords(
             val outcome = lock.withLock {
                 beforeWrite()
                 // Deleted while this write was queued: the user's delete wins, and nothing is written.
-                if (takeId in deleted) RescueOutcome.FAILED else write(takeId, text, snippetWordSpacing)
+                if (takeId in deleted) RescueOutcome.FAILED else write(takeId, text, snippetWordSpacing, engine)
             }
             record(takeId, outcome)
             outcome
@@ -277,15 +278,18 @@ internal class RescuedWords(
             val record = runCatching { file.readText() }.getOrNull() ?: continue
             val header = record.substringBefore('\n')
             val createdAtMs = header.substringBefore(':').toLongOrNull() ?: continue
-            val snippetWordSpacing = when (header.substringAfter(':', "")) {
+            // Optional fields after the time; a record from before one existed simply lacks it.
+            val (engineFields, others) = header.split(':').drop(1).partition { it.startsWith(ENGINE_FIELD) }
+            val snippetWordSpacing = when (others.joinToString(":")) {
                 "" -> null
                 "snippet-spaced" -> true
                 "snippet-literal" -> false
                 else -> continue
             }
+            val engine = SpeechEngine.entries.firstOrNull { it.id == engineFields.firstOrNull()?.removePrefix(ENGINE_FIELD) }
             val text = record.substringAfter('\n')
             val written = try {
-                repository.keepRescuedWords(takeId, text, createdAtMs, snippetWordSpacing)
+                repository.keepRescuedWords(takeId, text, createdAtMs, snippetWordSpacing, engine?.historyName)
             } catch (error: Exception) {
                 if (error is kotlinx.coroutines.CancellationException) throw error
                 warn("Rescued words not written to History: ${error.javaClass.simpleName}")
@@ -307,7 +311,7 @@ internal class RescuedWords(
      * created it), so the name survives a power loss: KEPT is reported only after all of them. A crash leaves either
      * nothing or the whole record.
      */
-    private fun write(takeId: String, text: String, snippetWordSpacing: Boolean?): RescueOutcome = try {
+    private fun write(takeId: String, text: String, snippetWordSpacing: Boolean?, engine: SpeechEngine?): RescueOutcome = try {
         // A directory this write creates is itself a name in its parent: flushed too, or a power loss can drop it.
         if (!dir.isDirectory && dir.mkdirs()) syncDirectory(dir.parentFile ?: dir)
         val temp = File(dir, "$takeId$TEMP")
@@ -316,7 +320,7 @@ internal class RescuedWords(
                 true -> ":snippet-spaced"
                 false -> ":snippet-literal"
                 null -> ""
-            }
+            } + engine?.let { ":$ENGINE_FIELD${it.id}" }.orEmpty()
             out.write("$header\n$text".toByteArray(Charsets.UTF_8))
             out.fd.sync()
         }
@@ -361,6 +365,7 @@ internal class RescuedWords(
         const val RESCUE_WRITE_BOUND_MS = 250L
         private const val OUTCOMES_KEPT = 64
         private const val SUFFIX = ".words"
+        private const val ENGINE_FIELD = "engine-"
         private const val RECOVERED_SUFFIX = ".recovery-words-v1"
         private const val TEMP = ".tmp"
         private val TAKE_ID = Regex("\\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\z")

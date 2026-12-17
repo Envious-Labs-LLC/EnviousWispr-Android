@@ -1,5 +1,6 @@
 package com.envi.wispr.ui
 
+import com.envi.wispr.asr.SpeechEngine
 import com.envi.wispr.history.HistoryRow
 import com.envi.wispr.history.WriteKind
 import com.envi.wispr.history.HistoryQueueFullException
@@ -332,7 +333,7 @@ internal class SessionFinalizer(
     ) {
         // Written ahead of everything else (#288): until History answers SAVED, the words are also on this phone.
         history.rescueOutcome = { rescuedWords.outcome(takeId) }
-        history.rescue = rescuedWords.keep(takeId, publication.finalText, saved, publication.snippetWordSpacing)
+        history.rescue = rescuedWords.keep(takeId, publication.finalText, saved, publication.snippetWordSpacing, SpeechEngine.ofHistoryName(publication.speechEngine))
         // Taken IMMEDIATELY before the enqueue (#304), so the refusal path has it too.
         val enqueuedAtMs = host.elapsedRealtimeMs()
         val admitted = historyWrites.enqueue("finalize", WriteKind.TERMINAL) { repository ->

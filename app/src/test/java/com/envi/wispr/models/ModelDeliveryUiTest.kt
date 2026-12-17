@@ -112,6 +112,16 @@ class ModelDeliveryUiTest {
         assertEquals("Paused", modelUiState(false, "ENQUEUED", controlState = "PAUSED", waitingForWifi = true).label)
     }
 
+    /** #644: a removal shares the download's work; shown as one it offered Pause, which cancelled it. REVERT: drop the early return. */
+    @Test fun aRemovalInProgressIsNeverShownAsADownload() {
+        for (work in listOf("ENQUEUED", "RUNNING")) for (control in listOf("CANCELLED", "PAUSED")) {
+            val removing = modelUiState(true, work, controlState = control, waitingForWifi = true, removing = true)
+            assertEquals("Removing", removing.label)
+            assertEquals(ModelUiAction.NONE, removing.action)
+            assertEquals(false, removing.offersMobileData)
+        }
+    }
+
     @Test fun pausedBootstrapRemainsResumableAfterTheWorkerReturns() {
         val paused = modelUiState(false, "SUCCEEDED", controlState = "PAUSED")
         assertEquals("Paused", paused.label)

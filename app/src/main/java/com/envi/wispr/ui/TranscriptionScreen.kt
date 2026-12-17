@@ -102,10 +102,6 @@ internal fun TranscriptionScreen(
             },
             onMobileData = { engine -> ModelDeliveryWorker.launch { ModelDownloadPolicy.allowMobileData(context, engine.descriptor) } },
             onRemove = { engine ->
-                // The choice moves with the files, so downloading this engine again later never switches by surprise.
-                val next = SpeechEngine.entries.firstOrNull { it != engine && it in usable }
-                if (engine == chosen && next != null) onSpeechEngineChanged(next)
-                if (engine == inUse && next != null) say("Removed. ${next.descriptor.displayName} is now in use")
                 ModelDeliveryWorker.launch { ModelDeliveryWorker.enqueueRemove(context, engine.descriptor) }
                 onRefreshReadiness()
             },

@@ -331,6 +331,13 @@ internal class AppPreferences internal constructor(
         dataStore.edit { preferences -> preferences[Keys.SPEECH_ENGINE] = engine.id }
     }
 
+    /** Moves the choice off a removed engine, unless the user has picked another one since (#644). */
+    suspend fun moveSpeechEngine(from: SpeechEngine, to: SpeechEngine) {
+        dataStore.edit { preferences ->
+            if (SpeechEngine.of(preferences[Keys.SPEECH_ENGINE]) == from) preferences[Keys.SPEECH_ENGINE] = to.id
+        }
+    }
+
     suspend fun setMemorySaver(on: Boolean) {
         dataStore.edit { preferences -> preferences[Keys.MEMORY_SAVER] = on }
     }

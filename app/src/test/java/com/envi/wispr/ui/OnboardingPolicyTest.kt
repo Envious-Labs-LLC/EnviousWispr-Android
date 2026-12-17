@@ -18,9 +18,15 @@ class OnboardingPolicyTest {
     private val ready = AppReadiness(
         microphoneGranted = true,
         speechModelReady = true,
+        speechEnginesReady = setOf(SpeechEngine.PARAKEET),
         polishModelReady = true,
         onboardingPolishModelReady = true,
     )
+
+    /** #644: guided setup still needs Parakeet when Cohere Small alone can dictate. REVERT: ask `speechModelReady`. */
+    @Test fun guidedSetupWaitsForParakeetEvenWhenAnotherEngineIsReady() {
+        assertEquals(OnboardingStage.DOWNLOADS, onboardingStage(2, ready.copy(speechEnginesReady = setOf(SpeechEngine.COHERE_SMALL)), AutoPasteAvailability.LIVE))
+    }
 
     @Test fun restoredPracticeReturnsToDownloadsWhenAModelIsMissing() {
         assertEquals(OnboardingStage.DOWNLOADS, onboardingStage(4, ready.copy(onboardingPolishModelReady = false), AutoPasteAvailability.LIVE))
@@ -32,7 +38,7 @@ class OnboardingPolicyTest {
 
     @Test fun bothRequiredModelsBlockBothRestoredDemoAndPractice() {
         for (step in listOf(OnboardingStage.DEMO.ordinal, OnboardingStage.PRACTICE.ordinal)) {
-            assertEquals(OnboardingStage.DOWNLOADS, onboardingStage(step, ready.copy(speechModelReady = false), AutoPasteAvailability.LIVE))
+            assertEquals(OnboardingStage.DOWNLOADS, onboardingStage(step, ready.copy(speechModelReady = false, speechEnginesReady = emptySet()), AutoPasteAvailability.LIVE))
             assertEquals(OnboardingStage.DOWNLOADS, onboardingStage(step, ready.copy(onboardingPolishModelReady = false), AutoPasteAvailability.LIVE))
         }
     }
@@ -192,7 +198,7 @@ class OnboardingPolicyTest {
         assertEquals(2, onboardingStepToRecord(OnboardingStage.DOWNLOADS.ordinal, onboardingStage(1, ready, AutoPasteAvailability.LIVE)))
         // Once stored, nothing more to store; and a download still running stores nothing.
         assertNull(onboardingStepToRecord(OnboardingStage.PERMISSIONS.ordinal, onboardingStage(2, ready, AutoPasteAvailability.LIVE)))
-        assertNull(onboardingStepToRecord(1, onboardingStage(1, ready.copy(speechModelReady = false), AutoPasteAvailability.LIVE)))
+        assertNull(onboardingStepToRecord(1, onboardingStage(1, ready.copy(speechModelReady = false, speechEnginesReady = emptySet()), AutoPasteAvailability.LIVE)))
         assertNull(onboardingStepToRecord(0, onboardingStage(0, ready, AutoPasteAvailability.LIVE)))
     }
 

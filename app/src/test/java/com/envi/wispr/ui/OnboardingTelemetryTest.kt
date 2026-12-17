@@ -298,7 +298,7 @@ class OnboardingTelemetryTest {
 
     private fun stages(): List<Any?> = reported().map { it.second["stage"] }
 
-    private val ready = AppReadiness(microphoneGranted = true, speechModelReady = true, polishModelReady = true, onboardingPolishModelReady = true)
+    private val ready = AppReadiness(microphoneGranted = true, speechModelReady = true, speechEnginesReady = setOf(com.envi.wispr.asr.SpeechEngine.PARAKEET), polishModelReady = true, onboardingPolishModelReady = true)
 
     // Two real worker threads behind Main so concurrent ViewModel launches genuinely race DataStore's edit lock.
     @Before fun setUp() = Dispatchers.setMain(mainDispatcher)

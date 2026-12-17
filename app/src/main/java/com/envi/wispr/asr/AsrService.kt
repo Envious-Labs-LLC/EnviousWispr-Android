@@ -11,6 +11,7 @@ import com.envi.wispr.audio.PcmAudio
 import com.envi.wispr.audio.RecordingLimits
 import com.envi.wispr.models.LegacyModelSweep
 import com.envi.wispr.models.ModelManifest
+import com.envi.wispr.models.ModelDescriptor
 import com.envi.wispr.models.ModelStorage
 import com.envi.wispr.recovery.RecoveryAudioStore
 import com.envi.wispr.recovery.RecoveryClaimRelease
@@ -44,18 +45,18 @@ class AsrService : Service() {
     internal enum class WorkKind { FOREGROUND, RECOVERY }
     private class LoadedRecognizer(
         val engine: SpeechEngine, val recognizer: SpeechRecognizer, val model: RecoveryModelIdentity,
-        private val fallback: SpeechRunFacts.Fallback?, private val loadMs: Long, private val switched: Boolean,
+        private val loadMs: Long, private val switched: Boolean,
     ) {
         private var served = false // Native worker only.
 
-        /** This request's facts. [chosen] is null on the older requests, which name no engine and so have no fallback. */
-        fun serve(chosen: SpeechEngine?): SpeechRunFacts {
+        /** This request's facts. [chosen] is null on the older requests, which name no engine and so have no fallback; [refused] is why it could not run. */
+        fun serve(chosen: SpeechEngine?, refused: SpeechRunFacts.Fallback?): SpeechRunFacts {
             val first = !served
             served = true
             return SpeechRunFacts(
                 modelId = engine.descriptor.id,
                 start = when { !first -> SpeechRunFacts.Start.WARM; switched -> SpeechRunFacts.Start.SWITCHED; else -> SpeechRunFacts.Start.COLD },
-                fallback = fallback.takeIf { chosen != null && chosen != engine },
+                fallback = refused.takeIf { chosen != null && chosen != engine },
                 loadMs = loadMs.takeIf { first },
             )
         }
@@ -183,10 +184,21 @@ class AsrService : Service() {
     /** Why each engine could not open the last time neither could; empty once one opens. */
     private var lastRefused: Map<SpeechEngine, SpeechRunFacts.Fallback> = emptyMap()
 
-    /** What [chosen] needs open: itself, or the other engine once this process has found that [chosen] cannot run. */
+    /** What [chosen] needs open: itself, or whichever engine is already open while [chosen] cannot run, so a download never reloads it. */
     private fun demand(chosen: SpeechEngine) = RecognizerOwner.Loader<LoadedRecognizer>(
-        AsrBounds.LOAD_BOUND_MS, fits = { it.engine == chosen || chosen in unusable },
+        AsrBounds.LOAD_BOUND_MS, fits = { it.engine == chosen || !canRun(chosen) },
     ) { openEngine(chosen) }
+
+    /** Native worker only, asked before the open model is given up. */
+    private fun canRun(engine: SpeechEngine): Boolean {
+        if (engine in unusable) return false
+        val descriptor = ModelStorage.usable(this, engine.descriptor)
+        if (descriptor == null) unusable[engine] = SpeechRunFacts.Fallback.NOT_INSTALLED else verified = engine to descriptor
+        return descriptor != null
+    }
+
+    /** Native worker only. What [canRun] just verified, so the open that follows does not read every file again. */
+    private var verified: Pair<SpeechEngine, ModelDescriptor>? = null
 
     private val entriesLock = Any()
     private val entries = mutableSetOf<Entry>()
@@ -391,7 +403,7 @@ class AsrService : Service() {
         val entry = Entry(takeId, callback).also { it.register() }
         owner.use(transcriptionBoundMs(RecordingLimits.MAX_AUDIO_BYTES), entry.request, demand = chosen?.let(::demand)) { rec ->
             entry.active()
-            val facts = rec?.serve(chosen) ?: SpeechRunFacts.NONE.copy(fallback = lastRefused[chosen])
+            val facts = rec?.serve(chosen, unusable[chosen]) ?: SpeechRunFacts.NONE.copy(fallback = lastRefused[chosen])
             (failure as? EngineReporter)?.facts = facts
             entry.request.check()
             val file = File(audioFilePath)
@@ -620,7 +632,7 @@ class AsrService : Service() {
         lastFreed = null
         val failed = HashMap<SpeechEngine, SpeechRunFacts.Fallback>()
         for (engine in listOf(chosen) + SpeechEngine.entries.filter { it != chosen }) {
-            val opened = open(engine, failed, failed[chosen], switched)
+            val opened = open(engine, failed, switched)
             if (opened != null) {
                 unusable.putAll(failed)
                 lastRefused = emptyMap()
@@ -631,11 +643,12 @@ class AsrService : Service() {
         return null
     }
 
-    private fun open(engine: SpeechEngine, failed: MutableMap<SpeechEngine, SpeechRunFacts.Fallback>, fallback: SpeechRunFacts.Fallback?, switched: Boolean): LoadedRecognizer? {
+    private fun open(engine: SpeechEngine, failed: MutableMap<SpeechEngine, SpeechRunFacts.Fallback>, switched: Boolean): LoadedRecognizer? {
         return try {
             val t0 = SystemClock.elapsedRealtime()
             // The current revision or a previous one this engine loads (#108): an update in progress keeps dictating.
-            val descriptor = ModelStorage.usable(this, engine.descriptor)
+            val descriptor = verified?.takeIf { it.first == engine }?.second ?: ModelStorage.usable(this, engine.descriptor)
+            verified = null
             if (descriptor == null) {
                 DebugLogger.warn(TAG, "${engine.id} model is not verified in app-private storage")
                 failed[engine] = SpeechRunFacts.Fallback.NOT_INSTALLED
@@ -652,7 +665,7 @@ class AsrService : Service() {
             }
             val loadMs = SystemClock.elapsedRealtime() - t0
             DebugLogger.log(TAG, "Speech engine initialized in ${loadMs}ms (${descriptor.id})")
-            LoadedRecognizer(engine, recognizer, RecoveryModelIdentity.loaded(engine, descriptor), fallback, loadMs, switched)
+            LoadedRecognizer(engine, recognizer, RecoveryModelIdentity.loaded(engine, descriptor), loadMs, switched)
         } catch (cleanup: AsrCleanupFailure) {
             throw cleanup
         } catch (e: Throwable) {

@@ -91,6 +91,9 @@ internal data class FilmCard(
     val captions: List<FilmCaption>,
 ) {
     fun captionAt(positionMs: Int): String = (captions.lastOrNull { positionMs >= it.atMs } ?: captions.first()).text
+
+    /** What a screen reader says for the film. With [captionsShown] as text below it, they are not said twice. */
+    fun spoken(captionsShown: Boolean): String = (listOf(description) + if (captionsShown) emptyList() else captions.map { it.text }).joinToString(" ")
 }
 
 /** The six "How it works" cards (#644 plan §3.7). [engine] is the one in use, so the language count is true for this phone. */
@@ -201,7 +204,7 @@ private fun FilmCardView(
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
             Box(
                 Modifier.weight(1f, fill = false).aspectRatio(FILM_RATIO).clip(RoundedCornerShape(28.dp))
-                    .semantics(mergeDescendants = true) { contentDescription = card.description },
+                    .semantics(mergeDescendants = true) { contentDescription = card.spoken(showAllCaptions) },
                 contentAlignment = Alignment.TopCenter,
             ) {
                 Film(card, playing) { positionMs = it }
@@ -212,7 +215,7 @@ private fun FilmCardView(
                         style = MaterialTheme.typography.titleMedium,
                         textAlign = TextAlign.Center,
                         modifier = Modifier.padding(12.dp).background(CAPTION_BACKGROUND, RoundedCornerShape(14.dp)).padding(horizontal = 14.dp, vertical = 8.dp)
-                            // Spoken once with the card's description and line; a caption every two seconds would talk over it.
+                            // Part of the film's own description; a caption every two seconds would talk over it.
                             .clearAndSetSemantics { },
                     )
                 }

@@ -122,7 +122,7 @@ internal class TranscriptRepository(private val dao: TranscriptDao, private val 
      * no longer needed: History holds the words, or the user deleted the take. The rescue holds the final text only, so
      * it is also the row's original text.
      */
-    suspend fun keepRescuedWords(takeId: String, text: String, createdAtMs: Long, snippetWordSpacing: Boolean? = null): Boolean {
+    suspend fun keepRescuedWords(takeId: String, text: String, createdAtMs: Long, snippetWordSpacing: Boolean? = null, speechEngine: String? = null): Boolean {
         val existing = dao.findByTakeId(takeId)
         if (existing != null) {
             if (existing.finalText.isNotBlank()) return true
@@ -130,7 +130,8 @@ internal class TranscriptRepository(private val dao: TranscriptDao, private val 
                 id = existing.id,
                 originalText = text,
                 finalText = text,
-                speechEngine = existing.speechEngine,
+                // The draft names the engine asked for; the rescue names the one that ran (#644).
+                speechEngine = speechEngine ?: existing.speechEngine,
                 polishEngine = existing.polishEngine,
                 polishLatencyMs = existing.polishLatencyMs,
                 insertionResult = com.envi.wispr.insertion.InsertionResults.INSERTION_FAILED,
@@ -153,8 +154,8 @@ internal class TranscriptRepository(private val dao: TranscriptDao, private val 
                 snippetWordSpacing = snippetWordSpacing,
                 createdAtMs = createdAtMs,
                 durationMs = 0L,
-                // The rescue file holds the words only, so which engine heard them is not known here (#644).
-                speechEngine = com.envi.wispr.polish.PolishEngineLabels.NOT_RECORDED,
+                // A rescue written before it named its engine leaves that unknown (#644).
+                speechEngine = speechEngine ?: com.envi.wispr.polish.PolishEngineLabels.NOT_RECORDED,
                 polishEngine = com.envi.wispr.polish.PolishEngineLabels.NOT_RECORDED,
                 polishLatencyMs = 0L,
                 insertionResult = com.envi.wispr.insertion.InsertionResults.INSERTION_FAILED,

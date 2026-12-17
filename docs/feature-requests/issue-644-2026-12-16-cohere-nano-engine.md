@@ -321,6 +321,8 @@ Two stacked PRs, because the whole change passes 20 files.
 
 PR A does not merge to `main` before PR B is ready, so no release carries a hidden half.
 
+**Delivered as one PR, 2026-12-16.** PR C was dropped, A and B could never merge apart, and the review fixes touch both halves, so splitting would only have left a base with known defects.
+
 ## 11. Testing
 
 1. **Class:** product outcome for the recipe, choice, recovery and spacing tests; drift guard for the AIDL order and manifest.
@@ -373,6 +375,16 @@ Measurement rules:
 - [ ] Parakeet's speed, text and memory are unchanged on the same three phones.
 - [ ] If PR C ships: dragging a path to the top makes the next take run on it, the last-run line names the chip that really ran, and a forced failure finishes on CPU.
 - [ ] The founder's phone pass.
+
+**Result on Test Lab phones, 2026-12-16** (`SpeechEnginesDeviceTest`, matrix `matrix-2054coun3yaay`, production request, 12 warm 8 s takes per engine on each phone). All three pass.
+
+| Phone | Parakeet median | Cohere Small median | Peak private memory of `:asr`, Parakeet / Cohere Small |
+|---|---|---|---|
+| Galaxy S25 | 390 ms | 287 ms | 1,066 / 821 MB |
+| Pixel 8 | 780 ms | 752 ms | 1,053 / 817 MB |
+| Galaxy A15 | 1,674 ms | 1,616 ms | 1,130 / 894 MB |
+
+A Parakeet recording replayed through Cohere Small on the minified release build on the emulator (`RecoveryStorageDeviceTest`, case f).
 
 ## 13b. Known limits
 - Cohere Small writes confident nonsense in languages outside its 14. "Compare languages" says which it knows.

@@ -13,6 +13,7 @@ import com.envi.wispr.asr.IAsrService
 import com.envi.wispr.asr.IAsrCallback
 import com.envi.wispr.asr.AsrFailureReason
 import com.envi.wispr.asr.ParakeetEngine
+import com.envi.wispr.asr.SpeechEngine
 import com.envi.wispr.cleanup.CleanupOptions
 import com.envi.wispr.models.EngineBindings
 import com.envi.wispr.models.ModelManifest
@@ -323,9 +324,14 @@ class RecoveryStorageDeviceTest {
         }
     }
 
-    @Test fun eOneSpentReplayReturnsActualSpeechAndRefusesADuplicateAfterReaderRelease() {
+    @Test fun eOneSpentReplayReturnsActualSpeechAndRefusesADuplicateAfterReaderRelease() = replaysThrough(SpeechEngine.PARAKEET)
+
+    /** #644: a recording made while Parakeet was chosen plays through the engine chosen now, and the answer names it. */
+    @Test fun fAParakeetRecordingReplaysThroughCohereSmall() = replaysThrough(SpeechEngine.COHERE_SMALL)
+
+    private fun replaysThrough(engine: SpeechEngine) {
         assertNondebug()
-        val descriptor = checkNotNull(ModelStorage.usable(context, ModelManifest.parakeet)) {
+        val descriptor = checkNotNull(ModelStorage.usable(context, engine.descriptor)) {
             "Prerequisite: stage the verified speech model on this disposable app before case e"
         }
         val pcm = InstrumentationRegistry.getInstrumentation().context.assets.open("recovery-quarterly.pcm").use { it.readBytes() }
@@ -378,7 +384,7 @@ class RecoveryStorageDeviceTest {
                 try {
                     probeBound.set(EngineBindings.bind(context, EngineBindings.Engine.SPEECH, connection, Context.BIND_AUTO_CREATE))
                     if (probeBound.get()) {
-                        client = RecoverySpeechClient(context, authorization, scope,
+                        client = RecoverySpeechClient(context, authorization, engine, scope,
                             result = { result.set(it); answered.countDown() }, drained = { drained.countDown() })
                         clientStarted.set(checkNotNull(client).start { true })
                     }
@@ -398,7 +404,7 @@ class RecoveryStorageDeviceTest {
             assertEquals(descriptor.engineId, actual.model.engineId)
             assertEquals(descriptor.id, actual.model.modelId)
             assertEquals(descriptor.pinnedRevision, actual.model.pinnedRevision)
-            assertEquals(ParakeetEngine.RECIPE_ID, actual.model.recipeId)
+            assertEquals(engine.recipeId, actual.model.recipeId)
             assertEquals(descriptor.displayName, actual.model.displayName)
 
             // A result is not retirement. The separate audio peer owns the only raw witness channel.

@@ -28,11 +28,11 @@ class PolishPartsTest {
     @Test fun textUpToTheTargetIsOneUntouchedPart() {
         val text = "a".repeat(299) + " " + "b".repeat(300)
         assertEquals(600, text.length)
-        assertEquals(listOf(PolishParts.Part(text, "")), PolishParts.split(text))
+        assertEquals(listOf(PolishParts.Part(text, "")), PolishParts.split(text, PolishParts.S1_SIZE))
     }
 
     @Test fun longTextIsCutAtSentenceEndsAndRebuildsExactly() {
-        val parts = PolishParts.split(longText)
+        val parts = PolishParts.split(longText, PolishParts.S1_SIZE)
         assertTrue("found ${parts.size} parts", parts.size >= 3)
         assertEquals(longText, rebuild(parts))
         parts.forEach { assertTrue(it.text.endsWith(".")); assertTrue("${it.text.length}", it.text.length <= 600) }
@@ -40,7 +40,7 @@ class PolishPartsTest {
 
     @Test fun anUnpunctuatedTakeOverAThousandCharactersSplitsAndRebuildsExactly() {
         val text = (1..400).joinToString(" ") { "word$it" }
-        val parts = PolishParts.split(text)
+        val parts = PolishParts.split(text, PolishParts.S1_SIZE)
         assertTrue("found ${parts.size} parts", parts.size > 1)
         parts.forEach { assertTrue("${it.text.length}", it.text.length <= 1_000) }
         assertEquals(text, rebuild(parts))
@@ -48,7 +48,7 @@ class PolishPartsTest {
 
     @Test fun aScriptWithoutSpacesIsBoundedAndNeverCutInsideACharacter() {
         val text = "𠮷".repeat(1_200)
-        val parts = PolishParts.split(text)
+        val parts = PolishParts.split(text, PolishParts.S1_SIZE)
         assertTrue(parts.size > 1)
         parts.forEach {
             assertTrue("${it.text.length}", it.text.length <= 1_000)
@@ -60,13 +60,13 @@ class PolishPartsTest {
     @Test fun oneSentenceThatStillFitsTheAnswerIsNotCut() {
         val text = (1..110).joinToString(" ") { "word$it" } + "."
         assertTrue(text.length in 601..1_000)
-        assertEquals(1, PolishParts.split(text).size)
+        assertEquals(1, PolishParts.split(text, PolishParts.S1_SIZE).size)
     }
 
     @Test fun aSpokenCorrectionStaysWithTheSentenceItCorrects() {
         val first = (1..70).joinToString(" ") { "word$it" } + " on Monday."
         val text = "$first Sorry, on Tuesday, " + (1..20).joinToString(" ") { "more$it" } + ". " + sentence(3, 60)
-        val holder = PolishParts.split(text).single { "on Monday." in it.text }
+        val holder = PolishParts.split(text, PolishParts.S1_SIZE).single { "on Monday." in it.text }
         assertTrue(holder.text.contains("on Monday. Sorry, on Tuesday"))
     }
 
@@ -75,18 +75,18 @@ class PolishPartsTest {
         val details = "We " + (1..110).joinToString(" ") { "detail$it" }.take(900) + " on Monday."
         val text = "$intro $details Sorry, Tuesday."
         assertTrue("the first two fit and all three do not", "$intro $details".length <= 1_000 && text.length > 1_000)
-        val parts = PolishParts.split(text)
+        val parts = PolishParts.split(text, PolishParts.S1_SIZE)
         assertEquals(listOf(intro, "$details Sorry, Tuesday."), parts.map { it.text })
         assertEquals(text, rebuild(parts))
     }
 
     @Test fun spokenParagraphBreaksSurviveAJoin() {
         val text = sentence(1, 60) + "\n\n" + sentence(2, 60)
-        assertEquals(Result.Text(text, 2), run(PolishParts.split(text)) { Answer.Accepted(it) })
+        assertEquals(Result.Text(text, 2), run(PolishParts.split(text, PolishParts.S1_SIZE)) { Answer.Accepted(it) })
     }
 
     @Test fun aPartThereIsNoTimeForKeepsItsWords() {
-        val parts = PolishParts.split(longText)
+        val parts = PolishParts.split(longText, PolishParts.S1_SIZE)
         val clock = Clock()
         val seen = mutableListOf<String>()
         val result = run(parts, clock, seen = seen) { clock.now += 6_000; Answer.Accepted("POLISHED.") }
@@ -96,18 +96,18 @@ class PolishPartsTest {
 
     @Test fun cancellingStopsBeforeTheNextPart() {
         val seen = mutableListOf<String>()
-        run(PolishParts.split(longText), stop = { true }, seen = seen) { Answer.Accepted(it) }
+        run(PolishParts.split(longText, PolishParts.S1_SIZE), stop = { true }, seen = seen) { Answer.Accepted(it) }
         assertEquals(1, seen.size)
     }
 
     @Test fun aRefusedPartKeepsItsWordsAndTheRestIsStillPolished() {
-        val parts = PolishParts.split(longText).take(3)
+        val parts = PolishParts.split(longText, PolishParts.S1_SIZE).take(3)
         val result = run(parts) { if (it == parts[1].text) Answer.Refused("x") else Answer.Accepted("OK.") }
         assertEquals(Result.Text("OK. ${parts[1].text} OK.", 2), result)
     }
 
     @Test fun noAcceptedPartIsARejectedAnswerAndAFailureEndsTheTake() {
-        val parts = PolishParts.split(longText)
+        val parts = PolishParts.split(longText, PolishParts.S1_SIZE)
         assertEquals(Result.Failed(PolishReason.OUTPUT_REJECTED), run(parts) { Answer.Refused("x") })
         val timedOut = run(parts) { if (it == parts[0].text) Answer.Accepted(it) else Answer.Failed(PolishReason.LOCAL_TIMEOUT) }
         assertEquals(Result.Failed(PolishReason.LOCAL_TIMEOUT), timedOut)
@@ -121,7 +121,7 @@ class PolishPartsTest {
     }
 
     @Test fun aSentenceIsNotGluedToAListAtAJoin() {
-        val parts = PolishParts.split(longText).take(2)
+        val parts = PolishParts.split(longText, PolishParts.S1_SIZE).take(2)
         val result = run(parts) { if (it == parts[0].text) Answer.Accepted("Buy:\n- milk\n- eggs") else Answer.Accepted("Then go home.") }
         assertEquals(Result.Text("Buy:\n- milk\n- eggs\n\nThen go home.", 2), result)
     }
@@ -145,8 +145,22 @@ class PolishPartsTest {
         assertEquals(3 to 2, timing.snapshot(polishedDelivered = true).run { parts to partsDone })
     }
 
-    @Test fun onlyTheModelThatPassedTheComparisonIsSplit() {
-        assertTrue(PolishParts.split(longText, LocalPolishModel.S1_MINI).size > 1)
-        assertEquals(listOf(PolishParts.Part(longText, "")), PolishParts.split(longText, LocalPolishModel.EG1_MICRO))
+    /** EG-1 Micro is slower, so its parts are shorter: a first part sized for S1-mini can use up the whole time limit. */
+    @Test fun eachModelGetsPartsItHasTimeFor() {
+        val unpunctuated = (1..400).joinToString(" ") { "word$it" }
+        for ((model, size) in listOf(LocalPolishModel.S1_MINI to PolishParts.S1_SIZE, LocalPolishModel.EG1_MICRO to PolishParts.EG1_SIZE)) {
+            for (text in listOf(longText, unpunctuated)) {
+                val parts = PolishParts.split(text, model)
+                assertEquals("$model", text, rebuild(parts))
+                assertTrue("$model longest ${parts.maxOf { it.text.length }}", parts.all { it.text.length <= size.most })
+            }
+            assertTrue("$model packs to its own target", PolishParts.split(longText, model).dropLast(1).all { it.text.length <= size.target })
+        }
+        val ordinary = longText.take(500)
+        assertEquals("a take EG-1 Micro has time for stays whole", listOf(PolishParts.Part(ordinary, "")), PolishParts.split(ordinary, LocalPolishModel.EG1_MICRO))
+        val sentence = (1..90).joinToString(" ") { "word$it" } + "."
+        assertTrue(sentence.length in 501..700)
+        assertEquals("EG-1 Micro adds words to a sentence cut short", 1, PolishParts.split(sentence, LocalPolishModel.EG1_MICRO).size)
+        assertTrue(PolishParts.split(longText, LocalPolishModel.EG1_MICRO).size > PolishParts.split(longText, LocalPolishModel.S1_MINI).size)
     }
 }

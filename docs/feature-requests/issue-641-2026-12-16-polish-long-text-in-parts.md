@@ -211,7 +211,7 @@ cloud. Revert the one PR.
 
 - [ ] On the S26 Ultra, a long clip that falls back on 0.4.3 arrives with a polished opening and its own ending.
 - [ ] Against 0.4.3 build 374 on the same phone, runtime, memory mode and warm-up state, over repeated runs of each clip, the candidate passes the editor-text check and its median Stop-to-insertion time is no higher.
-- [ ] EG-1 Micro is split only after it passes the same device comparison; until then its long takes keep one part.
+- [x] EG-1 Micro is split only after it passes the same device comparison (section 16, 2026-12-17).
 
 ## 13b. Known limits
 
@@ -219,8 +219,10 @@ cloud. Revert the one PR.
 - Some paragraph breaks are lost at joins (13 of 39 found, against 18 whole).
 - A sentence over 1,000 characters is cut at a word and may gain a false sentence break or a stray capital letter
   (seen once on the emulator, 2026-12-16, in one 1,247-character sentence).
-- EG-1 Micro is still polished whole, and its output cap falls as the text grows: 318 tokens at 1,475 characters (316
-  used), 1 token at 2,094 (emulator, 2026-12-16). Past that size its answer is refused and the full cleaned text is kept.
+- EG-1 Micro on a slower phone polishes only the opening of a long take (section 16). The rest keeps the basic cleanup.
+- EG-1 Micro can still time out on a slower phone when one sentence runs past about 500 characters.
+- On a phone that finishes 1,000 characters whole (the S25 Ultra, 9.2 s), EG-1 Micro in parts now polishes about three quarters of
+  such a take in 6.6 s instead of all of it.
 - Speed on a physical phone is not measured. Emulator timings are not evidence.
 
 ## 14. Open questions
@@ -230,3 +232,56 @@ None for the founder beyond the phone check.
 ## 15. Related
 
 #385, #510, #632, #75, #33.
+
+## 16. EG-1 Micro in parts (2026-12-17)
+
+EG-1 Micro runs on the processor alone, so S1-mini's 600 is too long for it. Two Test Lab runs, each comparing its sizes on
+the same phone in two counterbalanced rounds: S25 Ultra, Pixel 8, Galaxy A26. Five made-up texts of 664 to 2,094 characters
+(one is a single 1,247-character sentence), so 30 takes for each size. "Share polished" counts a failed take as zero.
+
+| Run | Size (target / most) | Nothing polished | Mean share polished | Mean wait |
+|---|---|---|---|---|
+| 1 | whole, as before | 26 of 30 | 13% | 9.0 s |
+| 1 | 600 / 1,000 | 6 of 30 | 43% | 8.4 s |
+| 1 | 450 / 1,000 | 7 of 30 | 31% | 7.4 s |
+| 1 | 300 / 1,000 | 5 of 30 | 37% | 7.5 s |
+| 2 | 300 / 450 | 6 of 30 | 34% | 8.0 s |
+| 2 | **250 / 400** | 2 of 30 | 36% | 7.6 s |
+| 2 | 200 / 350 | 2 of 30 | 37% | 7.7 s |
+
+Compare sizes only within a run: the Pixel 8 was about twice as slow in run 2. That is why 600 is not chosen: its first part
+took 8.4 to 10 s on the faster Pixel 8. 200 gains nothing over 250 and cuts more often. Peak memory was the same for every
+size: about 1.6 GB in the first `:polish` process of each run and 1.0 GB in the ones that replaced it after a timeout.
+
+**Shipped: whole up to 500, then 250 / 700.** With a limit of 400, text without punctuation was cut inside sentences, and EG-1 Micro closed the cut
+sentence itself: on 56 such texts forbidden items rose from 24 to 35, and one answer gained "Thank you for watching". So a
+sentence stays whole up to 700 characters, about what the S25 Ultra finishes in time. In 102 real dictations over 250
+characters (Mac app history), 3 had a sentence over 400 and none over 700.
+
+Quality on the Mac processor with the shipped model file, Android's prompt and output cap, no time limit:
+
+| Set | Texts | Required items missing, whole / parts | Forbidden items, whole / parts | Words kept, mean, whole / parts | Cut off, whole / parts |
+|---|---|---|---|---|---|
+| Labelled, over 600, mostly unpunctuated | 58 | 106 / 110 of 620 | 33 / 32 | 0.936 / 0.939 | 0 / 0 |
+| Two of those joined | 29 | 126 / 127 of 620 | not scored | 0.960 / 0.943 | 8 / 0 |
+| Real dictations over 600 | 35 | no labels | no labels | 0.953 / 0.957 | 5 / 0 |
+| Real dictations 251 to 600 | 67 | no labels | no labels | 0.961 / 0.965 | 0 / 0 |
+| Short labelled texts joined with full stops, about 1,000 | 24 | 104 / 109 of 594 | not scored | 0.931 / 0.927 | 0 / 0 |
+| The same, about 420 | 30 | 56 / 59 of 339 | not scored | 0.932 / 0.935 | 0 / 0 |
+Parts lose paragraph breaks: 8 to 4 in the real dictations, 85 to 31 in the joined texts. Peak memory on the Mac was 1,189 MB.
+
+Final run, same three phones, whole against 250 / 700, two rounds each (parts polished of parts planned):
+
+| Characters | S25 Ultra, whole / parts | Pixel 8, whole / parts | Galaxy A26, whole / parts |
+|---|---|---|---|
+| 355 | 3.5 s / 3.7 s | 6.3 s / 6.8 s | 5.4 s / 5.8 s |
+| 483 | 4.4 s / 4.7 s | 7.8 s / 8.8 s | 6.4 s / 6.9 s |
+| 553 | 5.2 s / 5.7 s | 9.4 s / 8.0 s, 2 of 3 | 8.3 s / 8.7 s |
+| 664 | 5.7 s / 6.3 s | nothing / 6.1 s, 2 of 4 | 8.9 s / 9.5 s |
+| 1,019 | 9.2 s / 6.6 s, 3 of 4 | nothing / 8.3 s, 2 of 4 | nothing / 7.2 s, 2 of 4 |
+| 1,475 | nothing / 9.5 s, 5 of 7 | nothing / 6.1 s, 2 of 7 | nothing / 7.7 s, 3 of 7 |
+| 2,094 | nothing / 8.3 s, 4 of 9 | nothing / 7.0 s, 2 of 9 | nothing / 7.7 s, 2 or 3 of 9 |
+| 1,247, one sentence | nothing / 6.0 s, 1 of 2 | nothing / nothing | nothing / 9.1 s, 1 of 2 |
+
+Text up to 500 characters therefore stays whole: it finishes on all three, is quicker and keeps its paragraphs. The 500 limit
+was set from this run; the 355 and 483 rows show what it avoids.

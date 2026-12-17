@@ -30,10 +30,15 @@ internal data class ProcessingPreference(
     val retryRevision: Long,
 ) {
     init { require(retryRevision >= 0 && (automatic || customOrder != null)) }
-    fun candidates(implemented: Set<ProcessingBackend>, qualified: Set<ProcessingBackend>): List<ProcessingBackend> =
-        (if (automatic) BackendOrder.DEFAULT else checkNotNull(customOrder)).backends.filter {
-            it in implemented && (automatic || it in qualified)
-        }
+    /**
+     * The routes a load may try, in order. A custom order keeps to the routes this phone has proven while it has one.
+     * With none it tries every implemented route, as Automatic always does: the evidence belongs to one Android build,
+     * so an Android update empties it, and refusing then turned on-phone polish off for good.
+     */
+    fun candidates(implemented: Set<ProcessingBackend>, qualified: Set<ProcessingBackend>): List<ProcessingBackend> {
+        val possible = (if (automatic) BackendOrder.DEFAULT else checkNotNull(customOrder)).backends.filter { it in implemented }
+        return if (automatic) possible else possible.filter { it in qualified }.ifEmpty { possible }
+    }
     fun custom(available: List<ProcessingBackend>): ProcessingPreference = copy(
         automatic = false,
         customOrder = customOrder ?: BackendOrder.of((available + BackendOrder.DEFAULT.backends).distinct()),

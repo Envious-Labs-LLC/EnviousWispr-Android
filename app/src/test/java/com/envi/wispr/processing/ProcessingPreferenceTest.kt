@@ -34,9 +34,14 @@ class ProcessingPreferenceTest {
         val saved = ProcessingPreference(false, BackendOrder.of(listOf(ProcessingBackend.NPU, ProcessingBackend.GPU, ProcessingBackend.CPU)), 0)
         assertEquals(listOf(ProcessingBackend.NPU, ProcessingBackend.CPU, ProcessingBackend.GPU), saved.move(ProcessingBackend.CPU, -1, setOf(ProcessingBackend.GPU, ProcessingBackend.CPU)).customOrder!!.backends)
     }
-    @Test fun manualCannotUseAnUnqualifiedProvider() {
+    @Test fun manualKeepsToProvenRoutesWhileItHasOne() {
         val saved = ProcessingPreference.DEFAULT.custom(listOf(ProcessingBackend.CPU, ProcessingBackend.GPU))
-        assertEquals(emptyList<ProcessingBackend>(), saved.candidates(setOf(ProcessingBackend.GPU, ProcessingBackend.CPU), emptySet()))
+        assertEquals(listOf(ProcessingBackend.GPU), saved.candidates(setOf(ProcessingBackend.GPU, ProcessingBackend.CPU), setOf(ProcessingBackend.GPU)))
+    }
+    @Test fun manualWithNoProvenRouteTriesItsOwnOrderButNeverAnUnsupportedRoute() {
+        val saved = ProcessingPreference.DEFAULT.custom(listOf(ProcessingBackend.NPU, ProcessingBackend.CPU, ProcessingBackend.GPU))
+        assertEquals(listOf(ProcessingBackend.CPU, ProcessingBackend.GPU), saved.candidates(setOf(ProcessingBackend.GPU, ProcessingBackend.CPU), emptySet()))
+        assertEquals(listOf(ProcessingBackend.CPU), saved.candidates(setOf(ProcessingBackend.CPU), setOf(ProcessingBackend.GPU)))
     }
     @Test fun retryIsExplicitAndKeepsOrder() {
         val saved = ProcessingPreference.DEFAULT.custom(listOf(ProcessingBackend.CPU))

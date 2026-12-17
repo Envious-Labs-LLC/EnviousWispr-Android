@@ -231,7 +231,7 @@ class TelemetryContractsTest {
     fun everyEventNameIsOnTheClosedList() {
         val names = listOf(
             "app.launched", "install_referrer.received", "dictation.terminal", "insertion.terminal", "dictation.interrupted", "dictation.refused",
-            "onboarding.stage_reached", "onboarding.completed", "onboarding.practice", "model_delivery.terminal",
+            "onboarding.stage_reached", "onboarding.permissions_left", "onboarding.completed", "onboarding.practice", "model_delivery.terminal",
             "settings.changed", "api_key.changed", "api_key.validation_completed",
             "review_prompt.requested", "review_link.opened",
         )
@@ -243,6 +243,7 @@ class TelemetryContractsTest {
             AnalyticsEvent.DictationInterrupted("t", TakeStage.RECORDING, "tile").name,
             AnalyticsEvent.DictationRefused("busy", TriggerSource.TILE).name,
             AnalyticsEvent.OnboardingStageReached("welcome", 1.0).name,
+            AnalyticsEvent.OnboardingPermissionsLeft("later", true, false, false, "accessibility").name,
             AnalyticsEvent.OnboardingCompleted(9.0).name,
             AnalyticsEvent.OnboardingPractice("tap", "landed").name,
             AnalyticsEvent.ModelDeliveryTerminal("parakeet", "ready", "mirror", null, null, null, true).name,

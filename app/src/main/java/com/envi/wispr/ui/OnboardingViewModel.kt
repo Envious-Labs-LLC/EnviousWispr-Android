@@ -94,6 +94,8 @@ internal class OnboardingViewModel(application: Application, private val saved: 
     private var rows: List<TranscriptEntity> = emptyList()
     private var trackerState: PracticeTrackerState = PracticeTrackerState()
     private var watching: Job? = null
+    /** Outlives a rotation, so the last permission asked for is not forgotten (#642). */
+    val permissionReport = SetupPermissionReport(Telemetry::capture)
     private val engines = EngineWarmUp(context, viewModelScope)
     /** Clearable launcher-icon holder read at draw time without retaining [ImageBitmap]s in Compose snapshot state. */
     internal val iconWall = ClearableIconWall()

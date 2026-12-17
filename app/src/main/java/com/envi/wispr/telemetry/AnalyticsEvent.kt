@@ -30,7 +30,7 @@ internal sealed class AnalyticsEvent(val name: String) {
          */
         val NAMES: Set<String> = setOf(
             "app.launched", "install_referrer.received", "dictation.terminal", "insertion.terminal", "dictation.interrupted", "dictation.refused",
-            "onboarding.stage_reached", "onboarding.completed", "onboarding.practice", "model_delivery.terminal",
+            "onboarding.stage_reached", "onboarding.permissions_left", "onboarding.completed", "onboarding.practice", "model_delivery.terminal",
             "settings.changed", "api_key.changed", "api_key.validation_completed",
             "review_prompt.requested", "review_link.opened",
         )
@@ -218,6 +218,23 @@ internal sealed class AnalyticsEvent(val name: String) {
 
     class OnboardingStageReached(val stage: String, val elapsedSeconds: Double) : AnalyticsEvent("onboarding.stage_reached") {
         override fun properties(): Map<String, Any?> = mapOf("stage" to stage, "elapsed_s" to elapsedSeconds)
+    }
+
+    /** Leaving the permissions screen (#642): how, what was allowed by then, and the last permission asked for (absent: none). */
+    class OnboardingPermissionsLeft(
+        val exit: String,
+        val micGranted: Boolean,
+        val accessibilityGranted: Boolean,
+        val notificationsGranted: Boolean,
+        val asked: String?,
+    ) : AnalyticsEvent("onboarding.permissions_left") {
+        override fun properties(): Map<String, Any?> = mapOf(
+            "setup_exit" to exit,
+            "mic_granted" to micGranted,
+            "accessibility_granted" to accessibilityGranted,
+            "notifications_granted" to notificationsGranted,
+            "setup_asked" to asked,
+        )
     }
 
     class OnboardingCompleted(val elapsedSeconds: Double) : AnalyticsEvent("onboarding.completed") {

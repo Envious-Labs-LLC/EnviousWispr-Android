@@ -8,6 +8,7 @@ import com.envi.wispr.insertion.InsertionResults
 import com.envi.wispr.paste.AutoPasteAvailability
 import com.envi.wispr.settings.AppPreferences
 import com.envi.wispr.telemetry.AnalyticsEvent
+import com.envi.wispr.telemetry.PayloadSanitizer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -57,6 +58,47 @@ import java.util.concurrent.TimeUnit
 @OptIn(ExperimentalCoroutinesApi::class)
 class OnboardingTelemetryTest {
     @get:Rule val tempFolder = TemporaryFolder()
+
+    // ---- #642: which permission people stop at ----
+
+    private fun leftRows(block: SetupPermissionReport.() -> Unit): List<Map<String, Any?>> {
+        val rows = mutableListOf<Map<String, Any?>>()
+        SetupPermissionReport { rows += PayloadSanitizer.sanitizeProperties(it.properties()) }.block()
+        return rows
+    }
+
+    /** Revert: report the state at the first stop only. The last row must say what was still missing. */
+    @Test fun theLastPermissionsRowSaysWhatWasStillMissing() {
+        val none = AppReadiness(microphoneGranted = false, notificationsGranted = false)
+        val mic = none.copy(microphoneGranted = true)
+        val rows = leftRows {
+            left(SetupExit.AWAY, none, AutoPasteAvailability.NOT_PERMITTED)
+            ask(SetupPermission.MICROPHONE)
+            ask(SetupPermission.ACCESSIBILITY)
+            left(SetupExit.AWAY, mic, AutoPasteAvailability.NOT_PERMITTED)
+        }
+        fun away(mic: Boolean) = mapOf("setup_exit" to "away", "mic_granted" to mic, "accessibility_granted" to false, "notifications_granted" to false)
+        assertEquals(listOf(away(false), away(true) + ("setup_asked" to "accessibility")), rows)
+    }
+
+    /** Revert: drop the repeat check, or keep it across another exit. */
+    @Test fun theSameAbsenceIsReportedOnceAndEveryTapOutIsReported() {
+        val ready = AppReadiness(microphoneGranted = true, notificationsGranted = true)
+        val rows = leftRows {
+            repeat(3) { left(SetupExit.AWAY, ready, AutoPasteAvailability.LIVE) }
+            repeat(2) { left(SetupExit.BACK, ready, AutoPasteAvailability.LIVE) }
+            left(SetupExit.AWAY, ready, AutoPasteAvailability.PERMITTED_NOT_RUNNING)
+            left(SetupExit.CONTINUED, ready, AutoPasteAvailability.LIVE)
+        }
+        assertEquals(listOf("away", "back", "back", "away", "continued"), rows.map { it["setup_exit"] })
+        assertTrue(rows.all { it["accessibility_granted"] == true })
+    }
+
+    /** Auto-paste that switched itself off is off: the service is not allowed any more. */
+    @Test fun accessibilityThatSwitchedOffIsNotGranted() {
+        val rows = leftRows { left(SetupExit.LATER, AppReadiness(microphoneGranted = true), AutoPasteAvailability.SWITCHED_OFF_UNEXPECTEDLY) }
+        assertEquals(false, rows.single()["accessibility_granted"])
+    }
 
     // ---- #560: app-owned PracticeTakeTracker + PracticeTakeFollower ----
 

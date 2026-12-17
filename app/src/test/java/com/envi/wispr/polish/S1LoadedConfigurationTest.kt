@@ -111,6 +111,22 @@ class S1LoadedConfigurationTest {
         val manual = ProcessingPreference.DEFAULT.custom(listOf(ProcessingBackend.CPU))
         assertEquals(listOf(ProcessingBackend.CPU, ProcessingBackend.GPU), config(manual, "b".repeat(64)).candidates)
     }
+    @Test fun retryWithNoProvenRouteStillOffersTheProcessor() {
+        val pref = ProcessingPreference.DEFAULT.custom(listOf(ProcessingBackend.GPU, ProcessingBackend.CPU))
+        val onlyGpuThenFailed = ProcessingQualification.of(context, setOf(ProcessingBackend.GPU))
+            .observed(emptySet(), setOf(ProcessingBackend.GPU), false, 0, ProcessingEvidenceStamp(1, 100))
+        assertEquals(listOf(ProcessingBackend.GPU, ProcessingBackend.CPU), S1LoadConfiguration(context, GENIEX_BACKENDS, pref.retry(), onlyGpuThenFailed).candidates)
+    }
+    @Test fun theModelLoadedWithNoProvenRouteIsReusedOnceItsFirstPolishIsRecorded() {
+        val pref = ProcessingPreference.DEFAULT.custom(listOf(ProcessingBackend.GPU, ProcessingBackend.CPU))
+        val none = ProcessingQualification.of(context, emptySet())
+        val resident = S1LoadedConfiguration()
+        val before = S1LoadConfiguration(context, GENIEX_BACKENDS, pref, none)
+        resident.ensure(before, failures = { setOf(ProcessingBackend.GPU) }, failureStamp = { ProcessingEvidenceStamp(1, 100) }) { ProcessingBackend.CPU }
+        assertTrue("the next take reloaded the model", resident.matches(before))
+        val recorded = none.observed(setOf(ProcessingBackend.CPU), setOf(ProcessingBackend.GPU), false, 0, ProcessingEvidenceStamp(1, 200))
+        assertTrue("recording the first polish reloaded the model", resident.matches(before.copy(qualification = recorded)))
+    }
     @Test fun automaticNeverEntersExperimentalNpu() {
         assertEquals(listOf(ProcessingBackend.GPU, ProcessingBackend.CPU), config().candidates)
     }

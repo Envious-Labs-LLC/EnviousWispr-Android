@@ -14,9 +14,10 @@ internal data class S1LoadConfiguration(
     val qualification: ProcessingQualification,
     val artifactStamp: String = "",
 ) {
+    /** Retry reopens a failed route beside a proven one; alone it would hide the routes that could still work. */
     val candidates: List<ProcessingBackend> get() = preference.candidates(
         implemented,
-        if (qualification.contextId == contextId) qualification.eligible(preference.retryRevision) else emptySet(),
+        if (qualification.contextId == contextId && qualification.backends.any { it in implemented }) qualification.eligible(preference.retryRevision) else emptySet(),
     )
 }
 

@@ -6,7 +6,6 @@ import java.io.OutputStreamWriter
 import java.io.PrintWriter
 import java.net.ServerSocket
 import java.nio.charset.StandardCharsets
-import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -21,14 +20,13 @@ internal fun withServer(
     status: Int = 200,
     headers: Map<String, String> = emptyMap(),
     basePath: String = "",
-    beforeResponse: CountDownLatch? = null,
     chunkDelayMs: Long = 0,
     /** Read the request, then close without a status line: the shape of a dead upstream (#61). */
     closeBeforeStatus: Boolean = false,
     inspect: (TestRequest) -> Unit = {},
     block: (String) -> Unit,
 ) {
-    val server = TestServer(status, response, headers, beforeResponse, chunkDelayMs, inspect, closeBeforeStatus)
+    val server = TestServer(status, response, headers, chunkDelayMs, inspect, closeBeforeStatus)
     try {
         block("http://127.0.0.1:${server.port}$basePath")
     } finally {
@@ -140,7 +138,6 @@ internal class TestServer(
     private val status: Int,
     private val response: String,
     private val responseHeaders: Map<String, String>,
-    private val beforeResponse: CountDownLatch?,
     private val chunkDelayMs: Long,
     private val inspect: (TestRequest) -> Unit,
     private val closeBeforeStatus: Boolean = false,
@@ -175,7 +172,6 @@ internal class TestServer(
                     }
                     inspect(TestRequest(parts[0], parts.getOrElse(1) { "" }, headers, String(body, 0, read)))
                     if (closeBeforeStatus) return@use
-                    beforeResponse?.countDown()
                     val bytes = response.toByteArray(StandardCharsets.UTF_8)
                     val writer = PrintWriter(OutputStreamWriter(connection.getOutputStream(), StandardCharsets.ISO_8859_1))
                     writer.print("HTTP/1.1 $status Test\r\n")

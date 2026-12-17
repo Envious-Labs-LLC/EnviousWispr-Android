@@ -36,6 +36,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 
@@ -194,23 +195,34 @@ def submit(args) -> tuple[str, str]:
         sys.exit(2)
 
 
-def api(project_key: str, path: str, method: str = "GET") -> dict:
+def google(project_key: str, url: str, method: str = "GET") -> bytes:
     config, project = PROJECTS[project_key]
     token = sh(["gcloud", f"--configuration={config}", "auth", "print-access-token"], timeout=60).stdout.strip()
-    req = urllib.request.Request(f"https://testing.googleapis.com/v1/projects/{project}/{path}", method=method,
+    req = urllib.request.Request(url, method=method,
                                  headers={"Authorization": f"Bearer {token}", "x-goog-user-project": project})
     with urllib.request.urlopen(req, timeout=60) as resp:
-        return json.loads(resp.read() or b"{}")
+        return resp.read()
+
+
+def api(project_key: str, path: str, method: str = "GET") -> dict:
+    return json.loads(google(project_key, f"https://testing.googleapis.com/v1/projects/{PROJECTS[project_key][1]}/{path}",
+                             method) or b"{}")
+
+
+def object_url(gs: str) -> str:
+    """The Storage JSON API address of a gs:// object. `gcloud storage` crashes under some Pythons (#599)."""
+    bucket, _, name = gs.removeprefix("gs://").partition("/")
+    return f"https://storage.googleapis.com/storage/v1/b/{bucket}/o/{urllib.parse.quote(name, safe='')}?alt=media"
 
 
 def phone_report(project_key: str, results: str, device: dict) -> tuple[bool, str]:
-    config, _ = PROJECTS[project_key]
     folder = f"{results}/{device_dir(device)}"
-    r = sh(["gcloud", f"--configuration={config}", "storage", "cat", f"{folder}/test_result_1.xml"], timeout=120)
-    if r.returncode != 0:
+    try:
+        xml = google(project_key, object_url(f"{folder}/test_result_1.xml")).decode()
+    except (OSError, ValueError) as e:
         # Unreadable is not failed: a storage or sign-in error must never be reported as a red phone.
-        raise OSError(f"result unreadable at {folder}: {r.stderr.strip()[-160:]}")
-    return junit_verdict(r.stdout)
+        raise OSError(f"result unreadable at {folder}: {e}") from e
+    return junit_verdict(xml)
 
 
 def unsupported(m: dict) -> str:

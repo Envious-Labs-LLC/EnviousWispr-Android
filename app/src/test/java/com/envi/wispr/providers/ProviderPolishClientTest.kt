@@ -235,29 +235,23 @@ class ProviderPolishClientTest {
         assertFalse(result.toString().contains("private response"))
     }
 
+    /** The server never answers (closing it interrupts the wait), so neither result can race a reply (#584). */
     @Test fun timeoutAndCancellationRemainDistinctTypedFailures() {
-        val started = CountDownLatch(1)
-        withServer(
-            response = "{\"output\":[{\"content\":[{\"text\":\"late\"}]}]}",
-            inspect = { Thread.sleep(1_000) },
-            beforeResponse = started,
-        ) { endpoint ->
+        val never = CountDownLatch(1)
+        withServer(response = "unused", inspect = { never.await() }) { endpoint ->
             val timed = client(endpoint, connect = 100, read = 100, overall = 250).polish(request(endpoint))
             assertEquals(ProviderPolishResult.Failure(ProviderFailureKind.TIMEOUT), timed)
         }
 
-        val cancellationStarted = CountDownLatch(1)
-        withServer(
-            response = "{\"output\":[{\"content\":[{\"text\":\"late\"}]}]}",
-            inspect = { Thread.sleep(1_000) },
-            beforeResponse = cancellationStarted,
-        ) { endpoint ->
+        val arrived = CountDownLatch(1)
+        withServer(response = "unused", inspect = { arrived.countDown(); never.await() }) { endpoint ->
             val cancellation = ProviderCancellation()
             val result = Executors.newSingleThreadExecutor().use { executor ->
-                val future = executor.submit<ProviderPolishResult> { client(endpoint, read = 5_000).polish(request(endpoint), cancellation) }
-                assertTrue(cancellationStarted.await(2, TimeUnit.SECONDS))
+                // deadline-fallback: 30 s is far past any load stall, so only the cancel can end the request.
+                val future = executor.submit<ProviderPolishResult> { client(endpoint, read = 30_000, overall = 30_000).polish(request(endpoint), cancellation) }
+                assertTrue(arrived.await(20, TimeUnit.SECONDS))
                 cancellation.cancel()
-                future.get(2, TimeUnit.SECONDS)
+                future.get(20, TimeUnit.SECONDS)
             }
             assertEquals(ProviderPolishResult.Failure(ProviderFailureKind.CANCELLED), result)
         }

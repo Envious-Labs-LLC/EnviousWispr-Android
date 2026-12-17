@@ -18,7 +18,7 @@ interface ITakeListener {
     /**
      * The route delivered sound and the first admitted block is on disk. forced: the earbuds sent nothing
      * and the take proceeded on the phone. routeKind and routeReason are InputRouteKind.code and
-     * InputRouteReason.code; liveAfterMs is the wait from start to live.
+     * InputRouteReason.code, the kind being the device recording at live; liveAfterMs is the wait from start to live.
      */
     oneway void onLive(String takeId, boolean forced, int routeKind, int routeReason, long liveAfterMs);
 

@@ -264,13 +264,11 @@ internal class CaptureSessionController(
 
     /**
      * Main thread, when the take's binding is released and only then (a command may still be outstanding).
-     * On an ordinary ending the bound is still pending (the process answered every second and the take
-     * ended by its own ending), so the cancel is the ordinary path, not a defence; both runnables are
-     * cancelled because neither may outlive the binding they watch.
+     * The take's own ending already took the silence bound; a take that ends without one still holds it.
+     * Both runnables are cancelled because neither may outlive the binding they watch.
      */
     fun disarm() {
-        silenceBoundArmed.set(false)
-        host.cancelMainDelayed(silenceBound)
+        disarmSilenceBound()
         host.cancelMainDelayed(liveDeadline)
     }
 
@@ -283,7 +281,7 @@ internal class CaptureSessionController(
      * The take's events, each posted to the main thread and handled there in delivery order (#115). An
      * event from another take (the previous take's ending, queued in the service-scoped publisher before
      * this owner registered) is discarded before it can re-arm the bound or touch any state. The ending
-     * is claimed HERE, on main, after the re-arm: a duplicate re-arms the bound and reports nothing, and
+     * is claimed HERE, on main, and takes the bound with it: a duplicate reports nothing, and
      * the owner's cancel cannot see an ending the owner has not begun to handle.
      */
     private val takeListener = object : TakeListener {
@@ -313,8 +311,12 @@ internal class CaptureSessionController(
         override fun onEnded(ending: TakeEnding) {
             host.postToMain {
                 if (ours(ending.takeId)) {
-                    rearmSilenceBound()
-                    if (endingConsumed.compareAndSet(false, true)) events(CaptureEvent.Ended(ending))
+                    // The ending is the capture process's last word, so its silence means nothing from here: the
+                    // speech and polish work after it has its own bounds, and often outlasts this one.
+                    if (endingConsumed.compareAndSet(false, true)) {
+                        disarmSilenceBound()
+                        events(CaptureEvent.Ended(ending))
+                    }
                 }
             }
         }
@@ -324,7 +326,12 @@ internal class CaptureSessionController(
         if (silenceBoundArmed.compareAndSet(false, true)) host.postToMainDelayed(TAKE_SILENT_BOUND_MS, silenceBound)
     }
 
-    /** Main thread. Every event from the capture process but the earbud report pushes the bound out; nothing else does. */
+    private fun disarmSilenceBound() {
+        silenceBoundArmed.set(false)
+        host.cancelMainDelayed(silenceBound)
+    }
+
+    /** Main thread. Every event before the ending, but the earbud report, pushes the bound out; nothing else does. */
     private fun rearmSilenceBound() {
         if (!silenceBoundArmed.get()) return
         host.cancelMainDelayed(silenceBound)

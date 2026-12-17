@@ -49,6 +49,23 @@ class InputDeviceRouteTest {
         assertEquals("the current kind is the latest observation", InputRouteKind.PHONE, e.currentKind)
     }
 
+    /**
+     * A cold earbud start opens on the phone and moves before any sound is kept, so the live report must carry the
+     * current kind (seen on a real phone, 2026-12-17: `route_kind` said phone for an AirPods take).
+     * REVERT: publish `kind` at live.
+     */
+    @Test
+    fun aColdEarbudStartIsReportedLiveOnTheEarbuds() {
+        val e = EffectiveDevice(InputRouteReason.AUTO)
+        e.observe(AudioDeviceInfo.TYPE_BUILTIN_MIC, "SM-S948U1")
+        e.observe(AudioDeviceInfo.TYPE_BLUETOOTH_SCO, "AirPods Pro 3")
+        assertEquals(InputRouteKind.PHONE, e.kind)
+        assertEquals(InputRouteKind.BLUETOOTH, e.currentKind)
+        val live = java.io.File("src/main/java/com/envi/wispr/audio/AudioCaptureService.kt").readText()
+            .substringAfter("takeEvents.publishLive(").substringBefore("onDelivered =")
+        assertTrue(live.contains("effective?.currentKind?.code"))
+    }
+
     @Test
     fun aRefusedBluetoothPreferenceThatStartsOnThePhoneIsAPhoneTake() {
         val e = EffectiveDevice(InputRouteReason.PREFERRED_REFUSED)

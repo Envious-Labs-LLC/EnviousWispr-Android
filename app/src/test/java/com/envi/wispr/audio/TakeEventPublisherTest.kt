@@ -62,6 +62,7 @@ class TakeEventPublisherTest {
             record("$takeId:silence($status)")
             onSilenceHook?.invoke()
         }
+        override fun onEarbudFacts(takeId: String?, codes: IntArray?) = record("$takeId:earbuds(${codes?.toList()})")
         override fun onEnded(takeId: String?, terminalReason: Int, startFailure: Int, audioFilePath: String?, silenceStatus: Int, takePeakAmplitude: Float, effectiveInputDevice: String?) =
             record("$takeId:ended($terminalReason,$startFailure,$audioFilePath,$silenceStatus,$takePeakAmplitude,$effectiveInputDevice)")
         override fun asBinder(): IBinder? = null
@@ -74,6 +75,18 @@ class TakeEventPublisherTest {
 
     @After
     fun tearDown() = publisher.close()
+
+    /** #656: the row is written from the ending, so what the earbuds did must reach the owner before it. */
+    @Test
+    fun theEarbudFactsArriveBeforeTheEnding() {
+        val facts = EarbudFacts(family = EarbudFamily.SONY, link = EarbudLink.LE, left = false)
+        recorder.expect(2)
+        publisher.publishEarbudFacts("t1", facts)
+        publisher.publishEnded("t1", AudioCaptureService.TERMINAL_REASON_ERROR, AudioCaptureService.START_FAILURE_EARBUDS, null, 0, 0f, null)
+        recorder.await()
+        assertEquals("t1:earbuds(${facts.encode().toList()})", recorder.events.first())
+        assertTrue(recorder.events.last().startsWith("t1:ended("))
+    }
 
     @Test
     fun heartbeatsAreThrottledByWallClockNotByElapsed() {

@@ -49,6 +49,7 @@ class PostHogSchemaTest {
         "polish_queue_ms", "polish_generation_ms", "polish_last_load_ms", "polish_last_load_age_ms",
         "polish_last_load_major_faults", "polish_wait_ms", "polish_parts", "polish_parts_done",
         "asr_load_ms", "asr_decode_ms", "asr_repeat_stops", "asr_limit_hits",
+        "earbud_other_recorder", "earbud_reset", "earbuds_left",
         "is_fresh_install", "models_ready", "accessibility_granted", "mic_granted", "notifications_granted", "onboarding_complete",
         "custom_words_count", "test_lab", "service_bound", "a11y_shortcut_on", "battery_unrestricted", "background_restricted",
         "elapsed_s", "duration_s", "first_run", "referral_click_s", "referral_install_s",
@@ -61,8 +62,8 @@ class PostHogSchemaTest {
         assertEquals("the two lists are disjoint", emptySet<String>(), numberOrBooleanKeys intersect ruled)
         assertEquals("every rule is for an allowed key", emptySet<String>(), ruled - PayloadSanitizer.allowedKeys)
         assertEquals("every allowed key is one or the other", PayloadSanitizer.allowedKeys, numberOrBooleanKeys + ruled)
-        assertEquals(132, PayloadSanitizer.allowedKeys.size)
-        assertEquals(50, numberOrBooleanKeys.size)
+        assertEquals(141, PayloadSanitizer.allowedKeys.size)
+        assertEquals(53, numberOrBooleanKeys.size)
     }
 
     @Test
@@ -161,6 +162,24 @@ class PostHogSchemaTest {
     }
 
     // ---- every producer's output leaves
+
+    /** #656: every earbud value leaves under its key, and an earbud's own name never can. */
+    @Test
+    fun theEarbudFactsLeaveAsClosedValuesAndNeverAsAName() {
+        fun lower(values: Iterable<Enum<*>>) = values.map { it.name.lowercase() }
+        val produced = mapOf(
+            "earbud_family" to lower(com.envi.wispr.audio.EarbudFamily.entries),
+            "earbud_link" to lower(com.envi.wispr.audio.EarbudLink.entries),
+            "earbud_request" to lower(com.envi.wispr.audio.EarbudRequest.entries),
+            "earbud_audio_mode" to lower(com.envi.wispr.audio.AudioModeKind.entries),
+            "earbud_comm_device" to lower(com.envi.wispr.audio.CommDeviceKind.entries),
+            "earbud_route" to lower(com.envi.wispr.audio.InputRouteKind.entries),
+        )
+        for ((key, values) in produced) {
+            values.forEach { assertKept(key, it) }
+            assertFalse(key, kept(key, "Sam's AirPods Pro"))
+        }
+    }
 
     @Test
     fun theTakeFactsTokensLeaveForEveryBranch() {

@@ -3,6 +3,7 @@ package com.envi.wispr.telemetry
 import com.envi.wispr.asr.AsrFailureReason
 import com.envi.wispr.asr.SpeechEngine
 import com.envi.wispr.asr.SpeechRunFacts
+import com.envi.wispr.audio.EarbudFacts
 import com.envi.wispr.audio.InputRouteKind
 import com.envi.wispr.audio.InputRouteReason
 import com.envi.wispr.polish.PolishPolicy
@@ -63,6 +64,11 @@ internal class TakeOutcomeRecorder(
 
     fun bindRequested(sinceAcceptedMs: Long) {
         facts.bindRequestedMs = sinceAcceptedMs
+    }
+
+    /** What the capture process knows of the take's earbuds (#656); each report replaces the one before it. */
+    fun earbuds(known: EarbudFacts) {
+        facts.earbuds = known
     }
 
     /** The capture process's ending, as it arrives on main, before the owner classifies it. */

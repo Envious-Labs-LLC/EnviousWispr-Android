@@ -25,6 +25,7 @@ internal object PrivacyDisclosures {
      */
     const val TELEMETRY_SUMMARY = "EnviousWispr sends limited usage and crash reports so problems can be found and fixed: " +
         "whether a dictation finished, how long each step took, which settings are on, which app the words went to, " +
+        "for a dictation through earbuds their make (never their name), how they connected and whether a call or another app was using a microphone, " +
         "limited campaign labels and install timing from Google Play to understand how people find the app, " +
         "whether auto-paste is on and connected, its recorded stop status, the app’s most recent recorded exit reason " +
         "and approximate age, whether the accessibility shortcut is assigned, and the app’s battery and background status, " +

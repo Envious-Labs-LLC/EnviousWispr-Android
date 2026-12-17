@@ -132,6 +132,7 @@ internal class TakeEventPublisher(
 
         data class CaptureClosed(override val takeId: String, val resourcesClosed: Boolean) : Event
         data class SilenceStatus(override val takeId: String, val status: Int) : Event
+        data class Earbuds(override val takeId: String, val facts: EarbudFacts) : Event
         data class Ended(
             override val takeId: String,
             val terminalReason: Int,
@@ -245,6 +246,11 @@ internal class TakeEventPublisher(
         offer(Event.SilenceStatus(takeId, status))
     }
 
+    /** Reports only (#656): published when first known and again before the ending; the last one stands. */
+    fun publishEarbudFacts(takeId: String, facts: EarbudFacts) {
+        offer(Event.Earbuds(takeId, facts))
+    }
+
     /** The last thing the capture process does for a take. Exactly once per take is the CALLER's contract. */
     fun publishEnded(
         takeId: String,
@@ -316,6 +322,7 @@ internal class TakeEventPublisher(
                 when (event) {
                     is Event.CaptureClosed -> target.onCaptureClosed(event.takeId, event.resourcesClosed)
                     is Event.SilenceStatus -> target.onSilenceStatus(event.takeId, event.status)
+                    is Event.Earbuds -> target.onEarbudFacts(event.takeId, event.facts.encode())
                     is Event.Ended -> target.onEnded(event.takeId, event.terminalReason, event.startFailure, event.audioFilePath, event.silenceStatus, event.takePeakAmplitude, event.effectiveInputDevice)
                 }
             }.onFailure { DebugLogger.warn(tag, "Take event not delivered: ${event.javaClass.simpleName} ${it.javaClass.simpleName}") }

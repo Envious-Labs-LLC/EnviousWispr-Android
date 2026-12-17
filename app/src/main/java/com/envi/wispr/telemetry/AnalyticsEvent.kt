@@ -125,6 +125,7 @@ internal sealed class AnalyticsEvent(val name: String) {
         val memoryMode: String? = null,
         val asrModelRequested: String? = null,
         val speechRun: com.envi.wispr.asr.SpeechRunFacts? = null,
+        val earbuds: com.envi.wispr.audio.EarbudFacts? = null,
     ) : AnalyticsEvent("dictation.terminal") {
         override fun properties(): Map<String, Any?> = mapOf(
             "take_id" to takeId,
@@ -165,6 +166,15 @@ internal sealed class AnalyticsEvent(val name: String) {
             "asr_decode_ms" to speechRun?.decodeMs,
             "asr_repeat_stops" to speechRun?.repeatStops,
             "asr_limit_hits" to speechRun?.limitHits,
+            "earbud_family" to earbuds?.family?.name?.lowercase(),
+            "earbud_link" to earbuds?.link?.name?.lowercase(),
+            "earbud_request" to earbuds?.request?.name?.lowercase(),
+            "earbud_audio_mode" to earbuds?.audioMode?.name?.lowercase(),
+            "earbud_other_recorder" to earbuds?.otherRecorder,
+            "earbud_comm_device" to earbuds?.commDevice?.name?.lowercase(),
+            "earbud_reset" to earbuds?.resetDone,
+            "earbud_route" to earbuds?.route?.name?.lowercase(),
+            "earbuds_left" to earbuds?.left,
         ) + localPolishProperties(polishDiagnostics, polishWaitMs, deviceTier)
     }
 

@@ -591,6 +591,7 @@ class AudioCaptureService : Service() {
                 newSession.picture.start(stillLive = { session === newSession && !newSession.stopRequested })
                 if (route.needsBluetooth) {
                     takeRoute.watchSink(audioManager, routeHandler)
+                    takeRoute.reportEarbuds(audioManager, record.audioSessionId) { takeEvents.publishEarbudFacts(takeId, it) }
                     takeRoute.armDeadline(
                         audioManager = audioManager,
                         locked = { block -> synchronized(sessionLock) { block() } },
@@ -909,6 +910,8 @@ class AudioCaptureService : Service() {
         active.log.log("Live picture: pushed=${active.picture.pushes.get()} polled=${active.picture.polls.get()}")
         // A hold keeps the service alive; its end calls stopSelf (RULE: the service owns its own end).
         if (!holding) stopSelf()
+        // Before the ending, whose row reads them (#656).
+        active.route.earbudFacts()?.let { takeEvents.publishEarbudFacts(active.takeId, it) }
         // LAST, once per take, after every close and the service-lifetime work: the owner acts on this
         // event and nothing about the take changes after it (#115).
         takeEvents.publishEnded(

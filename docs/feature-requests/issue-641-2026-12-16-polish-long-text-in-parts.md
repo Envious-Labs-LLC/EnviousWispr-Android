@@ -8,6 +8,9 @@ design, so his review is the phone check before merge.
 Consolidation: whether an answer is complete had two readings (the backend check read `GenerationEnd`, dictation only logged it).
 The one owner is now `GenerationEnd.cutOff`, read by `PolishParts.judge` for dictation and by the backend check.
 
+**Sizes:** sections 0 to 13 describe the first change (PR #643), where only S1-mini was split: every 600 and 1,000 below is an
+S1-mini size. EG-1 Micro's sizes (500 / 250 / 700) and their evidence are in section 16.
+
 ## Preface — Lane + Hardware UAT declaration
 
 **Lane:** Code — `app/**`
@@ -211,7 +214,9 @@ cloud. Revert the one PR.
 
 - [ ] On the S26 Ultra, a long clip that falls back on 0.4.3 arrives with a polished opening and its own ending.
 - [ ] Against 0.4.3 build 374 on the same phone, runtime, memory mode and warm-up state, over repeated runs of each clip, the candidate passes the editor-text check and its median Stop-to-insertion time is no higher.
-- [x] EG-1 Micro is split only after it passes the same device comparison (section 16, 2026-12-17).
+- [ ] EG-1 Micro is split only after it passes the same device comparison. Not met as written: section 16 compares polish time
+  and parts polished inside `:polish`, not Stop-to-insertion against build 374 or the text in the editor. It was split on that
+  evidence, with a wait up to 0.6 s longer at 664 characters on the two phones that could already finish it whole.
 
 ## 13b. Known limits
 
@@ -223,7 +228,7 @@ cloud. Revert the one PR.
 - EG-1 Micro can still time out on a slower phone when one sentence runs past about 500 characters.
 - On a phone that finishes 1,000 characters whole (the S25 Ultra, 9.2 s), EG-1 Micro in parts now polishes about three quarters of
   such a take in 6.6 s instead of all of it.
-- Speed on a physical phone is not measured. Emulator timings are not evidence.
+- For S1-mini, Stop-to-insertion time on a physical phone is not measured. Emulator timings are not evidence.
 
 ## 14. Open questions
 
@@ -253,8 +258,8 @@ Compare sizes only within a run: the Pixel 8 was about twice as slow in run 2. T
 took 8.4 to 10 s on the faster Pixel 8. 200 gains nothing over 250 and cuts more often. Peak memory was the same for every
 size: about 1.6 GB in the first `:polish` process of each run and 1.0 GB in the ones that replaced it after a timeout.
 
-**Shipped: whole up to 500, then 250 / 700.** With a limit of 400, text without punctuation was cut inside sentences, and EG-1 Micro closed the cut
-sentence itself: on 56 such texts forbidden items rose from 24 to 35, and one answer gained "Thank you for watching". So a
+**Chosen: whole up to 500, then 250 / 700.** With a limit of 400, text without punctuation was cut inside sentences, and
+EG-1 Micro closed the cut sentence itself: on 56 such texts forbidden items rose from 24 to 35, and one answer gained "Thank you for watching". So a
 sentence stays whole up to 700 characters, about what the S25 Ultra finishes in time. In 102 real dictations over 250
 characters (Mac app history), 3 had a sentence over 400 and none over 700.
 
@@ -283,5 +288,6 @@ Final run, same three phones, whole against 250 / 700, two rounds each (parts po
 | 2,094 | nothing / 8.3 s, 4 of 9 | nothing / 7.0 s, 2 of 9 | nothing / 7.7 s, 2 or 3 of 9 |
 | 1,247, one sentence | nothing / 6.0 s, 1 of 2 | nothing / nothing | nothing / 9.1 s, 1 of 2 |
 
-Text up to 500 characters therefore stays whole: it finishes on all three, is quicker and keeps its paragraphs. The 500 limit
-was set from this run; the 355 and 483 rows show what it avoids.
+Text up to 500 characters therefore stays whole. The 355 and 483 character texts finished whole on all three phones, 0.2 to
+1.0 s sooner than in parts, and whole text keeps its paragraphs. The 500 limit was added after this run and was not itself run
+on a phone; below it the app does what the whole-text column shows.

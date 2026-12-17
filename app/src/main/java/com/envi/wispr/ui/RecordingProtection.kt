@@ -71,7 +71,7 @@ internal class RecordingProtectionOwner(
             observeDurableWords(saved, rescue, durableWords)
 
         /** Admission is immediate; a blocked provider gets no queued successor preparation. */
-        fun arm(cleanup: CleanupOptions, effectiveTerms: List<CustomTerm>, attach: (RecoveryRecordRef) -> Unit) {
+        fun arm(cleanup: CleanupOptions, effectiveTerms: List<CustomTerm>, recipeId: String, attach: (RecoveryRecordRef) -> Unit) {
             synchronized(lock) {
                 if (closed || started || !preparing.compareAndSet(false, true)) return
                 started = true
@@ -81,7 +81,7 @@ internal class RecordingProtectionOwner(
                 try {
                     if (synchronized(lock) { closed }) return@launch
                     val context = FrozenRecoveryContext.freeze(
-                        takeId, createdAtMs, com.envi.wispr.asr.ParakeetEngine.RECIPE_ID,
+                        takeId, createdAtMs, recipeId,
                         "android-pcm-s16le-16000-mono-v1", cleanup, effectiveTerms,
                     )
                     val held = when (val answer = store.reserveOnWorker(context)) {

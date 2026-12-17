@@ -8,6 +8,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.envi.wispr.asr.SpeechEngine
 import com.envi.wispr.models.ModelDescriptor
 import com.envi.wispr.models.ModelManifest
 import com.envi.wispr.models.ModelStorage
@@ -29,7 +30,10 @@ internal data class AppReadiness(
     val notificationsGranted: Boolean = false,
     /** UNCHECKED until the first real read, so a default can never pass for a verified revocation (#131). */
     val accessibility: AccessibilityPermissionCheck = AccessibilityPermissionCheck.UNCHECKED,
+    /** Some speech engine can dictate now (#644). */
     val speechModelReady: Boolean = false,
+    /** The speech engines whose models are usable now; the Transcription page and the model cards read each one (#644). */
+    val speechEnginesReady: Set<SpeechEngine> = emptySet(),
     val polishModelReady: Boolean = false,
     val onboardingPolishModelReady: Boolean = false,
     val eg1PolishModelReady: Boolean = false,
@@ -155,7 +159,7 @@ internal fun readAppReadiness(
 
     // "Can I dictate" (#108): a previous revision still verifies while its update downloads. The model cards keep
     // reading the current revision through ModelWorkViewModel, so they still offer the update.
-    val speechModelReady = ModelStorage.usable(context, ModelManifest.parakeet) != null
+    val speechEngines = SpeechEngine.entries.filterTo(mutableSetOf()) { ModelStorage.usable(context, it.descriptor) != null }
     val s1Ready = ModelStorage.usable(context, ModelManifest.s1) != null
     val eg1Ready = ModelStorage.usable(context, ModelManifest.eg1Micro) != null
     val selectedPolishReady = when (polishModel.id) {
@@ -175,7 +179,8 @@ internal fun readAppReadiness(
                 Manifest.permission.POST_NOTIFICATIONS,
             ) == PackageManager.PERMISSION_GRANTED,
         accessibility = accessibility,
-        speechModelReady = speechModelReady,
+        speechModelReady = speechEngines.isNotEmpty(),
+        speechEnginesReady = speechEngines,
         polishModelReady = selectedPolishReady,
         onboardingPolishModelReady = s1Ready,
         eg1PolishModelReady = eg1Ready,

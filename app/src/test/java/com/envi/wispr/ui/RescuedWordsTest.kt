@@ -1,5 +1,6 @@
 package com.envi.wispr.ui
 
+import com.envi.wispr.asr.SpeechEngine
 import com.envi.wispr.history.TranscriptEntity
 import com.envi.wispr.history.TranscriptRepository
 import com.envi.wispr.history.RecoveredWordsRecord
@@ -285,6 +286,25 @@ class RescuedWordsTest {
         store.recover(repository)
         assertEquals(0, dao.rows.size)
         assertFalse(file().exists())
+    }
+
+    /** #644: the rescue names the engine that ran, over the draft's, which names the one asked for; an older file names none. */
+    @Test fun rescuedWordsNameTheEngineThatRan() = runBlocking {
+        val save = SaveSlot()
+        store.keep(take, "Keep these words.", save, snippetWordSpacing = true, engine = SpeechEngine.PARAKEET).await()
+        save.answer(SaveOutcome.Failed(IllegalStateException("disk full"))) { 0L }
+        awaitUntil("the take is recovered once its save failed") { runBlocking { store.recover(repository) } == 1 }
+        val row = dao.rows.values.single()
+        assertEquals("Parakeet", row.speechEngine)
+        assertEquals(true, row.snippetWordSpacing)
+        dao.rows[row.id] = row.copy(finalText = "", speechEngine = "Cohere Small")
+        File(dir, "$take.words").writeText("1000:engine-parakeet\nKeep these words.")
+        assertEquals(1, store.recover(repository))
+        assertEquals("Parakeet", dao.rows.values.single().speechEngine)
+        dao.rows[row.id] = row.copy(finalText = "", speechEngine = "Cohere Small")
+        File(dir, "$take.words").writeText("1000:snippet-literal\nKeep these words.")
+        assertEquals(1, store.recover(repository))
+        assertEquals("Cohere Small", dao.rows.values.single().speechEngine)
     }
 
     /** Row 8: a take id that is not a UUID never names a file. */

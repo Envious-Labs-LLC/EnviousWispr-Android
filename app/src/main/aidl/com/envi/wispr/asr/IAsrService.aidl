@@ -25,4 +25,10 @@ interface IAsrService {
     /** One spent recovery authorization. onResult carries EWR-RESULT-1, never ordinary dictated text. */
     void transcribeRecovery(String takeId, String storeId, int slot, long generation, String attempt,
         in byte[] contextDigest, IAsrCallback callback);
+
+    // APPENDED (issue #644). The same two requests naming the engine wanted (SpeechEngine.id). The other installed engine answers
+    // when that one cannot run. An ordinary request answers onEngineResult or onEngineFailure.
+    void transcribeFileWithEngine(String audioFilePath, String takeId, String engineId, IAsrCallback callback);
+    void transcribeRecoveryWithEngine(String takeId, String storeId, int slot, long generation, String attempt,
+        in byte[] contextDigest, String engineId, IAsrCallback callback);
 }

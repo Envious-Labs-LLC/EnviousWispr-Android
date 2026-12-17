@@ -1,8 +1,7 @@
 package com.envi.wispr.recovery
 
-import com.envi.wispr.asr.ParakeetEngine
+import com.envi.wispr.asr.SpeechEngine
 import com.envi.wispr.models.ModelDescriptor
-import com.envi.wispr.models.ModelManifest
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.util.Base64
@@ -16,16 +15,18 @@ internal data class RecoveryModelIdentity(
     val recipeId: String,
     val displayName: String,
 ) {
-    fun isCompatible(): Boolean = recipeId == ParakeetEngine.RECIPE_ID &&
-        (listOf(ModelManifest.parakeet) + ModelManifest.parakeet.previous).any {
+    /** One engine's model, revision and recipe together; a mix of two engines is never accepted (#644). */
+    fun isCompatible(): Boolean = SpeechEngine.entries.any { engine ->
+        recipeId == engine.recipeId && (listOf(engine.descriptor) + engine.descriptor.previous).any {
             engineId == it.engineId && modelId == it.id && pinnedRevision == it.pinnedRevision && displayName == it.displayName
         }
+    }
 
     fun storedIdentity(): String = RecoveryResultCodec.modelIdentity(this)
 
     companion object {
-        fun loaded(descriptor: ModelDescriptor): RecoveryModelIdentity = RecoveryModelIdentity(
-            descriptor.engineId, descriptor.id, descriptor.pinnedRevision, ParakeetEngine.RECIPE_ID, descriptor.displayName,
+        fun loaded(engine: SpeechEngine, descriptor: ModelDescriptor): RecoveryModelIdentity = RecoveryModelIdentity(
+            descriptor.engineId, descriptor.id, descriptor.pinnedRevision, engine.recipeId, descriptor.displayName,
         )
     }
 }

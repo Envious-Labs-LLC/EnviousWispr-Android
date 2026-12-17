@@ -125,6 +125,8 @@ internal class PreparedSpeechSubmission(
     override fun onResult(text: String?) = answer { it.onResult(text) }
     override fun onError(message: String?) = answer { it.onError(message) }
     override fun onFailure(reason: Int, detail: String?) = answer { it.onFailure(reason, detail) }
+    override fun onEngineResult(text: String?, facts: com.envi.wispr.asr.SpeechRunFacts) = answer { it.onEngineResult(text, facts) }
+    override fun onEngineFailure(reason: Int, detail: String?, facts: com.envi.wispr.asr.SpeechRunFacts) = answer { it.onEngineFailure(reason, detail, facts) }
 
     private fun runActions(actions: List<() -> Unit>) {
         actions.forEach { action -> try { action() } catch (failure: Throwable) { port.report(failure) } }

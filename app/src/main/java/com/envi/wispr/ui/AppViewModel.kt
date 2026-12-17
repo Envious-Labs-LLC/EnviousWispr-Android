@@ -4,11 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.envi.wispr.audio.InputDevicePick
-import com.envi.wispr.processing.ProcessingPreference
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import com.envi.wispr.paste.BubbleLook
 import com.envi.wispr.settings.AppPreferences
 import com.envi.wispr.settings.AppPreferencesState
@@ -39,17 +35,12 @@ internal data class EnviousWisprUiState(
             !preferences.onboardingDismissed
 }
 
-internal data class ProcessingWriteUiState(val saving: Boolean = false, val error: String? = null)
-
 /** Owns the app's preferences (#218): the settings writes with their telemetry, and onboarding. */
 internal class EnviousWisprViewModel(
     private val appPreferences: AppPreferences,
     /** `Telemetry::capture` in the app; the onboarding rows' tests read what this model reports. */
     private val capture: (AnalyticsEvent) -> Unit,
 ) : ViewModel() {
-    private val processingWriteState = MutableStateFlow(ProcessingWriteUiState())
-    val processingWrite: StateFlow<ProcessingWriteUiState> = processingWriteState
-    private val processingMutex = Mutex()
     val state: StateFlow<EnviousWisprUiState> = appPreferences.state.map { preferences ->
         EnviousWisprUiState(loaded = true, preferences = preferences)
     }.stateIn(
@@ -57,16 +48,6 @@ internal class EnviousWisprViewModel(
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = EnviousWisprUiState(),
     )
-
-    fun setSpeechProcessing(value: ProcessingPreference) {
-        viewModelScope.launch {
-            processingMutex.withLock {
-                processingWriteState.value = ProcessingWriteUiState(saving = true)
-                val saved = runCatching { appPreferences.setSpeechProcessing(value) }
-                processingWriteState.value = ProcessingWriteUiState(error = saved.exceptionOrNull()?.let { "Processing preference could not be saved. Previous selection retained." })
-            }
-        }
-    }
 
     /** A stage is reported when the stored step actually moves to it, so a repeated write reports nothing (#563). */
     fun setOnboardingStep(step: Int): Job = viewModelScope.launch {
@@ -163,6 +144,10 @@ internal class EnviousWisprViewModel(
     fun setSpeechModelUnload(choice: com.envi.wispr.settings.SpeechModelUnload) {
         viewModelScope.launch { appPreferences.setSpeechModelUnload(choice) }
     }
+
+    /** Applies from the next dictation; until its model is usable the other engine keeps dictating (#644). */
+    fun setSpeechEngine(engine: com.envi.wispr.asr.SpeechEngine) =
+        changeSetting(AppLaunchFacts.SPEECH_ENGINE, engine.id, { it.speechEngine.id }) { appPreferences.setSpeechEngine(engine) }
 
     fun setEnglishSpelling(spelling: com.envi.wispr.cleanup.EnglishSpelling) {
         viewModelScope.launch { appPreferences.setEnglishSpelling(spelling) }

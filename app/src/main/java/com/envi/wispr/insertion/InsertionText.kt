@@ -1,5 +1,7 @@
 package com.envi.wispr.insertion
 
+import com.envi.wispr.text.UnspacedWriting
+
 internal object InsertionText {
     private const val CONTEXT_LIMIT = 64
 
@@ -57,7 +59,8 @@ internal object InsertionText {
         val first = payload.firstOrNull()
         val leftLast = left.lastOrNull()
         if (leftLast != null && !leftLast.isWhitespace() && first != null &&
-            !first.isWhitespace() && !attachesToLeft(first) && !opensRight(leftLast)
+            !first.isWhitespace() && !attachesToLeft(first) && !opensRight(leftLast) &&
+            !UnspacedWriting.endsAt(left) && !UnspacedWriting.startsAt(payload)
         ) {
             payload = " $payload"
         }
@@ -65,7 +68,7 @@ internal object InsertionText {
         val last = payload.lastOrNull()
         val rightFirst = right.firstOrNull()
         val needsTrailingSpace = last != null && !last.isWhitespace() &&
-            !opensRight(last) && when {
+            !opensRight(last) && !UnspacedWriting.endsAt(payload) && !UnspacedWriting.startsAt(right) && when {
                 rightFirst == null -> true
                 rightFirst.isWhitespace() -> false
                 attachesToLeft(rightFirst) -> false

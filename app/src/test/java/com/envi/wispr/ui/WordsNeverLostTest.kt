@@ -65,7 +65,7 @@ class WordsNeverLostTest {
         awaitUntil("the fallback line") { toasts().isNotEmpty() }
         assertEquals(listOf("toast:Kept on this phone. Open EnviousWispr to find them."), toasts())
         assertEquals(1, rescued().size)
-        assertEquals("1000\nKeep these words.", rescued().single().readText())
+        assertEquals("1000:engine-parakeet\nKeep these words.", rescued().single().readText())
         assertTrue("never the words in a log", rig.log.lines.none { it.contains("Keep these words") })
         // The take's own save runs on the History queue, which nothing above waits for (#483): let it fail first, or
         // it succeeds once inserts work, settles the words, and recovery has nothing left to write.

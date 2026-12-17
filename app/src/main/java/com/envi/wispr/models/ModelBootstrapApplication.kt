@@ -20,6 +20,7 @@ import android.os.SystemClock
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -142,6 +143,7 @@ class ModelBootstrapApplication : Application() {
         com.envi.wispr.history.AudioHistoryRecovery(this,
             TranscriptRepository(EnviousWisprDatabase.get(this).transcriptDao()), historyWrites, rescuedWords,
             CoroutineScope(SupervisorJob() + Dispatchers.IO), recordingProtection,
+            chosenEngine = { com.envi.wispr.settings.AppPreferences(this).state.first().speechEngine },
             transform = { raw, frozen ->
                 val expansion = matchSnippets(raw)
                 com.envi.wispr.polish.MlKitLanguageDetector(this).use { detector ->

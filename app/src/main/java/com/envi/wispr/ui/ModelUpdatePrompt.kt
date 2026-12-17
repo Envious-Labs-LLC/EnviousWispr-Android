@@ -35,7 +35,7 @@ internal object ModelUpdatePromptCopy {
      * ([keepsWorking], plan §18.6).
      */
     fun of(model: ModelDescriptor, keepsWorking: Boolean): ModelUpdatePromptContent {
-        val speech = model.id == ModelManifest.parakeet.id
+        val speech = com.envi.wispr.asr.SpeechEngine.ofModel(model.id) != null
         val size = formatModelBytes(model.files.sumOf { it.expectedBytes })
         val body = buildString {
             append("The update is $size. Download it now on mobile data, or wait for Wi-Fi.")

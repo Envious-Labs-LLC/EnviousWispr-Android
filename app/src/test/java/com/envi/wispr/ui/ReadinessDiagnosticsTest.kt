@@ -1,5 +1,6 @@
 package com.envi.wispr.ui
 
+import com.envi.wispr.asr.SpeechEngine
 import com.envi.wispr.models.ModelManifest
 import com.envi.wispr.paste.AutoPasteAvailability
 import com.envi.wispr.polish.EgOneMnnRuntime
@@ -28,6 +29,16 @@ class ReadinessDiagnosticsTest {
         eg1PolishModelReady = true,
         modelsChecked = true,
     )
+
+    @Test
+    fun speechModelRowNamesTheEngineThatRuns() {
+        fun row(chosen: SpeechEngine, vararg ready: SpeechEngine) = ReadinessDiagnostics.speechModelRow(
+            AppReadiness(modelsChecked = true, speechModelReady = ready.isNotEmpty(), speechEnginesReady = ready.toSet()), chosen,
+        ).toString()
+        assertTrue(row(SpeechEngine.COHERE_SMALL, SpeechEngine.PARAKEET, SpeechEngine.COHERE_SMALL).contains("Cohere Small"))
+        assertTrue("while Cohere Small downloads, Parakeet runs", row(SpeechEngine.COHERE_SMALL, SpeechEngine.PARAKEET).contains("Parakeet Ultra"))
+        assertTrue("with nothing ready, the chosen engine is named", row(SpeechEngine.COHERE_SMALL).contains("Cohere Small"))
+    }
 
     @Test
     fun speechModelRowCoversCheckingReadyAndNotReady() {

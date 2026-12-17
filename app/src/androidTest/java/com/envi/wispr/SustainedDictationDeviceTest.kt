@@ -237,6 +237,8 @@ class SustainedDictationDeviceTest {
             override fun onResult(result: String?) { text = result; done.countDown() }
             override fun onError(message: String?) = done.countDown()
             override fun onFailure(reason: Int, detail: String?) = done.countDown()
+            override fun onEngineResult(text: String?, modelId: String?, start: String?, fallback: String?, loadMs: Long, decodeMs: Long, repeatStops: Int, limitHits: Int) = onResult(text)
+            override fun onEngineFailure(reason: Int, detail: String?, modelId: String?, start: String?, fallback: String?, loadMs: Long) = onFailure(reason, detail)
         })
         assertTrue("No transcript within 150 s for $takeId", done.await(150, TimeUnit.SECONDS))
         return text

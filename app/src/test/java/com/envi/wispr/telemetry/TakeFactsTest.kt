@@ -144,6 +144,7 @@ class TakeFactsTest {
                 "restore_clipboard_after_paste" to "on", "smart_insertion" to "off", "auto_stop_on_silence" to "on", "silence_pause_seconds" to 2.5f,
                 "input_device" to "picked", "show_bluetooth_tips" to "off", "keep_earbuds_ready" to "on", "dynamic_color" to "on",
                 "bubble_look" to BubbleLook.DEFAULT.name.lowercase(), "polish_policy" to "local", "local_polish_model" to "s1-mini",
+                "speech_engine" to "parakeet",
             ),
             AppLaunchFacts.settingsProjection(state, "local"),
         )
@@ -156,7 +157,7 @@ class TakeFactsTest {
     @Test
     fun anUnreadablePreferencesStoreProjectsEverySettingAsUnknown() {
         val projection = AppLaunchFacts.settingsProjection(null, "unknown")
-        assertEquals(15, projection.size)
+        assertEquals(16, projection.size)
         assertEquals(setOf("unknown"), projection.values.toSet())
     }
 
@@ -177,5 +178,29 @@ class TakeFactsTest {
                 it == ModelManifest.parakeet || it == ModelManifest.s1
             },
         )
+    }
+
+    /** #644: which engine was asked for, which ran, why, and where the time went. MUTATION: drop a field or an allowed value. */
+    @Test fun theSpeechRunLandsUnderItsOwnKeysAndPassesBothFilters() {
+        fun row(facts: TakeFacts, ending: TerminalReason) =
+            facts.terminal(ending).properties().filter { (key, value) -> value != null && (key.startsWith("asr_")) }
+        val facts = TakeFacts("t", TriggerSource.TILE).apply { asrModelRequested = "cohere-small" }
+        for (ending in listOf(TerminalReason.ASR_PROCESS_DIED, TerminalReason.ASR_PROCESS_UNRESPONSIVE)) {
+            assertEquals("no answer still names the engine asked for", mapOf("asr_model_requested" to "cohere-small"), row(facts, ending))
+        }
+        val starts = com.envi.wispr.asr.SpeechRunFacts.Start.entries
+        val fallbacks = com.envi.wispr.asr.SpeechRunFacts.Fallback.entries
+        for (start in starts) for (fallback in fallbacks) {
+            facts.speechRun = com.envi.wispr.asr.SpeechRunFacts("parakeet-ultra", start, fallback, 1200L, 430L, 1, 0)
+            val expected = mapOf<String, Any?>(
+                "asr_model_requested" to "cohere-small", "asr_model_id" to "parakeet-ultra", "asr_fallback" to fallback.wire,
+                "asr_start" to start.wire, "asr_load_ms" to 1200L, "asr_decode_ms" to 430L, "asr_repeat_stops" to 1, "asr_limit_hits" to 0,
+            )
+            assertEquals(expected, row(facts, TerminalReason.COMPLETED))
+            assertEquals(expected, PayloadSanitizer.sanitizeProperties(expected))
+        }
+        for (key in listOf("asr_model_requested", "asr_model_id", "asr_fallback", "asr_start")) {
+            assertNull("No dictated prose under $key", PayloadSanitizer.sanitizeValue(key, "send my private words"))
+        }
     }
 }

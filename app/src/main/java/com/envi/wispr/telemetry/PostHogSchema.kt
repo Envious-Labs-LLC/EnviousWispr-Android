@@ -1,6 +1,8 @@
 package com.envi.wispr.telemetry
 
 import com.envi.wispr.asr.AsrFailureReason
+import com.envi.wispr.asr.SpeechEngine
+import com.envi.wispr.asr.SpeechRunFacts
 import com.envi.wispr.audio.InputRouteKind
 import com.envi.wispr.audio.InputRouteReason
 import com.envi.wispr.insertion.ClipboardOutcome
@@ -71,6 +73,7 @@ internal object PostHogSchema {
             AppLaunchFacts.SILENCE_PAUSE_SECONDS to ValueRule.Closed(setOf(AppLaunchFacts.UNKNOWN)),
             AppLaunchFacts.INPUT_DEVICE to ValueRule.Closed(setOf(TakeFacts.INPUT_AUTO, TakeFacts.INPUT_PICKED, AppLaunchFacts.UNKNOWN)),
             AppLaunchFacts.BUBBLE_LOOK to ValueRule.Closed(lower(BubbleLook.entries) + AppLaunchFacts.UNKNOWN),
+            AppLaunchFacts.SPEECH_ENGINE to ValueRule.Closed(SpeechEngine.entries.map { it.id }.toSet() + AppLaunchFacts.UNKNOWN),
             AppLaunchFacts.POLISH_POLICY to ValueRule.Closed(PolishContext.TOKENS + AppLaunchFacts.UNKNOWN),
             AppLaunchFacts.LOCAL_POLISH_MODEL to ValueRule.Closed(LocalPolishModel.entries.map { it.wire }.toSet() + AppLaunchFacts.UNKNOWN),
         )
@@ -118,6 +121,10 @@ internal object PostHogSchema {
         "polish_reason" to ValueRule.Closed(PolishReason.entries.map { it.name }.toSet()),
         "polish_runtime" to ValueRule.Closed(com.envi.wispr.polish.S1RuntimeKind.entries.map { it.identity }.toSet()),
         "device_tier" to ValueRule.Closed(com.envi.wispr.device.DeviceTier.entries.map { it.name }.toSet()),
+        "asr_model_requested" to ValueRule.Closed(SpeechEngine.entries.map { it.descriptor.id }.toSet()),
+        "asr_model_id" to ValueRule.Closed(SpeechEngine.entries.map { it.descriptor.id }.toSet()),
+        "asr_fallback" to ValueRule.Closed(SpeechRunFacts.Fallback.entries.map { it.wire }.toSet()),
+        "asr_start" to ValueRule.Closed(SpeechRunFacts.Start.entries.map { it.wire }.toSet()),
         "memory_mode" to ValueRule.Closed(setOf(TakeFacts.MEMORY_FAST, TakeFacts.MEMORY_SAVER)),
         "history_save" to ValueRule.Closed(setOf(TakeFacts.HISTORY_OK, TakeFacts.HISTORY_FAILED, TakeFacts.HISTORY_PENDING)),
         "settings_fallback" to ValueRule.Shaped(SETTINGS_FALLBACK_SHAPE),

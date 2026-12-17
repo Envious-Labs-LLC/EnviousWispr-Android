@@ -180,7 +180,17 @@ class SettingsSearchTest {
     fun memorySaverIsFoundByNameAndPointsAtItsSwitch() {
         val found = index.search(query = "Memory saver", developerUnlocked = false).first()
         assertEquals("transcription-memory-saver", found.entry.id)
-        assertEquals(SettingsSearchTarget.Tab(AppDestination.Transcription, sectionHint = MEMORY_SAVER_TITLE), found.entry.target)
+        assertEquals(SettingsSearchTarget.Page(SettingsPage.MemoryAndProcessing, sectionHint = MEMORY_SAVER_TITLE), found.entry.target)
+    }
+
+    @Test
+    fun theSecondEngineAndItsLanguagesAreFoundByName() {
+        fun first(query: String) = index.search(query = query, developerUnlocked = false).first().entry.id
+        assertEquals("transcription-engine", first("cohere"))
+        assertEquals("transcription-engine", first("parakeet"))
+        assertEquals("transcription-languages", first("japanese"))
+        assertEquals("transcription-english-spelling", first("british"))
+        assertEquals("transcription-how-it-works", first("How it works"))
     }
 
     @Test

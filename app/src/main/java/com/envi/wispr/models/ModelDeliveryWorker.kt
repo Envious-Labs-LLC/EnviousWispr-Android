@@ -8,11 +8,13 @@ import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
+import com.envi.wispr.asr.SpeechEngine
 import com.envi.wispr.debug.DebugLogger
 import com.envi.wispr.polish.LocalPolishModel
 import com.envi.wispr.providers.ProviderConfigurationRepository
 import androidx.work.Data
 import androidx.work.ExistingWorkPolicy
+import com.envi.wispr.settings.AppPreferences
 import com.envi.wispr.telemetry.AnalyticsEvent
 import com.envi.wispr.telemetry.Telemetry
 import java.io.IOException
@@ -60,6 +62,12 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
                         return@withContext Result.retry()
                     }
                 }
+            }
+            // The choice moves only once the files are gone, so downloading this engine again later never switches by surprise (#644).
+            val engine = SpeechEngine.ofModel(model.id)
+            if (removed && engine != null) {
+                SpeechEngine.entries.firstOrNull { it != engine && ModelStorage.usable(applicationContext, it.descriptor) != null }
+                    ?.let { AppPreferences(applicationContext).moveSpeechEngine(from = engine, to = it) }
             }
             controls.clear(model)
             // #458: removing the speech model also frees the retired one, so the upgrade check stops fetching Ultra.
@@ -635,10 +643,11 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
             return active.id == workId && (KIND_TAG_PREFIX + KIND_REMOVE) !in active.tags
         }
 
+        /** An unfinished removal, which shares the download's work name but is never shown as one. */
+        internal fun isRemoving(info: androidx.work.WorkInfo): Boolean = (KIND_TAG_PREFIX + KIND_REMOVE) in info.tags && !info.state.isFinished
+
         private fun removePending(manager: WorkManager, model: ModelDescriptor): Boolean =
-            manager.getWorkInfosForUniqueWork(downloadWorkName(model)).get().any { info ->
-                (KIND_TAG_PREFIX + KIND_REMOVE) in info.tags && !info.state.isFinished
-            }
+            manager.getWorkInfosForUniqueWork(downloadWorkName(model)).get().any(::isRemoving)
 
         private fun request(model: ModelDescriptor, kind: String, anyNetwork: Boolean, id: java.util.UUID = java.util.UUID.randomUUID()) = OneTimeWorkRequestBuilder<ModelDeliveryWorker>()
             .setId(id)

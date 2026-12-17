@@ -1,5 +1,6 @@
 package com.envi.wispr.ui
 
+import com.envi.wispr.asr.SpeechEngine
 import com.envi.wispr.models.ModelDescriptor
 import com.envi.wispr.models.ModelManifest
 import com.envi.wispr.polish.LocalPolishModel
@@ -81,8 +82,10 @@ internal object ReadinessDiagnostics {
             localPolishSatisfied
     }
 
-    fun speechModelRow(readiness: AppReadiness): ReadinessRowState {
-        val modelName = ModelManifest.parakeet.displayName
+    /** Names the engine that runs, else the one the user chose. */
+    fun speechModelRow(readiness: AppReadiness, chosen: SpeechEngine = SpeechEngine.DEFAULT): ReadinessRowState {
+        val running = SpeechEngine.resolve(chosen) { engine -> engine.descriptor.takeIf { engine in readiness.speechEnginesReady } }
+        val modelName = (running?.engine ?: chosen).descriptor.displayName
         return when {
             !readiness.modelsChecked -> ReadinessRowState(
                 title = "Speech model",

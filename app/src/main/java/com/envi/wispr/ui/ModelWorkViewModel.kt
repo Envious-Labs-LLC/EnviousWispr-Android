@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
+import com.envi.wispr.asr.SpeechEngine
 import com.envi.wispr.models.ModelDeliveryWorker
 import com.envi.wispr.models.ModelDescriptor
 import com.envi.wispr.models.ModelHealth
@@ -31,16 +32,22 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** The settings shell's model cards (#255, #528): Parakeet on Transcription, S1-mini and EG-1 Micro on AI Polish. */
+/** The settings shell's model cards (#255, #528): each speech engine on Transcription, S1-mini and EG-1 Micro on AI Polish. */
 internal data class ModelWorkUiState(
     val speech: ModelUiState = ModelWorkViewModel.CHECKING,
+    val cohereSmall: ModelUiState = ModelWorkViewModel.CHECKING,
     val polish: ModelUiState = ModelWorkViewModel.CHECKING,
     val eg1Micro: ModelUiState = ModelWorkViewModel.CHECKING,
     /** #574: percent of the self-learning files downloaded while a transfer runs (Dictionary tab); null when none runs. */
     val dictionaryProgress: Int? = null,
     /** #574: the last self-learning Remove, from its own work's terminal state: "removing", "removed", "failed", or null. */
     val dictionaryRemoval: String? = null,
-)
+) {
+    fun speechEngine(engine: SpeechEngine): ModelUiState = when (engine) {
+        SpeechEngine.PARAKEET -> speech
+        SpeechEngine.COHERE_SMALL -> cohereSmall
+    }
+}
 
 /**
  * The settings shell's one owner of model-delivery observation (#255). A model is observed only while its tab
@@ -65,12 +72,14 @@ internal class ModelWorkViewModel(
         /** The neutral card before a fresh projection lands: no model action. */
         val CHECKING = ModelUiState("Checking", ModelHealth.UNKNOWN)
 
-        /** The six works whose finish can change what is installed. */
+        /** The works whose finish can change what is installed. */
         private val WATCHED = listOf(
             ModelDeliveryWorker.downloadWorkName(ModelManifest.parakeet),
+            ModelDeliveryWorker.downloadWorkName(ModelManifest.cohereSmall),
             ModelDeliveryWorker.downloadWorkName(ModelManifest.s1),
             ModelDeliveryWorker.downloadWorkName(ModelManifest.eg1Micro),
             ModelDeliveryWorker.adoptionWorkName(ModelManifest.parakeet),
+            ModelDeliveryWorker.adoptionWorkName(ModelManifest.cohereSmall),
             ModelDeliveryWorker.adoptionWorkName(ModelManifest.s1),
             ModelDeliveryWorker.adoptionWorkName(ModelManifest.eg1Micro),
         )
@@ -116,7 +125,7 @@ internal class ModelWorkViewModel(
         }
         val observedModels = when (destination) {
             AppDestination.Polish -> listOf(ModelManifest.s1, ModelManifest.eg1Micro)
-            AppDestination.Transcription -> listOf(ModelManifest.parakeet)
+            AppDestination.Transcription -> SpeechEngine.entries.map { it.descriptor }
             AppDestination.History, AppDestination.Dictionary, null -> return
         }
         // Only the ARRIVING cards restart at Checking. The tab being left is still on screen while it fades
@@ -140,7 +149,8 @@ internal class ModelWorkViewModel(
         work(ModelDeliveryWorker.adoptionWorkName(model)),
         readiness.filter { it.loaded }.map {
             when (model.id) {
-                ModelManifest.parakeet.id -> it.readiness.speechModelReady
+                ModelManifest.parakeet.id -> SpeechEngine.PARAKEET in it.readiness.speechEnginesReady
+                ModelManifest.cohereSmall.id -> SpeechEngine.COHERE_SMALL in it.readiness.speechEnginesReady
                 ModelManifest.s1.id -> it.readiness.onboardingPolishModelReady
                 ModelManifest.eg1Micro.id -> it.readiness.eg1PolishModelReady
                 else -> it.readiness.polishModelReady
@@ -154,6 +164,7 @@ internal class ModelWorkViewModel(
             when (model.id) {
                 ModelManifest.s1.id -> it.copy(polish = state)
                 ModelManifest.eg1Micro.id -> it.copy(eg1Micro = state)
+                ModelManifest.cohereSmall.id -> it.copy(cohereSmall = state)
                 else -> it.copy(speech = state)
             }
         }

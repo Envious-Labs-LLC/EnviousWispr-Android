@@ -73,7 +73,7 @@ internal enum class SettingsPageGroup(val heading: String) {
 }
 
 /**
- * A full-screen settings page, reachable only from the drawer, always with a back control.
+ * A full-screen settings page, reachable from the drawer or, when not [inDrawer], from its own tab; always with a back control.
  *
  * This enum is the whole menu: the drawer is rendered from [entries] grouped by [group], so a page
  * added here appears without a second edit, and a page that exists cannot be unreachable.
@@ -84,11 +84,19 @@ internal enum class SettingsPage(
     val subtitle: String,
     /** A page the drawer and a saved route show only once the Developer options are unlocked (#378). */
     val hiddenUntilUnlocked: Boolean = false,
+    /** False for a page its own tab opens, so the drawer does not repeat it (#644). */
+    val inDrawer: Boolean = true,
 ) {
     WhatsNew(SettingsPageGroup.APP, "What's New", "The latest improvements and fixes in this release."),
     Appearance(SettingsPageGroup.APP, "Appearance", "How EnviousWispr looks on this phone."),
     Microphone(SettingsPageGroup.RECORD, "Microphone", "The microphone EnviousWispr listens with."),
     Sounds(SettingsPageGroup.RECORD, "Sounds", "What you feel and hear when recording starts and stops."),
+    MemoryAndProcessing(
+        SettingsPageGroup.RECORD,
+        "Memory and processing",
+        "How long the speech model stays loaded, and where it runs.",
+        inDrawer = false,
+    ),
     Snippets(SettingsPageGroup.OUTPUT, "Snippets", "Insert saved text with a spoken shortcut."),
     Clipboard(
         SettingsPageGroup.OUTPUT,
@@ -334,7 +342,7 @@ internal fun SettingsDrawerSheet(
                 }
             }
             SettingsPageGroup.entries.forEach { group ->
-                val pages = SettingsPage.entries.filter { it.group == group && it.visible(developerUnlocked) }
+                val pages = SettingsPage.entries.filter { it.group == group && it.visible(developerUnlocked) && it.inDrawer }
                 if (pages.isEmpty()) return@forEach
                 Text(
                     group.heading,

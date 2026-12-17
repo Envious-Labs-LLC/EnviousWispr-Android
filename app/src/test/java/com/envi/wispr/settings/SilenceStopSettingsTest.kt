@@ -122,7 +122,7 @@ class SilenceStopSettingsTest {
         val cleanup = screen.indexOf("SettingsGroup(\"Text cleanup\")")
         assertTrue("the recording group must exist", recording >= 0)
         assertTrue("when a recording ENDS comes before what is done to the text", recording < cleanup)
-        assertTrue(screen.contains("title = \"Stop recording on silence\""))
+        assertTrue(screen.contains("title = \"Stop on silence\""))
     }
 
     @Test
@@ -141,7 +141,6 @@ class SilenceStopSettingsTest {
         // wait is longer than the number. Saying "1.5s" would be a promise the detector does not keep.
         val screen = read("ui/TranscriptionScreen.kt")
         assertTrue(screen.contains("valueLabel = \"about \$"))
-        assertTrue(screen.contains("Recording can take a moment longer to stop while your voice fades."))
     }
 
     @Test

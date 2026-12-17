@@ -11,6 +11,7 @@ import com.envi.wispr.audio.PcmAudio
 import com.envi.wispr.audio.RecordingLimits
 import com.envi.wispr.models.LegacyModelSweep
 import com.envi.wispr.models.ModelManifest
+import com.envi.wispr.models.ModelDescriptor
 import com.envi.wispr.models.ModelStorage
 import com.envi.wispr.recovery.RecoveryAudioStore
 import com.envi.wispr.recovery.RecoveryClaimRelease
@@ -37,28 +38,54 @@ import java.util.UUID
  * ASR service running in a separate process (:asr).
  *
  * Accepts audio via file path (not byte array) to avoid AIDL size limits.
- * Runs [ParakeetEngine]: Parakeet Ultra (int8, #458) on ONNX Runtime through the macOS batch recipe (#374).
+ * Runs one [SpeechEngine] at a time: Parakeet Ultra (#458, #374) by default, or Cohere Small when the user chose it (#644).
  * Returns raw text so the isolated polish service can run S1-mini or a safe fallback.
  */
 class AsrService : Service() {
     internal enum class WorkKind { FOREGROUND, RECOVERY }
-    private data class LoadedRecognizer(val engine: ParakeetEngine, val model: RecoveryModelIdentity)
+    private class LoadedRecognizer(
+        val engine: SpeechEngine, val recognizer: SpeechRecognizer, val model: RecoveryModelIdentity,
+        private val loadMs: Long, private val switched: Boolean,
+    ) {
+        private var served = false // Native worker only.
+
+        /** This request's facts. [chosen] is null on the older requests, which name no engine and so have no fallback; [refused] is why it could not run. */
+        fun serve(chosen: SpeechEngine?, refused: SpeechRunFacts.Fallback?): SpeechRunFacts {
+            val first = !served
+            served = true
+            return SpeechRunFacts(
+                modelId = engine.descriptor.id,
+                start = when { !first -> SpeechRunFacts.Start.WARM; switched -> SpeechRunFacts.Start.SWITCHED; else -> SpeechRunFacts.Start.COLD },
+                fallback = refused.takeIf { chosen != null && chosen != engine },
+                loadMs = loadMs.takeIf { first },
+            )
+        }
+    }
     internal sealed class ResultRoute {
         internal data object Ordinary : ResultRoute()
+        /** An ordinary take that named its engine and hears what ran (#644). */
+        internal data class Engine(val facts: SpeechRunFacts) : ResultRoute()
         internal data class Recovery(val replay: RecoveryReplayRef, val first: Long, val count: Long, val completed: Boolean) : ResultRoute()
     }
 
     companion object {
         private const val TAG = "AsrService"
+
+        /** The bind Intent's engine, a head start only: the request decides (#644). */
+        internal const val EXTRA_ENGINE = "com.envi.wispr.asr.ENGINE"
         private val processResources by lazy { ProcessResources() }
 
         /**
          * Hands the text over; [onDelivered] runs only when a callback existed and did not throw. The legacy model
          * sweep (#374) hangs off it, so a phone never loses the old model for a result nobody received.
          */
-        internal fun deliverResult(callback: IAsrCallback?, text: String, onDelivered: () -> Unit, onThrew: (Throwable) -> Unit) {
+        internal fun deliverResult(callback: IAsrCallback?, text: String, facts: SpeechRunFacts? = null, onDelivered: () -> Unit, onThrew: (Throwable) -> Unit) {
             if (callback == null) return
-            runCatching { callback.onResult(text) }.onSuccess { onDelivered() }.onFailure(onThrew)
+            runCatching {
+                if (facts == null) callback.onResult(text)
+                else callback.onEngineResult(text, facts.modelId.orEmpty(), facts.start?.wire.orEmpty(), facts.fallback?.wire.orEmpty(),
+                    facts.loadMs ?: -1, facts.decodeMs ?: -1, facts.repeatStops ?: 0, facts.limitHits ?: 0)
+            }.onSuccess { onDelivered() }.onFailure(onThrew)
         }
 
         /** The take id a take-less legacy byte-array request carries in the local log (#378). */
@@ -143,12 +170,35 @@ class AsrService : Service() {
     private val owner = RecognizerOwner<LoadedRecognizer>(
         resources.lane, watchdog, resources.control,
         free = { loaded ->
-            loaded.engine.close()
+            loaded.recognizer.close()
+            lastFreed = loaded.engine
             DebugLogger.log(TAG, "Speech engine closed")
         },
         discarded = { DebugLogger.log(TAG, "ASR answer discarded: the service closed during the decode") },
         releaseBoundMs = AsrBounds.RELEASE_BOUND_MS,
     )
+
+    /** Native worker only. Engines that could not run in this process; a delivered model always starts a fresh one (`ModelSwap`). */
+    private val unusable = HashMap<SpeechEngine, SpeechRunFacts.Fallback>()
+    private var lastFreed: SpeechEngine? = null
+    /** Why each engine could not open the last time neither could; empty once one opens. */
+    private var lastRefused: Map<SpeechEngine, SpeechRunFacts.Fallback> = emptyMap()
+
+    /** What [chosen] needs open: itself, or whichever engine is already open while [chosen] cannot run, so a download never reloads it. */
+    private fun demand(chosen: SpeechEngine) = RecognizerOwner.Loader<LoadedRecognizer>(
+        AsrBounds.LOAD_BOUND_MS, fits = { it.engine == chosen || !canRun(chosen) },
+    ) { openEngine(chosen) }
+
+    /** Native worker only, asked before the open model is given up. */
+    private fun canRun(engine: SpeechEngine): Boolean {
+        if (engine in unusable) return false
+        val descriptor = ModelStorage.usable(this, engine.descriptor)
+        if (descriptor == null) unusable[engine] = SpeechRunFacts.Fallback.NOT_INSTALLED else verified = engine to descriptor
+        return descriptor != null
+    }
+
+    /** Native worker only. What [canRun] just verified, so the open that follows does not read every file again. */
+    private var verified: Pair<SpeechEngine, ModelDescriptor>? = null
 
     private val entriesLock = Any()
     private val entries = mutableSetOf<Entry>()
@@ -234,6 +284,17 @@ class AsrService : Service() {
             .onFailure { DebugLogger.warn(TAG, "Typed failure callback threw: ${it.javaClass.simpleName}") }
     }
 
+    /** [typedReporter] plus what ran. [facts] is set on the worker before anything can fail there. */
+    private class EngineReporter(private val callback: IAsrCallback?) : FailureReporter {
+        @Volatile var facts = SpeechRunFacts.NONE
+        override fun report(reason: AsrFailureReason, detail: String) {
+            val ran = facts
+            runCatching {
+                callback?.onEngineFailure(reason.code, detail, ran.modelId.orEmpty(), ran.start?.wire.orEmpty(), ran.fallback?.wire.orEmpty(), ran.loadMs ?: -1)
+            }.onFailure { DebugLogger.warn(TAG, "Engine failure callback threw: ${it.javaClass.simpleName}") }
+        }
+    }
+
     private val binder = object : IAsrService.Stub() {
 
         /**
@@ -247,6 +308,10 @@ class AsrService : Service() {
         /** The versioned request: same decode, typed failures, the take's id as request context. */
         override fun transcribeFileForTake(audioFilePath: String, takeId: String?, callback: IAsrCallback?) {
             transcribeFromFile(audioFilePath, takeId.orEmpty(), callback, typedReporter(callback))
+        }
+
+        override fun transcribeFileWithEngine(audioFilePath: String, takeId: String?, engineId: String?, callback: IAsrCallback?) {
+            transcribeFromFile(audioFilePath, takeId.orEmpty(), callback, EngineReporter(callback), SpeechEngine.of(engineId))
         }
 
         /**
@@ -274,7 +339,13 @@ class AsrService : Service() {
             matching.forEach { it.request.cancel() }
         }
 
-        override fun transcribeRecovery(takeId: String?, storeId: String?, slot: Int, generation: Long, attempt: String?, contextDigest: ByteArray?, callback: IAsrCallback?) {
+        override fun transcribeRecovery(takeId: String?, storeId: String?, slot: Int, generation: Long, attempt: String?, contextDigest: ByteArray?, callback: IAsrCallback?) =
+            recover(takeId, storeId, slot, generation, attempt, contextDigest, null, callback)
+
+        override fun transcribeRecoveryWithEngine(takeId: String?, storeId: String?, slot: Int, generation: Long, attempt: String?, contextDigest: ByteArray?, engineId: String?, callback: IAsrCallback?) =
+            recover(takeId, storeId, slot, generation, attempt, contextDigest, SpeechEngine.of(engineId), callback)
+
+        private fun recover(takeId: String?, storeId: String?, slot: Int, generation: Long, attempt: String?, contextDigest: ByteArray?, chosen: SpeechEngine?, callback: IAsrCallback?) {
             val failure = typedReporter(callback)
             val replay = runCatching {
                 fun uuid(value: String?): UUID {
@@ -289,17 +360,19 @@ class AsrService : Service() {
                 failure.report(AsrFailureReason.AUDIO_UNREADABLE, "protected_recovery_unavailable")
                 return
             }
-            this@AsrService.transcribeRecovery(replay, callback, failure)
+            this@AsrService.transcribeRecovery(replay, callback, failure, chosen)
         }
     }
 
-    private fun transcribeRecovery(replay: RecoveryReplayRef, callback: IAsrCallback?, failure: FailureReporter) {
+    private fun transcribeRecovery(replay: RecoveryReplayRef, callback: IAsrCallback?, failure: FailureReporter, chosen: SpeechEngine?) {
         val takeId = replay.record.identity.takeId.toString()
         val entry = Entry(takeId, callback, WorkKind.RECOVERY).also { it.register() }
-        owner.use(transcriptionBoundMs(RecordingLimits.MAX_AUDIO_BYTES), entry.request, allowed = { entry.enrollment.allowed }) work@{ rec ->
+        owner.use(transcriptionBoundMs(RecordingLimits.MAX_AUDIO_BYTES), entry.request, allowed = { entry.enrollment.allowed }, demand = chosen?.let(::demand)) work@{ rec ->
             entry.active()
             entry.request.check()
             if (!entry.enrollment.allowed) throw AsrCancelled()
+            // Before the one-time audio is consumed: with no engine there is nothing to spend it on.
+            if (rec == null) return@work { failure.report(AsrFailureReason.MODEL_NOT_LOADED, "") }
             try {
                 val input = when (val answer = RecoveryAudioStore(applicationContext).consumeReplayOnWorker(replay)) {
                     is RecoveryStoreResult.Ready -> answer.value
@@ -324,12 +397,14 @@ class AsrService : Service() {
         }
     }
 
-    private fun transcribeFromFile(audioFilePath: String, takeId: String, callback: IAsrCallback?, failure: FailureReporter) {
+    private fun transcribeFromFile(audioFilePath: String, takeId: String, callback: IAsrCallback?, failure: FailureReporter, chosen: SpeechEngine? = null) {
         // This process's start of the take (#378): the take id travels to the local log as a field.
         val log = TakeLog(takeId, TAG).also { it.startPipeline() }
         val entry = Entry(takeId, callback).also { it.register() }
-        owner.use(transcriptionBoundMs(RecordingLimits.MAX_AUDIO_BYTES), entry.request) { rec ->
+        owner.use(transcriptionBoundMs(RecordingLimits.MAX_AUDIO_BYTES), entry.request, demand = chosen?.let(::demand)) { rec ->
             entry.active()
+            val facts = rec?.serve(chosen, unusable[chosen]) ?: SpeechRunFacts.NONE.copy(fallback = lastRefused[chosen])
+            (failure as? EngineReporter)?.facts = facts
             entry.request.check()
             val file = File(audioFilePath)
             if (!file.exists()) {
@@ -360,7 +435,8 @@ class AsrService : Service() {
                     log.mark("asr_file_read")
                     entry.request.check()
                     val source = PcmFileSampleSource(raf, sampleCount) { entry.request.check() }
-                    doTranscribeSource(rec, source, audioBytes, durationSec, callback, failure, log, entry.request, entry.observer())
+                    doTranscribeSource(rec, source, audioBytes, durationSec, callback, failure, log, entry.request, entry.observer(),
+                        if (chosen == null) ResultRoute.Ordinary else ResultRoute.Engine(facts))
                 }
             } catch (cancelled: AsrCancelled) {
                 throw cancelled
@@ -449,13 +525,14 @@ class AsrService : Service() {
 
         // The decode is its own boundary (G1 D4): only the recogniser's own work is inside this try, so
         // a throwing DELIVERY below can never be reported as a decode failure or produce a second callback.
+        var facts = (route as? ResultRoute.Engine)?.facts
         val rawText = try {
             request.check()
             log.mark("pcm_to_float")
 
             val t0 = SystemClock.elapsedRealtime()
 
-            val result = rec.engine.transcribe(source, request.cancellation, observer)
+            val result = rec.recognizer.transcribe(source, request.cancellation, observer)
 
             val decodeMs = SystemClock.elapsedRealtime() - t0
             val text = result.text.trim()
@@ -465,30 +542,31 @@ class AsrService : Service() {
             // Transcript text is user content and never enters logcat: logcat keeps only the aggregate. The
             // ordinary words go to the local log file alone, and only while Detailed log is on (#378).
             // Recovery never invokes the word-bearing logger or evaluates its lazy content supplier.
-            log.log("Decode: ${decodeMs}ms, RTF=${String.format("%.2f", rtf)}, textChars=${text.length}, windows=${result.windows}, repairs=${result.repairs}")
-            if (route == ResultRoute.Ordinary) log.words("raw_speech") { text }
+            log.log("Decode: ${decodeMs}ms, RTF=${String.format("%.2f", rtf)}, textChars=${text.length}, windows=${result.windows}, repairs=${result.repairs}, repeatStops=${result.repeatStops}, limitHits=${result.limitHits}, engine=${rec.engine.id}")
+            facts = facts?.copy(decodeMs = decodeMs, repeatStops = result.repeatStops, limitHits = result.limitHits)
+            if (route !is ResultRoute.Recovery) log.words("raw_speech") { text }
             text
         } catch (cancelled: AsrCancelled) {
             throw cancelled
         } catch (cleanup: AsrCleanupFailure) {
             throw cleanup
         } catch (io: java.io.IOException) {
-            if (route == ResultRoute.Ordinary) {
+            if (route !is ResultRoute.Recovery) {
                 log.error("Failed to read audio file", io)
                 return { failure.report(AsrFailureReason.AUDIO_UNREADABLE, io.javaClass.simpleName) }
             }
             log.warn("Protected speech decode failed")
             return { failure.report(AsrFailureReason.DECODE_FAILED, "protected_recovery_unavailable") }
         } catch (e: Exception) {
-            if (route == ResultRoute.Ordinary) log.error("Transcription failed", e)
+            if (route !is ResultRoute.Recovery) log.error("Transcription failed", e)
             else log.warn("Protected speech decode failed")
-            val detail = if (route == ResultRoute.Ordinary) e.javaClass.simpleName else "protected_recovery_unavailable"
+            val detail = if (route !is ResultRoute.Recovery) e.javaClass.simpleName else "protected_recovery_unavailable"
             return { failure.report(AsrFailureReason.DECODE_FAILED, detail) }
         }
 
         val resultText = try {
             when (route) {
-                ResultRoute.Ordinary -> rawText
+                ResultRoute.Ordinary, is ResultRoute.Engine -> rawText
                 is ResultRoute.Recovery -> RecoveryResultCodec.encode(RecoveryResult(
                     route.replay, route.first, route.count, route.completed, rec.model, rawText,
                 ))
@@ -497,10 +575,11 @@ class AsrService : Service() {
             return { failure.report(AsrFailureReason.DECODE_FAILED, "protected_recovery_unavailable") }
         }
         log.log(DebugLogger.pipelineSummary())
+        val ran = facts
         return {
-            deliverResult(callback, resultText, onDelivered = {
+            deliverResult(callback, resultText, ran, onDelivered = {
                 request.check()
-                if (route == ResultRoute.Ordinary) sweepLegacyModelOnce()
+                if (route !is ResultRoute.Recovery) sweepLegacyModelOnce(rec.engine)
                 request.check()
             }) {
                 log.warn("Result delivery threw: ${it.javaClass.simpleName}; not reported as a decode failure")
@@ -515,21 +594,26 @@ class AsrService : Service() {
      * After the first successful decode on the new engine, remove the sherpa-onnx model it replaced (#374), so a
      * phone is never left with neither. Runs on the worker, after the result was handed over; never throws.
      */
-    private fun sweepLegacyModelOnce() {
-        if (legacySwept) return
+    private fun sweepLegacyModelOnce(engine: SpeechEngine) {
+        // Only Parakeet's own result proves the model that replaced the old one works here.
+        if (legacySwept || engine != SpeechEngine.PARAKEET) return
         legacySwept = true
         val removed = LegacyModelSweep.sweep(ModelStorage.root(this))
         if (removed > 0) DebugLogger.log(TAG, "Removed the replaced speech model: $removed bytes")
     }
 
-    override fun onBind(intent: Intent?): IBinder = binder
+    /**
+     * Runs once per service instance. Receipt verification and native model loading are off the service main thread. A failed open is
+     * retried by the next request through the same opener (#562, RecognizerOwner.load), never left for the process.
+     */
+    override fun onBind(intent: Intent?): IBinder {
+        owner.load(demand(SpeechEngine.of(intent?.getStringExtra(EXTRA_ENGINE))))
+        return binder
+    }
 
     override fun onCreate() {
         super.onCreate()
         DebugLogger.log(TAG, "AsrService created (PID: ${android.os.Process.myPid()})")
-        // Receipt verification and native model loading are deliberately off the service main thread. A failed open is
-        // retried by the next request through the same opener (#562, RecognizerOwner.load), never left for the process.
-        owner.load(AsrBounds.LOAD_BOUND_MS) { initRecognizer() }
     }
 
     override fun onDestroy() {
@@ -539,28 +623,56 @@ class AsrService : Service() {
         DebugLogger.log(TAG, "AsrService destroyed; recognizer release queued")
     }
 
-    /** Returns the loaded engine, or null when the model is not verified or fails to load. */
-    private fun initRecognizer(): LoadedRecognizer? {
+    /**
+     * Opens [chosen], or the other engine when [chosen] is not installed or will not open. Null when neither can run; then nothing is
+     * remembered, so the next request looks again (#562).
+     */
+    private fun openEngine(chosen: SpeechEngine): LoadedRecognizer? {
+        val switched = lastFreed != null
+        lastFreed = null
+        val failed = HashMap<SpeechEngine, SpeechRunFacts.Fallback>()
+        for (engine in listOf(chosen) + SpeechEngine.entries.filter { it != chosen }) {
+            val opened = open(engine, failed, switched)
+            if (opened != null) {
+                unusable.putAll(failed)
+                lastRefused = emptyMap()
+                return opened
+            }
+        }
+        lastRefused = failed
+        return null
+    }
+
+    private fun open(engine: SpeechEngine, failed: MutableMap<SpeechEngine, SpeechRunFacts.Fallback>, switched: Boolean): LoadedRecognizer? {
         return try {
             val t0 = SystemClock.elapsedRealtime()
             // The current revision or a previous one this engine loads (#108): an update in progress keeps dictating.
-            val descriptor = ModelStorage.usable(this, ModelManifest.parakeet)
+            val descriptor = verified?.takeIf { it.first == engine }?.second ?: ModelStorage.usable(this, engine.descriptor)
+            verified = null
             if (descriptor == null) {
-                DebugLogger.warn(TAG, "Parakeet model is not verified in app-private storage")
+                DebugLogger.warn(TAG, "${engine.id} model is not verified in app-private storage")
+                failed[engine] = SpeechRunFacts.Fallback.NOT_INSTALLED
                 return null
             }
-            val preprocessor = assets.open(ParakeetEngine.PREPROCESSOR_ASSET).use { it.readBytes() }
             AsrDiagnostics.modelOpening(owner.generationIdentity)
-            val engine = ParakeetEngine.open(ModelStorage.directory(this, descriptor), preprocessor)
-            DebugLogger.log(TAG, "Speech engine initialized in ${SystemClock.elapsedRealtime() - t0}ms (${descriptor.id})")
-            LoadedRecognizer(engine, RecoveryModelIdentity.loaded(descriptor))
+            // Before the open, so a crash inside it names the model too.
+            com.envi.wispr.telemetry.Telemetry.speechModel(descriptor.id)
+            val directory = ModelStorage.directory(this, descriptor)
+            val recognizer = when (engine) {
+                SpeechEngine.PARAKEET ->
+                    ParakeetEngine.open(directory, assets.open(ParakeetEngine.PREPROCESSOR_ASSET).use { it.readBytes() })
+                SpeechEngine.COHERE_SMALL -> CohereEngine.open(directory)
+            }
+            val loadMs = SystemClock.elapsedRealtime() - t0
+            DebugLogger.log(TAG, "Speech engine initialized in ${loadMs}ms (${descriptor.id})")
+            LoadedRecognizer(engine, recognizer, RecoveryModelIdentity.loaded(engine, descriptor), loadMs, switched)
         } catch (cleanup: AsrCleanupFailure) {
             throw cleanup
         } catch (e: Throwable) {
             // The class name only: an ONNX Runtime message can quote paths or model internals.
-            DebugLogger.warn(TAG, "Failed to initialize the speech engine: ${e.javaClass.simpleName}")
+            DebugLogger.warn(TAG, "Failed to initialize ${engine.id}: ${e.javaClass.simpleName}")
+            failed[engine] = SpeechRunFacts.Fallback.OPEN_FAILED
             null
         }
     }
-
 }

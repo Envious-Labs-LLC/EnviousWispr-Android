@@ -86,4 +86,18 @@ class TakeOutcomeRecorderTest {
         recorder.historySaved(false)
         assertEquals(TakeFacts.HISTORY_FAILED, facts.historySave)
     }
+
+    /** #644: one report per failed open, naming the model that would not open. MUTATION: report on warm takes too. */
+    @Test fun aModelThatWouldNotOpenIsReportedOnceAndAMissingOneNever() {
+        val raised = mutableListOf<Pair<AppDefect, Map<String, Any?>>>()
+        val facts = TakeFacts("t", com.envi.wispr.ui.TriggerSource.TILE)
+        val recorder = TakeOutcomeRecorder(facts, defect = { defect, data -> raised += defect to data }, advance = { _, _ -> }, breadcrumb = { _, _, _ -> }, started = {})
+        recorder.speechEngineFrozen(com.envi.wispr.asr.SpeechEngine.COHERE_SMALL)
+        fun ran(start: String, fallback: String) = recorder.speechRan(com.envi.wispr.asr.SpeechRunFacts.of("parakeet-ultra", start, fallback, 10))
+        ran("cold", "not_installed"); ran("warm", "open_failed"); ran("cold", "")
+        assertEquals(emptyList<Any>(), raised)
+        ran("cold", "open_failed")
+        assertEquals(AppDefect.AsrEngineOpenFailed to mapOf<String, Any?>("take_id" to "t", "asr_model_id" to "cohere-small"), raised.single())
+        assertEquals("parakeet-ultra", facts.speechRun?.modelId)
+    }
 }

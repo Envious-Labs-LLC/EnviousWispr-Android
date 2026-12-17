@@ -766,4 +766,74 @@ class RecognizerOwnerTest {
         assertEquals(listOf("Speech model release did not complete native cleanup"), endings)
         assertFalse(second.isReady)
     }
+
+    private fun demand(name: String) = RecognizerOwner.Loader<Recognizer>(UNBOUNDED, fits = { it.name == name }) {
+        events += "open $name"
+        Recognizer(name)
+    }
+
+    /** A close cancels whatever is still queued, so these rows close only after a last request has been delivered. */
+    private fun RecognizerOwner<Recognizer>.settle() {
+        val done = CountDownLatch(1)
+        use(UNBOUNDED, request(this)) { _ -> { done.countDown() } }
+        done.awaitOrFail("the queued work")
+    }
+
+    /** #644: two speech models are never in memory together. MUTATION: open before [RecognizerOwner]'s replace. */
+    @Test
+    fun aRequestForTheOtherEngineFreesTheOldModelBeforeOpeningTheNew() {
+        val worker = worker()
+        val owner = loaded(worker)
+        owner.use(UNBOUNDED, request(owner), demand = demand("cohere")) { rec ->
+            events += "decode ${rec?.name}"
+            return@use { events += "delivered" }
+        }
+        owner.use(UNBOUNDED, request(owner), demand = demand("cohere")) { rec ->
+            events += "decode ${rec?.name}"
+            return@use { events += "delivered" }
+        }
+        owner.settle()
+        close(owner)
+        worker.awaitTerminatedOrFail()
+        assertEquals(
+            listOf("free", "open cohere", "decode cohere", "delivered", "decode cohere", "delivered", "free"),
+            events.toList(),
+        )
+    }
+
+    /** A preload for the engine already open costs nothing, and one for the other engine switches. */
+    @Test
+    fun aPreloadOpensOnlyWhatDoesNotFit() {
+        val worker = worker()
+        val owner = loaded(worker)
+        owner.load(demand("parakeet"))
+        owner.load(demand("cohere"))
+        owner.settle()
+        close(owner)
+        worker.awaitTerminatedOrFail()
+        assertEquals(listOf("free", "open cohere", "free"), events.toList())
+    }
+
+    /** Cancelled while queued: the model that is open stays open and nothing else is loaded for a take that ended. */
+    @Test
+    fun aRequestCancelledBeforeItsSwitchLeavesTheOpenModelAlone() {
+        val worker = worker()
+        val owner = loaded(worker)
+        val gate = worker.park()
+        val cancelled = request(owner)
+        owner.use(UNBOUNDED, cancelled, demand = demand("cohere")) { _ ->
+            events += "work"
+            return@use { events += "delivered" }
+        }
+        cancelled.cancel()
+        owner.use(UNBOUNDED, request(owner), demand = demand("parakeet")) { rec ->
+            events += "decode ${rec?.name}"
+            return@use { events += "delivered" }
+        }
+        gate.countDown()
+        owner.settle()
+        close(owner)
+        worker.awaitTerminatedOrFail()
+        assertEquals(listOf("decode parakeet", "delivered", "free"), events.filter { it != "retired unstarted" })
+    }
 }

@@ -47,6 +47,13 @@ internal object ReleaseNotes {
 
     val entries: List<ReleaseNote> = listOf(
         ReleaseNote(
+            version = "0.4.3",
+            date = "December 2026",
+            lines = listOf(
+                "Simplified the EG-1 Micro comparison card on the AI Polish screen with highlighted scores and a tappable ? button for testing details.",
+            ),
+        ),
+        ReleaseNote(
             version = "0.4.2",
             date = "December 2026",
             lines = listOf(

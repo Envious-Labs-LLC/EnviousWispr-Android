@@ -15,6 +15,7 @@ class EarbudFactsTest {
         val expected = mapOf(
             "AirPods Pro 3" to EarbudFamily.AIRPODS_PRO,
             "Sam's AirPods Pro" to EarbudFamily.AIRPODS_PRO,
+            "Sam’s AirPod Pro 3" to EarbudFamily.AIRPODS_PRO,
             "AirPods Max" to EarbudFamily.AIRPODS_MAX,
             "AirPods" to EarbudFamily.AIRPODS,
             "Powerbeats Pro" to EarbudFamily.OTHER,

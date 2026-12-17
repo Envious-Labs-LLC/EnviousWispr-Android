@@ -11,9 +11,9 @@ import android.media.AudioManager
 internal enum class EarbudFamily(private val pattern: String? = null) {
     /** Android gave no name, or the phone's own model in its place. */
     UNNAMED,
-    AIRPODS_PRO("airpods pro"),
-    AIRPODS_MAX("airpods max"),
-    AIRPODS("airpods"),
+    AIRPODS_PRO("airpods? pro"),
+    AIRPODS_MAX("airpods? max"),
+    AIRPODS("airpods?"),
     BEATS("beats"),
     GALAXY_BUDS("galaxy buds|buds ?(fe|live|2 pro|3 pro|4 pro)"),
     PIXEL_BUDS("pixel buds"),

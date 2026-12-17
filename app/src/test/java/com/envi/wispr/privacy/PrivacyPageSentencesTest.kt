@@ -21,7 +21,7 @@ class PrivacyPageSentencesTest {
 
     /** #656: the summary names the earbud facts a dictation row carries. */
     @Test fun theTelemetrySummaryNamesTheEarbudFacts() {
-        val expected = "for a dictation through earbuds their make (never their name), how they connected and whether a call or another app was using a microphone"
+        val expected = "when a dictation tries to use Bluetooth earbuds, their make (never their name), how they connected and whether a call or another app was using a microphone"
         assertEquals(true, PrivacyDisclosures.TELEMETRY_SUMMARY.contains(expected))
     }
 

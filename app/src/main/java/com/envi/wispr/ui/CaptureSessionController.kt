@@ -305,8 +305,9 @@ internal class CaptureSessionController(
             host.postToMain { if (ours(takeId)) { rearmSilenceBound(); events(CaptureEvent.Closed(resourcesClosed)) } }
         }
 
+        /** A report, not a sign of life: the one event that leaves the silence bound where it is. */
         override fun onEarbudFacts(takeId: String, facts: EarbudFacts) {
-            host.postToMain { if (ours(takeId)) { rearmSilenceBound(); events(CaptureEvent.Earbuds(facts)) } }
+            host.postToMain { if (ours(takeId)) { events(CaptureEvent.Earbuds(facts)) } }
         }
 
         override fun onEnded(ending: TakeEnding) {
@@ -323,7 +324,7 @@ internal class CaptureSessionController(
         if (silenceBoundArmed.compareAndSet(false, true)) host.postToMainDelayed(TAKE_SILENT_BOUND_MS, silenceBound)
     }
 
-    /** Main thread. Every event from the capture process pushes the bound out; nothing else does. */
+    /** Main thread. Every event from the capture process but the earbud report pushes the bound out; nothing else does. */
     private fun rearmSilenceBound() {
         if (!silenceBoundArmed.get()) return
         host.cancelMainDelayed(silenceBound)

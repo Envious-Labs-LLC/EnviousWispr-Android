@@ -379,6 +379,7 @@ Measurement rules:
 - In takes under about 2 s, Greek often comes out in another language, and Vietnamese, Korean and Portuguese sometimes do. Parakeet was not measured on these clips.
 - Both engines can write a few words on pure noise: 2 of 50 clips for Cohere Small, 5 of 50 for Parakeet.
 - On slow phones very short takes are slower: about 0.4 s more on a Galaxy A15.
+- On-phone AI Polish can put spaces around a digit in Japanese (`午後3時` became `午後 3 時` on the emulator). The engine, cleanup and insertion add none. Polish is out of scope here.
 - On-phone polish names 17 languages. Greek, Arabic, Korean and Vietnamese are not among them, so they are polished without a language hint.
 - Already in the app, not changed here: "seven thirty p.m." (dots in p.m., hour in words) stays in words, and "at eleven fifty p.m. tonight" comes out with a capital T on "Tonight".
 - The Text cleanup film shows EG-1 turning a self-corrected list into bullets, and the English preference film relies on the line being detected as English. Run both exact sentences in the app before release.

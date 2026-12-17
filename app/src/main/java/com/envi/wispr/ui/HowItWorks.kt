@@ -224,6 +224,7 @@ private fun FilmCardView(
             ) {
                 Text(card.title, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center, modifier = Modifier.semantics { heading() })
                 Text(card.line, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+                Text("Changes apply from your next dictation.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
                 if (showAllCaptions) card.captions.forEach {
                     Text(it.text, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
                 }

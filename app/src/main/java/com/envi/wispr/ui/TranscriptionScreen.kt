@@ -1,6 +1,7 @@
 package com.envi.wispr.ui
 
 import android.view.HapticFeedbackConstants
+import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -70,6 +71,7 @@ internal fun TranscriptionScreen(
     val context = LocalContext.current
     val view = LocalView.current
     fun tick() { view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK) }
+    fun say(line: String) = Toast.makeText(context, line, Toast.LENGTH_SHORT).show()
     fun updateWithHaptic(value: Boolean, update: (Boolean) -> Unit) { tick(); update(value) }
     var howItWorks by rememberSaveable { mutableStateOf(false) }
     val usable = readiness.speechEnginesReady
@@ -82,7 +84,7 @@ internal fun TranscriptionScreen(
             chosen = chosen,
             inUse = inUse,
             checked = readiness.modelsChecked,
-            onChoose = { tick(); onSpeechEngineChanged(it) },
+            onChoose = { tick(); onSpeechEngineChanged(it); say("${it.descriptor.displayName} is now in use") },
             onAction = { engine, action ->
                 val model = engine.descriptor
                 // "Get & use": the choice is stored now and the other engine keeps dictating until the files are ready.
@@ -101,7 +103,9 @@ internal fun TranscriptionScreen(
             onMobileData = { engine -> ModelDeliveryWorker.launch { ModelDownloadPolicy.allowMobileData(context, engine.descriptor) } },
             onRemove = { engine ->
                 // The choice moves with the files, so downloading this engine again later never switches by surprise.
-                if (engine == chosen) SpeechEngine.entries.firstOrNull { it != engine && it in usable }?.let(onSpeechEngineChanged)
+                val next = SpeechEngine.entries.firstOrNull { it != engine && it in usable }
+                if (engine == chosen && next != null) onSpeechEngineChanged(next)
+                if (engine == inUse && next != null) say("Removed. ${next.descriptor.displayName} is now in use")
                 ModelDeliveryWorker.launch { ModelDeliveryWorker.enqueueRemove(context, engine.descriptor) }
                 onRefreshReadiness()
             },

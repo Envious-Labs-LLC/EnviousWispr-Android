@@ -38,7 +38,7 @@ internal object PayloadSanitizer {
         "recording_s", "input_device", "asr_ms", "asr_chars", "peak_amplitude",
         "polish_provider", "polish_reason", "polish_ms", "polish_status", "history_save", "stage",
         "polish_queue_ms", "polish_generation_ms", "polish_last_load_ms", "polish_last_load_age_ms",
-        "polish_last_load_major_faults", "polish_runtime", "polish_wait_ms", "device_tier", "memory_mode",
+        "polish_last_load_major_faults", "polish_runtime", "polish_wait_ms", "polish_parts", "polish_parts_done", "device_tier", "memory_mode",
         // #644: which speech engine was asked for, which ran, and where its time went.
         "asr_model_requested", "asr_model_id", "asr_fallback", "asr_start", "asr_load_ms", "asr_decode_ms",
         "asr_repeat_stops", "asr_limit_hits",

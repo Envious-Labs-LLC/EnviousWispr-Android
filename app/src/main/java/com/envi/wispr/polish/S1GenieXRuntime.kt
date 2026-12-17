@@ -22,6 +22,13 @@ internal data class GenerationEnd(val stopReason: String, val generatedTokens: L
     /** True when the answer used the whole budget, so it may have been cut off rather than finished. */
     val reachedCap: Boolean get() = generatedTokens >= cap
 
+    /**
+     * True when the engine stopped for lack of room, so the end of the text is missing (#641). The engine's own word
+     * decides: the portable engine can lower the cap to the room left and stop below [cap], and a normal end of
+     * sequence is complete even at [cap].
+     */
+    val cutOff: Boolean get() = stopReason == "length" || (reachedCap && stopReason != "eos")
+
     /** One line for the local log: counts and the engine's stop word only. */
     fun logLine(): String =
         "S1 generation ended: stop=$stopReason generated=$generatedTokens prompt=$promptTokens cap=$cap reachedCap=$reachedCap"

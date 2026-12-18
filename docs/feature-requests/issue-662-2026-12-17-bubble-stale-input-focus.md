@@ -123,8 +123,8 @@ Notes body). None covered input focus moving without an event.
   app switch and return, fresh chat, image shared into Claude, a silent take) all showed the bubble.
 - **Evidence rule, declared now.** Early probe misses are normal (the host already retries them); they are
   diagnostics only. A *user-visible miss* is the idle bubble still missing after the whole discovery
-  sequence while the editor holds focus. A *recovery* is a live check disproving the first answer and the
-  second answer supplying an admitted editor (`recovered=yes`). After the founder's first user-visible
+  sequence while the editor holds focus. A *recovery* counts only when a `Bubble discovery found=true` line has
+  `recovered=yes` as the final token in `search=[...]`. After the founder's first user-visible
   miss, or one week of normal use:
   - recoveries logged and no user-visible miss: keep all three parts.
   - no recoveries logged and no user-visible miss: part 3 is unproven; remove it in a follow-up and keep

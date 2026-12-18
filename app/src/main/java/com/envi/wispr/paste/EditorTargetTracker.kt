@@ -124,6 +124,45 @@ internal sealed interface FieldProbeOutcome {
     data class Current(val key: Any?) : FieldProbeOutcome
 }
 
+/** What the bubble's search does with a `FOCUS_INPUT` answer once refreshed live (#662). Owner: [staleFocusStep]. */
+internal enum class StaleFocusStep { JUDGE, EVICT_AND_ASK }
+
+/**
+ * #662: `findFocus` answers from our service's `AccessibilityCache` first, and that record moves only on a focus event
+ * we receive. An app that moves the keyboard into a box without one leaves a stale answer. A live refresh that still
+ * shows focus is judged on its refreshed traits; one that lost focus, or cannot be refreshed, is evicted and asked again.
+ */
+internal fun staleFocusStep(refreshed: Boolean, focusedNow: Boolean): StaleFocusStep =
+    if (refreshed && focusedNow) StaleFocusStep.JUDGE else StaleFocusStep.EVICT_AND_ASK
+
+/**
+ * The bubble search's live check of a root's first `FOCUS_INPUT` answer [first] (#662), node-agnostic so the JVM tests
+ * drive it. Returns the answer that holds focus now ([first] itself, or the second lookup's answer), or null. Owns
+ * [first] and the second answer: whichever is not returned is [release]d. At most one eviction ([evict], that node's
+ * cache entry only, never the connection's cache setting) and one extra lookup ([askAgain]). [sameScope] re-applies
+ * the first answer's package and window checks to the second.
+ */
+internal fun <N : Any> liveFocusAnswer(
+    first: N,
+    refresh: (N) -> Boolean,
+    isFocused: (N) -> Boolean,
+    evict: (N) -> Unit,
+    askAgain: () -> N?,
+    sameScope: (N) -> Boolean,
+    release: (N) -> Unit,
+    trace: StringBuilder?,
+): N? {
+    if (staleFocusStep(refresh(first), isFocused(first)) == StaleFocusStep.JUDGE) return first
+    trace?.append("stale_focus ")
+    evict(first)
+    release(first)
+    val second = askAgain()
+    val holds = second != null && sameScope(second) && staleFocusStep(refresh(second), isFocused(second)) == StaleFocusStep.JUDGE
+    trace?.append(if (holds) "recovered=yes " else "recovered=no ")
+    if (!holds) second?.let(release)
+    return second.takeIf { holds }
+}
+
 /** What adopting a probe's candidate editor does, on main. Owner: [fieldAdoptionStep]. */
 internal enum class FieldAdoptionStep { STALE, ADOPT, NO_FIELD }
 
@@ -591,18 +630,21 @@ internal class EditorTargetTracker(
             var found: TargetSnapshot? = null
             if (!stillFocused && discover) {
                 // One fresh window-focus read confirms a discovered editor; the traversal itself used the snapshot.
+                // Why a search found nothing, as the pin's trace does: window ids and codes only (#662).
+                val trace = StringBuilder()
                 found = runCatching {
-                    findFocusedEditableTarget({ windows }, inSnapshotFocus)?.let { candidate ->
+                    findFocusedEditableTarget({ windows }, inSnapshotFocus, trace = trace, liveCheck = true)?.let { candidate ->
                         if (isInFocusedWindow(candidate.windowId)) {
                             candidate
                         } else {
+                            trace.append(" window_not_focused")
                             candidate.node.recycle()
                             null
                         }
                     }
-                }.getOrNull()
-                // Content-free: counts and booleans only (`kotlin-patterns.md` RULE: no-content-in-diagnostics).
-                DebugLogger.debug(TAG, "Bubble discovery found=${found != null} windows=${windows.size}")
+                }.onFailure { trace.append(" exception=${it.javaClass.simpleName}") }.getOrNull()
+                // Content-free: counts, ids and codes only (`kotlin-patterns.md` RULE: no-content-in-diagnostics).
+                DebugLogger.debug(TAG, "Bubble discovery found=${found != null} windows=${windows.size} search=[${trace.toString().trim()}]")
             }
             FieldAdoption { adoptFieldProbe(epoch, refreshed ?: found) }
         }
@@ -890,6 +932,7 @@ internal class EditorTargetTracker(
         inFocusedWindow: (Int) -> Boolean,
         allowNotesBody: Boolean = true,
         trace: StringBuilder? = null,
+        liveCheck: Boolean = false,
         onFocusedRoot: (AccessibilityNodeInfo) -> Unit = {},
     ): TargetSnapshot? {
         // Only the window that currently holds input focus may supply the pin. An editor in a background
@@ -903,7 +946,7 @@ internal class EditorTargetTracker(
             if (inFocusedWindow(root.windowId)) {
                 onFocusedRoot(root)
                 trace?.append("active=${root.windowId}:")
-                findFocusedEditableTarget(root, allowNotesBody, trace)?.let { target ->
+                findFocusedEditableTarget(root, allowNotesBody, trace, liveCheck)?.let { target ->
                     activeRoot.recycle()
                     return target
                 }
@@ -929,11 +972,11 @@ internal class EditorTargetTracker(
             }
             onFocusedRoot(root)
             trace?.append("w${window.id}:")
-            val target = findFocusedEditableTarget(root, allowNotesBody, trace)
+            val target = findFocusedEditableTarget(root, allowNotesBody, trace, liveCheck)
             root.recycle()
             if (target != null) return target
         }
-        trace?.append("focusedWindows=$focusedWindows")
+        trace?.append(if (focusedWindows == 0) "no_focused_window" else "focusedWindows=$focusedWindows")
         return null
     }
 
@@ -941,6 +984,7 @@ internal class EditorTargetTracker(
         root: AccessibilityNodeInfo?,
         allowNotesBody: Boolean,
         trace: StringBuilder? = null,
+        liveCheck: Boolean = false,
     ): TargetSnapshot? {
         fun miss(code: String): TargetSnapshot? = null.also { trace?.append("$code ") }
         root ?: return miss("root_null")
@@ -948,11 +992,27 @@ internal class EditorTargetTracker(
         if (!OwnFieldAdmission.searches(service.packageName, rootPackage)) {
             return miss(if (rootPackage.isBlank()) "root_package_missing" else "own_window_not_admitted")
         }
-        val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return miss("no_input_focus")
+        val answer = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return miss("no_input_focus")
+        fun sameScope(node: AccessibilityNodeInfo) =
+            node.packageName?.toString().orEmpty() == rootPackage && node.windowId == root.windowId
+        if (!sameScope(answer)) {
+            val code = if (answer.packageName?.toString().orEmpty() != rootPackage) "focus_other_package" else "focus_other_window"
+            answer.recycle()
+            return miss(code)
+        }
+        // The bubble only (#662): the pin's searches keep their answer as before.
+        val focused = if (!liveCheck) answer else liveFocusAnswer(
+            first = answer,
+            refresh = { it.refresh() },
+            isFocused = { it.isFocused },
+            evict = { service.clearCachedSubtree(it) },
+            askAgain = { root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) },
+            sameScope = ::sameScope,
+            release = { it.recycle() },
+            trace = trace,
+        ) ?: return miss("no_live_focus")
         return try {
-            val focusedPackage = focused.packageName?.toString().orEmpty()
-            if (focusedPackage != rootPackage) return miss("focus_other_package")
-            if (focused.windowId != root.windowId) return miss("focus_other_window")
+            val focusedPackage = rootPackage
             val rejection = editorRejection(focused)
             val node = when {
                 rejection == null -> focused

@@ -57,6 +57,11 @@ internal class EditorInputSession(service: AccessibilityService) : InputMethod(s
 
     fun withDictionaryWatch(watch: DictionaryEditWatch?) = apply { dictionaryWatch = watch }
 
+    /** Told, on main, which package a new input session belongs to: the bubble looks for its box then (#662). */
+    private var inputStarted: (String?) -> Unit = {}
+
+    fun withInputStarted(onStarted: (String?) -> Unit) = apply { inputStarted = onStarted }
+
     fun observationGeneration(packageName: String, captured: Captured): Long? {
         val info = currentInputEditorInfo ?: return null
         if (!isLive(captured) || captured.packageName != packageName || info.packageName != packageName ||
@@ -85,6 +90,7 @@ internal class EditorInputSession(service: AccessibilityService) : InputMethod(s
             (initial?.offset ?: -1) to initial?.text?.toString()
         }
         DebugLogger.debug(TAG, "Input started on the pipe: package=${attribute.packageName} restarting=$restarting generation=$generation")
+        inputStarted(attribute.packageName)
     }
 
     override fun onFinishInput() {

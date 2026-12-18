@@ -562,7 +562,7 @@ class PasteAccessibilityService : AccessibilityService() {
     }
 
     /** The keyboard pipe: the framework asks for it once the input method flag is set. */
-    override fun onCreateInputMethod(): InputMethod = EditorInputSession(this).withDictionaryWatch(dictionaryWatch)
+    override fun onCreateInputMethod(): InputMethod = EditorInputSession(this).withDictionaryWatch(dictionaryWatch).withInputStarted(bubble::discoverOnInputStart)
 
     private val editorInputSession: EditorInputSession?
         get() = inputMethod as? EditorInputSession

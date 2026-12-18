@@ -134,12 +134,12 @@ Notes body). None covered input focus moving without an event.
 ## 3. Design
 
 1. **Search reason.** Discovery in `fieldProbe` passes a trace into `findFocusedEditableTarget` and logs
-   `Bubble discovery found=<bool> windows=<n> trigger=<event|input|retry> search=[<codes>]`. Codes name the
+   `Bubble discovery found=<bool> windows=<n> search=[<codes>]`. Codes name the
    first refusal per root: `no_focused_window` (proposed), `root_null`, `no_input_focus`, the existing
    `focus_<rejection>`, `window_not_focused` (proposed), `exception`. Window ids and codes only.
 2. **Look when the keyboard connects.** `EditorInputSession.onStartInput` for a package other than ours
    posts to the bubble host on main, which runs `discoverFieldWithRetry()` (the entry a window-state change
-   uses) tagged `trigger=input`.
+   uses); the host logs `Bubble discovery trigger=input package=<P>` when it does.
 3. **Live check of the focus answer, inside the existing search (bubble call only).** Refresh a private
    copy of the root's first same-package, same-window `FOCUS_INPUT` answer before judging it (as
    `inputFocusIsOn` does). If it still holds focus, judge its refreshed traits. If it lost focus or refresh
@@ -161,7 +161,7 @@ cache on every input start (costs every app a rebuild).
   `PasteAccessibilityService`.
 - `findFocusedEditableTarget` gains the one-node recovery; its signature is unchanged except the trace the
   bubble now passes.
-- Debug log line fields `trigger=`, `search=[...]`, `recovered=`. No telemetry, preference, manifest or Room
+- Debug log fields `search=[...]` (with `stale_focus`, `recovered=`) and a `trigger=input` line. No telemetry, preference, manifest or Room
   change.
 
 ## 5. State and lifecycle audit
@@ -201,19 +201,20 @@ path.
 - `app/src/main/java/com/envi/wispr/paste/AccessibilityBubbleHost.kt`: input-start entry, trigger tag.
 - `app/src/main/java/com/envi/wispr/paste/EditorInputSession.kt`: input-start callback.
 - `app/src/main/java/com/envi/wispr/paste/PasteAccessibilityService.kt`: wiring.
-- Tests: `app/src/test/java/com/envi/wispr/paste/EditorTargetTrackerProbeTest.kt` (recovery rows),
-  new `StaleFocusStepTest` (proposed).
+- Tests: new `app/src/test/java/com/envi/wispr/paste/StaleFocusStepTest.kt`; the drift guard in
+  `app/src/test/java/com/envi/wispr/paste/LipsBubbleWiringTest.kt` follows the new discovery call.
 
 ## 11. Testing
 - When this fails, the user sees: no bubble on a box that holds the keyboard.
-- `StaleFocusStepTest` (proposed) rows: first answer still focused after refresh → judge refreshed traits,
-  no eviction; first answer lost focus → evict and ask again; refresh fails → evict and ask again; second
-  answer not focused on refresh → no field, no further lookup.
-- `EditorTargetTrackerProbeTest` rows: (a) cached non-editor answer, editable focused answer after the
-  eviction → `found=true`; (b) cached editor A, still admissible in the cache, that lost focus to editor B
-  in the same window → recovery enabled offers B; recovery disabled declines A (never offers A); (c) the
-  pin call site never refreshes or evicts.
-- Removal control: with recovery disabled, row (a) yields `found=false`.
+- `StaleFocusStepTest` drives the real `liveFocusAnswer` over fake nodes (the JVM stub service cannot stage
+  real focus; `EditorTargetTrackerProbeTest` documents the same limit). Rows: an answer still focused after
+  refresh is kept with no eviction or second lookup; (a) a stale non-editor answer is evicted and the real
+  box found (`recovered=yes`); (b) stale editor A that lost focus to editor B: B is offered, and with no
+  second answer A is declined, never offered; an answer that cannot be refreshed is evicted and asked again;
+  a second answer is checked live too, out-of-scope answers are refused, and there is no third lookup;
+  (c) drift guard: only the bubble probe passes `liveCheck = true`.
+- Removal control (run 2026-12-17): with `liveFocusAnswer` returning its first answer unchecked, 4 of 7 rows
+  turn red.
 
 ### 11.1 Hardware UAT
 18 Claude regression runs (the six Preface flows × 3) on the Play internal build. For each, mark when the

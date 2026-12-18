@@ -211,7 +211,7 @@ class LipsBubbleWiringTest {
         assertTrue(stillFocusedExpr.contains("inSnapshotFocus(remembered.windowId)"))
         assertTrue(stillFocusedExpr.indexOf("remembered.node.refresh()") in 0 until stillFocusedExpr.indexOf("isInFocusedWindow(remembered.windowId)"))
         assertTrue(stillFocusedExpr.contains("(editorRejection(remembered.node) == null)"))
-        assertTrue(body.contains("findFocusedEditableTarget({ windows }, inSnapshotFocus)"))
+        assertTrue(body.contains("findFocusedEditableTarget({ windows }, inSnapshotFocus, trace = trace, liveCheck = true)"))
         assertTrue(body.contains("if (isInFocusedWindow(candidate.windowId)) {"))
         // A still-focused editor's refreshed copy goes to main, so its traits are fresh (#561 review).
         assertTrue(body.contains("val refreshed = remembered?.takeIf { stillFocused }"))

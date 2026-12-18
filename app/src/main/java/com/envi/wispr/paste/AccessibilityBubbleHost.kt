@@ -223,6 +223,17 @@ internal class AccessibilityBubbleHost(
         mainHandler.post { if (connectGeneration == discoveryGeneration) discoverFieldWithRetry() }
     }
 
+    /**
+     * On main: the keyboard connected to [packageName]'s box (#662). An app can move the keyboard into a box without
+     * the focus event the bubble listens for, so this starts the same discover-and-retry sequence an app switch uses.
+     * Our own boxes count only where the shared admission lets the bubble search them.
+     */
+    fun discoverOnInputStart(packageName: String?) {
+        if (recordingOverlay == null || !OwnFieldAdmission.searches(service.packageName, packageName)) return
+        DebugLogger.debug(TAG, "Bubble discovery trigger=input package=$packageName")
+        discoverFieldWithRetry()
+    }
+
     /** On the service's history scope, after the previous stop was read: the bubble's remembered dock. */
     suspend fun restorePosition() {
         bubblePositionStore.load()?.let { position ->

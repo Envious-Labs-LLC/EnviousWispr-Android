@@ -270,40 +270,38 @@ class ProviderModelDiscoveryClientTest {
     }
 
     /**
-     * Product Outcome (#110). When the final assertion fails, a key the provider rejects part way through still
-     * sends queued probes afterwards: up to forty paid requests on a key the user has just been told is bad.
-     *
-     * The deadline rows separately prove cancellation and budget checks at expiry. This row additionally
-     * proves queued cancellation after an early key rejection, while budget remains.
-     * Responses are staged with latches: the first model's probe answers 401 once three distinct
-     * probes are in flight, every other probe is held until after discovery has returned. Completion is a
-     * signal from the probe pool itself, never a quiet-count poll.
-     *
-     * The subject is each queued probe, not a count: while gpt-m0 is held, the six probes still waiting in the
-     * pool's queue are captured, and every one of them must be cancelled once discovery has returned. The
-     * arrival count is a second, weaker check (at most four: three in flight plus the one the freed worker may
-     * take, which is held too). CONTROLS, run: removing `futures.forEach { it.cancel(true) }` alone, and
-     * cancelling all but the first five futures, each turn this red.
+     * Product Outcome (#110): a rejected key stops the queued probes while budget remains.
+     * Three probes are running when the first answers 401. Its worker may take a fourth,
+     * but interrupting the other workers must not start more requests during cancellation.
      */
     @Test fun aKeyRejectedPartWayCancelsTheProbesStillQueued() {
         val models = 9
         val threeInFlight = CountDownLatch(3)
-        val stagedInTime = java.util.concurrent.atomic.AtomicBoolean(false)
+        val submitted = CountDownLatch(1)
         val release = CountDownLatch(1)
         val pool = ProviderModelDiscoveryClient.PROBE_EXECUTOR as java.util.concurrent.ThreadPoolExecutor
         val queued = java.util.concurrent.atomic.AtomicReference<List<java.util.concurrent.Future<*>>>(emptyList())
+        val posts = java.util.concurrent.atomic.AtomicInteger()
+        val caller = Thread.currentThread()
+        var listReturned = false
+        val transport = object : ProviderTransport {
+            private val http = HttpProviderTransport {}
+            override fun run(plan: RequestPlan, cancellation: ProviderCancellation, overallTimeoutMs: Int, connectTimeoutMs: Int, readTimeoutMs: Int): Transport {
+                // A cancelled request can reach the server after its probe worker has finished.
+                if (plan.method == "POST") posts.incrementAndGet()
+                val response = http.run(plan, cancellation, overallTimeoutMs, connectTimeoutMs, readTimeoutMs)
+                if (plan.method == "GET") listReturned = true
+                return response
+            }
+        }
         ScriptedServer({ request ->
             when {
                 request.path.startsWith("/models") -> 200 to openAiList(*Array(models) { "gpt-m$it" })
                 probedModel(request) == "gpt-m0" -> {
                     threeInFlight.countDown()
-                    val inFlight = threeInFlight.await(10, TimeUnit.SECONDS)
-                    // All nine are submitted before the first is waited on, so six must be queued behind the three
-                    // held workers. Bounded: a fixture that cannot see them fails below as a fixture failure.
-                    val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
-                    while (pool.queue.size < models - 3 && System.nanoTime() < until) Thread.sleep(5)
-                    queued.set(pool.queue.map { it as java.util.concurrent.Future<*> })
-                    stagedInTime.set(inFlight && queued.get().size == models - 3)
+                    if (threeInFlight.await(10, TimeUnit.SECONDS) && submitted.await(10, TimeUnit.SECONDS)) {
+                        queued.set(pool.queue.map { it as java.util.concurrent.Future<*> })
+                    }
                     401 to "{\"error\":{\"code\":\"invalid_api_key\"}}"
                 }
                 else -> {
@@ -318,40 +316,36 @@ class ProviderModelDiscoveryClientTest {
             }
             try {
                 val started = System.nanoTime()
-                val result = discoverer(server, Provider.OPENAI, discoveryTimeoutMs = 30_000, probeTimeoutMs = 20_000, readTimeoutMs = 20_000)
-                    .discoverModels(Provider.OPENAI, "k")
+                val result = ProviderModelDiscoveryClient(
+                    endpointOverrides = mapOf(Provider.OPENAI to server.base + "/probe"),
+                    keyCheckOverrides = mapOf(Provider.OPENAI to server.base + "/models"),
+                    connectTimeoutMs = 2_000, readTimeoutMs = 20_000, discoveryTimeoutMs = 30_000, probeTimeoutMs = 20_000,
+                    logInfo = {}, logWarn = {}, transport = transport,
+                    nanoTime = {
+                        // As in DeadlineRig, the caller first reads the clock again after submitting every probe.
+                        if (Thread.currentThread() === caller && listReturned) submitted.countDown()
+                        System.nanoTime()
+                    },
+                ).discoverModels(Provider.OPENAI, "k")
                 val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
-                assertTrue("fixture: three probes were in flight and six queued before the rejection", stagedInTime.get())
+                assertEquals("fixture: expected six queued probes behind three held workers", models - 3, queued.get().size)
                 assertEquals(ProviderDiscovery.Refused(ProviderKeyCheck.Rejected(401)), result)
                 // Fixture precondition, which also proves gpt-m0 is the first future waited on: the return was
                 // EARLY, so the per-probe budget check had most of 30 s left and could not stop the queue.
                 assertTrue("fixture: discovery returned on the rejection, not near its deadline: $elapsedMs ms", elapsedMs < 10_000)
             } finally {
                 release.countDown()
-            }
-
-            // Every task queued before these markers has FINISHED once all three markers run at once: the pool is
-            // three workers draining one FIFO queue, so three markers holding all three workers means nothing
-            // earlier is still running or waiting. A finished probe has already been logged by the server.
-            // A marker whose wait runs out FAILS, so a timed-out marker cannot free its worker for the next marker
-            // and fake a pool that was never held whole (code review round 2).
-            val allHeld = CountDownLatch(3)
-            val markers = (1..3).map {
-                pool.submit {
-                    allHeld.countDown()
-                    check(allHeld.await(20, TimeUnit.SECONDS)) { "fixture: the three markers never held the pool together" }
-                }
-            }
-            try {
-                markers.forEach { it.get(30, TimeUnit.SECONDS) }
-            } finally {
-                markers.forEach { it.cancel(true) }
+                // Finish the probes before reading admissions. Keep the server alive until the separate
+                // HTTP workers also finish, or interrupted requests can starve the next test.
+                drainWorkers(pool)
+                drainWorkers(HttpProviderTransport.REQUEST_EXECUTOR)
             }
 
             val notCancelled = queued.get().filterNot { it.isCancelled }
             assertTrue("${notCancelled.size} of the ${models - 3} queued probes were not cancelled", notCancelled.isEmpty())
 
             val arrived = probed()
+            assertTrue("admitted ${posts.get()} probe requests, server saw $arrived", posts.get() <= 4)
             assertTrue("the rejected model's probe was recorded: $arrived", "gpt-m0" in arrived)
             assertTrue("queued probes ran after the key was rejected: $arrived", arrived.size <= 4)
         }
@@ -487,16 +481,7 @@ class ProviderModelDiscoveryClientTest {
         fun releaseWorkersAndDrain() {
             workersReleased.countDown()
             holders.forEach { it.get(10, TimeUnit.SECONDS) }
-            // Three simultaneous markers occupy the whole FIFO pool; earlier tasks have finished.
-            val allHeld = CountDownLatch(3)
-            val markers = (1..3).map {
-                pool.submit {
-                    allHeld.countDown()
-                    check(allHeld.await(10, TimeUnit.SECONDS)) { "fixture: probe pool never drained" }
-                }
-            }
-            try { markers.forEach { it.get(15, TimeUnit.SECONDS) } }
-            finally { markers.forEach { it.cancel(true) } }
+            drainWorkers(pool)
         }
         override fun close() {
             callerReleased.countDown()
@@ -847,5 +832,22 @@ class ProviderModelDiscoveryClientTest {
             assertEquals(ModelAccess.UNVERIFIED, models["gpt-m1"])
             assertEquals(ProviderModelDiscoveryClient.MAX_PROBES, server.requests.count { it.path.startsWith("/probe") })
         }
+    }
+}
+
+/** Harness Contract: simultaneous markers on every worker prove all earlier FIFO tasks have finished. */
+private fun drainWorkers(executor: java.util.concurrent.ExecutorService) {
+    val pool = executor as java.util.concurrent.ThreadPoolExecutor
+    val held = CountDownLatch(pool.corePoolSize)
+    val markers = List(pool.corePoolSize) {
+        pool.submit {
+            held.countDown()
+            check(held.await(10, TimeUnit.SECONDS)) { "fixture: workers did not drain: $pool" }
+        }
+    }
+    try {
+        markers.forEach { it.get(15, TimeUnit.SECONDS) }
+    } finally {
+        markers.forEach { it.cancel(true) }
     }
 }

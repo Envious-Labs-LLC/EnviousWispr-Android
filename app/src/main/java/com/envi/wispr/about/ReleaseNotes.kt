@@ -47,6 +47,14 @@ internal object ReleaseNotes {
 
     val entries: List<ReleaseNote> = listOf(
         ReleaseNote(
+            version = "0.5.2",
+            date = "December 2026",
+            lines = listOf(
+                "A short click as Bluetooth earbuds connect no longer makes the recorder say it’s ready too soon.",
+                "Cloud AI Polish stops queued model checks when your provider rejects your key.",
+            ),
+        ),
+        ReleaseNote(
             version = "0.5.1",
             date = "December 2026",
             lines = listOf(

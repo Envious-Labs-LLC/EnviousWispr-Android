@@ -6,10 +6,9 @@ package com.envi.wispr.audio
  *
  * Measured on the S26 with AirPods Pro 3 (`bluetooth-capture-android.md`, 2026-09-18): before the link
  * opens the recorder reads pure zeros for 0.5 to 1.0 s; for about 1.2 s after that the earbuds' own
- * microphone is still muted (peaks 2 to 6); then a live, quiet microphone reads 12 to 22. So the gate
- * opens on the second consecutive 100 ms window whose peak reaches [LIVE_PEAK], which the muted phase and
- * a single click block (155 for one window) never satisfy. The gate promises SOUND, not speech: a deaf
- * link that delivers 20 to 110 opens it, by design (founder rule 2026-09-18: a quiet user is never a fault).
+ * microphone is still muted (peaks 2 to 6); then a live, quiet microphone reads 12 to 22. A connection
+ * click can straddle two 100 ms windows. Require hits at least one window apart in a run of windows
+ * with sound. This measures sound, not speech: a deaf link delivering 20 to 110 still opens the gate.
  *
  * A non-Bluetooth route is live on its first read: nothing changes for the phone or a wired headset.
  */
@@ -23,9 +22,9 @@ internal class LiveGate(private val gated: Boolean) {
     var resetsUsed: Int = 0
         private set
 
-    private var windowPeak = 0
-    private var windowSamples = 0
-    private var liveWindows = 0
+    private var samples = 0
+    private var firstHit = -1
+    private var lastHit = -1
 
     /**
      * Offer one read. [admissible] is whether the OBSERVED route may count (an earbud target that Android
@@ -38,15 +37,19 @@ internal class LiveGate(private val gated: Boolean) {
         while (i + 1 < bytesRead) {
             val s = (buffer[i].toInt() and 0xFF) or (buffer[i + 1].toInt() shl 8)
             val a = if (s < 0) -s else s
-            if (a > windowPeak) windowPeak = a
-            windowSamples++
+            if (admissible && a >= LIVE_PEAK) {
+                if (firstHit < 0) firstHit = samples
+                lastHit = samples
+            }
+            samples++
             i += PcmAudio.BYTES_PER_SAMPLE
-            if (windowSamples == WINDOW_SAMPLES) {
-                val live = admissible && windowPeak >= LIVE_PEAK
-                liveWindows = if (live) liveWindows + 1 else 0
-                windowPeak = 0
-                windowSamples = 0
-                if (liveWindows >= WINDOWS_REQUIRED) {
+            if (samples % WINDOW_SAMPLES == 0) {
+                if (!admissible || lastHit < samples - WINDOW_SAMPLES) {
+                    // Silence or a refused route breaks the run, even after a loud click.
+                    samples = 0
+                    firstHit = -1
+                    lastHit = -1
+                } else if (lastHit - firstHit >= (WINDOWS_REQUIRED - 1) * WINDOW_SAMPLES) {
                     state = State.READY
                     return true
                 }

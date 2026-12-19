@@ -6,7 +6,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * The live gate against the shapes measured on the S26 with AirPods Pro 3 on 2026-09-18
+ * Product Outcome. The recorder only signals readiness after sustained sound. Tested against the shapes measured on the S26 with AirPods Pro 3 on 2026-09-18
  * (`bluetooth-capture-android.md`): zeros before the link, 2 to 6 while the earbud microphone is muted,
  * 12 to 22 live and quiet, 20 to 110 on a deaf link under speech, one click block of 155.
  */
@@ -46,6 +46,33 @@ class LiveGateTest {
         assertFalse(feed(gate, 155, 1))
         assertFalse(feed(gate, 4, 12))
         assertEquals(LiveGate.State.WAITING, gate.state)
+    }
+
+    @Test
+    fun aConnectionClickAcrossTwoWindowsDoesNotSignalReady() {
+        val gate = LiveGate(gated = true)
+        // The AirPods start click crossed 900 ms, then the microphone stayed muted for over a second.
+        val start = ByteArray(32_000)
+        for (sample in 14_101..14_779) start[2 * sample] = 100
+        for (read in start.toList().chunked(1_024)) {
+            assertFalse("one click opened the recorder", gate.offer(read.toByteArray(), read.size, true))
+        }
+        assertFalse(feed(gate, 6, 12))
+        assertFalse(feed(gate, 12, 1))
+        assertTrue(feed(gate, 12, 1))
+    }
+
+    @Test
+    fun twoHitsMustBeAtLeastOneWindowApart() {
+        fun opensAt(distance: Int): Boolean {
+            val gate = LiveGate(gated = true)
+            val twoWindows = ByteArray(6_400)
+            twoWindows[2 * 800] = 10
+            twoWindows[2 * (800 + distance)] = 10
+            return gate.offer(twoWindows, twoWindows.size, true)
+        }
+        assertFalse(opensAt(1_599))
+        assertTrue(opensAt(1_600))
     }
 
     @Test

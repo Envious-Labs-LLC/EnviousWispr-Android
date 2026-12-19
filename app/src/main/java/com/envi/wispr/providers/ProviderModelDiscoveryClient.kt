@@ -183,7 +183,9 @@ internal class ProviderModelDiscoveryClient(
         } catch (_: ExecutionException) {
             return ProviderDiscovery.Refused(ProviderKeyCheck.Unverified(PolishFailure.UNEXPECTED))
         } finally {
-            futures.forEach { it.cancel(true) }
+            // Cancel the FIFO tail first. Interrupting a running probe frees its worker
+            // to send another request if the queued probes are still runnable.
+            futures.asReversed().forEach { it.cancel(true) }
         }
         val models = ModelListRules.sort(
             kept.map { row ->

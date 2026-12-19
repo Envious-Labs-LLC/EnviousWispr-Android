@@ -1,65 +1,82 @@
 # EnviousWispr for Android
 
-On-device voice-to-text for Android. Press, speak, and finished text lands in the app you were already
-typing in. Transcription and AI polish both run on the phone.
+[Install EnviousWispr on Google Play](https://play.google.com/store/apps/details?id=com.envi.wispr)
 
-Sister project to EnviousWispr for macOS, which is shipping.
-**V1 is submitted for worldwide Google Play review. Public availability awaits approval.**
-The project now focuses on reliable updates, customer support and ongoing maintenance.
-[Release status and maintenance](docs/maintenance.md).
+Dictate into the app you’re using and keep your keyboard. EnviousWispr turns speech into text
+and tidies the wording on your phone. Both work offline after setup, with no account or subscription.
 
-## What works today
+## Try your first dictation
 
-- Dictation from the Samsung side button, a Quick Settings tile, a notification, or the app.
-- Offline transcription with NVIDIA Parakeet running on ONNX Runtime.
-- On-device AI polish with S1-mini on the Qualcomm GenieX runtime.
-- Deterministic cleanup, plus a custom vocabulary with aliases and fuzzy matching.
-- Transcript history, stored locally.
-- Optional cloud polish through a provider you choose, using your own key.
-- Text insertion through the accessibility service, with a clipboard fallback.
+1. Open EnviousWispr and download the two setup models. Allow about 1.2 GB of storage.
+2. Grant microphone access to record your voice. Enable Accessibility to show the floating
+   bubble and insert text at your cursor.
+3. Tap a text box, then tap the bubble. Speak and tap the check mark to finish.
+   You can also hold the bubble while you speak and release it to finish.
 
-EnviousWispr never replaces your keyboard. The recorder floats over whatever you are using.
+If the words don’t appear, check the clipboard or open **History** to copy the text or
+try inserting it again.
+
+## What you can customize
+
+- **Transcription** uses Parakeet Ultra by default. You can also download Cohere Small.
+- **AI Polish** can tidy your text on the phone with S1-mini or EG-1 Micro.
+- **Dictionary** lets you add names and aliases and turn on learning from corrections.
+- **Snippets** lets you insert saved text with a spoken shortcut.
+- You can also start a recording from the Quick Settings tile, a notification, the app or a
+  configured Samsung side button.
 
 ## Privacy
 
-**Your audio never leaves the phone.** Transcription is always local.
+**Your audio stays on your phone.** Transcription runs locally. If you enable cloud polish, selected text and saved custom
+words used as spelling hints go directly to your chosen provider under your own API key.
+Those hints can include names you import from Contacts.
 
-If you turn on cloud polish, the transcribed **text** goes to the provider you picked, under your own API
-key. There is no Envious Labs server in that path. Automatic usage/crash reports exclude dictated
-content. Voluntary feedback sends the message, optional reply email and diagnostics you choose through
-Sentry. [Privacy policy](https://enviouswispr.com/privacy-policy/).
+Automatic usage and crash reports exclude dictated content. If you send feedback, Envious Labs
+receives your message, optional reply email and any diagnostics you choose to include through
+Sentry. [Read the privacy policy](https://enviouswispr.com/privacy-policy/).
 
-## Requirements
+## Supported phones
 
-- Android 13 (API 33) or later, 64-bit ARM.
-- Nominal support: 6 GB memory or more; Android Go excluded; about 1.2 GB model storage.
-- No chipset restriction. Local polish uses qualified GPU/CPU routes.
-- Extensive S26 use and a short real Pixel 8 CPU check; this is not every-phone qualification.
-- [Device support and actual store filter](docs/device-support-decision.md).
+Use a 64-bit ARM phone with Android 13 or later and at least 6 GB of memory. Android Go and
+some older processors are excluded. Check [device support](docs/device-support-decision.md)
+for the Google Play filters and tested devices.
 
-## Building
+## Build from source
+
+Use JDK 21, the Android SDK and Rust through rustup on macOS or Linux. Make sure Cargo is
+on your path. From the repository root, fetch both native dependencies and install the
+Rust toolchain for the dictionary tokenizer.
 
 ```bash
-./gradlew :app:testDebugUnitTest      # unit tests
-./gradlew :app:assembleDebug          # debug APK
+git submodule update --init --depth 1 third_party/llama.cpp third_party/MNN
+rustup toolchain install 1.91.1 --target aarch64-linux-android
 ```
 
-A fresh clone needs `local.properties` with your `sdk.dir` and `cmake.dir`
-(`scripts/ci/setup-android-deps.sh` writes it and installs the pinned toolchain).
+For a fresh checkout with Android command-line tools installed, set `ANDROID_HOME` to your
+SDK directory. [The setup script](scripts/ci/setup-android-deps.sh) installs the pinned
+Android tools, accepts their licenses and writes `local.properties`. If you already have
+a local setup, check the script before replacing that file.
 
-`./gradlew build` currently fails: three experimental accelerator-benchmark flavors do not compile. That
-module is a research sandbox, not part of the app. Build the `:app` targets instead.
+```bash
+scripts/ci/setup-android-deps.sh
+./gradlew :app:testDebugUnitTest
+./gradlew :app:assembleDebug
+```
+
+The app targets above exclude the experimental accelerator benchmarks.
+See the [development workflow](docs/development-workflow.md) and
+[release and maintenance guide](docs/maintenance.md).
 
 ## Repository layout
 
-| Path | What it is |
+| Path | What it contains |
 |---|---|
-| `app/` | The application |
-| `llama-android/` | JNI wrapper around a pinned llama.cpp submodule |
-| `accelerator-benchmark/` | CPU vs GPU vs NPU experiments. Not shipped. |
-| `docs/` | Architecture, the macOS parity contract, and benchmark results |
-
-After cloning, run `git submodule update --init --recursive`.
+| `app/` | Android application and tests |
+| `llama-android/` | Native integration for llama.cpp |
+| `mnn-android/` | Native integration for MNN |
+| `native/dictionary-tokenizer/` | Rust tokenizer for dictionary learning |
+| `accelerator-benchmark/` | Experimental CPU, GPU and NPU benchmarks |
+| `docs/` | Architecture, platform parity and benchmark results |
 
 ## License
 
@@ -73,9 +90,3 @@ Copyright (C) 2026 Envious Labs LLC.
 The app depends on third-party components under their own licenses, including the Qualcomm GenieX runtime,
 NVIDIA Parakeet (CC-BY-4.0), S1-mini (Apache 2.0), ONNX Runtime, onnx-asr, and llama.cpp. The full list is in
 `THIRD-PARTY-NOTICES.txt`.
-
-## Status
-
-The signed release and store paperwork are submitted. Google review is pending.
-Use [the maintenance guide](docs/maintenance.md) and the issue tracker for current work.
-Recording sounds, local history, dictionary and privacy disclosures are included in v1.

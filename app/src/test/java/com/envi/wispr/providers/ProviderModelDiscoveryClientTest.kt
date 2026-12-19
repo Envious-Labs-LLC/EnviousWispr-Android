@@ -335,12 +335,11 @@ class ProviderModelDiscoveryClientTest {
                 assertTrue("fixture: discovery returned on the rejection, not near its deadline: $elapsedMs ms", elapsedMs < 10_000)
             } finally {
                 release.countDown()
+                // Finish the probes before reading admissions. Keep the server alive until the separate
+                // HTTP workers also finish, or interrupted requests can starve the next test.
+                drainWorkers(pool)
+                drainWorkers(HttpProviderTransport.REQUEST_EXECUTOR)
             }
-
-            // Finish the probes before reading admissions. Keep the server alive until the separate
-            // HTTP workers also finish, or interrupted requests can starve the next test.
-            drainWorkers(pool)
-            drainWorkers(HttpProviderTransport.REQUEST_EXECUTOR)
 
             val notCancelled = queued.get().filterNot { it.isCancelled }
             assertTrue("${notCancelled.size} of the ${models - 3} queued probes were not cancelled", notCancelled.isEmpty())

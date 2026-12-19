@@ -2,10 +2,13 @@
 
 ## Release status
 
-Build 277 (version 0.1.0) is live worldwide on Google Play: Google approved it and Console reads "Last
-published on October 18, 2026" (read 2026-10-19). Managed publishing is off, so an approved update
-publishes on its own. Refresh Console before calling any later build live. Internal publication is not Google approval or installation proof. Application
-ID: com.envi.wispr.
+[EnviousWispr is available on Google Play](https://play.google.com/store/apps/details?id=com.envi.wispr).
+The first worldwide release was October 18, 2026. Google confirmed publication of version
+0.5.1 (build 384) on December 18, 2026. See the [release history](../app/src/main/java/com/envi/wispr/about/ReleaseNotes.kt)
+for what changed.
+
+For each update, match the production submission to the Play Console publication record or
+Google’s publication email. Track internal testing and installation on a particular phone separately.
 
 ## Ongoing priorities
 

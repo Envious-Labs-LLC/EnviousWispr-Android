@@ -174,10 +174,10 @@ class UncachedWindowFocusTest {
         val attempt = clean.getValue("InsertionAttempt.kt")
         val bubble = clean.getValue("AccessibilityBubbleHost.kt")
 
-        // 1. pinnedWindowFocused uses isInFocusedWindowUncached (never cached isInFocusedWindow) and latches Notes departure.
+        // 1. pinnedWindowFocused uses isInFocusedWindowUncached (never cached isInFocusedWindow) and latches session departure.
         val pinnedFocused = PasteSources.slice(tracker, "fun pinnedWindowFocused(): Boolean {", "\n    }\n")
         assertTrue(pinnedFocused.contains("val focused = isInFocusedWindowUncached(target.windowId)"))
-        assertTrue(pinnedFocused.contains("if (!focused) target.notes?.departed = true"))
+        assertTrue(pinnedFocused.contains("if (!focused) target.session?.departed = true"))
         assertFalse(pinnedFocused.contains("isInFocusedWindow("))
 
         // 2. isInFocusedWindowUncached routes through uncachedWindowFocused with service::setCacheEnabled.
@@ -186,11 +186,11 @@ class UncachedWindowFocusTest {
         assertTrue(uncachedHelper.contains("setCacheEnabled = service::setCacheEnabled"))
         assertTrue(uncachedHelper.contains("focusedWhileUncached = { service.windows.any { it.id == windowId && it.isFocused } }"))
 
-        // 3. Notes commit checks pinnedWindowFocused before latching pin.dispatched = true.
-        val notesCommit = PasteSources.slice(tracker, "fun beginNotesCommit(", "\n    }\n")
-        val notesCheck = notesCommit.indexOf("!pinnedWindowFocused()")
-        val notesDispatched = notesCommit.indexOf("pin.dispatched = true")
-        assertTrue("beginNotesCommit must check uncached window focus before dispatching", notesCheck in 1 until notesDispatched)
+        // 3. Session commit checks pinnedWindowFocused before latching pin.dispatched = true.
+        val sessionCommit = PasteSources.slice(tracker, "fun beginSessionCommit(", "\n    }\n")
+        val sessionCheck = sessionCommit.indexOf("!pinnedWindowFocused()")
+        val sessionDispatched = sessionCommit.indexOf("pin.dispatched = true")
+        assertTrue("beginSessionCommit must check uncached window focus before dispatching", sessionCheck in 1 until sessionDispatched)
 
         // 4. Pre-write locate, commit eligibility, pre-stage paste, commit, and paste all require uncached window focus.
         val locate = PasteSources.slice(runner, "override fun locateTarget(): TargetState? =", "\n        override fun refocusOriginal()")
@@ -210,7 +210,7 @@ class UncachedWindowFocusTest {
         assertTrue(preStageCheck in 0 until writePaste.indexOf("if (!stage(plan.text)) return Tick.StagingFailed"))
 
         val commit = PasteSources.slice(runner, "override fun commit(payload: String): CommitOutcome {", "\n        }\n")
-        val commitGate = commit.indexOf("if (if (requiresVerifiedCommit) !tracker.beginNotesCommit(captured) else !tracker.pinnedWindowFocused())")
+        val commitGate = commit.indexOf("if (if (requiresVerifiedCommit) !tracker.beginSessionCommit(captured) else !tracker.pinnedWindowFocused())")
         assertTrue(commitGate > commit.indexOf("liveCommitSession()") && commitGate < commit.indexOf("commitText("))
         assertFalse("commit's final window-focus gate must cover all pins, not only late pins", commit.contains("tracker.pinnedLate && !tracker.pinnedWindowFocused()"))
 

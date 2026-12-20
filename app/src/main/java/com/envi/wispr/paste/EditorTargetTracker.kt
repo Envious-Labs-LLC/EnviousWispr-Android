@@ -2,6 +2,7 @@ package com.envi.wispr.paste
 
 import android.accessibilityservice.AccessibilityService
 import android.os.SystemClock
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
@@ -256,8 +257,9 @@ internal class EditorTargetTracker(
         val className: String,
         val viewId: String?,
         val capturedAtMs: Long,
-        val notesHost: AccessibilityNodeInfo? = null,
-        val continuity: NotesPin? = null,
+        val sessionHost: AccessibilityNodeInfo? = null,
+        val sessionSnapshot: SessionSnapshot? = null,
+        val continuity: SessionPin? = null,
     )
 
     private data class TargetToken(
@@ -266,14 +268,14 @@ internal class EditorTargetTracker(
         val windowId: Int,
         val className: String,
         val viewId: String?,
-        val notes: NotesPin?,
+        val session: SessionPin?,
         /** The app's own logical id for the editor at pin time, when it sets one; read by the probe only (#602). */
         val uniqueId: String? = null,
         /** Pinned when focus returned, not at the take's start (#589): every read of it needs its window focused. */
         val late: Boolean = false,
     )
 
-    private data class NotesPin(
+    private data class SessionPin(
         val host: AccessibilityNodeInfo,
         val session: EditorInputSession,
         val captured: EditorInputSession.Captured,
@@ -285,8 +287,8 @@ internal class EditorTargetTracker(
     private data class FieldKey(val windowId: Int, val node: Int)
 
     /**
-     * Bumped by EVERY write of [lastTarget], so the bubble's off-main probe can tell that the editor it
-     * copied is no longer the remembered one ([fieldProbe]). Main thread only, like the target itself.
+     * Bumped by EVERY write of [lastTarget] or [sessionOffer], so the bubble's off-main probe can tell that the editor
+     * it copied is no longer the remembered one ([fieldProbe]). Main thread only, like the target itself.
      */
     private var targetEpoch = 0
     private var lastTarget: TargetSnapshot? = null
@@ -294,9 +296,9 @@ internal class EditorTargetTracker(
             field = value
             targetEpoch++
         }
-    // A delegated body is a live offer only. History can still recover the last ordinary editor.
-    private var notesOffer: TargetSnapshot? = null
-    private val offeredTarget: TargetSnapshot? get() = notesOffer ?: lastTarget
+    // A delegated container body is a live offer only. History can still recover the last ordinary editor.
+    private var sessionOffer: TargetSnapshot? = null
+    private val offeredTarget: TargetSnapshot? get() = sessionOffer ?: lastTarget
     private var pinnedTarget: TargetToken? = null
 
     /** A take's start found its editor briefly unfocused (#589); the editor's own copy and the wait's deadline. */
@@ -318,7 +320,7 @@ internal class EditorTargetTracker(
     private var lastFocusNode: AccessibilityNodeInfo? = null
     private var lastFocusAtUptimeMs = 0L
 
-    val notesConnection: EditorInputSession.Captured? get() = pinnedTarget?.notes?.captured
+    val sessionConnection: EditorInputSession.Captured? get() = pinnedTarget?.session?.captured
 
     /** The pinned editor's package, or null when nothing is pinned. */
     val pinnedPackage: String? get() = pinnedTarget?.packageName
@@ -328,12 +330,12 @@ internal class EditorTargetTracker(
 
     /**
      * The pinned editor's window holds input focus right now, read uncached from `system_server` (#592);
-     * false when nothing is pinned. Latches departure for a Notes pin so a lost Notes window cannot rearm.
+     * false when nothing is pinned. Latches departure for a session pin so a lost session window cannot rearm.
      */
     fun pinnedWindowFocused(): Boolean {
         val target = pinnedTarget ?: return false
         val focused = isInFocusedWindowUncached(target.windowId)
-        if (!focused) target.notes?.departed = true
+        if (!focused) target.session?.departed = true
         return focused
     }
 
@@ -364,7 +366,7 @@ internal class EditorTargetTracker(
         val node = pinnedTarget?.node ?: return null
         if (node.isLearningProtected()) return null
         val copy = AccessibilityNodeInfo.obtain(node)
-        val proof = pinnedTarget?.notes ?: return DictionaryEditTarget(copy, { true }, { source, _ -> source.isFocused })
+        val proof = pinnedTarget?.session ?: return DictionaryEditTarget(copy, { true }, { source, _ -> source.isFocused })
         val host = AccessibilityNodeInfo.obtain(proof.host)
         fun bodyStillCurrent(authorized: () -> Boolean): Boolean =
             !proof.departed && authorized() && host.refresh() && !host.isLearningProtected() && host.isFocused && authorized() && copy.refresh() && authorized() && copy.getParent(0) == host &&
@@ -372,7 +374,7 @@ internal class EditorTargetTracker(
         val evidenceBody = AccessibilityNodeInfo.obtain(copy)
         val evidenceHost = AccessibilityNodeInfo.obtain(host)
         return DictionaryEditTarget(copy,
-            { notesSessionLive(proof) },
+            { sessionLive(proof) },
             { source, authorized ->
                 // Notes emits keyboard edits from the focus holder. Only its original editable
                 // body supplies the corroborating text, after both identities are checked.
@@ -420,8 +422,8 @@ internal class EditorTargetTracker(
                     }
                 }
             }
-            // A raw Notes body click has no proof that the body owns this keyboard session.
-            if (eventPackage == SamsungNotesBody.PACKAGE && !source.isFocused) return false
+            // A raw body click during an active Tier-2 session has no proof it replaces the container session.
+            if (!source.isFocused && event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED && hasLiveSessionFor(eventPackage)) return false
             val shouldTrack = source.isEditable &&
                 OwnFieldAdmission.accepts(service.packageName, eventPackage, source.viewIdResourceName) &&
                 (source.isFocused ||
@@ -469,7 +471,7 @@ internal class EditorTargetTracker(
         if (insertionPending) return DictationTargetPin.INSERTION_BUSY
         endRefocusWait()
         pinnedTarget?.let { existing ->
-            if (existing.notes == null && existing.node.refresh() && (editorRejection(existing.node) == null) && isInFocusedWindow(existing.windowId)) {
+            if (existing.session == null && existing.node.refresh() && (editorRejection(existing.node) == null) && isInFocusedWindow(existing.windowId)) {
                 return DictationTargetPin.PINNED
             }
             clearPinnedTarget()
@@ -479,40 +481,51 @@ internal class EditorTargetTracker(
         // just left keeps its own focus flag, so node focus alone would pin the departed field and the
         // words would land there. Only reuse a target whose window still owns input focus; otherwise
         // rediscover the one that does (Codex review, BUG 1, 2026-09-13).
-        notesOffer?.let { offer ->
-            val result = pinResolvedTarget(offer, "original")
-            if (result == DictationTargetPin.PINNED || isInFocusedWindow(offer.windowId)) return result
-        }
-        var target = lastTarget
+        val target = lastTarget
         val startedMs = SystemClock.elapsedRealtime()
         val lastRejection = target?.let(::rememberedRejection) ?: "none"
         if (lastRejection != PIN_OK) {
-            // A shortcut can start before the bubble worker publishes its first offer. The existing
-            // focused-window lookup can recognize Notes with bounded direct-child reads.
-            var searchedNotes = false
             // Content-free codes from these same reads, logged when nothing is pinned (#589: Gmail and Telegram
             // started from the side button found no editor while the bubble's start found one).
             val trace = StringBuilder()
-            target = findFocusedEditableTarget({ service.windows }, ::isInFocusedWindow, trace = trace) { root ->
-                if (root.packageName == SamsungNotesBody.PACKAGE) searchedNotes = true
+            val tier1 = findFocusedEditableTarget({ service.windows }, ::isInFocusedWindow, allowInputSession = false, trace = trace)
+            if (tier1 != null) {
+                clearTarget()
+                lastTarget = tier1
+                notifyObservedField()
+                return pinResolvedTarget(tier1, "original")
             }
-            if (target == null) {
-                DebugLogger.log(
-                    TAG,
-                    "Pin search found no editor last=$lastRejection search=[$trace] " +
-                        "elapsedMs=${SystemClock.elapsedRealtime() - startedMs}",
+            sessionOffer?.let { offer ->
+                if (pinResolvedTarget(offer, "original") == DictationTargetPin.PINNED) return DictationTargetPin.PINNED
+            }
+            currentSessionSnapshot()?.let { sessionSnapshot ->
+                val tier2 = findFocusedEditableTarget(
+                    windows = { service.windows },
+                    inFocusedWindow = ::isInFocusedWindow,
+                    allowInputSession = true,
+                    sessionSnapshot = sessionSnapshot,
+                    screenBottom = currentScreenBottom(),
+                    trace = trace,
                 )
+                if (tier2 != null) {
+                    return try {
+                        pinResolvedTarget(tier2, "original")
+                    } finally {
+                        tier2.recycleNodes()
+                    }
+                }
             }
-            if (target?.notesHost != null) return pinResolvedTarget(target, "original")
-            if (target == null && searchedNotes) {
-                return DictationTargetPin.NO_TARGET
-            }
-            if (target == null && lastRejection == EditorRule.NOT_FOCUSED) {
+            DebugLogger.log(
+                TAG,
+                "Pin search found no editor last=$lastRejection search=[$trace] " +
+                    "elapsedMs=${SystemClock.elapsedRealtime() - startedMs}",
+            )
+            if (lastRejection == EditorRule.NOT_FOCUSED) {
                 lastTarget?.takeIf(::armRefocusWait)?.let { return pinResolvedTarget(it, "refocused") }
             }
             clearTarget()
-            lastTarget = target
             notifyObservedField()
+            return DictationTargetPin.NO_TARGET
         }
         target ?: return DictationTargetPin.NO_TARGET
         return pinResolvedTarget(target, "original")
@@ -548,26 +561,55 @@ internal class EditorTargetTracker(
     }
 
     private fun pinResolvedTarget(target: TargetSnapshot, role: String): DictationTargetPin {
-        val notes = target.notesHost?.let { host ->
-            val session = service.inputMethod as? EditorInputSession ?: return DictationTargetPin.NO_TARGET
-            val captured = session.capture() ?: return DictationTargetPin.NO_TARGET
-            if (captured.packageName != SamsungNotesBody.PACKAGE || !notesTextMode(session) ||
-                currentNotesBody(target) == null || !session.isLive(captured) ||
-                target.continuity?.let { !notesSessionLive(it) } == true
-            ) return DictationTargetPin.NO_TARGET
-            NotesPin(AccessibilityNodeInfo.obtain(host), session, captured).also {
-                notesOffer = target.copy(continuity = it)
+        val pinnedNode = AccessibilityNodeInfo.obtain(target.node)
+        val uniqueId = runCatching { target.node.uniqueId }.getOrNull()
+        val sessionPin = target.sessionHost?.let { host ->
+            val session = editorInputSession() ?: run {
+                pinnedNode.recycle()
+                return DictationTargetPin.NO_TARGET
+            }
+            val captured = session.capture() ?: run {
+                pinnedNode.recycle()
+                return DictationTargetPin.NO_TARGET
+            }
+            if (!OwnFieldAdmission.acceptsSession(service.packageName, captured.packageName) ||
+                captured.packageName != target.packageName ||
+                !session.isLive(captured)
+            ) {
+                pinnedNode.recycle()
+                return DictationTargetPin.NO_TARGET
+            }
+            val info = session.currentInputEditorInfo ?: run {
+                pinnedNode.recycle()
+                return DictationTargetPin.NO_TARGET
+            }
+            if (!InputSessionEditor.isEditableInputType(info.inputType)) {
+                pinnedNode.recycle()
+                return DictationTargetPin.NO_TARGET
+            }
+            val snapshot = SessionSnapshot(checkNotNull(captured.packageName), info.inputType, captured.generation)
+            val body = currentSessionBody(target, service.windows, snapshot, currentScreenBottom()) ?: run {
+                pinnedNode.recycle()
+                return DictationTargetPin.NO_TARGET
+            }
+            body.recycle()
+            if (target.continuity?.let { !sessionLive(it) } == true) {
+                pinnedNode.recycle()
+                return DictationTargetPin.NO_TARGET
+            }
+            SessionPin(AccessibilityNodeInfo.obtain(host), session, captured).also { pin ->
+                replaceSessionOffer(target.obtainCopy(continuityOverride = pin, snapshotOverride = snapshot))
                 targetEpoch++
             }
         }
         pinnedTarget = TargetToken(
-            node = AccessibilityNodeInfo.obtain(target.node),
+            node = pinnedNode,
             packageName = target.packageName,
             windowId = target.windowId,
             className = target.className,
             viewId = target.viewId,
-            notes = notes,
-            uniqueId = runCatching { target.node.uniqueId }.getOrNull(),
+            session = sessionPin,
+            uniqueId = uniqueId,
             late = role == "refocused",
         )
         editorProbesLogged.clear()
@@ -587,9 +629,11 @@ internal class EditorTargetTracker(
      * no longer be read counts as not a password box, so the bubble fails toward showing.
      */
     fun rememberedFieldTraits(): FieldTraits? = offeredTarget?.let { target ->
+        val nodePassword = runCatching { PasswordFieldRule.isPasswordField(target.node) }.getOrDefault(false)
+        val imePassword = target.sessionSnapshot?.inputType?.let(PasswordFieldRule::isPasswordInputType) == true
         FieldTraits(
             packageName = target.packageName,
-            passwordField = runCatching { PasswordFieldRule.isPasswordField(target.node) }.getOrDefault(false),
+            passwordField = nodePassword || imePassword,
         )
     }
 
@@ -610,35 +654,37 @@ internal class EditorTargetTracker(
      */
     fun fieldProbe(): FieldProbe {
         val epoch = targetEpoch
-        val remembered = offeredTarget?.let {
-            it.copy(node = AccessibilityNodeInfo.obtain(it.node), notesHost = it.notesHost?.let(AccessibilityNodeInfo::obtain))
-        }
+        val remembered = offeredTarget?.obtainCopy()
+        val sessionSnapshot = currentSessionSnapshot()
+        val screenBottom = currentScreenBottom()
         return FieldProbe { discover, windows ->
             val inSnapshotFocus = { windowId: Int -> windows.any { it.id == windowId && it.isFocused } }
             val stillFocused = remembered != null &&
                 runCatching {
                     inSnapshotFocus(remembered.windowId) &&
-                        (if (remembered.notesHost != null) {
-                            currentNotesBody(remembered) != null
+                        (if (remembered.sessionHost != null) {
+                            currentSessionBody(remembered, windows, sessionSnapshot, screenBottom)?.also { it.recycle() } != null
                         } else remembered.node.refresh() && (editorRejection(remembered.node) == null)) &&
                         isInFocusedWindow(remembered.windowId)
                 }.getOrDefault(false)
             // Still focused: the refreshed copy goes to main to replace the remembered node, so the traits read
             // from it (a box toggled to a password box) are as fresh as a refresh on main used to leave them.
-            val refreshed = remembered?.takeIf { stillFocused }
-            if (!stillFocused) remembered?.node?.recycle()
+            val refreshed = remembered?.takeIf { stillFocused }?.let {
+                if (it.sessionHost != null) it.copy(sessionSnapshot = sessionSnapshot) else it
+            }
+            if (!stillFocused) remembered?.recycleNodes()
             var found: TargetSnapshot? = null
             if (!stillFocused && discover) {
                 // One fresh window-focus read confirms a discovered editor; the traversal itself used the snapshot.
                 // Why a search found nothing, as the pin's trace does: window ids and codes only (#662).
                 val trace = StringBuilder()
                 found = runCatching {
-                    findFocusedEditableTarget({ windows }, inSnapshotFocus, trace = trace, liveCheck = true)?.let { candidate ->
+                    findFocusedEditableTarget({ windows }, inSnapshotFocus, allowInputSession = true, sessionSnapshot = sessionSnapshot, screenBottom = screenBottom, trace = trace, liveCheck = true)?.let { candidate ->
                         if (isInFocusedWindow(candidate.windowId)) {
                             candidate
                         } else {
                             trace.append(" window_not_focused")
-                            candidate.node.recycle()
+                            candidate.recycleNodes()
                             null
                         }
                     }
@@ -653,18 +699,22 @@ internal class EditorTargetTracker(
     private fun adoptFieldProbe(epoch: Int, candidate: TargetSnapshot?): FieldProbeOutcome {
         val admitted = candidate?.let {
             OwnFieldAdmission.accepts(service.packageName, it.packageName, it.viewId) &&
-                (it.continuity == null || notesSessionLive(it.continuity))
+                (it.sessionHost == null ||
+                    (OwnFieldAdmission.acceptsSession(service.packageName, it.packageName) &&
+                        it.sessionSnapshot != null &&
+                        editorInputSession()?.isLiveSnapshot(it.sessionSnapshot) == true)) &&
+                (it.continuity == null || sessionLive(it.continuity))
         }
         return when (fieldAdoptionStep(epochCurrent = epoch == targetEpoch, candidateAdmitted = admitted)) {
             FieldAdoptionStep.STALE -> {
-                candidate?.node?.recycle()
+                candidate?.recycleNodes()
                 FieldProbeOutcome.Stale
             }
             FieldAdoptionStep.NO_FIELD -> {
                 // A failed discovery, or a candidate withdrawn meanwhile, keeps the remembered editor.
-                candidate?.node?.recycle()
-                if (notesOffer != null) {
-                    notesOffer = null
+                candidate?.recycleNodes()
+                if (sessionOffer != null) {
+                    clearSessionOffer()
                     targetEpoch++
                     onFieldObserved(null)
                 }
@@ -672,8 +722,8 @@ internal class EditorTargetTracker(
             }
             FieldAdoptionStep.ADOPT -> {
                 val adopted = checkNotNull(candidate)
-                if (adopted.notesHost != null) {
-                    notesOffer = adopted
+                if (adopted.sessionHost != null) {
+                    replaceSessionOffer(adopted)
                     targetEpoch++
                 } else {
                     clearTarget()
@@ -695,14 +745,20 @@ internal class EditorTargetTracker(
      */
     fun <T> withPinnedNode(requireWindowFocus: Boolean = false, block: (AccessibilityNodeInfo) -> T): T? {
         val expected = pinnedTarget ?: return null
-        expected.notes?.let { proof ->
+        expected.session?.let { proof ->
             val body = runCatching {
-                if (!notesPinLive() || !proof.host.refresh()) null
-                else SamsungNotesBody.find(proof.host, pinned = expected.node)?.takeIf { notesPinLive() }
+                if (!sessionPinLive() || !proof.host.refresh()) null
+                else CompanionEditableNode.find(proof.host, expected.packageName, expected.windowId, pinned = expected.node)?.takeIf {
+                    sessionPinLive()
+                }
             }.getOrNull()
-            // Notes repaints its virtual children after a commit. An inconclusive read may be
+            // Container-delegated hosts repaint their virtual children after a commit. An inconclusive read may be
             // retried against the exact same node. Session/window departure is latched separately.
-            return body?.let(block)
+            return try {
+                body?.let(block)
+            } finally {
+                body?.recycle()
+            }
         }
         // A late pin never had the start's window-focus proof, so every read, the paste fallback included, asks again
         // (Codex review m12: the editor keeps its own focus flag in a window that lost input focus).
@@ -757,7 +813,7 @@ internal class EditorTargetTracker(
      */
     fun refocusPinnedNode(): RefocusResult {
         val expected = pinnedTarget ?: return RefocusResult.DECLINED
-        if (expected.notes != null) return RefocusResult.DECLINED
+        if (expected.session != null) return RefocusResult.DECLINED
         val pinnedNode = expected.node
         var windowRoot: AccessibilityNodeInfo? = null
         var sibling: AccessibilityNodeInfo? = null
@@ -826,77 +882,188 @@ internal class EditorTargetTracker(
         }
     }
 
-    private fun currentNotesBody(offer: TargetSnapshot): AccessibilityNodeInfo? {
-        val host = offer.notesHost ?: return null
-        if (!host.refresh() || !isInFocusedWindow(offer.windowId)) return null
-        offer.continuity?.let { proof ->
-            if (proof.departed || proof.session.generation != proof.captured.generation || !notesKeyboardPresent()) return null
-            return SamsungNotesBody.find(host, pinned = offer.node)
+    private fun TargetSnapshot.recycleNodes() {
+        node.recycle()
+        sessionHost?.recycle()
+    }
+
+    private fun TargetSnapshot.obtainCopy(
+        continuityOverride: SessionPin? = continuity,
+        snapshotOverride: SessionSnapshot? = sessionSnapshot,
+    ): TargetSnapshot = copy(
+        node = AccessibilityNodeInfo.obtain(node),
+        sessionHost = sessionHost?.let(AccessibilityNodeInfo::obtain),
+        sessionSnapshot = snapshotOverride,
+        continuity = continuityOverride,
+    )
+
+    private fun replaceSessionOffer(next: TargetSnapshot?) {
+        val previous = sessionOffer
+        if (previous != null && previous !== next) previous.recycleNodes()
+        sessionOffer = next
+    }
+
+    private fun clearSessionOffer() = replaceSessionOffer(null)
+
+    private fun editorInputSession(): EditorInputSession? = service.inputMethod as? EditorInputSession
+
+    private fun currentSessionSnapshot(): SessionSnapshot? = editorInputSession()?.snapshot(service.packageName)
+
+    private fun currentScreenBottom(): Int = runCatching {
+        service.getSystemService(WindowManager::class.java)?.maximumWindowMetrics?.bounds?.bottom
+            ?: service.resources?.displayMetrics?.heightPixels
+    }.getOrNull() ?: 0
+
+    /** O(1) main-thread check whether the active IME session belongs to an editable field in [packageName] (#668). */
+    fun hasLiveSessionFor(packageName: String?): Boolean = editorInputSession()?.hasLiveSessionFor(packageName) == true
+
+    /** Called on main when `onStartInput` or `onFinishInput` updates session liveness (#668). */
+    fun observeInputSessionChanged() {
+        targetEpoch++
+        pinnedTarget?.session?.let { pin ->
+            if (!pin.departed && !sessionLive(pin)) pin.departed = true
         }
-        if (!keyboardVisible()) return null
-        return SamsungNotesBody.find(host)?.takeIf { it == offer.node }
+        sessionOffer?.let { offer ->
+            if (!isOfferSessionLive(offer)) {
+                clearSessionOffer()
+                notifyObservedField()
+            }
+        }
     }
 
-    private fun notesTextMode(session: EditorInputSession): Boolean {
-        val info = session.currentInputEditorInfo ?: return false
-        return info.packageName == SamsungNotesBody.PACKAGE &&
-            info.inputType and android.text.InputType.TYPE_MASK_CLASS == android.text.InputType.TYPE_CLASS_TEXT
+    private fun isOfferSessionLive(offer: TargetSnapshot): Boolean {
+        val session = editorInputSession() ?: return false
+        val snapshot = offer.sessionSnapshot
+        if (snapshot != null) return session.isLiveSnapshot(snapshot)
+        return session.hasLiveSessionFor(offer.packageName)
     }
 
-    private fun notesSessionLive(pin: NotesPin): Boolean = !pin.departed &&
-        service.inputMethod === pin.session && pin.session.isLive(pin.captured) && notesTextMode(pin.session)
+    private fun currentSessionBody(
+        offer: TargetSnapshot,
+        windows: List<AccessibilityWindowInfo>,
+        sessionSnapshot: SessionSnapshot?,
+        screenBottom: Int,
+    ): AccessibilityNodeInfo? {
+        val host = offer.sessionHost ?: return null
+        if (!host.refresh() || !host.isFocused || !windows.any { it.id == offer.windowId && it.isFocused }) return null
+        val windowRoot = windows.firstOrNull { it.id == offer.windowId }?.root
+        if (windowRoot != null) {
+            val currentFocus = try {
+                windowRoot.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            } finally {
+                windowRoot.recycle()
+            }
+            if (currentFocus != null) {
+                val sameHost = try {
+                    currentFocus == host
+                } finally {
+                    currentFocus.recycle()
+                }
+                if (!sameHost) return null
+            }
+        }
+        val proof = offer.continuity
+        if (proof != null) {
+            if (proof.departed || sessionSnapshot == null || sessionSnapshot.generation != proof.captured.generation ||
+                sessionSnapshot.packageName != offer.packageName ||
+                !InputSessionEditor.isSoftKeyboardVisible(
+                    InputSessionEditor.windowBounds(windows, includeHoneyboardPackage = true),
+                    screenBottom,
+                    allowHoneyboardFallback = true,
+                )
+            ) return null
+            return CompanionEditableNode.find(host, offer.packageName, offer.windowId, pinned = offer.node)
+        }
+        if (!InputSessionEditor.qualifies(
+                snapshot = sessionSnapshot,
+                ownPackage = service.packageName,
+                focusedWindowPackage = offer.packageName,
+                windows = InputSessionEditor.windowBounds(windows, includeHoneyboardPackage = true),
+                screenBottom = screenBottom,
+                allowHoneyboardFallback = true,
+            )
+        ) return null
+        val found = CompanionEditableNode.find(host, offer.packageName, offer.windowId) ?: return null
+        return if (found == offer.node) {
+            found
+        } else {
+            found.recycle()
+            null
+        }
+    }
 
-    /** The last check before dispatch. Once a take loses its Notes destination it cannot be rearmed. */
-    fun notesPinLive(): Boolean {
+    private fun sessionLive(pin: SessionPin): Boolean {
+        val session = pin.session
+        val captured = pin.captured
+        return !pin.departed &&
+            service.inputMethod === session &&
+            session.isLive(captured) &&
+            OwnFieldAdmission.acceptsSession(service.packageName, captured.packageName) &&
+            session.hasLiveSessionFor(captured.packageName)
+    }
+
+    private fun sessionKeyboardPresent(): Boolean = InputSessionEditor.isSoftKeyboardVisible(
+        windows = InputSessionEditor.windowBounds(service.windows, includeHoneyboardPackage = true),
+        screenBottom = currentScreenBottom(),
+        allowHoneyboardFallback = true,
+    )
+
+    /** The last check before dispatch. Once a take loses its session destination it cannot be rearmed. */
+    fun sessionPinLive(): Boolean {
         val target = pinnedTarget ?: return false
-        val pin = target.notes ?: return true
-        if (!pin.departed && (!notesSessionLive(pin) || !isInFocusedWindow(target.windowId))) pin.departed = true
+        val pin = target.session ?: return true
+        if (!pin.departed && (!sessionLive(pin) || !isInFocusedWindow(target.windowId))) pin.departed = true
         // After dispatch the keyboard can replace its window as the note repaints. We only
-        // read the original note then; an IME window is required to authorize each new write.
-        if (!pin.dispatched && !notesKeyboardPresent()) return false
+        // read the original body then; an IME window is required to authorize each new write.
+        if (!pin.dispatched && !sessionKeyboardPresent()) return false
         return !pin.departed
     }
 
-    fun beginNotesCommit(captured: EditorInputSession.Captured): Boolean {
-        val pin = pinnedTarget?.notes ?: return false
-        if (pin.dispatched || pin.captured !== captured || !notesPinLive() || !pinnedWindowFocused()) return false
+    fun beginSessionCommit(captured: EditorInputSession.Captured): Boolean {
+        val pin = pinnedTarget?.session ?: return false
+        if (pin.dispatched || pin.captured !== captured || !sessionPinLive() || !pinnedWindowFocused()) return false
         pin.dispatched = true
         return true
     }
 
-    fun observeNotesDeparture(event: AccessibilityEvent) {
-        pinnedTarget?.let { target -> target.notes?.let { observeDeparture(event, it, target.node) } }
-        notesOffer?.let { offer ->
-            offer.continuity?.takeUnless { it === pinnedTarget?.notes }?.let { observeDeparture(event, it, offer.node) }
+    fun observeSessionDeparture(event: AccessibilityEvent) {
+        pinnedTarget?.let { target -> target.session?.let { observeDeparture(event, it, target.node) } }
+        sessionOffer?.let { offer ->
+            offer.continuity?.takeUnless { it === pinnedTarget?.session }?.let { observeDeparture(event, it, offer.node) }
         }
     }
 
-    private fun observeDeparture(event: AccessibilityEvent, pin: NotesPin, body: AccessibilityNodeInfo) {
+    private fun observeDeparture(event: AccessibilityEvent, pin: SessionPin, body: AccessibilityNodeInfo) {
         if (pin.departed) return
         when (event.eventType) {
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
-                // Window-state events also describe a repaint in the same note after a text edit.
-                if (!isInFocusedWindow(body.windowId) || !notesSessionLive(pin)) pin.departed = true
+                // Window-state events also describe a repaint in the same editor after a text edit.
+                if (!isInFocusedWindow(body.windowId) || !sessionLive(pin)) pin.departed = true
             }
             AccessibilityEvent.TYPE_WINDOWS_CHANGED -> {
                 val changes = event.windowChanges
                 if (changes and AccessibilityEvent.WINDOWS_CHANGE_REMOVED != 0 &&
-                    (event.windowId == body.windowId || !pin.dispatched && !notesKeyboardPresent()) ||
+                    (event.windowId == body.windowId || !pin.dispatched && !sessionKeyboardPresent()) ||
                     changes and AccessibilityEvent.WINDOWS_CHANGE_FOCUSED != 0 && !isInFocusedWindow(body.windowId)
                 ) pin.departed = true
             }
             AccessibilityEvent.TYPE_VIEW_FOCUSED -> {
-                val source = event.source
-                if (event.windowId == body.windowId && source?.isFocused == true && source != pin.host && source != body) {
-                    pin.departed = true
+                event.source?.let { source ->
+                    try {
+                        if (event.windowId == body.windowId && source.isFocused && source != pin.host && source != body) {
+                            pin.departed = true
+                        }
+                    } finally {
+                        source.recycle()
+                    }
                 }
             }
         }
     }
 
     fun clearTarget() {
-        notesOffer = null
-        lastTarget?.node?.recycle()
+        clearSessionOffer()
+        lastTarget?.recycleNodes()
         lastTarget = null
     }
 
@@ -906,7 +1073,10 @@ internal class EditorTargetTracker(
 
     fun clearPinnedTarget() {
         endRefocusWait()
-        pinnedTarget?.node?.recycle()
+        pinnedTarget?.let { token ->
+            token.node.recycle()
+            token.session?.host?.recycle()
+        }
         pinnedTarget = null
     }
 
@@ -920,7 +1090,7 @@ internal class EditorTargetTracker(
     }
 
     /** The pin's search: the live window list and a live focus read for each question, as before #561. */
-    private fun findFocusedEditableTarget(): TargetSnapshot? = findFocusedEditableTarget({ service.windows }, ::isInFocusedWindow, allowNotesBody = false)
+    private fun findFocusedEditableTarget(): TargetSnapshot? = findFocusedEditableTarget({ service.windows }, ::isInFocusedWindow, allowInputSession = false)
 
     /**
      * The search for the editor focused in the window that holds input focus. [windows] and [inFocusedWindow]
@@ -930,23 +1100,32 @@ internal class EditorTargetTracker(
     private fun findFocusedEditableTarget(
         windows: () -> List<AccessibilityWindowInfo>,
         inFocusedWindow: (Int) -> Boolean,
-        allowNotesBody: Boolean = true,
+        allowInputSession: Boolean = false,
+        sessionSnapshot: SessionSnapshot? = null,
+        screenBottom: Int = 0,
         trace: StringBuilder? = null,
         liveCheck: Boolean = false,
-        onFocusedRoot: (AccessibilityNodeInfo) -> Unit = {},
     ): TargetSnapshot? {
         // Only the window that currently holds input focus may supply the pin. An editor in a background
         // window keeps its own focus flag, so an unfiltered search could rediscover a stale editor in an
         // unfocused window and pin it, sending the words to the app the user just left (Codex review,
         // BUG 1 fast-follow, 2026-09-13). The filter is applied DURING the search, not after, so a match
         // in the focused window is never overlooked because an unfocused one answered first.
+        val snapshotWindows by lazy(LazyThreadSafetyMode.NONE) { windows() }
         val activeRoot = service.rootInActiveWindow
         if (activeRoot == null) trace?.append("active=null ")
         activeRoot?.let { root ->
             if (inFocusedWindow(root.windowId)) {
-                onFocusedRoot(root)
                 trace?.append("active=${root.windowId}:")
-                findFocusedEditableTarget(root, allowNotesBody, trace, liveCheck)?.let { target ->
+                findFocusedEditableTarget(
+                    root = root,
+                    allowInputSession = allowInputSession,
+                    sessionSnapshot = sessionSnapshot,
+                    windowsSnapshot = if (allowInputSession && sessionSnapshot != null) snapshotWindows else emptyList(),
+                    screenBottom = screenBottom,
+                    trace = trace,
+                    liveCheck = liveCheck,
+                )?.let { target ->
                     activeRoot.recycle()
                     return target
                 }
@@ -958,7 +1137,7 @@ internal class EditorTargetTracker(
         activeRoot?.recycle()
 
         var focusedWindows = 0
-        for (window in windows()) {
+        for (window in snapshotWindows) {
             if (!window.isFocused) continue
             focusedWindows++
             if (window.id == activeWindowId) {
@@ -970,9 +1149,16 @@ internal class EditorTargetTracker(
                 trace?.append("w${window.id}:root_null ")
                 continue
             }
-            onFocusedRoot(root)
             trace?.append("w${window.id}:")
-            val target = findFocusedEditableTarget(root, allowNotesBody, trace, liveCheck)
+            val target = findFocusedEditableTarget(
+                root = root,
+                allowInputSession = allowInputSession,
+                sessionSnapshot = sessionSnapshot,
+                windowsSnapshot = if (allowInputSession && sessionSnapshot != null) snapshotWindows else emptyList(),
+                screenBottom = screenBottom,
+                trace = trace,
+                liveCheck = liveCheck,
+            )
             root.recycle()
             if (target != null) return target
         }
@@ -982,7 +1168,10 @@ internal class EditorTargetTracker(
 
     private fun findFocusedEditableTarget(
         root: AccessibilityNodeInfo?,
-        allowNotesBody: Boolean,
+        allowInputSession: Boolean,
+        sessionSnapshot: SessionSnapshot?,
+        windowsSnapshot: List<AccessibilityWindowInfo>,
+        screenBottom: Int,
         trace: StringBuilder? = null,
         liveCheck: Boolean = false,
     ): TargetSnapshot? {
@@ -1014,35 +1203,39 @@ internal class EditorTargetTracker(
         return try {
             val focusedPackage = rootPackage
             val rejection = editorRejection(focused)
+            var matchedSessionSnapshot: SessionSnapshot? = null
             val node = when {
                 rejection == null -> focused
-                allowNotesBody && focusedPackage == SamsungNotesBody.PACKAGE && keyboardVisible() ->
-                    SamsungNotesBody.find(focused) ?: return miss("notes_body_missing")
-                else -> return miss("focus_$rejection")
+                allowInputSession && InputSessionEditor.qualifies(
+                    snapshot = sessionSnapshot,
+                    ownPackage = service.packageName,
+                    focusedWindowPackage = focusedPackage,
+                    windows = InputSessionEditor.windowBounds(windowsSnapshot, includeHoneyboardPackage = false),
+                    screenBottom = screenBottom,
+                    allowHoneyboardFallback = false,
+                ) -> {
+                    matchedSessionSnapshot = sessionSnapshot
+                    CompanionEditableNode.find(focused, focusedPackage, root.windowId)
+                        ?: return miss("companion_missing")
+                }
+                else -> return miss(
+                    if (allowInputSession && sessionSnapshot == null) "no_tier2_session" else "focus_$rejection",
+                )
             }
             TargetSnapshot(
-                node = AccessibilityNodeInfo.obtain(node),
+                node = if (node === focused) AccessibilityNodeInfo.obtain(node) else node,
                 packageName = focusedPackage,
                 windowId = node.windowId,
                 className = node.className?.toString().orEmpty(),
                 viewId = node.viewIdResourceName,
                 capturedAtMs = SystemClock.elapsedRealtime(),
-                notesHost = if (node === focused) null else AccessibilityNodeInfo.obtain(focused),
+                sessionHost = if (node === focused) null else AccessibilityNodeInfo.obtain(focused),
+                sessionSnapshot = matchedSessionSnapshot,
             )
         } finally {
             focused.recycle()
         }
     }
-
-    // A Galaxy can publish Samsung Keyboard as an application window while the recorder is up.
-    // Only use that observation to retain an already qualified Notes field.
-    private fun notesKeyboardPresent(): Boolean = service.windows.any {
-        it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD ||
-            (it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.root?.packageName == "com.samsung.android.honeyboard")
-    }
-
-    private fun keyboardVisible(): Boolean =
-        service.windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
 
     /**
      * Telegram drops input focus from its message box for about 70 ms when the side button's start window opens, and
@@ -1177,7 +1370,12 @@ internal class EditorTargetTracker(
      * the framework derives from its source node id. Never the window or the view id alone, so two
      * editors in one window are two keys.
      */
-    private fun fieldKey(target: TargetSnapshot): Any = FieldKey(target.windowId, target.node.hashCode())
+    private fun fieldKey(target: TargetSnapshot): Any =
+        if (target.sessionHost != null) {
+            SessionFieldKey(target.windowId, target.packageName, target.sessionHost.hashCode())
+        } else {
+            FieldKey(target.windowId, target.node.hashCode())
+        }
 
     private fun findPinnedWindowRoot(token: TargetToken): AccessibilityNodeInfo? {
         val activeRoot = service.rootInActiveWindow

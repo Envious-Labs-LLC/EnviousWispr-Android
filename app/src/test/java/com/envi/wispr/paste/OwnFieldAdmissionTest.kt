@@ -75,4 +75,16 @@ class OwnFieldAdmissionTest {
         assertTrue(screen.contains("testTagsAsResourceId = true"))
         assertTrue(screen.contains("testTag(OnboardingViewModel.PRACTICE_FIELD_ID)"))
     }
+
+    @Test fun tier2SessionsRejectOwnPackageEvenWhenPracticeFieldIsAdmittedAndRejectBlanks() {
+        assertTrue(OwnFieldAdmission.acceptsSession(self, "com.samsung.android.app.notes"))
+        assertTrue(OwnFieldAdmission.acceptsSession(self, "com.google.android.gm"))
+        assertFalse(OwnFieldAdmission.acceptsSession(self, self))
+        assertFalse(OwnFieldAdmission.acceptsSession(self, null))
+        assertFalse(OwnFieldAdmission.acceptsSession(self, ""))
+        assertFalse(OwnFieldAdmission.acceptsSession(self, "  "))
+
+        OwnFieldAdmission.admit("envious_practice_field")
+        assertFalse(OwnFieldAdmission.acceptsSession(self, self))
+    }
 }

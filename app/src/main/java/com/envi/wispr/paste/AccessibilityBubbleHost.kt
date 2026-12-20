@@ -230,8 +230,14 @@ internal class AccessibilityBubbleHost(
      */
     fun discoverOnInputStart(packageName: String?) {
         if (recordingOverlay == null || !OwnFieldAdmission.searches(service.packageName, packageName)) return
+        if (discoveryWindowId != null && discoveryAttempt > 0) cancelDiscoveryRetries()
         DebugLogger.debug(TAG, "Bubble discovery trigger=input package=$packageName")
         discoverFieldWithRetry()
+    }
+
+    /** Main thread: input finished on the keyboard pipe; re-check so stale session offers clear immediately (#668). */
+    fun onInputFinished() {
+        refresh()
     }
 
     /** On the service's history scope, after the previous stop was read: the bubble's remembered dock. */
@@ -264,7 +270,7 @@ internal class AccessibilityBubbleHost(
                     cancelDiscoveryRetries()
                     tracker.rememberedFieldKey()?.let { activateField(overlay, it) }
                 } else if (event.eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED ||
-                    SamsungNotesBody.isDiscoveryClick(event.packageName, event.className)
+                    tracker.hasLiveSessionFor(event.packageName?.toString())
                 ) {
                     // A focus that lands unremembered can be the return to an app whose editor is already
                     // focused (no fresh focus event for the editor itself): discover, and retry until it is

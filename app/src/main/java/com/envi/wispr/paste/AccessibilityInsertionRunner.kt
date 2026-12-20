@@ -377,7 +377,7 @@ internal class AccessibilityInsertionRunner(
      * place. Throws are allowed to escape: the attempt classifies them by when they happened.
      */
     private inner class ServiceEditor(private val pending: PendingInsertion) : EditorWrites {
-        override val requiresVerifiedCommit = tracker.notesConnection != null
+        override val requiresVerifiedCommit = tracker.sessionConnection != null
 
         override fun locateTarget(): TargetState? =
             tracker.withPinnedNode(requireWindowFocus = true) { node ->
@@ -425,9 +425,9 @@ internal class AccessibilityInsertionRunner(
         /** Null when eligible (and the session is captured); otherwise the SHAPE of the refusal. */
         private fun commitIneligibleReason(): String? {
             if (requiresVerifiedCommit) {
-                pending.commitSession = tracker.notesConnection
+                pending.commitSession = tracker.sessionConnection
                 return when {
-                    liveCommitSession() == null -> "original Notes session changed"
+                    liveCommitSession() == null -> "original input session changed"
                     !tracker.pinnedWindowFocused() -> "focused window differs"
                     else -> null
                 }
@@ -481,7 +481,7 @@ internal class AccessibilityInsertionRunner(
             val captured = liveCommitSession() ?: return CommitOutcome.SESSION_CHANGED
             // The last read before the write (#592): every pin proves uncached window focus so a split-screen
             // pane switch whose window event is still queued on main cannot commit into the departed pane.
-            if (if (requiresVerifiedCommit) !tracker.beginNotesCommit(captured) else !tracker.pinnedWindowFocused()) {
+            if (if (requiresVerifiedCommit) !tracker.beginSessionCommit(captured) else !tracker.pinnedWindowFocused()) {
                 return CommitOutcome.SESSION_CHANGED
             }
             captured.connection.commitText(payload, 1, null)
@@ -491,7 +491,7 @@ internal class AccessibilityInsertionRunner(
         /** The captured session, only while it is still the pipe's current one. */
         private fun liveCommitSession(): EditorInputSession.Captured? {
             val captured = pending.commitSession ?: return null
-            if (requiresVerifiedCommit && (captured !== tracker.notesConnection ||
+            if (requiresVerifiedCommit && (captured !== tracker.sessionConnection ||
                     tracker.withPinnedNode { true } != true)) return null
             val session = inputSession() ?: return null
             return captured.takeIf { session.isLive(it) }

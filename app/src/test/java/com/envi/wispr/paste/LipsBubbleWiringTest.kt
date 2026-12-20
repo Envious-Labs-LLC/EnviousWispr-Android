@@ -102,7 +102,7 @@ class LipsBubbleWiringTest {
         // emits no fresh focus event for the editor, and the editor can be exposed ~2 s late); a click just
         // re-checks without a traversal, to stay cheap (BUG 1 + phone-pass lag, 2026-09-13).
         assertTrue(branch.contains("event.eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED ||"))
-        assertTrue(branch.contains("SamsungNotesBody.isDiscoveryClick(event.packageName, event.className)"))
+        assertTrue(branch.contains("tracker.hasLiveSessionFor(event.packageName?.toString())"))
         assertTrue(branch.contains("discoverFieldWithRetry()"))
         // The click on a non-editor re-checks without a traversal, and supersedes a running check's reads.
         assertTrue(branch.contains("requestCheck(BubbleFieldCheck(revalidate = true), supersedes = true)"))
@@ -211,7 +211,7 @@ class LipsBubbleWiringTest {
         assertTrue(stillFocusedExpr.contains("inSnapshotFocus(remembered.windowId)"))
         assertTrue(stillFocusedExpr.indexOf("remembered.node.refresh()") in 0 until stillFocusedExpr.indexOf("isInFocusedWindow(remembered.windowId)"))
         assertTrue(stillFocusedExpr.contains("(editorRejection(remembered.node) == null)"))
-        assertTrue(body.contains("findFocusedEditableTarget({ windows }, inSnapshotFocus, trace = trace, liveCheck = true)"))
+        assertTrue(body.contains("findFocusedEditableTarget({ windows }, inSnapshotFocus, allowInputSession = true, sessionSnapshot = sessionSnapshot, screenBottom = screenBottom, trace = trace, liveCheck = true)"))
         assertTrue(body.contains("if (isInFocusedWindow(candidate.windowId)) {"))
         // A still-focused editor's refreshed copy goes to main, so its traits are fresh (#561 review).
         assertTrue(body.contains("val refreshed = remembered?.takeIf { stillFocused }"))
@@ -318,7 +318,7 @@ class LipsBubbleWiringTest {
         // 2026-09-13). The filter is applied during the search: the active-root shortcut is gated on
         // window focus, and the windows loop skips unfocused windows.
         // Since #561 the search takes its window list and focus question: live reads for the pin.
-        assertTrue(tracker.contains("private fun findFocusedEditableTarget(): TargetSnapshot? = findFocusedEditableTarget({ service.windows }, ::isInFocusedWindow, allowNotesBody = false)"))
+        assertTrue(tracker.contains("private fun findFocusedEditableTarget(): TargetSnapshot? = findFocusedEditableTarget({ service.windows }, ::isInFocusedWindow, allowInputSession = false)"))
         val body = PasteSources.slice(tracker, "private fun findFocusedEditableTarget(\n        windows:", "\n    }\n")
         assertTrue(body.contains("if (inFocusedWindow(root.windowId)) {"))
         assertTrue(body.contains("if (!window.isFocused) continue"))
@@ -398,5 +398,32 @@ class LipsBubbleWiringTest {
     @Test
     fun theOverlayWindowTitleIsUnchangedForTheDeviceHarness() {
         assertEquals(1, Regex("\"EnviousWispr recording controls\"").findAll(overlay).count())
+    }
+
+    @Test
+    fun finishInputClearsSessionLivenessAndAdvancesGenerationStrictlyBeforeNotifyingListeners() {
+        val inputSession = File("src/main/java/com/envi/wispr/paste/EditorInputSession.kt").readText()
+        val sessionEditor = File("src/main/java/com/envi/wispr/paste/InputSessionEditor.kt").readText()
+
+        assertTrue(service.contains(".withInputFinished {"))
+        assertTrue(service.contains("tracker.observeInputSessionChanged()"))
+        assertTrue(service.contains("bubble.onInputFinished()"))
+
+        val onFinish = inputSession.substringAfter("override fun onFinishInput()").substringBefore("\n    }")
+        assertTrue(onFinish.contains("gate.onFinish {"))
+        assertTrue(onFinish.indexOf("gate.onFinish {") < onFinish.indexOf("inputFinished()"))
+        assertTrue(inputSession.contains("gate.canCapture("))
+        assertTrue(inputSession.contains("gate.snapshot("))
+        assertTrue(inputSession.contains("gate.isLive("))
+
+        val gateFinish = sessionEditor.substringAfter("fun onFinish(").substringBefore("\n    }")
+        val clearPkg = gateFinish.indexOf("livePackage = null")
+        val bumpGen = gateFinish.indexOf("generation += 1")
+        val callback = gateFinish.indexOf("afterCleared()")
+        assertTrue(clearPkg >= 0 && bumpGen > clearPkg && callback > bumpGen)
+        val canCapture = sessionEditor.substringAfter("fun canCapture(").substringBefore("\n\n")
+        assertTrue(canCapture.contains("livePackage != null"))
+        val isLive = sessionEditor.substringAfter("fun isLive(").substringBefore("\n\n")
+        assertTrue(isLive.contains("livePackage != null"))
     }
 }

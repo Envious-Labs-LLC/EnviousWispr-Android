@@ -562,7 +562,16 @@ class PasteAccessibilityService : AccessibilityService() {
     }
 
     /** The keyboard pipe: the framework asks for it once the input method flag is set. */
-    override fun onCreateInputMethod(): InputMethod = EditorInputSession(this).withDictionaryWatch(dictionaryWatch).withInputStarted(bubble::discoverOnInputStart)
+    override fun onCreateInputMethod(): InputMethod = EditorInputSession(this)
+        .withDictionaryWatch(dictionaryWatch)
+        .withInputStarted { pkg ->
+            tracker.observeInputSessionChanged()
+            bubble.discoverOnInputStart(pkg)
+        }
+        .withInputFinished {
+            tracker.observeInputSessionChanged()
+            bubble.onInputFinished()
+        }
 
     private val editorInputSession: EditorInputSession?
         get() = inputMethod as? EditorInputSession
@@ -573,7 +582,7 @@ class PasteAccessibilityService : AccessibilityService() {
             dictionaryWatch?.onTextChanged(event)
             return
         }
-        tracker.observeNotesDeparture(event)
+        tracker.observeSessionDeparture(event)
         tracker.observeRefocusWindow(event)
         val remembered = tracker.rememberEditableTarget(event)
         bubble.updateBubbleFromEvent(event, remembered)

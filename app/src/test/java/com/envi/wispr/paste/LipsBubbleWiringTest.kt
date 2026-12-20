@@ -425,5 +425,9 @@ class LipsBubbleWiringTest {
         assertTrue(canCapture.contains("livePackage != null"))
         val isLive = sessionEditor.substringAfter("fun isLive(").substringBefore("\n\n")
         assertTrue(isLive.contains("livePackage != null"))
+
+        val companionFind = sessionEditor.substringAfter("fun find(").substringBefore("\n    }\n")
+        assertTrue(companionFind.contains("selectUniqueEditableIndex("))
+        assertTrue(companionFind.contains("isEligibleCompanionChild("))
     }
 }

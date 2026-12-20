@@ -198,11 +198,19 @@ internal object CompanionEditableNode {
         return winner
     }
 
+    fun isEligibleCompanionChild(
+        sameScope: Boolean,
+        editable: Boolean,
+        visible: Boolean,
+        matchesPinned: Boolean,
+    ): Boolean = sameScope && editable && (visible || matchesPinned)
+
     /**
      * Returns a newly obtained direct editable child belonging to ([expectedPackage],
      * [expectedWindowId]) if and only if [host] is non-editable in that scope and exposes exactly one
-     * visible editable direct child across up to [MAX_DIRECT_CHILDREN] children. Caller recycles the
-     * returned node.
+     * eligible editable direct child across up to [MAX_DIRECT_CHILDREN] children. During fresh
+     * discovery ([pinned] == null), the child must be visible; while an exact [pinned] child is held,
+     * temporary visibility masking from our overlay preserves readability. Caller recycles the returned node.
      */
     fun find(
         host: AccessibilityNodeInfo,
@@ -212,25 +220,36 @@ internal object CompanionEditableNode {
     ): AccessibilityNodeInfo? {
         if (host.isEditable) return null
         if (host.packageName?.toString() != expectedPackage || host.windowId != expectedWindowId) return null
-        val count = host.childCount
-        if (count !in 1..MAX_DIRECT_CHILDREN) return null
         var winner: AccessibilityNodeInfo? = null
-        for (i in 0 until count) {
-            val child = host.getChild(i) ?: continue
-            val matches = child.packageName?.toString() == expectedPackage &&
-                child.windowId == expectedWindowId &&
-                child.isEditable &&
-                child.isVisibleToUser
-            if (!matches) {
-                child.recycle()
-                continue
+        val selectedIndex = try {
+            selectUniqueEditableIndex(host.childCount) { i ->
+                val child = host.getChild(i) ?: return@selectUniqueEditableIndex false
+                val matches = isEligibleCompanionChild(
+                    sameScope = child.packageName?.toString() == expectedPackage && child.windowId == expectedWindowId,
+                    editable = child.isEditable,
+                    visible = child.isVisibleToUser,
+                    matchesPinned = pinned != null && child == pinned,
+                )
+                if (!matches) {
+                    child.recycle()
+                    return@selectUniqueEditableIndex false
+                }
+                if (winner != null) {
+                    child.recycle()
+                    winner?.recycle()
+                    winner = null
+                } else {
+                    winner = child
+                }
+                true
             }
-            if (winner != null) {
-                child.recycle()
-                winner.recycle()
-                return null
-            }
-            winner = child
+        } catch (t: Throwable) {
+            winner?.recycle()
+            throw t
+        }
+        if (selectedIndex == null) {
+            winner?.recycle()
+            return null
         }
         val found = winner ?: return null
         if (pinned != null && found != pinned) {

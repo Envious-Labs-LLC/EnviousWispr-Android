@@ -238,4 +238,15 @@ class InputSessionEditorTest {
         assertFalse(listenerSawNewLive)
         assertFalse(listenerSawPackageSession)
     }
+
+    @Test
+    fun companionEligibilityRequiresVisibilityOnDiscoveryButKeepsExactPinnedChildReadableWhenMasked() {
+        assertTrue(CompanionEditableNode.isEligibleCompanionChild(sameScope = true, editable = true, visible = true, matchesPinned = false))
+        assertFalse(CompanionEditableNode.isEligibleCompanionChild(sameScope = true, editable = true, visible = false, matchesPinned = false))
+
+        // Exact pinned body remains eligible when masked (`visible = false`), while non-editable or other-window nodes do not.
+        assertTrue(CompanionEditableNode.isEligibleCompanionChild(sameScope = true, editable = true, visible = false, matchesPinned = true))
+        assertFalse(CompanionEditableNode.isEligibleCompanionChild(sameScope = true, editable = false, visible = false, matchesPinned = true))
+        assertFalse(CompanionEditableNode.isEligibleCompanionChild(sameScope = false, editable = true, visible = false, matchesPinned = true))
+    }
 }

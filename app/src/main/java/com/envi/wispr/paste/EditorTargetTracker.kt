@@ -258,7 +258,6 @@ internal class EditorTargetTracker(
         val viewId: String?,
         val capturedAtMs: Long,
         val sessionHost: AccessibilityNodeInfo? = null,
-        val sessionInputType: Int? = null,
         val sessionSnapshot: SessionSnapshot? = null,
         val continuity: SessionPin? = null,
     )
@@ -631,7 +630,7 @@ internal class EditorTargetTracker(
      */
     fun rememberedFieldTraits(): FieldTraits? = offeredTarget?.let { target ->
         val nodePassword = runCatching { PasswordFieldRule.isPasswordField(target.node) }.getOrDefault(false)
-        val imePassword = target.sessionInputType?.let(PasswordFieldRule::isPasswordInputType) == true
+        val imePassword = target.sessionSnapshot?.inputType?.let(PasswordFieldRule::isPasswordInputType) == true
         FieldTraits(
             packageName = target.packageName,
             passwordField = nodePassword || imePassword,
@@ -671,7 +670,7 @@ internal class EditorTargetTracker(
             // Still focused: the refreshed copy goes to main to replace the remembered node, so the traits read
             // from it (a box toggled to a password box) are as fresh as a refresh on main used to leave them.
             val refreshed = remembered?.takeIf { stillFocused }?.let {
-                if (it.sessionHost != null) it.copy(sessionSnapshot = sessionSnapshot, sessionInputType = sessionSnapshot?.inputType ?: it.sessionInputType) else it
+                if (it.sessionHost != null) it.copy(sessionSnapshot = sessionSnapshot) else it
             }
             if (!stillFocused) remembered?.recycleNodes()
             var found: TargetSnapshot? = null
@@ -1231,7 +1230,6 @@ internal class EditorTargetTracker(
                 viewId = node.viewIdResourceName,
                 capturedAtMs = SystemClock.elapsedRealtime(),
                 sessionHost = if (node === focused) null else AccessibilityNodeInfo.obtain(focused),
-                sessionInputType = matchedSessionSnapshot?.inputType,
                 sessionSnapshot = matchedSessionSnapshot,
             )
         } finally {

@@ -47,4 +47,10 @@ internal object OwnFieldAdmission {
         if (pkg.isBlank()) return false
         return pkg != self || admittedViewId != null
     }
+
+    /** Whether an external app's input session may qualify for Tier-2 detection (never our own app). */
+    fun acceptsSession(self: String, editorPackage: String?): Boolean {
+        val pkg = editorPackage.orEmpty()
+        return pkg.isNotBlank() && pkg != self
+    }
 }

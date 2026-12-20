@@ -20,14 +20,15 @@ class PinRefocusWaitTest {
     }
 
     @Test
-    fun `the pin never waits on main, it only arms a wait after the search and the Notes exits`() {
+    fun `the pin never waits on main, it only arms a wait after the Tier 1 and Tier 2 searches`() {
         val pin = PasteSources.slice(tracker, "fun pinTarget(insertionPending: Boolean): DictationTargetPin {", "\n    }\n")
         assertFalse(tracker.contains("SystemClock.sleep("))
         assertTrue(pin.indexOf("endRefocusWait()") in 0 until pin.indexOf("pinnedTarget?.let"))
-        assertTrue(pin.contains("if (target == null && lastRejection == EditorRule.NOT_FOCUSED) {"))
+        assertTrue(pin.indexOf("allowInputSession = false") in 0 until pin.indexOf("allowInputSession = true"))
+        assertTrue(pin.contains("if (lastRejection == EditorRule.NOT_FOCUSED) {"))
         val arm = "lastTarget?.takeIf(::armRefocusWait)?.let { return pinResolvedTarget(it, \"refocused\") }"
-        assertTrue(pin.indexOf("searchedNotes) {") < pin.indexOf(arm))
-        assertTrue(pin.indexOf(arm) < pin.indexOf("clearTarget()"))
+        assertTrue(pin.indexOf("allowInputSession = true") < pin.indexOf(arm))
+        assertTrue(pin.indexOf(arm) < pin.lastIndexOf("clearTarget()"))
     }
 
     @Test
@@ -126,7 +127,7 @@ class PinRefocusWaitTest {
         val commit = PasteSources.slice(runner, "override fun commit(payload: String): CommitOutcome {", "\n        }\n")
         assertTrue(commit.contains("if ((pending.recoveryTranscriptId != null || tracker.pinnedLate) &&"))
         assertTrue(commit.indexOf("tracker.pinnedLate") < commit.indexOf("commitText("))
-        val last = commit.indexOf("if (if (requiresVerifiedCommit) !tracker.beginNotesCommit(captured) else !tracker.pinnedWindowFocused()) {")
+        val last = commit.indexOf("if (if (requiresVerifiedCommit) !tracker.beginSessionCommit(captured) else !tracker.pinnedWindowFocused()) {")
         assertTrue(last > commit.indexOf("liveCommitSession()") && last < commit.indexOf("commitText("))
         val paste = PasteSources.slice(runner, "override fun paste(", "\n        }\n")
         val guard = paste.indexOf("!tracker.pinnedWindowFocused() -> PasteOutcome.TARGET_GONE")

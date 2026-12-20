@@ -16,10 +16,15 @@ class BubbleFieldCheckTest {
 
     @Test
     fun aNotesBodyOrItsFocusHolderCanRequestDiscoveryWithoutAnOrdinaryFocusedEditor() {
-        assertTrue(SamsungNotesBody.isDiscoveryClick("com.samsung.android.app.notes", "android.widget.EditText"))
-        assertTrue(SamsungNotesBody.isDiscoveryClick("com.samsung.android.app.notes", "android.widget.ScrollView"))
-        assertFalse(SamsungNotesBody.isDiscoveryClick("com.samsung.android.app.notes", "android.widget.Button"))
-        assertFalse(SamsungNotesBody.isDiscoveryClick("com.other.editor", "android.widget.ScrollView"))
+        val gate = InputSessionGate()
+        assertFalse(gate.hasLiveSessionFor(frameworkStarted = true, packageName = "com.samsung.android.app.notes"))
+        gate.onStart("com.samsung.android.app.notes", android.text.InputType.TYPE_CLASS_TEXT)
+        assertTrue(gate.hasLiveSessionFor(frameworkStarted = true, packageName = "com.samsung.android.app.notes"))
+        assertFalse(gate.hasLiveSessionFor(frameworkStarted = true, packageName = "com.other.editor"))
+        gate.onStart("com.other.editor", android.text.InputType.TYPE_CLASS_TEXT)
+        assertTrue(gate.hasLiveSessionFor(frameworkStarted = true, packageName = "com.other.editor"))
+        gate.onStart("com.other.editor", android.text.InputType.TYPE_NULL)
+        assertFalse(gate.hasLiveSessionFor(frameworkStarted = true, packageName = "com.other.editor"))
     }
 
     @Test

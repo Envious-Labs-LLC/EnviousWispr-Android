@@ -47,6 +47,14 @@ internal object ReleaseNotes {
 
     val entries: List<ReleaseNote> = listOf(
         ReleaseNote(
+            version = "0.5.3",
+            date = "December 2026",
+            lines = listOf(
+                "The floating dictation bubble now stays visible and inserts cleanly in Samsung Notes, including notes with checklists and richer layouts.",
+                "Editor detection now handles other apps that keep text inside a container view, without showing false bubbles on non-text screens.",
+            ),
+        ),
+        ReleaseNote(
             version = "0.5.2",
             date = "December 2026",
             lines = listOf(

@@ -6,12 +6,12 @@ import org.junit.Test
 
 class ModelUpdatePromptDecisionTest {
     @Test
-    fun undecidedUntilTheCheckRanAndAShownQuestionStaysShown() {
+    fun undecidedUntilTheCheckRanThenWhetherTheQuestionIsOnScreen() {
         val decision = ModelUpdatePromptDecision()
         assertNull(decision.showsQuestion.value)
         decision.decided(shows = true)
+        assertEquals(true, decision.showsQuestion.value)
         decision.decided(shows = false)
-        assertEquals("a visit that showed the question never turns into a rating visit", true, decision.showsQuestion.value)
-        assertEquals(false, ModelUpdatePromptDecision().apply { decided(shows = false) }.showsQuestion.value)
+        assertEquals("answered: it must not hold every later visit", false, decision.showsQuestion.value)
     }
 }

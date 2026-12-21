@@ -99,18 +99,20 @@ internal object PostHogSchema {
         "app_version" to ValueRule.Shaped(LABEL_SHAPE), "app" to ValueRule.Shaped(LABEL_SHAPE),
         "environment" to ValueRule.Shaped(LABEL_SHAPE),
 
-        // dictation.terminal, dictation.refused, insertion.terminal, the api_key rows, review_prompt.requested
+        // dictation.terminal, dictation.refused, insertion.terminal, the api_key rows, review_prompt.requested, review_notice.result
         "result" to ValueRule.Closed(
             TerminalResult.entries.map { it.wire }.toSet() +
                 InsertionResultKind.entries.map { it.stored } +
                 ApiKeyTelemetry.CHANGE_RESULTS + ApiKeyTelemetry.CHECK_RESULTS +
-                com.envi.wispr.about.ReviewPromptResult.entries.map { it.wire },
+                com.envi.wispr.about.ReviewPromptResult.entries.map { it.wire } +
+                com.envi.wispr.about.RatingNoticeResult.entries.map { it.wire },
         ),
-        // dictation.terminal (a FAILED ending's name), dictation.refused, model_delivery.terminal
+        // dictation.terminal (a FAILED ending's name), dictation.refused, model_delivery.terminal, review_prompt.held
         "reason" to ValueRule.Closed(
             TerminalReason.entries.filter { it.result == TerminalResult.FAILED }.map { it.name }.toSet() +
                 AnalyticsEvent.DictationRefused.REASONS +
-                DeliveryFailureReason.entries.map { it.wire },
+                DeliveryFailureReason.entries.map { it.wire } +
+                com.envi.wispr.about.ReviewHeldReason.entries.map { it.wire },
         ),
         "asr_failure_reason" to ValueRule.Closed(AsrFailureReason.entries.map { it.name }.toSet()),
         "trigger_source" to ValueRule.Closed(TriggerSource.entries.map { it.wire }.toSet()),

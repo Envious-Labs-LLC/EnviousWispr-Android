@@ -374,8 +374,15 @@ class PostHogSchemaTest {
             val event = AnalyticsEvent.ReviewPromptRequested(result)
             assertEquals(mapOf("result" to result.wire), PayloadSanitizer.sanitizeProperties(event.properties()))
         }
+        for (reason in com.envi.wispr.about.ReviewHeldReason.entries) {
+            assertEquals(mapOf("reason" to reason.wire), PayloadSanitizer.sanitizeProperties(AnalyticsEvent.ReviewPromptHeld(reason).properties()))
+        }
         for (opened in listOf(true, false)) {
             assertEquals(mapOf("opened" to opened), PayloadSanitizer.sanitizeProperties(AnalyticsEvent.ReviewLinkOpened(opened).properties()))
+            assertEquals(mapOf("opened" to opened), PayloadSanitizer.sanitizeProperties(AnalyticsEvent.ReviewNoticeOpened(opened).properties()))
+        }
+        for (result in com.envi.wispr.about.RatingNoticeResult.entries) {
+            assertEquals(mapOf("result" to result.wire), PayloadSanitizer.sanitizeProperties(AnalyticsEvent.ReviewNoticeResult(result).properties()))
         }
     }
 

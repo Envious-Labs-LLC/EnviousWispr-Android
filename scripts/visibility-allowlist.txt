@@ -2,7 +2,9 @@
 # by class NAME may stay public (#191, REF-08): the manifest components and the WorkManager worker. Every
 # other app-only declaration is internal or private; a public member of these that names an app type
 # is refused by the compiler ("exposes internal type"), not by this file.
-app/src/main/java/com/envi/wispr/asr/AsrService.kt:AsrService  # manifest <service>, process :asr
+app/src/main/java/com/envi/wispr/about/RatingLinkActivity.kt:RatingLinkActivity  # manifest <activity>, the rating notification's tap
+app/src/main/java/com/envi/wispr/about/RatingNotice.kt:RatingNoticeWorker  # WorkManager constructs by class name
+app/src/main/java/com/envi/wispr/asr/AsrService.kt:AsrService# manifest <service>, process :asr
 app/src/main/java/com/envi/wispr/audio/AudioCaptureService.kt:AudioCaptureService  # manifest <service>, process :audio
 app/src/main/java/com/envi/wispr/dictionary/DictionaryEngineService.kt:DictionaryEngineService  # manifest <service>, process :dictionary
 app/src/main/java/com/envi/wispr/dictionary/DictionaryEditService.kt:DictionaryEditService  # manifest <service>, process :dictionaryEdit

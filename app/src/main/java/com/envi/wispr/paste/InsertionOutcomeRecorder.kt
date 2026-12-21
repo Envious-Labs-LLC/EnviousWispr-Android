@@ -50,6 +50,8 @@ internal class InsertionOutcomeRecorder(
     private val onRecoveryUncertainCleared: (Long) -> Unit = {},
     /** Non-blocking, limb-safe terminal delivery observer keyed by `takeId` (#560, #563). */
     private val onTerminal: (takeId: String, result: String) -> Unit = { _, _ -> },
+    /** The words landed and the take's row now says so (#671). On the History queue: must return at once. */
+    private val onDeliverySaved: () -> Unit = {},
 ) {
     fun record(ending: InsertionEnding) {
         val kind = InsertionResultKind.fromStored(ending.result)
@@ -66,6 +68,7 @@ internal class InsertionOutcomeRecorder(
                     // Clear the persisted uncertain marker only after Room confirms the row was updated.
                     if (updated > 0) {
                         onRecoveryUncertainCleared(recoveryId)
+                        runCatching(onDeliverySaved)
                     }
                 }
                 if (admitted == Enqueued.REJECTED) {
@@ -121,6 +124,11 @@ internal class InsertionOutcomeRecorder(
                     ) }
                         .onFailure { error -> warn("Unable to update transcript insertion result: ${error.javaClass.simpleName}") }
                         .getOrNull()
+                        .also { rows ->
+                            if (rows == 1 && (ending.result == InsertionResults.COMMITTED || ending.result == InsertionResults.PASTED)) {
+                                runCatching(onDeliverySaved)
+                            }
+                        }
                 },
                 emit = ::emit,
             )
@@ -147,6 +155,7 @@ internal class InsertionOutcomeRecorder(
             onTerminal = { takeId, result ->
                 ModelBootstrapApplication.takeDelivery(context.applicationContext).onTerminal(takeId, result)
             },
+            onDeliverySaved = { com.envi.wispr.about.RatingNotice.deliverySaved(context) },
         )
     }
 }

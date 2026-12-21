@@ -3,7 +3,9 @@ package com.envi.wispr.ui
 import android.Manifest
 import android.content.Intent
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.Settings
+import android.view.MotionEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -18,8 +20,11 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.envi.wispr.about.PlayReviewPrompt
+import com.envi.wispr.about.ReviewHeldReason
 import com.envi.wispr.about.ReviewRunLedger
-import com.envi.wispr.about.isFreshLauncherOpen
+import com.envi.wispr.about.ReviewVisit
+import com.envi.wispr.about.isRatingVisit
+import com.envi.wispr.about.isUserOpen
 import com.envi.wispr.about.openedByHomeApp
 import com.envi.wispr.settings.AppPreferences
 import com.envi.wispr.telemetry.AnalyticsEvent
@@ -37,19 +42,24 @@ import com.envi.wispr.providers.ui.PolishSettingsViewModel
 import com.envi.wispr.vocabulary.CustomTermRepository
 import com.envi.wispr.vocabulary.ui.DictionaryViewModel
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicInteger
 
 class SettingsActivity : ComponentActivity() {
     private var modelReadinessGeneration = 0L
     private var recoveryForeground: AutoCloseable? = null
-    /** This open's rating-card attempt (#611); the user's first touch or key cancels it. */
-    private var reviewAttempt: Job? = null
+    /** This visit's rating-card attempt (#611); every touch and key reaches it. */
+    private var reviewVisit: ReviewVisit? = null
+    /** Whether the user opened this instance (#671), decided once and kept with its state. */
+    private var openedByUser = false
+    private var restored = false
+    /** When this instance last stopped, on `elapsedRealtime`; null until it has. */
+    private var stoppedAtMs: Long? = null
     // One view model per feature (#218), each built from its own dependencies only.
     private val shellViewModel: EnviousWisprViewModel by viewModels {
         EnviousWisprViewModel.Factory(appPreferences = AppPreferences(applicationContext))
@@ -122,30 +132,16 @@ class SettingsActivity : ComponentActivity() {
             }
         }
 
-        // #611: Google Play's rating card, only on a fresh open from the launcher icon.
-        // Never over the unsupported-phone screen (#449): that screen is the only surface on a blocked phone.
-        if (com.envi.wispr.device.DeviceTier.current != com.envi.wispr.device.DeviceTier.BLOCKED && isFreshLauncherOpen(
-                restored = savedInstanceState != null,
-                action = intent?.action,
-                launcherCategory = intent?.hasCategory(Intent.CATEGORY_LAUNCHER) == true,
-                hasData = intent?.data != null,
-                fromRecents = (intent?.flags ?: 0) and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0,
-                fromHomeApp = { openedByHomeApp(this) },
-            )
-        ) {
-            reviewAttempt = PlayReviewPrompt.start(
-                activity = this,
-                // The same four the screen waits on (`AppUiState.loading`): never over "Preparing EnviousWispr".
-                screenReady = combine(
-                    shellViewModel.state, historyViewModel.state, dictionaryViewModel.state, readinessViewModel.state,
-                    AppUiState::screenLoaded,
-                ),
-                prefs = AppPreferences(applicationContext),
-                history = TranscriptRepository(EnviousWisprDatabase.get(applicationContext).transcriptDao()),
-                // No journal means no one reported this run's endings: hold rather than guess.
-                runWentWell = { Telemetry.journal != null && ReviewRunLedger.RUN.clean },
-            )
-        }
+        // #611, #671: what makes a later start a visit that may show Google Play's rating card.
+        restored = savedInstanceState != null
+        openedByUser = savedInstanceState?.getBoolean(STATE_OPENED_BY_USER) ?: isUserOpen(
+            action = intent?.action,
+            launcherCategory = intent?.hasCategory(Intent.CATEGORY_LAUNCHER) == true,
+            hasData = intent?.data != null,
+            fromRecents = (intent?.flags ?: 0) and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0,
+            fromHomeApp = { openedByHomeApp(this) },
+        )
+        stoppedAtMs = savedInstanceState?.takeIf { it.containsKey(STATE_STOPPED_AT) }?.getLong(STATE_STOPPED_AT)
 
         setContent {
             val shell by shellViewModel.state.collectAsStateWithLifecycle()
@@ -176,7 +172,7 @@ class SettingsActivity : ComponentActivity() {
                             onRefreshReadiness = ::refreshReadiness,
                             onShowModels = modelWorkViewModel::show,
                             onMarkWhatsNewSeen = shellViewModel::markWhatsNewSeen,
-                            onRatedOnPlay = { opened -> Telemetry.capture(AnalyticsEvent.ReviewLinkOpened(opened)) },
+                            onRatedOnPlay = ::ratedOnPlay,
                         ),
                         permissions = PermissionActions(
                             onRequestMicrophone = {
@@ -295,19 +291,70 @@ class SettingsActivity : ComponentActivity() {
 
     override fun onUserInteraction() {
         super.onUserInteraction()
-        reviewAttempt?.cancel()
-        reviewAttempt = null
+        reviewVisit?.disturbed()
+    }
+
+    /** [onUserInteraction] hears only the finger going down; a long scroll must keep the rating card waiting too. */
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        reviewVisit?.disturbed()
+        return super.dispatchTouchEvent(event)
+    }
+
+    /** Another of our screens sent the user here for something: not a visit that may ask (#671). */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        reviewVisit?.job?.cancel()
+        stoppedAtMs = SystemClock.elapsedRealtime()
     }
 
     override fun onStart() {
         super.onStart()
         recoveryForeground = com.envi.wispr.models.ModelBootstrapApplication.historyRecovery(applicationContext).foregroundStarted()
+        started.incrementAndGet()
+        reviewVisit = if (ratingVisitStarts()) startReviewVisit() else null
     }
+
+    /** The Rate button: someone just sent to the listing is not asked again for the cooldown (#671). */
+    private fun ratedOnPlay(opened: Boolean) {
+        Telemetry.capture(AnalyticsEvent.ReviewLinkOpened(opened))
+        if (!opened) return
+        lifecycleScope.launch {
+            // A failed write costs one early request, never the button.
+            runCatching { AppPreferences(applicationContext).setReviewPromptLastAskedMs(System.currentTimeMillis()) }
+        }
+    }
+
+    /** Never over the unsupported-phone screen (#449): that screen is the only surface on a blocked phone. */
+    private fun ratingVisitStarts(): Boolean =
+        com.envi.wispr.device.DeviceTier.current != com.envi.wispr.device.DeviceTier.BLOCKED &&
+            isRatingVisit(openedByUser, restored, stoppedAtMs, SystemClock.elapsedRealtime())
+
+    private fun startReviewVisit() = PlayReviewPrompt.start(
+        activity = this,
+        // The same four the screen waits on (`AppUiState.loading`): never over "Preparing EnviousWispr".
+        screenReady = combine(
+            shellViewModel.state, historyViewModel.state, dictionaryViewModel.state, readinessViewModel.state,
+            AppUiState::screenLoaded,
+        ),
+        prefs = AppPreferences(applicationContext),
+        history = TranscriptRepository(EnviousWisprDatabase.get(applicationContext).transcriptDao()),
+        // No journal means no one reported this process's endings: hold rather than guess.
+        ledger = { if (Telemetry.journal == null) ReviewHeldReason.FAILED_TAKE else ReviewRunLedger.RUN.hold },
+    )
 
     override fun onStop() {
         recoveryForeground?.close()
         recoveryForeground = null
+        stoppedAtMs = SystemClock.elapsedRealtime()
+        started.decrementAndGet()
         super.onStop()
+    }
+
+    /** Runs after [onStop], so the time just recorded is the one kept. */
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(STATE_OPENED_BY_USER, openedByUser)
+        stoppedAtMs?.let { outState.putLong(STATE_STOPPED_AT, it) }
     }
 
     override fun onResume() {
@@ -345,5 +392,14 @@ class SettingsActivity : ComponentActivity() {
             }
             if (generation == modelReadinessGeneration) readinessViewModel.updateVerifiedModels(snapshot)
         }
+    }
+
+    internal companion object {
+        private const val STATE_OPENED_BY_USER = "review_opened_by_user"
+        private const val STATE_STOPPED_AT = "review_stopped_at"
+        private val started = AtomicInteger(0)
+
+        /** The app's own screen is showing, so the rating notification waits (#671). */
+        internal val onScreen: Boolean get() = started.get() > 0
     }
 }

@@ -4,8 +4,10 @@ import com.envi.wispr.telemetry.InstallSource
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -19,7 +21,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * #611: who is asked for a Play rating, which opens may ask, and how one attempt ends. Decision and orchestration
+ * #611: who is asked for a Play rating, which visits may ask, how one waits for a quiet moment (#671), and how one attempt ends. Decision and orchestration
  * tests; Play itself is a double, so whether Google's card appears is the phone pass's question, not this file's.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -33,7 +35,7 @@ class PlayReviewPromptTest {
     private fun rows(count: Int, days: Int): List<Long> = List(count) { i -> now - 3_600_000L - (i % days) * day }
 
     private fun decide(prefs: ReviewPromptPrefs = ready, source: InstallSource = InstallSource.PLAY, rows: List<Long> = rows(10, 3), zone: ZoneId = utc) =
-        ReviewPolicy.decide(prefs, source, rows, now, zone)
+        ReviewPolicy.decide(prefs, source, rows, now, zone, ReviewUse.CARD)
 
     @Test
     fun anEstablishedPlayUserIsAsked() {
@@ -72,10 +74,10 @@ class PlayReviewPromptTest {
         val midnight = now - now % day
         val split = List(5) { midnight - 60_000L } + List(5) { midnight + 60_000L } + listOf(midnight - 3 * day)
         val nowAfter = midnight + 3_600_000L
-        assertEquals(ReviewEligibility.Ask, ReviewPolicy.decide(ready, InstallSource.PLAY, split, nowAfter, utc))
+        assertEquals(ReviewEligibility.Ask, ReviewPolicy.decide(ready, InstallSource.PLAY, split, nowAfter, utc, ReviewUse.CARD))
         assertEquals(
             ReviewEligibility.Hold(ReviewHold.TOO_FEW_DAYS),
-            ReviewPolicy.decide(ready, InstallSource.PLAY, split, nowAfter, ZoneId.of("America/New_York")),
+            ReviewPolicy.decide(ready, InstallSource.PLAY, split, nowAfter, ZoneId.of("America/New_York"), ReviewUse.CARD),
         )
     }
 
@@ -86,23 +88,39 @@ class PlayReviewPromptTest {
     }
 
     @Test
-    fun onlyAFreshOpenFromTheLauncherIconMayAsk() {
+    fun onlyAnInstanceTheUserOpenedMayEverAsk() {
         val main = android.content.Intent.ACTION_MAIN
-        fun open(restored: Boolean = false, action: String? = main, launcher: Boolean = true, data: Boolean = false, recents: Boolean = false, home: Boolean = true) =
-            isFreshLauncherOpen(restored, action, launcher, data, recents) { home }
+        fun open(action: String? = main, launcher: Boolean = true, data: Boolean = false, recents: Boolean = false, home: Boolean = true) =
+            isUserOpen(action, launcher, data, recents) { home }
         assertTrue(open())
-        assertFalse("restored or recreated", open(restored = true))
-        assertFalse("a cold return from Recents replays the launcher intent", open(recents = true))
+        assertTrue("Recents replays the launcher intent, and Android is its sender", open(recents = true, home = false))
         assertFalse("Android Settings' App info, Open sends the same intent from another app", open(home = false))
         assertFalse("explicit intents: microphone redirect, polish notice, guide return", open(action = null, launcher = false))
+        assertFalse("an explicit intent reopened from Recents", open(action = null, launcher = false, recents = true))
         assertFalse("MAIN without the launcher category", open(launcher = false))
         assertFalse("an open carrying data", open(data = true))
         var asked = false
-        isFreshLauncherOpen(false, null, false, false, false) { asked = true; true }
+        isUserOpen(null, false, false, false) { asked = true; true }
         assertFalse("the sender's extras are read only for a launcher-shaped open", asked)
         assertFalse(callerNamedReferrer(hasReferrerExtra = false, hasReferrerNameExtra = false))
         assertTrue("a sender posing as the home app", callerNamedReferrer(hasReferrerExtra = true, hasReferrerNameExtra = false))
         assertTrue(callerNamedReferrer(hasReferrerExtra = false, hasReferrerNameExtra = true))
+    }
+
+    @Test
+    fun aVisitIsAFirstOpenOrAReturnAfterFiveMinutes() {
+        val away = RATING_VISIT_AWAY_MS
+        assertEquals(TimeUnit.MINUTES.toMillis(5), away)
+        val at = 50_000_000L
+        fun visit(user: Boolean = true, restored: Boolean = false, stopped: Long? = null) = isRatingVisit(user, restored, stopped, at)
+        assertTrue("a cold open", visit())
+        assertFalse("back a moment too soon", visit(stopped = at - away + 1))
+        assertTrue("back after five minutes", visit(stopped = at - away))
+        assertTrue("back hours after the process was killed", visit(restored = true, stopped = at - 10 * away))
+        assertFalse("a rotation stops and restarts within moments", visit(restored = true, stopped = at - 40))
+        assertFalse("restored with no known stop time", visit(restored = true))
+        assertFalse("a stop time from before a reboot", visit(restored = true, stopped = at + 1))
+        assertFalse("App info, Open: neither the open nor a later return", visit(user = false) || visit(user = false, stopped = at - 10 * away))
     }
 
     /** One attempt's doubles; [run] drives it under a test dispatcher. */
@@ -112,10 +130,13 @@ class PlayReviewPromptTest {
         var history: List<Long> = rows(10, 3),
     ) {
         val reports = mutableListOf<ReviewPromptResult>()
+        val helds = mutableListOf<ReviewHeldReason>()
+        val disturbances = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+        var keyboard = false
         val reserved = mutableListOf<Long>()
         var historyReads = 0
         var foreground = true
-        var idle = true
+        var blocker: ReviewHeldReason? = null
         var detaches = 0
         var launches = 0
         var failReserve = false
@@ -136,9 +157,12 @@ class PlayReviewPromptTest {
             reserve = { if (failReserve) error("disk full"); reserved += it; onReserve() },
             gateway = { request() },
             inForeground = { foreground },
-            nothingToInterrupt = { idle },
+            blocker = { blocker },
+            keyboardOpen = { keyboard },
+            disturbances = disturbances,
             detachListeners = { detaches++; order += "detach" },
             report = { reports += it },
+            held = { helds += it },
             clock = { now },
             zone = { utc },
             io = dispatcher,
@@ -175,6 +199,10 @@ class PlayReviewPromptTest {
         val few = Rig(history = rows(3, 3))
         few.attempt(StandardTestDispatcher(testScheduler)).run()
         assertTrue(rig.reports.isEmpty() && few.reports.isEmpty() && few.reserved.isEmpty() && few.launches == 0)
+        assertTrue("a new user's visit is not worth a row", rig.helds.isEmpty() && few.helds.isEmpty())
+        val asked = Rig(prefs = ready.copy(lastAskedMs = now - day)).apply { blocker = ReviewHeldReason.BUSY }
+        asked.attempt(StandardTestDispatcher(testScheduler)).run()
+        assertTrue("nor is one in the cooldown", asked.helds.isEmpty())
     }
 
     @Test
@@ -214,6 +242,7 @@ class PlayReviewPromptTest {
         val before = Rig().apply { foreground = false }
         before.attempt(StandardTestDispatcher(testScheduler)).run()
         assertTrue(before.reports.isEmpty() && before.reserved.isEmpty())
+        assertEquals(listOf(ReviewHeldReason.NEVER_QUIET), before.helds)
 
         val duringRequest = Rig()
         duringRequest.request = { duringRequest.foreground = false; duringRequest.flow() }
@@ -230,11 +259,12 @@ class PlayReviewPromptTest {
     }
 
     @Test
-    fun anEarlierPlayRequestStillOpenIsASilentHold() = runTest {
+    fun anEarlierPlayRequestStillOpenIsAHold() = runTest {
         val rig = Rig()
         rig.request = { throw PlayRequestStillOpen() }
         rig.attempt(StandardTestDispatcher(testScheduler)).run()
-        assertTrue("Play was never asked, so no row and no cooldown", rig.reports.isEmpty() && rig.reserved.isEmpty())
+        assertTrue("Play was never asked, so no requested row and no cooldown", rig.reports.isEmpty() && rig.reserved.isEmpty())
+        assertEquals(listOf(ReviewHeldReason.PLAY_REQUEST_OPEN), rig.helds)
         assertFalse(rig.guard.get())
     }
 
@@ -251,17 +281,23 @@ class PlayReviewPromptTest {
         val rig = Rig().apply { updatePending = true }
         rig.attempt(StandardTestDispatcher(testScheduler)).run()
         assertTrue(rig.reports.isEmpty() && rig.reserved.isEmpty() && rig.launches == 0)
+        assertEquals(listOf(ReviewHeldReason.MODEL_QUESTION), rig.helds)
         assertFalse(rig.guard.get())
+
+        rig.updatePending = false
+        rig.attempt(StandardTestDispatcher(testScheduler)).run()
+        assertEquals("answered: a later visit may ask", 1, rig.launches)
     }
 
     @Test
     fun aDictationInProgressIsNeverInterrupted() = runTest {
-        val before = Rig().apply { idle = false }
+        val before = Rig().apply { blocker = ReviewHeldReason.BUSY }
         before.attempt(StandardTestDispatcher(testScheduler)).run()
-        assertTrue("a take running at the start sends nothing", before.reports.isEmpty() && before.reserved.isEmpty() && before.launches == 0)
+        assertTrue("a take running all visit asks nothing", before.reports.isEmpty() && before.reserved.isEmpty() && before.launches == 0)
+        assertEquals(listOf(ReviewHeldReason.BUSY), before.helds)
 
         val during = Rig()
-        during.request = { during.idle = false; during.flow() }
+        during.request = { during.blocker = ReviewHeldReason.BUSY; during.flow() }
         during.attempt(StandardTestDispatcher(testScheduler)).run()
         assertEquals("a take started while Play prepared: no launch", listOf(ReviewPromptResult.NOT_RESUMED), during.reports)
         assertEquals(0, during.launches)
@@ -274,7 +310,7 @@ class PlayReviewPromptTest {
         val started = CompletableDeferred<Unit>()
         rig.request = { started.complete(Unit); awaitCancellation() }
         val job = launch { rig.attempt(StandardTestDispatcher(testScheduler)).run() }
-        runCurrent()
+        advanceTimeBy(3_100); runCurrent()
         assertTrue(started.isCompleted)
         job.cancel()
         advanceUntilIdle()
@@ -289,8 +325,8 @@ class PlayReviewPromptTest {
         val gate = CompletableDeferred<Unit>()
         val slowPrefs = PlayReviewAttempt(
             readPrefs = { gate.await(); ready }, installSource = { InstallSource.PLAY }, delivered = { rig.history },
-            reserve = { rig.reserved += it }, gateway = { rig.flow() }, modelUpdateQuestion = { false }, inForeground = { true }, nothingToInterrupt = { true }, detachListeners = {},
-            report = { rig.reports += it }, clock = { now }, zone = { utc }, io = StandardTestDispatcher(testScheduler), inFlight = rig.guard,
+            reserve = { rig.reserved += it }, gateway = { rig.flow() }, modelUpdateQuestion = { false }, inForeground = { true }, blocker = { null }, keyboardOpen = { false }, disturbances = rig.disturbances, detachListeners = {},
+            report = { rig.reports += it }, held = { rig.helds += it }, clock = { now }, zone = { utc }, io = StandardTestDispatcher(testScheduler), inFlight = rig.guard,
         )
         val job = launch { slowPrefs.run() }
         runCurrent()
@@ -315,5 +351,73 @@ class PlayReviewPromptTest {
         first.join()
         assertFalse(rig.guard.get())
         assertEquals(listOf(ReviewPromptResult.LAUNCH_CALLED), rig.reports)
+    }
+
+    @Test
+    fun aTouchPostponesTheCardInsteadOfEndingTheVisit() = runTest {
+        val rig = Rig()
+        val job = launch { rig.attempt(StandardTestDispatcher(testScheduler)).run() }
+        advanceTimeBy(2_900); runCurrent()
+        rig.disturbances.tryEmit(Unit); runCurrent()
+        advanceTimeBy(2_900); runCurrent()
+        assertEquals("three quiet seconds have not passed since the touch", 0, rig.launches)
+        advanceTimeBy(200); runCurrent()
+        assertEquals(1, rig.launches)
+        job.join()
+        assertTrue(rig.helds.isEmpty())
+    }
+
+    @Test
+    fun aScreenThatFallsQuietByItselfIsAsked() = runTest {
+        val changes: List<Pair<(Rig) -> Unit, (Rig) -> Unit>> = listOf(
+            Pair({ it.blocker = ReviewHeldReason.BUSY }, { it.blocker = null }),
+            Pair({ it.keyboard = true }, { it.keyboard = false }),
+        )
+        for ((block, clear) in changes) {
+            val rig = Rig().also(block)
+            val job = launch { rig.attempt(StandardTestDispatcher(testScheduler)).run() }
+            advanceTimeBy(10_000); runCurrent()
+            assertEquals(0, rig.launches)
+            clear(rig)
+            advanceTimeBy(6_100); runCurrent()
+            assertEquals("no touch or focus change was needed", 1, rig.launches)
+            job.join()
+        }
+    }
+
+    @Test
+    fun aVisitThatNeverFallsQuietGivesUpAfterTwoMinutesWithOneReason() = runTest {
+        val rig = Rig().apply { keyboard = true }
+        val start = testScheduler.currentTime
+        rig.attempt(StandardTestDispatcher(testScheduler)).run()
+        assertEquals(120_000L, testScheduler.currentTime - start)
+        assertEquals(listOf(ReviewHeldReason.NEVER_QUIET), rig.helds)
+        assertTrue(rig.reports.isEmpty() && rig.reserved.isEmpty())
+    }
+
+    @Test
+    fun leavingWhileWaitingReportsWhatWasInTheWayElseThatTheyLeft() = runTest {
+        for (blocker in listOf(null, ReviewHeldReason.OTHER_SERVICE, ReviewHeldReason.FAILED_TAKE)) {
+            val rig = Rig().also { it.blocker = blocker }
+            val job = launch { rig.attempt(StandardTestDispatcher(testScheduler)).run() }
+            advanceTimeBy(1_000); runCurrent()
+            job.cancel()
+            advanceUntilIdle()
+            assertEquals(listOf(blocker ?: ReviewHeldReason.LEFT_EARLY), rig.helds)
+            assertTrue(rig.reports.isEmpty() && rig.reserved.isEmpty())
+            assertFalse(rig.guard.get())
+        }
+    }
+
+    @Test
+    fun aTouchEndsAnAttemptOnlyOncePlayWasAsked() = runTest {
+        var asking = false
+        val job = launch { awaitCancellation() }
+        val visit = ReviewVisit(job, { asking }, MutableSharedFlow(extraBufferCapacity = 1))
+        visit.disturbed()
+        assertFalse(job.isCancelled)
+        asking = true
+        visit.disturbed()
+        assertTrue(job.isCancelled)
     }
 }

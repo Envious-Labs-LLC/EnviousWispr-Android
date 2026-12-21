@@ -122,7 +122,7 @@ Play Console, same day: 2 ratings all time, none in the last 28 days.
 |---|---|
 | Tapping the icon with the app already open reaches `onStart` with no new intent | `SettingsActivity` declares no `launchMode` (`AndroidManifest.xml:55-63`). NOT YET EXECUTED: run on the emulator first in chunk 1 |
 | `onSaveInstanceState` (external) runs after `onStop` | Platform contract from API 28; our floor is 33 |
-| The delivery observer runs only in the main process | `takeDelivery` callers: `DictationSessionService`, `InsertionOutcomeRecorder`, `OnboardingViewModel`. Component processes to be re-checked in chunk 2 |
+| The delivery observer runs only in the main process | `takeDelivery` callers: `DictationSessionService`, `InsertionOutcomeRecorder`, `OnboardingViewModel`. Re-checked 2026-12-21: the session and accessibility services declare no `android:process` |
 | Samsung's launcher passes the home-app check | Samsung devices are among the 4 `launch_called` rows |
 
 ## 3. Design
@@ -143,11 +143,11 @@ Everything else is not a visit and sends nothing.
 ### 3.2 Waiting for a quiet moment
 The attempt starts at a visit's `onStart` and is cancelled at `ON_PAUSE`. Once the screen is loaded and usage allows
 asking, it needs one continuous 3-second window in which the window has focus, the keyboard is closed,
-`nothingToInterrupt` is true and there was no touch or key.
+`blocker` returns null and there was no touch or key.
 
 All of these are re-read when a window ends, and a failed window starts the next one. So a take, insertion or History
 recovery that finishes with the screen untouched is picked up within 3 seconds. A touch, key or focus change restarts
-the window at once. The wait ends 2 minutes into the visit, so it checks at most about 40 times and never in the
+the window at once. The wait ends 2 minutes after it began, so it checks at most about 40 times and never in the
 background.
 
 **Model question.** `ModelUpdatePromptDecision` latches true for the activity today, which would block every later
@@ -226,7 +226,7 @@ delivery observer, is simpler to reach but reads one row short.
 
 | Item | Means now |
 |---|---|
-| `ReviewRunLedger.clean` | "Nothing failed in the last 24 hours of this process, and no completed take is undelivered", not "nothing ever failed in this process" |
+| `ReviewRunLedger.hold` (was `clean`) | Null means "nothing failed in the last 24 hours of this process, and no completed take is undelivered", not "nothing ever failed in this process" |
 | `review_prompt_last_asked_ms` | Last time any route asked or opened the listing, not only the card |
 | `rating_notice_used` (proposed) | Boolean. Absent means never considered. True means posted, or due while notifications were off |
 | `ModelUpdatePromptDecision` | Checked, plus whether the dialog is visible now, not "a question was shown in this activity" |
@@ -302,8 +302,8 @@ Room is unchanged. Data Safety is unchanged: the three rows are the already decl
   Rate button writes the cooldown.
 - `app/src/main/java/com/envi/wispr/telemetry/AnalyticsEvent.kt`: the three rows.
 - `app/src/main/java/com/envi/wispr/telemetry/PostHogSchema.kt`: their closed values.
-- `app/src/main/java/com/envi/wispr/telemetry/PayloadSanitizer.kt`: their keys.
 - `app/src/main/AndroidManifest.xml`: `RatingLinkActivity`.
+- `scripts/visibility-allowlist.txt`: the two classes Android constructs by name.
 - Local `.claude/knowledge/telemetry.md`: the rows table.
 
 Estimate: about 350 production lines in 12 files. One PR, two chunks: (1) visit, wait, ledger and `held`; (2) the
@@ -345,12 +345,10 @@ work item whose class is gone fails without effect on the user.
 
 ## 13. Ship criteria specific to THIS change
 
-**Target:** Pass if at least 25 distinct external Android installation IDs have a card dispatch (`review_prompt.requested`
-with `launch_called`) or a posted notice (`review_notice.result` with `posted`) on a public build containing #671,
-within 30 days of its release | Verify: PostHog query with the test-install exclusions of
-`.claude/knowledge/telemetry.md` RULE: customer-counts-exclude-test-installs applied across all events
+**Target:** >= 25 distinct external Android installation IDs asked within 30 days of public release | Verify: `SELECT uniq(distinct_id) FROM events WHERE properties.app = 'enviouswispr-android' AND ((event = 'review_prompt.requested' AND properties.result = 'launch_called') OR (event = 'review_notice.result' AND properties.result = 'posted'))`
 
-Report card dispatches, notice posts, their distinct union and successful notice taps separately. Compare new Play
+Run it in PostHog over the public builds containing #671, with the test-install exclusions of
+`.claude/knowledge/telemetry.md` RULE: customer-counts-exclude-test-installs applied across all events. Report card dispatches, notice posts, their distinct union and successful notice taps separately. Compare new Play
 Console ratings with the 30 days before release. Neither count proves the request was seen.
 
 - [ ] Coming back to the app after a break can bring up Google's card once the screen is left alone.

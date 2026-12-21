@@ -1,5 +1,7 @@
 package com.envi.wispr.paste
 
+import com.envi.wispr.about.RatingLinkActivity
+import com.envi.wispr.about.RatingNoticeWorker
 import com.envi.wispr.feedback.FeedbackDeliveryWorker
 import com.envi.wispr.asr.AsrService
 import com.envi.wispr.dictionary.DictionaryEngineService
@@ -52,7 +54,7 @@ class ComponentMemberVisibilityTest {
         ModelDeliveryCancelReceiver::class.java, ModelDeliveryWorker::class.java, PasteAccessibilityService::class.java,
         PolishService::class.java, DictationTileService::class.java, AccessibilityGuideActivity::class.java,
         DictationSessionService::class.java, QuickAddWordActivity::class.java, SettingsActivity::class.java, VoiceInputActivity::class.java,
-        SilenceVadService::class.java, FeedbackDeliveryWorker::class.java,
+        SilenceVadService::class.java, FeedbackDeliveryWorker::class.java, RatingLinkActivity::class.java, RatingNoticeWorker::class.java,
     )
 
     /** Every superclass and interface up the chain, so an override of a grandparent's method is recognised. */

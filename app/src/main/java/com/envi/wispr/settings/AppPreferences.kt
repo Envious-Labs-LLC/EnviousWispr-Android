@@ -296,6 +296,7 @@ internal class AppPreferences internal constructor(
         com.envi.wispr.about.ReviewPromptPrefs(
             onboardingComplete = preferences[Keys.ONBOARDING_COMPLETE] ?: false,
             lastAskedMs = preferences[Keys.REVIEW_PROMPT_LAST_ASKED_MS],
+            noticeUsed = preferences[Keys.RATING_NOTICE_USED] ?: false,
         )
     } catch (cancelled: CancellationException) {
         throw cancelled
@@ -303,7 +304,27 @@ internal class AppPreferences internal constructor(
         null
     }
 
-    /** Reserves the Play rating prompt's 90-day cooldown before Play is asked to show its card (#611). */
+    /**
+     * Takes the one rating notification (#671): true for the single caller that may act on it. With [posting] it also
+     * starts the shared 90-day cooldown, and is refused while one runs; without, the card may still ask.
+     */
+    suspend fun claimRatingNotice(nowMs: Long, posting: Boolean): Boolean {
+        var won = false
+        dataStore.edit {
+            val held = posting && com.envi.wispr.about.ReviewPolicy.coolingDown(it[Keys.REVIEW_PROMPT_LAST_ASKED_MS], nowMs)
+            won = it[Keys.RATING_NOTICE_USED] != true && !held
+            if (won) {
+                it[Keys.RATING_NOTICE_USED] = true
+                if (posting) it[Keys.REVIEW_PROMPT_LAST_ASKED_MS] = nowMs
+            }
+        }
+        return won
+    }
+
+    /**
+     * Starts the rating requests' shared 90-day cooldown (#611, #671): before Play is asked to show its card, and once
+     * the user has opened the Play listing to rate.
+     */
     suspend fun setReviewPromptLastAskedMs(nowMs: Long) {
         dataStore.edit { it[Keys.REVIEW_PROMPT_LAST_ASKED_MS] = nowMs }
     }
@@ -489,6 +510,7 @@ internal class AppPreferences internal constructor(
         val ONBOARDING_DISMISSED = booleanPreferencesKey("onboarding_dismissed")
         val LAST_SEEN_WHATS_NEW_VERSION = stringPreferencesKey("last_seen_whats_new_version")
         val REVIEW_PROMPT_LAST_ASKED_MS = longPreferencesKey("review_prompt_last_asked_ms")
+        val RATING_NOTICE_USED = booleanPreferencesKey("rating_notice_used")
         val SPEECH_PROCESSING = stringPreferencesKey("speech_processing")
         val DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
         val THEME_MODE = stringPreferencesKey("theme_mode")

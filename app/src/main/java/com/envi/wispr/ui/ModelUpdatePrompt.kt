@@ -46,15 +46,15 @@ internal object ModelUpdatePromptCopy {
 }
 
 /**
- * This screen's model-update decision (#611): null until [ModelUpdatePrompt] has checked, then whether it shows its
- * question this visit. The one answer the rating card waits on, so the two never meet; scoped to the activity.
+ * This screen's model-update question (#611): null until [ModelUpdatePrompt] has checked, then whether the question is on
+ * screen now (#671). The rating card waits on it, so the two never meet in one visit; scoped to the activity.
  */
 internal class ModelUpdatePromptDecision : ViewModel() {
     private val state = MutableStateFlow<Boolean?>(null)
     val showsQuestion: StateFlow<Boolean?> = state.asStateFlow()
 
     fun decided(shows: Boolean) {
-        if (state.value != true) state.value = shows
+        state.value = shows
     }
 }
 
@@ -89,8 +89,12 @@ internal fun ModelUpdatePrompt() {
         decision.decided(shows = content != null)
     }
     val shown = content ?: return
-    fun answer(downloadNow: Boolean) {
+    fun close() {
         content = null
+        decision.decided(shows = false)
+    }
+    fun answer(downloadNow: Boolean) {
+        close()
         ModelDeliveryWorker.launch {
             if (downloadNow) ModelDownloadPolicy.allowMobileData(context, shown.model)
             else preferences.answerUpdatePrompt(ModelDownloadPolicy.revisionKey(shown.model), downloadNow = false)
@@ -100,7 +104,7 @@ internal fun ModelUpdatePrompt() {
     }
     AlertDialog(
         // Dismissed without an answer: the Wi-Fi-only download stays queued and the prompt returns next time.
-        onDismissRequest = { content = null },
+        onDismissRequest = ::close,
         title = { Text(shown.title) },
         text = { Text(shown.body) },
         confirmButton = { TextButton(onClick = { answer(downloadNow = true) }) { Text("Download now") } },

@@ -7,6 +7,8 @@ import android.content.pm.PackageManager
 import android.view.ViewTreeObserver
 import android.view.accessibility.AccessibilityManager
 import androidx.activity.ComponentActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.LifecycleEventObserver
@@ -26,9 +28,11 @@ import com.google.android.play.core.review.ReviewManager
 import com.google.android.play.core.review.ReviewManagerFactory
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.Job
@@ -47,11 +51,12 @@ import kotlin.coroutines.resumeWithException
 /*
  * Google Play's rating card for established users (#611; plan docs/feature-requests/issue-611-2026-12-04-play-in-app-review.md).
  * The card needs one of our activities in front, and a dictation ends while another app is, so it is asked for only
- * when the user opens EnviousWispr from its launcher icon. Nothing of ours appears around Google's card.
+ * when the user opens EnviousWispr or comes back to it (#671, [isRatingVisit]) and then leaves it quiet. Nothing of
+ * ours appears around Google's card.
  */
 
 /** The stored inputs, read once per attempt by `AppPreferences.readReviewPromptPrefs`. */
-internal data class ReviewPromptPrefs(val onboardingComplete: Boolean, val lastAskedMs: Long?)
+internal data class ReviewPromptPrefs(val onboardingComplete: Boolean, val lastAskedMs: Long?, val noticeUsed: Boolean = false)
 
 /** Why an open does not ask. Holds are the normal case and send nothing. */
 internal enum class ReviewHold { ONBOARDING, NOT_PLAY, ASKED_RECENTLY, TOO_FEW_DICTATIONS, TOO_FEW_DAYS }
@@ -70,19 +75,37 @@ internal enum class ReviewPromptResult(val wire: String) {
     LAUNCH_FAILED("launch_failed"),
 }
 
+/** Why a visit by an established user who could be asked ended without asking Play (`review_prompt.held` `reason`, #671). */
+internal enum class ReviewHeldReason(val wire: String) {
+    LEFT_EARLY("left_early"),
+    NEVER_QUIET("never_quiet"),
+    OTHER_SERVICE("other_service"),
+    FAILED_TAKE("failed_take"),
+    BUSY("busy"),
+    MODEL_QUESTION("model_question"),
+    PLAY_REQUEST_OPEN("play_request_open"),
+}
+
+/** How much delivered use each way of asking needs, on that many separate local days. */
+internal enum class ReviewUse(val minCompleted: Int, val minDays: Int) {
+    CARD(10, 3),
+    NOTICE(20, 5),
+}
+
 internal object ReviewPolicy {
 
-    const val MIN_COMPLETED = 10
-    const val MIN_DAYS = 3
     val COOLDOWN_MS: Long = TimeUnit.DAYS.toMillis(90)
 
-    /** The checks that need no History read. A [ReviewPromptPrefs.lastAskedMs] later than now holds (clock moved back). */
+    /** Whether someone asked at [lastAskedMs] must still be left alone. A time later than now holds (clock moved back). */
+    fun coolingDown(lastAskedMs: Long?, nowMs: Long): Boolean =
+        lastAskedMs != null && (lastAskedMs > nowMs || nowMs - lastAskedMs < COOLDOWN_MS)
+
+    /** The checks that need no History read. */
     fun gate(prefs: ReviewPromptPrefs, source: InstallSource, nowMs: Long): ReviewHold? {
-        val lastAsked = prefs.lastAskedMs
         return when {
             !prefs.onboardingComplete -> ReviewHold.ONBOARDING
             source != InstallSource.PLAY -> ReviewHold.NOT_PLAY
-            lastAsked != null && (lastAsked > nowMs || nowMs - lastAsked < COOLDOWN_MS) -> ReviewHold.ASKED_RECENTLY
+            coolingDown(prefs.lastAskedMs, nowMs) -> ReviewHold.ASKED_RECENTLY
             else -> null
         }
     }
@@ -91,7 +114,7 @@ internal object ReviewPolicy {
      * [completedAtMs] is when each delivered dictation was made. Rows dated after [nowMs] are ignored; days are
      * local dates in [zone].
      */
-    fun decide(prefs: ReviewPromptPrefs, source: InstallSource, completedAtMs: List<Long>, nowMs: Long, zone: ZoneId): ReviewEligibility {
+    fun decide(prefs: ReviewPromptPrefs, source: InstallSource, completedAtMs: List<Long>, nowMs: Long, zone: ZoneId, need: ReviewUse): ReviewEligibility {
         gate(prefs, source, nowMs)?.let { return ReviewEligibility.Hold(it) }
         // One pass that stops once both thresholds are met, so a long History costs no more than it must.
         var count = 0
@@ -99,32 +122,44 @@ internal object ReviewPolicy {
         for (createdAtMs in completedAtMs) {
             if (createdAtMs > nowMs) continue
             count++
-            if (days.size < MIN_DAYS) days += Instant.ofEpochMilli(createdAtMs).atZone(zone).toLocalDate()
-            if (count >= MIN_COMPLETED && days.size >= MIN_DAYS) return ReviewEligibility.Ask
+            if (days.size < need.minDays) days += Instant.ofEpochMilli(createdAtMs).atZone(zone).toLocalDate()
+            if (count >= need.minCompleted && days.size >= need.minDays) return ReviewEligibility.Ask
         }
-        return ReviewEligibility.Hold(if (count < MIN_COMPLETED) ReviewHold.TOO_FEW_DICTATIONS else ReviewHold.TOO_FEW_DAYS)
+        return ReviewEligibility.Hold(if (count < need.minCompleted) ReviewHold.TOO_FEW_DICTATIONS else ReviewHold.TOO_FEW_DAYS)
     }
 }
 
 /**
- * Only a fresh open from the launcher icon may ask. Every other way into the app (the microphone redirect, the
- * polish notice, the accessibility guide's return) is an explicit intent with no action, a restored or recreated
- * activity has saved state, and a cold return from Recents replays the launcher intent with
- * `FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY`, which [fromRecents] carries. The same launcher intent sent by Android
- * Settings ("App info, Open") or another app is not a launcher open: [fromHomeApp] carries [openedByHomeApp].
+ * Whether the user opened this instance themselves: from the launcher icon, or from Recents, which replays the launcher
+ * intent with `FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY` ([fromRecents]). Every other way in (the microphone redirect, the
+ * polish notice, the accessibility guide's return) is an explicit intent with no action. The same launcher intent sent
+ * by Android Settings ("App info, Open") or another app does not count: [fromHomeApp] carries [openedByHomeApp].
  */
-internal fun isFreshLauncherOpen(
-    restored: Boolean,
+internal fun isUserOpen(
     action: String?,
     launcherCategory: Boolean,
     hasData: Boolean,
     fromRecents: Boolean,
     /** Asked last, only for an open that already looks like a launcher tap: it reads the sender's extras. */
     fromHomeApp: () -> Boolean,
-): Boolean = !restored && !fromRecents && action == Intent.ACTION_MAIN && launcherCategory && !hasData && fromHomeApp()
+): Boolean = action == Intent.ACTION_MAIN && launcherCategory && !hasData && (fromRecents || fromHomeApp())
+
+/** Time away that makes coming back a new visit rather than a pause. */
+internal val RATING_VISIT_AWAY_MS: Long = TimeUnit.MINUTES.toMillis(5)
 
 /**
- * The rating card's install source: Play only when Play both is the installer of record and started the install.
+ * Whether a start of the app's screen is a visit that may ask (#671): the first start of an instance the user opened,
+ * or a return to one after [RATING_VISIT_AWAY_MS]. Times are `elapsedRealtime`; a [stoppedAtMs] later than [nowMs] is
+ * from before a reboot and does not count. Null means this instance never stopped, or its state was not kept.
+ */
+internal fun isRatingVisit(openedByUser: Boolean, restored: Boolean, stoppedAtMs: Long?, nowMs: Long): Boolean = when {
+    !openedByUser -> false
+    stoppedAtMs == null -> !restored
+    else -> nowMs - stoppedAtMs >= RATING_VISIT_AWAY_MS
+}
+
+/**
+ * The rating requests' install source: Play only when Play both is the installer of record and started the install.
  * The installer of record can be set by hand (`adb install -i com.android.vending`) without Play doing anything;
  * the initiating installer cannot. Telemetry keeps its own classification ([InstallSource.of]).
  */
@@ -133,7 +168,7 @@ internal fun reviewInstallSource(installer: String?, initiator: String?): Instal
     return if (recorded == InstallSource.PLAY && initiator != PLAY_STORE_PACKAGE) InstallSource.OTHER else recorded
 }
 
-private fun reviewInstallSource(context: android.content.Context): InstallSource = try {
+internal fun reviewInstallSource(context: android.content.Context): InstallSource = try {
     val info = context.packageManager.getInstallSourceInfo(context.packageName)
     reviewInstallSource(info.installingPackageName, info.initiatingPackageName)
 } catch (_: Exception) {
@@ -189,7 +224,8 @@ internal fun interface ReviewGateway {
 }
 
 /**
- * One attempt, from the stored inputs to Play's card. Runs on the main thread; reads hop to [io]. A cancellation
+ * One attempt, from the stored inputs to Play's card. Runs on the main thread; reads hop to [io]. An established
+ * user's attempt waits for a quiet moment, then asks; ending without asking reports one `held` reason. A cancellation
  * after the request started reports `not_resumed` once. The guard is released exactly once, here, never by Play.
  */
 internal class PlayReviewAttempt(
@@ -205,25 +241,36 @@ internal class PlayReviewAttempt(
     private val gateway: ReviewGateway,
     private val inForeground: () -> Boolean,
     /**
-     * True when every take of this process run went well ([ReviewRunLedger], #611), no dictation is starting, recording or
-     * processing, no insertion (a History retry included) is
-     * waiting for its editor, no dictionary Undo notice is on screen, no earlier recording is being recovered, and no assistive service but ours is on
-     * (its actions reach no touch callback, so its users are never asked): the card never lands on a take, a
-     * delivery, another of our surfaces, or someone at work.
+     * What the card would land on, or null: a recent failed take ([ReviewRunLedger]), a dictation, delivery, Undo
+     * notice or recording recovery in progress, or an assistive service but ours (its actions reach no touch
+     * callback, so its users are never asked).
      */
-    private val nothingToInterrupt: () -> Boolean,
+    private val blocker: () -> ReviewHeldReason?,
+    private val keyboardOpen: () -> Boolean,
+    /** Each touch, key and window-focus change while the attempt waits. */
+    private val disturbances: Flow<Unit>,
     private val detachListeners: () -> Unit,
     private val report: (ReviewPromptResult) -> Unit,
+    private val held: (ReviewHeldReason) -> Unit,
     private val clock: () -> Long = System::currentTimeMillis,
     private val zone: () -> ZoneId = ZoneId::systemDefault,
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val inFlight: AtomicBoolean = IN_FLIGHT,
     private val requestTimeoutMs: Long = REQUEST_TIMEOUT_MS,
 ) {
+    /** True from the moment the wait succeeds and Play is asked: from then on a touch or a focus loss ends the attempt instead of postponing it. */
+    var asking = false
+        private set
+
     suspend fun run() {
         if (!inFlight.compareAndSet(false, true)) return
         var reported = false
-        var requestStarted = false
+        var established = false
+        fun hold(reason: ReviewHeldReason) {
+            if (reported) return
+            reported = true
+            held(reason)
+        }
         fun send(result: ReviewPromptResult) {
             if (reported) return
             reported = true
@@ -237,23 +284,26 @@ internal class PlayReviewAttempt(
             if (ReviewPolicy.gate(prefs, source, nowMs) != null) return
             // The read and the day count both run off the main thread.
             val eligibility = try {
-                if (modelUpdateQuestion()) return
-                withContext(io) { ReviewPolicy.decide(prefs, source, delivered(nowMs), nowMs, zoneId) }
+                withContext(io) { ReviewPolicy.decide(prefs, source, delivered(nowMs), nowMs, zoneId, ReviewUse.CARD) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
                 return
             }
             if (eligibility != ReviewEligibility.Ask) return
-            if (!inForeground() || !nothingToInterrupt()) return
-            requestStarted = true
+            established = true
+            waitForQuiet()?.let {
+                hold(it)
+                return
+            }
             val flow = try {
                 withTimeoutOrNull(requestTimeoutMs) { gateway.request() }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: PlayRequestStillOpen) {
-                // Play was not asked: an earlier request is still open. A hold, so no row (one request, one row).
-                requestStarted = false
+                // Play was not asked: an earlier request is still open. A hold, never a `requested` row.
+                asking = false
+                hold(ReviewHeldReason.PLAY_REQUEST_OPEN)
                 return
             } catch (_: Exception) {
                 null
@@ -263,7 +313,7 @@ internal class PlayReviewAttempt(
                 return
             }
             // Play may have taken seconds: a take or a departure since then ends the attempt before any cooldown is spent.
-            if (!inForeground() || !nothingToInterrupt()) {
+            if (!inForeground() || blocker() != null) {
                 send(ReviewPromptResult.NOT_RESUMED)
                 return
             }
@@ -276,7 +326,7 @@ internal class PlayReviewAttempt(
                 return
             }
             // From here to the launch call nothing suspends, so no cancellation can land between check and launch.
-            if (!inForeground() || !nothingToInterrupt()) {
+            if (!inForeground() || blocker() != null) {
                 send(ReviewPromptResult.NOT_RESUMED)
                 return
             }
@@ -289,7 +339,7 @@ internal class PlayReviewAttempt(
             }
             send(if (launched) ReviewPromptResult.LAUNCH_CALLED else ReviewPromptResult.LAUNCH_FAILED)
         } catch (cancelled: CancellationException) {
-            if (requestStarted) send(ReviewPromptResult.NOT_RESUMED)
+            if (asking) send(ReviewPromptResult.NOT_RESUMED) else if (established) hold(blocker() ?: ReviewHeldReason.LEFT_EARLY)
             throw cancelled
         } finally {
             detachListeners()
@@ -297,78 +347,120 @@ internal class PlayReviewAttempt(
         }
     }
 
+    /**
+     * Null once [QUIET_MS] passed with no disturbance and nothing in the way. Conditions are read when each window ends,
+     * so a take or recovery that finishes with the screen untouched is noticed too. Otherwise why the visit never asks.
+     */
+    private suspend fun waitForQuiet(): ReviewHeldReason? {
+        var outcome: ReviewHeldReason? = null
+        val ended = withTimeoutOrNull(MAX_WAIT_MS) {
+            while (true) {
+                if (modelUpdateQuestion()) {
+                    outcome = ReviewHeldReason.MODEL_QUESTION
+                    break
+                }
+                val undisturbed = withTimeoutOrNull(QUIET_MS) { disturbances.first() } == null
+                if (undisturbed && !modelUpdateQuestion() && inForeground() && !keyboardOpen() && blocker() == null) {
+                    asking = true // Here, with the checks: a touch from now on ends the attempt.
+                    break
+                }
+            }
+            true
+        }
+        return if (ended == null) blocker() ?: ReviewHeldReason.NEVER_QUIET else outcome
+    }
+
     companion object {
         /** One attempt at a time per process; never a permanent latch. */
         private val IN_FLIGHT = AtomicBoolean(false)
         const val REQUEST_TIMEOUT_MS = 5_000L
+        const val QUIET_MS = 3_000L
+        const val MAX_WAIT_MS = 120_000L
     }
 }
 
-/** The Android side: when an attempt starts, what cancels it, and Play itself. Holds no state between opens. */
-internal object PlayReviewPrompt {
-    private const val GRACE_MS = 1_500L
+/** One visit's running attempt. [disturbed] is called on the main thread for every touch and key in the app. */
+internal class ReviewVisit(val job: Job, private val asking: () -> Boolean, private val disturbances: MutableSharedFlow<Unit>) {
+    /** Postpones an attempt that is still waiting; ends one that has asked Play, so the card never lands on someone busy. */
+    fun disturbed() {
+        if (asking()) job.cancel() else disturbances.tryEmit(Unit)
+    }
+}
 
+/** The Android side: when an attempt starts, what postpones or cancels it, and Play itself. Holds no state between visits. */
+internal object PlayReviewPrompt {
     /**
-     * Starts one attempt for this open once [screenReady] first reports true (the screen past its loading view). The first pause from the moment it
-     * starts, or the first window-focus loss from the moment it starts, cancels it for good; returning does not
-     * restart it. The caller cancels the returned job on the user's first touch or key in the app: someone busy
-     * (typing a History search, say) is never interrupted, and before the cooldown is reserved that costs nothing.
+     * Starts one attempt for this visit once [screenReady] first reports true (the screen past its loading view). The
+     * first pause ends it for good. A touch, key or window-focus change postpones it until Play is asked and ends it
+     * afterwards; before the cooldown is reserved that costs nothing.
      */
     fun start(
         activity: ComponentActivity,
         screenReady: Flow<Boolean>,
         prefs: AppPreferences,
         history: TranscriptRepository,
-        runWentWell: () -> Boolean,
-    ): Job =
-        activity.lifecycleScope.launch {
-            val accessibility = activity.getSystemService(AccessibilityManager::class.java)
-            val job = coroutineContext[Job] ?: return@launch
-            val pause = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_PAUSE) job.cancel() }
-            val focus = ViewTreeObserver.OnWindowFocusChangeListener { focused -> if (!focused) job.cancel() }
-            var focusObserver: ViewTreeObserver? = null
-            var attached = true
-            val detach = {
-                if (attached) {
-                    attached = false
-                    activity.lifecycle.removeObserver(pause)
-                    // A listener added before the view attached moves to the live observer, and the old one dies.
-                    val live = focusObserver?.takeIf { it.isAlive } ?: activity.window.decorView.viewTreeObserver
-                    if (focusObserver != null && live.isAlive) live.removeOnWindowFocusChangeListener(focus)
+        ledger: () -> ReviewHeldReason?,
+    ): ReviewVisit {
+        val disturbances = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+        val accessibility = activity.getSystemService(AccessibilityManager::class.java)
+        var detach = {}
+        val attempt = PlayReviewAttempt(
+            readPrefs = prefs::readReviewPromptPrefs,
+            installSource = { reviewInstallSource(activity) },
+            delivered = history::deliveredCreatedAtMs,
+            modelUpdateQuestion = {
+                ViewModelProvider(activity)[ModelUpdatePromptDecision::class.java].showsQuestion.first { it != null } == true
+            },
+            reserve = prefs::setReviewPromptLastAskedMs,
+            gateway = playReviewGateway({ ReviewManagerFactory.create(activity.applicationContext) }, activity),
+            inForeground = { isForeground(activity) },
+            blocker = {
+                when {
+                    accessibility == null || assistiveServiceOn(accessibility, activity) -> ReviewHeldReason.OTHER_SERVICE
+                    RecordingOverlayState.snapshots.value.phase != RecordingOverlayState.Phase.IDLE ||
+                        PasteAccessibilityService.insertionPending ||
+                        PasteAccessibilityService.undoNoticeShowing ||
+                        ModelBootstrapApplication.historyRecovery(activity.applicationContext).busy -> ReviewHeldReason.BUSY
+                    else -> ledger()
                 }
-            }
-            // Both from the start: a pause, or a focus loss (the notification shade takes focus without a pause), while
-            // the shell loads ends this visit's attempt.
-            activity.lifecycle.addObserver(pause)
-            focusObserver = activity.window.decorView.viewTreeObserver.also { it.addOnWindowFocusChangeListener(focus) }
+            },
+            keyboardOpen = {
+                ViewCompat.getRootWindowInsets(activity.window.decorView)?.isVisible(WindowInsetsCompat.Type.ime()) == true
+            },
+            disturbances = disturbances,
+            detachListeners = { detach() },
+            report = { Telemetry.capture(AnalyticsEvent.ReviewPromptRequested(it)) },
+            held = { Telemetry.capture(AnalyticsEvent.ReviewPromptHeld(it)) },
+        )
+        val job = activity.lifecycleScope.launch(start = CoroutineStart.LAZY) {
             try {
                 screenReady.first { it }
-                delay(GRACE_MS)
-                PlayReviewAttempt(
-                    readPrefs = prefs::readReviewPromptPrefs,
-                    installSource = { reviewInstallSource(activity) },
-                    delivered = history::deliveredCreatedAtMs,
-                    modelUpdateQuestion = {
-                        ViewModelProvider(activity)[ModelUpdatePromptDecision::class.java].showsQuestion.first { it != null } == true
-                    },
-                    reserve = prefs::setReviewPromptLastAskedMs,
-                    gateway = playReviewGateway({ ReviewManagerFactory.create(activity.applicationContext) }, activity),
-                    inForeground = { isForeground(activity) },
-                    nothingToInterrupt = {
-                        runWentWell() &&
-                            accessibility != null && !assistiveServiceOn(accessibility, activity) &&
-                            RecordingOverlayState.snapshots.value.phase == RecordingOverlayState.Phase.IDLE &&
-                            !PasteAccessibilityService.insertionPending &&
-                            !PasteAccessibilityService.undoNoticeShowing &&
-                            !ModelBootstrapApplication.historyRecovery(activity.applicationContext).busy
-                    },
-                    detachListeners = detach,
-                    report = { Telemetry.capture(AnalyticsEvent.ReviewPromptRequested(it)) },
-                ).run()
+                attempt.run()
             } finally {
                 detach()
             }
         }
+        val visit = ReviewVisit(job, attempt::asking, disturbances)
+        val pause = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_PAUSE) job.cancel() }
+        // Focus coming back is a change too: it restarts the quiet window, and ends nothing.
+        val focus = ViewTreeObserver.OnWindowFocusChangeListener { focused -> if (!focused || !attempt.asking) visit.disturbed() }
+        val focusObserver = activity.window.decorView.viewTreeObserver
+        var attached = true
+        detach = {
+            if (attached) {
+                attached = false
+                activity.lifecycle.removeObserver(pause)
+                // A listener added before the view attached moves to the live observer, and the old one dies.
+                val live = focusObserver.takeIf { it.isAlive } ?: activity.window.decorView.viewTreeObserver
+                if (live.isAlive) live.removeOnWindowFocusChangeListener(focus)
+            }
+        }
+        activity.lifecycle.addObserver(pause)
+        focusObserver.addOnWindowFocusChangeListener(focus)
+        job.invokeOnCompletion { detach() }
+        job.start()
+        return visit
+    }
 
     /**
      * A screen reader exploring by touch, or any accessibility service but ours (Switch Access, Voice Access, a

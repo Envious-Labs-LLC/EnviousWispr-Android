@@ -433,12 +433,8 @@ internal object PlayReviewPrompt {
             held = { Telemetry.capture(AnalyticsEvent.ReviewPromptHeld(it)) },
         )
         val job = activity.lifecycleScope.launch(start = CoroutineStart.LAZY) {
-            try {
-                screenReady.first { it }
-                attempt.run()
-            } finally {
-                detach()
-            }
+            screenReady.first { it }
+            attempt.run()
         }
         val visit = ReviewVisit(job, attempt::asking, disturbances)
         val pause = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_PAUSE) job.cancel() }

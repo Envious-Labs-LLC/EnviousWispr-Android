@@ -271,5 +271,13 @@ class InsertionOutcomeRecorderTest {
         recorder(dao, onDeliverySaved = tell).record(ending(SavedRow(0)))
         recorder(dao, admitted = Enqueued.REJECTED, onDeliverySaved = tell).record(ending(SavedRow(7)))
         assertEquals("clipboard, lost race, no row, refused write: nothing new to count", 1, savedWhenTold.size)
+
+        // A History retry that lands makes its row countable too; one that does not land changes nothing.
+        val retry = ending(SavedRow(7), takeId = null)
+            .copy(status = TranscriptEntity.STATUS_COMPLETED, interrupted = false, recoveryTranscriptId = 19L)
+        recorder(dao, onDeliverySaved = tell).record(retry)
+        assertEquals("a landed retry counts", 2, savedWhenTold.size)
+        recorder(dao, onDeliverySaved = tell).record(retry.copy(result = InsertionResults.COPY_ONLY))
+        assertEquals("a retry left on the clipboard does not", 2, savedWhenTold.size)
     }
 }

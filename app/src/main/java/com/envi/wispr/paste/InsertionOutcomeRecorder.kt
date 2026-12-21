@@ -68,6 +68,7 @@ internal class InsertionOutcomeRecorder(
                     // Clear the persisted uncertain marker only after Room confirms the row was updated.
                     if (updated > 0) {
                         onRecoveryUncertainCleared(recoveryId)
+                        runCatching(onDeliverySaved)
                     }
                 }
                 if (admitted == Enqueued.REJECTED) {

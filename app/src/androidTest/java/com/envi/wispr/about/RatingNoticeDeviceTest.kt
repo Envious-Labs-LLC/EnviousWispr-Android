@@ -80,7 +80,7 @@ class RatingNoticeDeviceTest {
         RatingNotice.scheduleIfDue(context, play)
         assertTrue("19 dictations are not enough", scheduled().isEmpty())
 
-        val id = dao.insert(row(now - 1_000, "", TranscriptEntity.STATUS_READY_FOR_INSERTION))
+        val id = dao.insert(row(now - 1_000, "pending", TranscriptEntity.STATUS_READY_FOR_INSERTION))
         val checked = CompletableDeferred<Unit>()
         InsertionOutcomeRecorder(
             enqueue = { label, kind, body -> ModelBootstrapApplication.historyWrites(context).enqueue(label, kind, body) },

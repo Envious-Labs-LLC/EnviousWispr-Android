@@ -77,6 +77,7 @@ class InsertionOutcomeRecorderTest {
     private fun recorder(
         dao: OutcomeDao,
         admitted: Enqueued = Enqueued.ACCEPTED,
+        onDeliverySaved: () -> Unit = {},
         onTerminal: (String, String) -> Unit = { takeId, result -> terminals += takeId to result },
     ) = InsertionOutcomeRecorder(
         enqueue = { _, kind, body ->
@@ -88,6 +89,7 @@ class InsertionOutcomeRecorderTest {
         outcomeTrail = { crumbs += it },
         warn = { warnings += it },
         onTerminal = onTerminal,
+        onDeliverySaved = onDeliverySaved,
     )
 
     private fun ending(row: HistoryRow, takeId: String? = "take-1", endToEndMs: Long? = null) = InsertionEnding(
@@ -252,5 +254,30 @@ class InsertionOutcomeRecorderTest {
             ),
         )
         assertTrue("recovery and probe must not fire live terminal observer", terminals.isEmpty())
+    }
+
+    /** #671: the rating notice counts History rows, so it is told only once this take's row is one of them. */
+    @Test
+    fun theDeliverySavedSignalFollowsASuccessfulWriteOfWordsThatLanded() {
+        val dao = OutcomeDao(answer = 1)
+        val savedWhenTold = mutableListOf<Int>()
+        val tell = { savedWhenTold += dao.outcomes.size; error("a failing listener must not cost the outcome") }
+        recorder(dao, onDeliverySaved = tell).record(ending(SavedRow(7)))
+        assertEquals("the row was written first", listOf(1), savedWhenTold)
+        assertEquals("and the insertion is still reported", 1, events.size)
+
+        recorder(dao, onDeliverySaved = tell).record(ending(SavedRow(7)).copy(result = InsertionResults.CLIPBOARD))
+        recorder(OutcomeDao(answer = 0), onDeliverySaved = tell).record(ending(SavedRow(7)))
+        recorder(dao, onDeliverySaved = tell).record(ending(SavedRow(0)))
+        recorder(dao, admitted = Enqueued.REJECTED, onDeliverySaved = tell).record(ending(SavedRow(7)))
+        assertEquals("clipboard, lost race, no row, refused write: nothing new to count", 1, savedWhenTold.size)
+
+        // A History retry that lands makes its row countable too; one that does not land changes nothing.
+        val retry = ending(SavedRow(7), takeId = null)
+            .copy(status = TranscriptEntity.STATUS_COMPLETED, interrupted = false, recoveryTranscriptId = 19L)
+        recorder(dao, onDeliverySaved = tell).record(retry)
+        assertEquals("a landed retry counts", 2, savedWhenTold.size)
+        recorder(dao, onDeliverySaved = tell).record(retry.copy(result = InsertionResults.COPY_ONLY))
+        assertEquals("a retry left on the clipboard does not", 2, savedWhenTold.size)
     }
 }

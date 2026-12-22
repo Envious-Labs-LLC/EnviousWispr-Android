@@ -93,6 +93,16 @@
             </intent-filter>
         </activity>
 
+        <!-- The rating notification's tap (#671): opens the Play listing and finishes. Its own task, so it never brings
+             the app's screen forward. -->
+        <activity
+            android:name=".about.RatingLinkActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.EnviousWispr.Launcher" />
+
         <!-- Headless owner for the complete dictation session. -->
         <service
             android:name=".ui.DictationSessionService"

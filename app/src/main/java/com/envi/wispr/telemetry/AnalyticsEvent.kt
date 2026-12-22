@@ -32,7 +32,8 @@ internal sealed class AnalyticsEvent(val name: String) {
             "app.launched", "install_referrer.received", "dictation.terminal", "insertion.terminal", "dictation.interrupted", "dictation.refused",
             "onboarding.stage_reached", "onboarding.permissions_left", "onboarding.completed", "onboarding.practice", "model_delivery.terminal",
             "settings.changed", "api_key.changed", "api_key.validation_completed",
-            "review_prompt.requested", "review_link.opened",
+            "review_prompt.requested", "review_prompt.held", "review_link.opened",
+            "review_notice.result", "review_notice.opened",
         )
     }
 
@@ -295,8 +296,23 @@ internal sealed class AnalyticsEvent(val name: String) {
         override fun properties(): Map<String, Any?> = mapOf("result" to result.wire)
     }
 
+    /** An established user's visit that ended without asking Play (#671); at most one per visit, never with a `requested` row. */
+    class ReviewPromptHeld(val reason: com.envi.wispr.about.ReviewHeldReason) : AnalyticsEvent("review_prompt.held") {
+        override fun properties(): Map<String, Any?> = mapOf("reason" to reason.wire)
+    }
+
     /** The What's New "Rate" button (#611): [opened] is whether the Play listing (or its web page) was handed off. */
     class ReviewLinkOpened(val opened: Boolean) : AnalyticsEvent("review_link.opened") {
+        override fun properties(): Map<String, Any?> = mapOf("opened" to opened)
+    }
+
+    /** The one rating notification came due (#671); at most once per installation. */
+    class ReviewNoticeResult(val result: com.envi.wispr.about.RatingNoticeResult) : AnalyticsEvent("review_notice.result") {
+        override fun properties(): Map<String, Any?> = mapOf("result" to result.wire)
+    }
+
+    /** The rating notification was tapped (#671): [opened] is whether the Play listing (or its web page) was handed off. */
+    class ReviewNoticeOpened(val opened: Boolean) : AnalyticsEvent("review_notice.opened") {
         override fun properties(): Map<String, Any?> = mapOf("opened" to opened)
     }
 }

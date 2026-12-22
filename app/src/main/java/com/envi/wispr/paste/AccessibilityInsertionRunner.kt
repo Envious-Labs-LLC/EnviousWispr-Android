@@ -5,6 +5,7 @@ import com.envi.wispr.dictionary.ObservedInsertion
 
 import com.envi.wispr.history.HistoryRow
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.InputMethod.AccessibilityInputConnection
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -102,6 +103,9 @@ internal class AccessibilityInsertionRunner(
     }
 
     private var pendingInsertion: PendingInsertion? = null
+
+    /** The full stop the last delivered Casual take left off; every new request takes it or clears it. */
+    private var pendingFullStop: PendingFullStop? = null
     private var retryScheduled = false
 
     private val retryRunnable = Runnable {
@@ -143,6 +147,8 @@ internal class AccessibilityInsertionRunner(
             DebugLogger.warn(TAG, "An insertion is already pending; refusing replacement")
             return InsertionHandoff.INSERTION_ALREADY_PENDING
         }
+        val leftOff = pendingFullStop
+        pendingFullStop = null
         if (tracker.pinnedPackage == null) {
             DebugLogger.warn(TAG, "No editor was pinned for this dictation; clipboard only")
             return InsertionHandoff.NO_PINNED_TARGET
@@ -178,6 +184,9 @@ internal class AccessibilityInsertionRunner(
             // A snippet take's text is partly snippet output, not speech, so its edits never teach the dictionary.
             captureObservation = onObservedInsertion != null && learningAllowedAtQueue && takeId != null && recoveryTranscriptId == null &&
                 policy.snippetWordSpacing == null,
+            pendingFullStop = leftOff?.takeIf {
+                policy.casual != null && policy.smartInsertion && policy.snippetWordSpacing == null && it.field == tracker.pinnedFieldKey()
+            },
         )
         if (onObservedInsertion != null && takeId != null && recoveryTranscriptId == null && !pending.attempt.captureObservation) {
             // Decided here, so it is logged whatever the insertion's outcome.
@@ -278,6 +287,10 @@ internal class AccessibilityInsertionRunner(
                     }
                     DebugLogger.log("DictionaryEdit", "Not watching: check=$missing", owner)
                 }
+                if (attempt.verification?.join != null) DebugLogger.log(TAG, "Casual mode joined this take to the last one", owner)
+                // Before `finish` releases the pin this reads. A snippet's ending is the snippet's own, never Casual's.
+                pendingFullStop = pending.policy.takeIf { it.snippetWordSpacing == null }?.casual
+                    ?.let { PendingFullStop.after(it.leftOffMark, attempt.landedWindow, tracker.pinnedFieldKey()) }
                 finish(pending, InsertionOutcomeLine.Outcome.VERIFIED)
                 if (pending.policy.restoreClipboardAfterPaste) {
                     restorePreviousClipboardIfSafe(pending)
@@ -471,7 +484,17 @@ internal class AccessibilityInsertionRunner(
             return window
         }
 
-        override fun commit(payload: String): CommitOutcome {
+        override fun composing(): Boolean = inputSession()?.composing == true
+
+        override fun commit(payload: String): CommitOutcome = send { it.commitText(payload, 1, null) }
+
+        override fun commitOver(start: Int, end: Int, payload: String): CommitOutcome = send {
+            if (start != end) it.setSelection(start, end)
+            it.commitText(payload, 1, null)
+        }
+
+        /** The one write to the input connection, behind every check that must hold at the write. */
+        private fun send(write: (AccessibilityInputConnection) -> Unit): CommitOutcome {
             // A History recovery and a late pin (#589) both prove the pinned node again at the write.
             if ((pending.recoveryTranscriptId != null || tracker.pinnedLate) &&
                 tracker.withPinnedNode(requireWindowFocus = true) { it.isFocused } != true
@@ -484,7 +507,7 @@ internal class AccessibilityInsertionRunner(
             if (if (requiresVerifiedCommit) !tracker.beginSessionCommit(captured) else !tracker.pinnedWindowFocused()) {
                 return CommitOutcome.SESSION_CHANGED
             }
-            captured.connection.commitText(payload, 1, null)
+            write(captured.connection)
             return CommitOutcome.SENT
         }
 

@@ -9,6 +9,7 @@ import com.envi.wispr.paste.AccessibilityInsertionRules.Judgement
 import com.envi.wispr.paste.AccessibilityInsertionRules.SurroundingWindow
 import com.envi.wispr.paste.AccessibilityInsertionRules.Verification
 import com.envi.wispr.paste.AccessibilityInsertionRules.WINDOW_CHARS
+import com.envi.wispr.paste.AccessibilityInsertionRules.foldSpaces
 
 /**
  * The pinned editor as the service can see it on one tick. `null` from [EditorWrites.locateTarget]
@@ -108,6 +109,15 @@ internal interface EditorWrites {
      */
     fun commit(payload: String): CommitOutcome
 
+    /** Whether the keyboard holds a half-typed word right now; a commit would replace it. */
+    fun composing(): Boolean = false
+
+    /**
+     * [commit], but over the characters from [start] to [end] right before the caret: selects them, then commits, both
+     * behind the one liveness check [commit] makes. An empty range is a plain commit.
+     */
+    fun commitOver(start: Int, end: Int, payload: String): CommitOutcome = CommitOutcome.SESSION_CHANGED
+
     /** A fresh raw read of the pinned node; `null` when it cannot be refreshed. */
     fun readTarget(): EditorRead?
 
@@ -148,6 +158,8 @@ internal class InsertionAttempt(
     private val smartInsertion: Boolean,
     private var deadlineMs: Long,
     internal val captureObservation: Boolean = false,
+    /** The full stop the last Casual take left off in this same field, when this take may put it back. */
+    private val pendingFullStop: PendingFullStop? = null,
 ) {
     /** Raises the deadline up to [newDeadlineMs] when a UI fallback switches from auto-return to manual switch (#17). */
     fun extendDeadline(newDeadlineMs: Long) {
@@ -184,6 +196,13 @@ internal class InsertionAttempt(
     var returned: Returned = Returned.NONE
         private set
     var evidence: Evidence = Evidence.NONE
+        private set
+    /**
+     * The read that shows this take where it landed: the input connection's own, or the node's whole text when only
+     * the node saw it. Gmail's connection still answers with the old text right after the first write into a new draft.
+     * Null when no read shows it.
+     */
+    var landedWindow: SurroundingWindow? = null
         private set
     var observation: ObservedInsertion? = null
     /** The check that withheld [observation] when one was attempted (content-free), for diagnostics. */
@@ -253,6 +272,10 @@ internal class InsertionAttempt(
                 // window the composer cannot use falls back to the node read, as the paste route.
                 val window = readSurrounding()?.takeIf { it.composable }
                 if (expired()) return Tick.Expired(false)
+                val join = window?.let { pendingFullStop?.joinWith(text, it, baseline?.length) }
+                if (join != null && !composing()) {
+                    return writeCommit(target, baseline, join.payload, window, placeholder = null, join = join)
+                }
                 val placeholder = AccessibilityInsertionRules.placeholderOf(target.read, target.selection, window)
                 val plan = if (window != null) {
                     payloadFor(
@@ -287,6 +310,7 @@ internal class InsertionAttempt(
         window: SurroundingWindow?,
         placeholder: String?,
         allowsTrimmedTrailingSpace: Boolean = false,
+        join: PendingFullStop.Join? = null,
     ): Tick {
         val record = Verification(
             action = AccessibilityInsertionRules.Action.COMMIT,
@@ -297,11 +321,12 @@ internal class InsertionAttempt(
             beforeWindow = window,
             placeholderText = placeholder,
             allowsTrimmedTrailingSpace = allowsTrimmedTrailingSpace,
+            join = join,
         )
         if (expired()) return Tick.Expired(false)
         verification = record
         val outcome = try {
-            editor.commit(payload)
+            if (join != null) editor.commitOver(join.start, join.end, payload) else editor.commit(payload)
         } catch (error: Exception) {
             writeCount += 1
             returned = Returned.THREW
@@ -378,7 +403,50 @@ internal class InsertionAttempt(
         }
     }
 
+    /**
+     * A join is proved by a read that shows it at its exact place, the connection's or the node's, or not at all. Its text
+     * starts with a mark nobody spoke, so it teaches nothing.
+     */
+    private fun judgeJoin(join: PendingFullStop.Join): Tick {
+        var window = readSurrounding()
+        var judgement = window?.let { AccessibilityInsertionRules.judgeJoin(join, it) } ?: Judgement.UNREADABLE
+        evidence = if (judgement == Judgement.UNREADABLE) Evidence.UNREADABLE else Evidence.SURROUNDING
+        if (judgement != Judgement.VERIFIED) {
+            val node = nodeWindow(readNode())
+            if (node != null && AccessibilityInsertionRules.judgeJoin(join, node) == Judgement.VERIFIED) {
+                window = node
+                judgement = Judgement.VERIFIED
+                evidence = Evidence.NODE
+            }
+        }
+        lastJudgement = judgement
+        observationRejection = "casual_join"
+        if (judgement == Judgement.VERIFIED) landedWindow = window
+        lastMissShape = if (judgement == Judgement.VERIFIED) null else {
+            "judgement=${judgement.name} join=true beforeLen=${window?.before?.length ?: -1} " +
+                "afterLen=${window?.after?.length ?: -1} insertedLen=${join.payload.length} offset=${window?.offset ?: -1}"
+        }
+        return verdict(judgement)
+    }
+
+    private fun readNode(): EditorRead? = try {
+        editor.readTarget()
+    } catch (error: Exception) {
+        null
+    }
+
+    /** The node's text as a read of the whole field with the caret at its end. */
+    private fun nodeWindow(read: EditorRead?): SurroundingWindow? =
+        read?.takeUnless { it.isShowingHintText }?.text?.let { SurroundingWindow(it, "", "", 0) }
+
+    /** Where a commit the node vouched for landed, only when it was written at the end of the field and is still there. */
+    private fun landedAtEnd(record: Verification, read: EditorRead?): SurroundingWindow? = nodeWindow(read)?.takeIf {
+        record.action == AccessibilityInsertionRules.Action.COMMIT && record.beforeWindow?.after?.isBlank() == true &&
+            foldSpaces(it.before).trimEnd().endsWith(foldSpaces(record.insertedText).trimEnd())
+    }
+
     private fun judge(record: Verification): Tick {
+        record.join?.let { return judgeJoin(it) }
         // The commit route's first evidence is a second read off the same connection; the node judge
         // decides only when the windows cannot (`AccessibilityInsertionRules.judgeWindow`).
         val window = if (record.action == AccessibilityInsertionRules.Action.COMMIT) readSurrounding() else null
@@ -391,6 +459,7 @@ internal class InsertionAttempt(
             lastJudgement = byWindow
             if (byWindow == Judgement.MISS) sawMiss = true
             evidence = Evidence.SURROUNDING
+            if (byWindow == Judgement.VERIFIED) landedWindow = window
             if (captureObservation && byWindow == Judgement.VERIFIED) {
                 observation = AccessibilityInsertionRules.windowObservation(record, window) { observationRejection = it }
                 // A placeholder baseline came from the connection alone: the node, read after the write, must show what
@@ -411,16 +480,13 @@ internal class InsertionAttempt(
             }
             return verdict(byWindow)
         }
-        val read = try {
-            editor.readTarget()
-        } catch (error: Exception) {
-            null
-        }
+        val read = readNode()
         val judgement = if (read == null) Judgement.UNREADABLE else AccessibilityInsertionRules.judge(nodeRecord(record, read), read)
         lastJudgement = judgement
         if (judgement == Judgement.MISS) sawMiss = true
         if (judgement == Judgement.UNREADABLE && unreadableSinceMs < 0) unreadableSinceMs = editor.now()
         evidence = if (judgement == Judgement.UNREADABLE) Evidence.UNREADABLE else Evidence.NODE
+        if (judgement == Judgement.VERIFIED) landedWindow = landedAtEnd(record, read)
         if (captureObservation && judgement == Judgement.VERIFIED && read != null) {
             observation = nodeObservation(record, read)
         }
@@ -447,12 +513,9 @@ internal class InsertionAttempt(
      * only re-reads. Returns a Verified tick on rescue, or null to keep the window verdict.
      */
     private fun rescueCommitMissWithNode(record: Verification): Tick? {
-        val read = try {
-            editor.readTarget()
-        } catch (error: Exception) {
-            null
-        } ?: return null
+        val read = readNode() ?: return null
         if (AccessibilityInsertionRules.judge(nodeRecord(record, read), read) != Judgement.VERIFIED) return null
+        landedWindow = landedAtEnd(record, read)
         lastJudgement = Judgement.VERIFIED
         evidence = Evidence.NODE
         if (captureObservation) observation = nodeObservation(record, read)
@@ -462,11 +525,7 @@ internal class InsertionAttempt(
 
     /** Null when the pinned node, read now, holds exactly [text] and declares [placeholder] as its hint; else the failed check. */
     private fun nodeConfirmsPlaceholder(text: String, placeholder: String): String? {
-        val read = try {
-            editor.readTarget()
-        } catch (error: Exception) {
-            null
-        } ?: return "node_unreadable_after_write"
+        val read = readNode() ?: return "node_unreadable_after_write"
         val actual = read.text?.takeUnless { read.isShowingHintText } ?: return "node_unreadable_after_write"
         if (!AccessibilityInsertionRules.sameText(actual, text)) return "node_disagrees_after_write"
         if (read.hintText != placeholder) return "placeholder_not_declared_hint"
@@ -540,7 +599,7 @@ internal class InsertionAttempt(
      * trusted.
      */
     private fun commitLandedButUnreadable(): Boolean =
-        !editor.requiresVerifiedCommit && route == InsertionRoute.COMMIT &&
+        !editor.requiresVerifiedCommit && route == InsertionRoute.COMMIT && verification?.join == null &&
             returned == Returned.VOID &&
             written &&
             !sawMiss &&
@@ -593,6 +652,13 @@ internal class InsertionAttempt(
         editor.commitEligible()
     } catch (error: Exception) {
         false
+    }
+
+    /** Unknown counts as yes: a join then becomes an ordinary insertion. */
+    private fun composing(): Boolean = try {
+        editor.composing()
+    } catch (error: Exception) {
+        true
     }
 
     private fun targetWindowFocused(): Boolean = try {

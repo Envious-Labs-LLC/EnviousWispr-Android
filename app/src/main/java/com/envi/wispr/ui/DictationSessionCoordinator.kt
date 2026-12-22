@@ -7,6 +7,7 @@ import com.envi.wispr.audio.AudioCaptureService
 import com.envi.wispr.audio.CaptureEnding
 import com.envi.wispr.audio.RecordingLimits
 import com.envi.wispr.audio.SpeechEvidence
+import com.envi.wispr.cleanup.CasualDelivery
 import com.envi.wispr.cleanup.LanguageDetector
 import com.envi.wispr.dictionary.DICTIONARY_USE_BUDGET_MS
 import com.envi.wispr.dictionary.LearnedUseRoute
@@ -1185,9 +1186,9 @@ internal class DictationSessionCoordinator(
 
     private fun publishPreparedText(prepared: PreparedText, application: ApprovedLearnedUse? = null) = when (prepared) {
         is PreparedText.Polished ->
-            publishResult(prepared.text, prepared.engine, prepared.latencyMs, prepared.reason, prepared.statusCode, prepared.context, prepared.processing, prepared.requestId, prepared.diagnostics, prepared.waitMs, prepared.snippetWordSpacing, application)
+            publishResult(prepared.text, prepared.engine, prepared.latencyMs, prepared.reason, prepared.statusCode, prepared.context, prepared.processing, prepared.requestId, prepared.diagnostics, prepared.waitMs, prepared.snippetWordSpacing, application, prepared.casual)
         is PreparedText.Fallback ->
-            publishResult(prepared.text, PolishEngineLabels.DETERMINISTIC, 0, prepared.reason, 0, prepared.context, polishWaitMs = prepared.waitMs, snippetWordSpacing = prepared.snippetWordSpacing, application = application)
+            publishResult(prepared.text, PolishEngineLabels.DETERMINISTIC, 0, prepared.reason, 0, prepared.context, polishWaitMs = prepared.waitMs, snippetWordSpacing = prepared.snippetWordSpacing, application = application, casual = prepared.casual)
     }
 
     /**
@@ -1211,6 +1212,7 @@ internal class DictationSessionCoordinator(
         polishWaitMs: Long? = null,
         snippetWordSpacing: Boolean? = null,
         application: ApprovedLearnedUse? = null,
+        casual: CasualDelivery? = null,
     ) {
         // The polish facts, written before the reservation so an ending committed by anyone after this
         // point carries them; the reason arrives once per take through the ledger, so the defect it may
@@ -1227,6 +1229,7 @@ internal class DictationSessionCoordinator(
             engine = if (text.isBlank() && rawTranscript.isNotBlank()) PolishEngineLabels.RAW_FALLBACK else engine,
             originalText = rawTranscript,
             snippetWordSpacing = snippetWordSpacing,
+            casual = casual,
             latencyMs = latencyMs,
             durationMs = recordingDurationMs,
             captureDevice = captureDeviceLabel,

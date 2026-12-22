@@ -1,5 +1,6 @@
 package com.envi.wispr.ui
 
+import com.envi.wispr.cleanup.CasualDelivery
 import com.envi.wispr.snippets.SnippetExpansion
 import com.envi.wispr.snippets.snippetWordSpacing
 import com.envi.wispr.cleanup.CasualEnding
@@ -31,6 +32,8 @@ internal sealed interface PreparedText {
     val text: String
     val context: PolishContext
     val snippetWordSpacing: Boolean?
+    /** What Casual mode did to this text; null when it was off. */
+    val casual: CasualDelivery?
     /** The language the engine resolved for this answer (#574 D11: later use runs only on confident English); null if none. */
     val languageCode: String? get() = null
 
@@ -47,6 +50,7 @@ internal sealed interface PreparedText {
         val waitMs: Long? = null,
         override val snippetWordSpacing: Boolean? = null,
         override val languageCode: String? = null,
+        override val casual: CasualDelivery? = null,
     ) : PreparedText
 
     data class Fallback(
@@ -56,6 +60,7 @@ internal sealed interface PreparedText {
         val waitMs: Long? = null,
         override val snippetWordSpacing: Boolean? = null,
         override val languageCode: String? = null,
+        override val casual: CasualDelivery? = null,
     ) : PreparedText
 }
 
@@ -378,13 +383,15 @@ internal class TakePolishController(
             // status (#252); the notice follows that reason, none for POLISHED. Restored off main (#253).
             handBack {
                 val restored = restoreVocabulary(outcome.text, takePreferences, STEP_RESTORE_ANSWER) ?: outcome.text
+                val casualMode = takePreferences.cleanup.casualMode
+                val ended = CasualEnding.applyWithProvenance(
+                    restored,
+                    casualMode,
+                    outcome.languageCode,
+                    outcome.spokenFinalFullStop,
+                )
                 PreparedText.Polished(
-                    CasualEnding.applyWithProvenance(
-                        restored,
-                        takePreferences.cleanup.casualMode,
-                        outcome.languageCode,
-                        outcome.spokenFinalFullStop,
-                    ),
+                    ended,
                     outcome.engine,
                     outcome.latencyMs,
                     outcome.reason,
@@ -393,6 +400,7 @@ internal class TakePolishController(
                     outcome.processing, outcome.requestId,
                     outcome.diagnostics, localWaitMs,
                     languageCode = outcome.languageCode,
+                    casual = CasualDelivery.between(restored, ended, casualMode),
                 )
             }
         }
@@ -476,11 +484,17 @@ internal class TakePolishController(
     private fun preparedFallback(rawText: String, takePreferences: SessionPreferences, reason: PolishReason): PreparedText.Fallback {
         // The language deterministic cleanup resolved travels with the text (#574 D11, review r2 #8).
         var language: String? = null
-        val text = deterministic(activeExpansion?.masked ?: rawText, takePreferences) { language = it }
-        return PreparedText.Fallback(text, reason, PolishContext.from(takePreferences.policy), localWaitMs, languageCode = language)
+        var casual: CasualDelivery? = null
+        val text = deterministic(activeExpansion?.masked ?: rawText, takePreferences, { casual = it }) { language = it }
+        return PreparedText.Fallback(text, reason, PolishContext.from(takePreferences.policy), localWaitMs, languageCode = language, casual = casual)
     }
 
-    private fun deterministic(rawText: String, takePreferences: SessionPreferences, resolvedLanguage: (String?) -> Unit = {}): String {
+    private fun deterministic(
+        rawText: String,
+        takePreferences: SessionPreferences,
+        casualDelivery: (CasualDelivery?) -> Unit = {},
+        resolvedLanguage: (String?) -> Unit = {},
+    ): String {
         var outcome: PolishFallback.Outcome? = null
         return deterministicText(
             rawText,
@@ -497,6 +511,7 @@ internal class TakePolishController(
             restoreCleaned = { restoreVocabulary(it, takePreferences, STEP_RESTORE_CLEANED) },
             finalizeCasual = { final, cleanupInput ->
                 finalizeCasualFallback(final, cleanupInput, outcome, takePreferences.cleanup, languageDetector)
+                    .also { casualDelivery(CasualDelivery.between(final, it, takePreferences.cleanup.casualMode)) }
             },
         )
     }

@@ -1,6 +1,7 @@
 package com.envi.wispr.ui
 
 import com.envi.wispr.asr.SpeechEngine
+import com.envi.wispr.cleanup.CasualDelivery
 import com.envi.wispr.history.HistoryRow
 import com.envi.wispr.history.WriteKind
 import com.envi.wispr.history.HistoryQueueFullException
@@ -213,6 +214,8 @@ internal class Publication(
     /** `host.elapsedRealtimeMs()` when the owner accepted the take; 0 means unknown, and no end-to-end is written. */
     val acceptedAtMs: Long = 0L,
     val snippetWordSpacing: Boolean? = null,
+    /** What Casual mode did to [finalText], for the insertion only; History keeps the text as it is. */
+    val casual: CasualDelivery? = null,
     /** `SpeechEngine.historyName` of the engine that ran (#644). */
     val speechEngine: String,
 )
@@ -405,7 +408,7 @@ internal class SessionFinalizer(
         // same handoff. Deriving it twice is how the two surfaces started disagreeing.
         val handoff = InsertionJudgement.handoffToJudge(
             startPin = targetPin,
-            insertionHandoff = insertion.pasteWhenTargetReturns(row, finalText, clipboardPolicy.copy(snippetWordSpacing = publication.snippetWordSpacing), takeId, publication.acceptedAtMs),
+            insertionHandoff = insertion.pasteWhenTargetReturns(row, finalText, clipboardPolicy.copy(snippetWordSpacing = publication.snippetWordSpacing, casual = publication.casual), takeId, publication.acceptedAtMs),
         )
         var measuredCopy: ClipboardOutcome? = null
         // Read once: the copy, the announcement and the log agree on whether History already holds the words.

@@ -209,9 +209,15 @@ class UncachedWindowFocusTest {
         val preStageCheck = writePaste.indexOf("if (!targetWindowFocused()) return Tick.Waiting")
         assertTrue(preStageCheck in 0 until writePaste.indexOf("if (!stage(plan.text)) return Tick.StagingFailed"))
 
-        val commit = PasteSources.slice(runner, "override fun commit(payload: String): CommitOutcome {", "\n        }\n")
+        val commit = PasteSources.slice(runner, "private fun send(write: (AccessibilityInputConnection) -> Unit): CommitOutcome {", "\n        }\n")
         val commitGate = commit.indexOf("if (if (requiresVerifiedCommit) !tracker.beginSessionCommit(captured) else !tracker.pinnedWindowFocused())")
-        assertTrue(commitGate > commit.indexOf("liveCommitSession()") && commitGate < commit.indexOf("commitText("))
+        assertTrue(commitGate > commit.indexOf("liveCommitSession()") && commitGate < commit.indexOf("write(captured.connection)"))
+        // Both writes go through that gate, and nothing else in the runner touches the input connection.
+        val writes = PasteSources.slice(runner, "override fun commit(payload: String): CommitOutcome = send {", "private fun send(")
+        for (call in listOf("commitText(", "setSelection(")) {
+            assertEquals(call, runner.split(call).size, writes.split(call).size)
+        }
+        assertEquals(2, writes.split("CommitOutcome = send {").size - 1)
         assertFalse("commit's final window-focus gate must cover all pins, not only late pins", commit.contains("tracker.pinnedLate && !tracker.pinnedWindowFocused()"))
 
         val paste = PasteSources.slice(runner, "override fun paste(", "\n        }\n")

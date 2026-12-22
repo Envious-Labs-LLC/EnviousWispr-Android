@@ -262,9 +262,12 @@ internal object SettingsSearchCatalog {
             target = SettingsSearchTarget.Tab(AppDestination.Transcription, sectionHint = "Spoken punctuation"),
             kind = SettingsSearchEntryKind.SETTING,
             title = "Spoken punctuation",
-            description = "Turn commands such as comma, new paragraph and backslash into punctuation",
+            description = "Turn commands such as comma, new paragraph and open paren into punctuation",
             breadcrumb = "Transcription · Text cleanup",
-            keywords = listOf("punctuation", "comma", "period", "newline", "paragraph", "backslash", "question"),
+            keywords = listOf(
+                "punctuation", "comma", "period", "newline", "paragraph", "backslash", "question",
+                "bracket", "parenthesis", "quote", "underscore", "hyphen",
+            ),
             synonymPhrases = listOf("new paragraph", "voice punctuation", "dictate punctuation"),
         ),
         SettingsSearchEntry(

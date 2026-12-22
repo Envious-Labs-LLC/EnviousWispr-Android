@@ -85,7 +85,7 @@ class DeterministicMacParityTest {
                     count++
                 }
             }
-        assertEquals("The Mac reference rows were not all loaded", 3_316, count)
+        assertEquals("The Mac reference rows were not all loaded", 3_395, count)
         assertEquals(failures.take(30).joinToString("\n"), 0, failures.size)
     }
 }

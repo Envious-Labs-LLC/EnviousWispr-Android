@@ -142,7 +142,7 @@ internal fun TranscriptionScreen(
             HorizontalDivider(Modifier.padding(horizontal = 18.dp))
             SettingsToggleRow(
                 title = "Spoken punctuation",
-                subtitle = "“new paragraph” → ¶\n“slash remind” → /remind (always on)",
+                subtitle = "“new paragraph” → ¶\n“open paren draft close paren” → (draft)\n“slash remind” → /remind (always on)",
                 checked = preferences.spokenPunctuationEnabled,
                 onCheckedChange = { updateWithHaptic(it, onSpokenPunctuationChanged) },
             )

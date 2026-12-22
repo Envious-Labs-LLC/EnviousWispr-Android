@@ -312,6 +312,30 @@ class DeterministicCleanupTest {
         )
     }
 
+    @Test fun spokenBracketsAndQuotesTakeTheEnginesPauseCommas() {
+        val spoken = CleanupOptions(spokenPunctuation = true)
+        mapOf(
+            "The meeting is on Tuesday, open paren, urgent, close paren, and it starts at noon." to
+                "The meeting is on Tuesday, (urgent), and it starts at noon.",
+            "Open parenthesis x comma close parenthesis" to "(x,)",
+            "She said open quote I will be there. close quote" to "She said \"I will be there.\"",
+            "Save it as report underscore final" to "Save it as report_final",
+            "Use an asterisk for the footnote" to "Use an asterisk for the footnote",
+            "open angle bracket backslash path close angle bracket" to "<\\path>",
+            // Shorter than a quarter of what was said: still delivered with its capital and spacing.
+            "question mark! see open parenthesis, close parenthesis" to "? See ()",
+        ).forEach { (said, delivered) -> assertEquals(said, delivered, DeterministicCleanup.apply(said, spoken).text) }
+    }
+
+    @Test fun spokenBracketsStayWordsWithTheSwitchOffOrInAnotherLanguage() {
+        val said = "Note open paren urgent close paren"
+        assertEquals(said, DeterministicCleanup.apply(said).text)
+        assertEquals(
+            said,
+            DeterministicCleanup.apply(said, CleanupOptions(spokenPunctuation = true), CleanupLanguage.Known("de")).text,
+        )
+    }
+
     @Test fun emojiRequiresAnExplicitNonDiscussionTrigger() {
         assertEquals("fire weather", DeterministicCleanup.apply("fire weather").text)
         assertEquals("send a 🔥", DeterministicCleanup.apply("send a fire emoji").text)

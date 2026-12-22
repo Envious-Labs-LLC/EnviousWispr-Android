@@ -3314,3 +3314,82 @@
 {"input": "see you Open period", "expected": "see you Open period", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 354}
 {"input": "see you Open full stop", "expected": "see you Open.", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 355, "punctuation": "true"}
 {"input": "see you Open full stop", "expected": "see you Open full stop", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 356}
+{"input": "example.com/user underscore settings", "expected": "example.com/user_settings", "language": "en", "source": "SpokenPunctuationToggleTests.swift", "source_row": 204, "punctuation": "true"}
+{"input": "a b three hyphen s d d dash three at g mail.com", "expected": "a b three-s d d dash three at g mail.com", "language": "en", "source": "SpokenPunctuationToggleTests.swift", "source_row": 205, "punctuation": "true"}
+{"input": "Tuesday left parenthesis after lunch right parenthesis", "expected": "Tuesday (after lunch)", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 357, "punctuation": "true"}
+{"input": "The meeting is on Tuesday left parenthesis the 14th right parenthesis and it starts at noon.", "expected": "The meeting is on Tuesday (the 14th) and it starts at noon.", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 358, "punctuation": "true"}
+{"input": "Please review the doc open paren draft close paren before Friday.", "expected": "Please review the doc (draft) before Friday.", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 359, "punctuation": "true"}
+{"input": "Call the function open parenthesis close parenthesis now.", "expected": "Call the function () now.", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 360, "punctuation": "true"}
+{"input": "The list is open square bracket apples close square bracket.", "expected": "The list is [apples].", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 361, "punctuation": "true"}
+{"input": "She said open quote I will be there close quote and left.", "expected": "She said \"I will be there\" and left.", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 362, "punctuation": "true"}
+{"input": "The key is open single quote yes close single quote.", "expected": "The key is 'yes'.", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 363, "punctuation": "true"}
+{"input": "The file name is report underscore final.", "expected": "The file name is report_final.", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 364, "punctuation": "true"}
+{"input": "We love rock ampersand roll.", "expected": "We love rock & roll.", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 365, "punctuation": "true"}
+{"input": "The result was great em dash better than expected.", "expected": "The result was great—better than expected.", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 366, "punctuation": "true"}
+{"input": "Wait for it ellipsis", "expected": "Wait for it…", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 367, "punctuation": "true"}
+{"input": "Tag it hash sign urgent.", "expected": "Tag it #urgent.", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 368, "punctuation": "true"}
+{"input": "Cat the file vertical bar grep error.", "expected": "Cat the file | grep error.", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 369, "punctuation": "true"}
+{"input": "See the note asterisk.", "expected": "See the note*.", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 370, "punctuation": "true"}
+{"input": "It is a well-hyphen known fact.", "expected": "It is a well-known fact.", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 371, "punctuation": "true"}
+{"input": "It is a well-hyphened known fact.", "expected": "It is a well-known fact.", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 372, "punctuation": "true"}
+{"input": "Hyphen separates words.", "expected": "-separates words.", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 373, "punctuation": "true"}
+{"input": "Tuesday left parenthesis the 14th right parenthesis", "expected": "Tuesday (the 14th)", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 374, "punctuation": "true"}
+{"input": "Say hi close paren.", "expected": "Say hi).", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 375, "punctuation": "true"}
+{"input": "Done period close quote", "expected": "Done.\"", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 376, "punctuation": "true"}
+{"input": "Run open paren slash clear close paren now.", "expected": "Run (/clear) now.", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 377, "punctuation": "true"}
+{"input": "Run open paren backslash close paren now", "expected": "Run (\\) now", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 378, "punctuation": "true"}
+{"input": "Run open angle bracket backslash path close angle bracket now", "expected": "Run <\\path> now", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 379, "punctuation": "true"}
+{"input": "Type underscore backslash now", "expected": "Type_\\now", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 380, "punctuation": "true"}
+{"input": "Type backslash underscore name now", "expected": "Type\\_name now", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 381, "punctuation": "true"}
+{"input": "See open paren and slash close paren now", "expected": "See (and slash) now", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 382, "punctuation": "true"}
+{"input": "Run open angle bracket slash path close angle bracket", "expected": "Run </path>", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 383, "punctuation": "true"}
+{"input": "Run open paren comma close paren", "expected": "Run (,)", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 384, "punctuation": "true"}
+{"input": "Run open angle bracket,backslash path close angle bracket now", "expected": "Run <\\path> now", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 385, "punctuation": "true"}
+{"input": "Set x equals sign backslash path now", "expected": "Set x =\\path now", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 386, "punctuation": "true"}
+{"input": "Run Insert open paren slash clear Insert close paren now", "expected": "Run Insert (/clear Insert) now", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 387, "punctuation": "true"}
+{"input": "Run open paren x close paren now", "expected": "Run (x) now", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 388, "punctuation": "true"}
+{"input": "Type underscore Slash now", "expected": "Type_Slash now", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 389, "punctuation": "true"}
+{"input": "Type Slash close paren now", "expected": "Type Slash) now", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 390, "punctuation": "true"}
+{"input": "Alpha Insert ampersand\nbeta", "expected": "Alpha Insert &\nbeta", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 391, "punctuation": "true"}
+{"input": "Set x Insert equals sign, then y", "expected": "Set x Insert =, then y", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 392, "punctuation": "true"}
+{"input": "Insert ampersand. Next", "expected": "Insert &. Next", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 393, "punctuation": "true"}
+{"input": "Insert open paren Insert plus sign Insert close paren", "expected": "Insert (Insert + Insert)", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 394, "punctuation": "true"}
+{"input": "Set x equals sign, then y", "expected": "Set x =, then y", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 395, "punctuation": "true"}
+{"input": "Add open quote x close quote plus sign open quote y close quote", "expected": "Add \"x\" + \"y\"", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 396, "punctuation": "true"}
+{"input": "Add Insert open quote a Insert close quote Insert plus sign Insert open quote b Insert close quote", "expected": "Add Insert \"a Insert\" Insert + Insert \"b Insert\"", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 397, "punctuation": "true"}
+{"input": "Insert ampersand beta", "expected": "Insert & beta", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 398, "punctuation": "true"}
+{"input": "Alpha Insert ampersand", "expected": "Alpha Insert &", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 399, "punctuation": "true"}
+{"input": "Call open paren open paren x close paren close paren", "expected": "Call ((x))", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 400, "punctuation": "true"}
+{"input": "Say open paren open quote hi close quote close paren", "expected": "Say (\"hi\")", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 401, "punctuation": "true"}
+{"input": "Only open paren here", "expected": "Only (here", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 402, "punctuation": "true"}
+{"input": "Say open parenthesis, urgent, close parenthesis, send it today.", "expected": "Say (urgent), send it today.", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 403, "punctuation": "true"}
+{"input": "It should say open paren user ID, colon string, close paren returns bool.", "expected": "It should say (user ID: string) returns bool.", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 404, "punctuation": "true"}
+{"input": "Set API, underscore, key first.", "expected": "Set API_key first.", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 405, "punctuation": "true"}
+{"input": "Keep it open paren see above. close paren", "expected": "Keep it (see above.)", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 406, "punctuation": "true"}
+{"input": "Call open paren x comma close paren", "expected": "Call (x,)", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 407, "punctuation": "true"}
+{"input": "Call Insert open paren x Insert comma Insert close paren", "expected": "Call Insert (x Insert, Insert)", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 408, "punctuation": "true"}
+{"input": "Odd open paren,, x,, close paren", "expected": "Odd (,, x,,)", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 409, "punctuation": "true"}
+{"input": "Hello Insert underscore Insert comma", "expected": "Hello Insert_Insert,", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 410, "punctuation": "true"}
+{"input": "Done Insert period Insert open angle bracket beta", "expected": "Done Insert. Insert <beta", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 411, "punctuation": "true"}
+{"input": "Done Insert period Insert hash sign beta", "expected": "Done Insert. Insert #beta", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 412, "punctuation": "true"}
+{"input": "Call Open open paren x", "expected": "Call Open (x", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 413, "punctuation": "true"}
+{"input": "see you period close paren", "expected": "see you.)", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 414, "punctuation": "true"}
+{"input": "German start word: brackets, quotes, hyphen and ellipsis", "expected": "German start word: brackets, quotes-and…", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 415, "punctuation": "true"}
+{"input": "Set Insert open quote Insert plus sign Insert close quote", "expected": "Set Insert \"Insert + Insert\"", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 416, "punctuation": "true"}
+{"input": "Set open quote plus sign close quote", "expected": "Set \"+\"", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 417, "punctuation": "true"}
+{"input": "Set open paren plus sign close paren", "expected": "Set (+)", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 418, "punctuation": "true"}
+{"input": "Set Insert open quote Insert close quote", "expected": "Set Insert \"Insert\"", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 419, "punctuation": "true"}
+{"input": "Set Insert open quote Insert underscore x", "expected": "Set Insert \"Insert_x", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 420, "punctuation": "true"}
+{"input": "Set Insert open quote Insert comma", "expected": "Set Insert \"Insert,", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 421, "punctuation": "true"}
+{"input": "Set Insert open quote x Insert close quote Insert ampersand y", "expected": "Set Insert \"x Insert\" Insert & y", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 422, "punctuation": "true"}
+{"input": "Set Insert open quote x Insert close quote Insert comma", "expected": "Set Insert \"x Insert\" Insert,", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 423, "punctuation": "true"}
+{"input": "Set x Insert plus sign Insert open quote y Insert close quote", "expected": "Set x Insert + Insert \"y Insert\"", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 424, "punctuation": "true"}
+{"input": "Call it Insert open paren Insert close paren", "expected": "Call it Insert (Insert)", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 425, "punctuation": "true"}
+{"input": "Rock Insert ampersand roll", "expected": "Rock Insert & roll", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 426, "punctuation": "true"}
+{"input": "Rock ampersand roll", "expected": "Rock & roll", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 427, "punctuation": "true"}
+{"input": "open paren period close paren", "expected": "(.)", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 428, "punctuation": "true"}
+{"input": "open paren full stop close paren", "expected": "(.)", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 429, "punctuation": "true"}
+{"input": "alpha underscore period beta", "expected": "alpha_. Beta", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 430, "punctuation": "true"}
+{"input": "Call Open open paren Open period Open close paren", "expected": "Call Open (Open. Open)", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 431, "punctuation": "true"}
+{"input": "Call Open open paren Open full stop Open close paren", "expected": "Call Open (Open. Open)", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 432, "punctuation": "true"}
+{"input": "alpha Open underscore Open period beta", "expected": "alpha Open_Open. Beta", "language": "en", "source": "SpokenSymbolsTests.swift", "source_row": 433, "punctuation": "true"}

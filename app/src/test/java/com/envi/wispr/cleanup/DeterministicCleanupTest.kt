@@ -321,6 +321,13 @@ class DeterministicCleanupTest {
             "She said open quote I will be there. close quote" to "She said \"I will be there.\"",
             "Save it as report underscore final" to "Save it as report_final",
             "Use an asterisk for the footnote" to "Use an asterisk for the footnote",
+            // A pair is a command when either end is, so a quote that ends in "that" still closes.
+            "She said open quote I love that close quote and left" to "She said \"I love that\" and left",
+            "Label this open quote Final draft close quote" to "Label this \"Final draft\"",
+            "Type the open quote and then the close quote" to "Type the open quote and then the close quote",
+            "Set count to 10 new line underscore total equals sign 10" to "Set count to 10\n_total = 10",
+            "Put it in x comma underscore y" to "Put it in x,_y",
+            "The field is colon_total" to "The field is colon_total",
             "open angle bracket backslash path close angle bracket" to "<\\path>",
             // Shorter than a quarter of what was said: still delivered with its capital and spacing.
             "question mark! see open parenthesis, close parenthesis" to "? See ()",

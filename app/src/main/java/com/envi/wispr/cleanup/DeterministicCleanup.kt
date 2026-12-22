@@ -293,17 +293,17 @@ internal object DeterministicCleanup {
             }
             var punctuationFinalFullStop = false
             val beforePunctuation = value
-            val keepSlashGap = SpokenSymbols.SLASH_GAP !in value
+            val keepWordGap = SpokenSymbols.WORD_GAP !in value
             // A dictation of nothing but breaks keeps its words: the engine's full stop alone would be all that is left.
             if (options.spokenPunctuation && !skipEnglishRewrites && !onlyBreaks.matches(value)) {
                 // Padded, so a command that opens the dictation has the space every command needs before it.
-                value = SpokenSymbols.apply(prepareSpokenPunctuation(" $value "), keepSlashGap)
+                value = SpokenSymbols.apply(prepareSpokenPunctuation(" $value "), keepWordGap)
                 punctuationFinalFullStop = spokenFinalFullStopPattern.containsMatchIn(value)
                 value = punctuationRows.fold(value) { text, (command, mark) -> command.replace(text, mark) }.trim(' ')
             }
             if (!skipEnglishRewrites) {
                 value = SpokenSlash.apply(value, options.spokenPunctuation)
-                if (keepSlashGap) value = value.replace("${SpokenSymbols.SLASH_GAP}", "")
+                if (keepWordGap) value = value.replace("${SpokenSymbols.WORD_GAP}", "")
             } else value = SpokenIdentifiers.normalize(NeutralAddresses.normalize(value, neutral = true), english = false)
             if (!TextSafety.isDeterministicSafe(lastGood, value, true)) return CleanupResult(lastGood, lastGood != original, true)
             val punctuationChanged = value != beforePunctuation

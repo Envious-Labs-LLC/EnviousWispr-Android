@@ -69,16 +69,18 @@ internal object SpokenSymbols {
         add("~", Spacing.OPENS, "tilde")
     }
 
+    private val closerOf = mapOf("(" to ")", "[" to "]", "{" to "}", "<" to ">", "\"" to "\"", "'" to "'")
+
     /** After one of these the name is a thing being talked about: "use an asterisk for the footnote". */
     private val determiners = setOf(
         "a", "an", "the", "this", "that", "each", "every", "my", "your", "our", "their", "his", "her", "its",
     )
 
     /**
-     * Stands beside a symbol where a spoken slash or backslash still has to be read, because [SpokenSlash] only reads
-     * one that stands as a word of its own. The caller removes it afterwards.
+     * Stands between a symbol and a spoken slash or mark that is still to be read, because those are only read as words
+     * of their own: in "new line_total" the line break would be lost. The caller removes it afterwards.
      */
-    const val SLASH_GAP = '\u200A'
+    const val WORD_GAP = '\u200A'
 
     private const val HORIZONTAL = "[ \\t\\u00A0]"
     private val horizontal = charArrayOf(' ', '\t', '\u00A0')
@@ -92,6 +94,7 @@ internal object SpokenSymbols {
 
     /** The engine glues a spoken hyphen to the word before it: "well-hyphen known", "well-hyphened known". */
     private val gluedHyphen = cleaningRegex("(\\p{L})-hyphen(?:ed)?\\b", RegexOption.IGNORE_CASE)
+    private val markBehind = cleaningRegex("(?<!\\S)(?:${DeterministicCleanup.markAndBreakNames})\\z", RegexOption.IGNORE_CASE)
     private val markAhead =
         cleaningRegex("\\A$HORIZONTAL*(?:${DeterministicCleanup.markAndBreakNames})\\b", RegexOption.IGNORE_CASE)
 
@@ -104,27 +107,27 @@ internal object SpokenSymbols {
     private const val NO_SPACE_AFTER = "([{<\u201C\u2018\u201E\u00AB"
     private const val NO_SPACE_BEFORE = ".,;:!?)]}>\u201D\u2019\u00BB\u2026"
 
-    /** [keepSlashGap] is false when the text already holds a [SLASH_GAP] of its own, which must not be removed later. */
-    fun apply(text: String, keepSlashGap: Boolean): String {
+    /** [keepWordGap] is false when the text already holds a [WORD_GAP] of its own, which must not be removed later. */
+    fun apply(text: String, keepWordGap: Boolean): String {
         val source = gluedHyphen.replace(text, "$1 hyphen")
         var out = ""
         var cursor = 0
         var previous: Spacing? = null
-        for (match in command.findAll(source)) {
-            val gap = gapAfter(previous, source.substring(cursor, match.range.first), out, keepSlashGap)
+        for ((match, symbol, talkedAbout) in commandsIn(source)) {
+            val gap = gapAfter(previous, source.substring(cursor, match.range.first), out, keepWordGap)
             cursor = match.range.last + 1
             out += gap
-            if (out.trimEnd().takeLastWhile(Char::isLetter).lowercase(Locale.ROOT) in determiners) {
+            if (talkedAbout) {
                 out += match.value
                 previous = null
                 continue
             }
-            val symbol = symbols.getValue(blanks.replace(match.value, " ").lowercase(Locale.ROOT))
             out = when (symbol.spacing) {
                 Spacing.OPENS -> out + symbol.mark
                 Spacing.CLOSES, Spacing.JOINS -> {
                     val before = withoutPauseCommaAtEnd(out)
-                    before + (if (keepSlashGap && slashBehind.containsMatchIn(before)) "$SLASH_GAP" else "") + symbol.mark
+                    val hidesWord = slashBehind.containsMatchIn(before) || symbol.mark == "_" && markBehind.containsMatchIn(before)
+                    before + (if (keepWordGap && hidesWord) "$WORD_GAP" else "") + symbol.mark
                 }
                 Spacing.SPACED -> {
                     val before = out.trimEnd(*horizontal)
@@ -138,11 +141,38 @@ internal object SpokenSymbols {
             }
             previous = symbol.spacing
         }
-        return out + gapAfter(previous, source.substring(cursor), out, keepSlashGap)
+        return out + gapAfter(previous, source.substring(cursor), out, keepWordGap)
+    }
+
+    private data class Command(val match: MatchResult, val symbol: Symbol, val talkedAbout: Boolean)
+
+    /**
+     * Every symbol name in [source]. One after a determiner is talked about, unless it is half of a pair whose other
+     * half is a command: "open quote I love that close quote" closes the quote, "the open quote and the close quote"
+     * are words. macOS leaves the first one half written.
+     */
+    private fun commandsIn(source: String): List<Command> {
+        val found = command.findAll(source).map { match ->
+            val wordBefore = source.substring(0, match.range.first).trimEnd().takeLastWhile(Char::isLetter)
+            val symbol = symbols.getValue(blanks.replace(match.value, " ").lowercase(Locale.ROOT))
+            Command(match, symbol, wordBefore.lowercase(Locale.ROOT) in determiners)
+        }.toMutableList()
+        val open = mutableListOf<Int>()
+        for (index in found.indices) {
+            val symbol = found[index].symbol
+            if (symbol.spacing == Spacing.OPENS) open += index
+            if (symbol.spacing != Spacing.CLOSES) continue
+            val pair = open.indexOfLast { closerOf[found[it].symbol.mark] == symbol.mark }
+            if (pair < 0) continue
+            val ends = listOf(open[pair], index)
+            if (ends.any { !found[it].talkedAbout }) ends.forEach { found[it] = found[it].copy(talkedAbout = false) }
+            open.subList(pair, open.size).clear()
+        }
+        return found
     }
 
     /** The words after a written symbol: what joins it loses its space, and a pause comma that would land inside a pair. */
-    private fun gapAfter(previous: Spacing?, words: String, written: String, keepSlashGap: Boolean): String {
+    private fun gapAfter(previous: Spacing?, words: String, written: String, keepWordGap: Boolean): String {
         if (previous == null || previous == Spacing.CLOSES) return words
         val text = if (previous == Spacing.SPACED) words else withoutPauseCommaAtStart(words)
         // A spoken mark is only read with a space before it: "open paren comma close paren" is "(,)".
@@ -150,7 +180,7 @@ internal object SpokenSymbols {
         val rest = text.trimStart(*horizontal)
         val last = written.last()
         val hidesSlash = !last.isWhitespace() && last !in OPENERS && slashAhead.containsMatchIn(rest)
-        return if (keepSlashGap && hidesSlash) "$SLASH_GAP$rest" else rest
+        return if (keepWordGap && hidesSlash) "$WORD_GAP$rest" else rest
     }
 
     /** One comma is a pause. Two in a row are not. */

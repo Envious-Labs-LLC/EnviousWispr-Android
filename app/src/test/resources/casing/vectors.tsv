@@ -1,0 +1,164 @@
+en	and maybe 	Call me later.	0.00051762
+en	and maybe 	Mark, Tom and I agreed.	0.81851446
+en	and maybe 	A	0.00121174
+en	and maybe 	Will Smith called	0.04349985
+en	and maybe 	Et. al - yes	0.00460140
+en	I spoke with Dr. 	Call me later.	0.25505979
+en	I spoke with Dr. 	Mark, Tom and I agreed.	0.99802412
+en	I spoke with Dr. 	A	0.80361251
+en	I spoke with Dr. 	Will Smith called	0.77108579
+en	I spoke with Dr. 	Et. al - yes	0.80742266
+en		Call me later.	0.00206738
+en		Mark, Tom and I agreed.	0.89687793
+en		A	0.00297487
+en		Will Smith called	0.04773239
+en		Et. al - yes	0.01071312
+en	NASA, 	Call me later.	0.01997403
+en	NASA, 	Mark, Tom and I agreed.	0.94242542
+en	NASA, 	A	0.13874119
+en	NASA, 	Will Smith called	0.17043241
+en	NASA, 	Et. al - yes	0.15392073
+en	It's fine - 	Call me later.	0.00862513
+en	It's fine - 	Mark, Tom and I agreed.	0.95930891
+en	It's fine - 	A	0.00972962
+en	It's fine - 	Will Smith called	0.32490964
+en	It's fine - 	Et. al - yes	0.04999273
+de	Ich möchte 	Morgen früh anrufen.	0.10361669
+de	Ich möchte 	Haus am See.	0.96081726
+de	Ich möchte 	Essen	0.55276996
+de	Ich möchte 	O je, Peter!	0.70356879
+de	Das ist, 	Morgen früh anrufen.	0.03039434
+de	Das ist, 	Haus am See.	0.86927738
+de	Das ist, 	Essen	0.29171948
+de	Das ist, 	O je, Peter!	0.32841956
+de	Frau Dr. 	Morgen früh anrufen.	0.51003944
+de	Frau Dr. 	Haus am See.	0.99365655
+de	Frau Dr. 	Essen	0.83477520
+de	Frau Dr. 	O je, Peter!	0.91221775
+de	ARD: 	Morgen früh anrufen.	0.37535880
+de	ARD: 	Haus am See.	0.99483163
+de	ARD: 	Essen	0.81494853
+de	ARD: 	O je, Peter!	0.84849929
+fr	Nous devons 	Aller vite.	0.00349210
+fr	Nous devons 	L'homme est là.	0.01963755
+fr	Nous devons 	À Paris demain	0.00194197
+fr	Nous devons 	Et alors ?	0.00007905
+fr	Nous devons 	Vraiment ? Oui.	0.01173400
+fr	Je crois que Marie 	Aller vite.	0.22235715
+fr	Je crois que Marie 	L'homme est là.	0.19029398
+fr	Je crois que Marie 	À Paris demain	0.01099962
+fr	Je crois que Marie 	Et alors ?	0.00083108
+fr	Je crois que Marie 	Vraiment ? Oui.	0.28391617
+fr	SNCF, 	Aller vite.	0.24984374
+fr	SNCF, 	L'homme est là.	0.10476078
+fr	SNCF, 	À Paris demain	0.01148397
+fr	SNCF, 	Et alors ?	0.00054948
+fr	SNCF, 	Vraiment ? Oui.	0.34483166
+it	Dobbiamo 	Andare via.	0.03356770
+it	Dobbiamo 	E poi Marco	0.01387449
+it	Dobbiamo 	Perché no?	0.02998392
+it	Dobbiamo 	Rosa	0.28079865
+it	Ho visto Anna, 	Andare via.	0.01134252
+it	Ho visto Anna, 	E poi Marco	0.00900438
+it	Ho visto Anna, 	Perché no?	0.01696197
+it	Ho visto Anna, 	Rosa	0.07897455
+it	È 	Andare via.	0.03172691
+it	È 	E poi Marco	0.01648268
+it	È 	Perché no?	0.02193884
+it	È 	Rosa	0.27494935
+es	Tenemos que 	Ir hoy.	0.00216390
+es	Tenemos que 	Y también Juan	0.00027076
+es	Tenemos que 	Mañana, quizás	0.11260158
+es	Tenemos que 	Esperanza	0.02283985
+es	Creo que Ana 	Ir hoy.	0.01302639
+es	Creo que Ana 	Y también Juan	0.00081079
+es	Creo que Ana 	Mañana, quizás	0.11963874
+es	Creo que Ana 	Esperanza	0.17673336
+es	¿Y 	Ir hoy.	0.00036443
+es	¿Y 	Y también Juan	0.00006415
+es	¿Y 	Mañana, quizás	0.00589466
+es	¿Y 	Esperanza	0.00284500
+pt	Precisamos 	Fazer isso.	0.41414277
+pt	Precisamos 	É tarde	0.02252974
+pt	Precisamos 	Amanhã cedo	0.75052975
+pt	Precisamos 	O Pedro	0.53828943
+pt	Acho que João 	Fazer isso.	0.09596988
+pt	Acho que João 	É tarde	0.01930062
+pt	Acho que João 	Amanhã cedo	0.54482706
+pt	Acho que João 	O Pedro	0.36411965
+pt	Não, 	Fazer isso.	0.66961568
+pt	Não, 	É tarde	0.07542772
+pt	Não, 	Amanhã cedo	0.76972710
+pt	Não, 	O Pedro	0.66376426
+nl	Het 	IJs op het meer.	0.25727327
+nl	Het 	Morgen bellen	0.09915389
+nl	Het 	U bent laat	0.30840709
+nl	Het 	Bloem	0.20879015
+nl	Ik denk dat Jan 	IJs op het meer.	0.30427796
+nl	Ik denk dat Jan 	Morgen bellen	0.14927485
+nl	Ik denk dat Jan 	U bent laat	0.36922741
+nl	Ik denk dat Jan 	Bloem	0.42498264
+nl	Nee, 	IJs op het meer.	0.16469392
+nl	Nee, 	Morgen bellen	0.04555430
+nl	Nee, 	U bent laat	0.12201553
+nl	Nee, 	Bloem	0.14682396
+da	Han bor 	I København.	0.00281471
+da	Han bor 	Måske i morgen	0.00463323
+da	Han bor 	Å nej	0.02323238
+da	Han bor 	Bjørn	0.15237823
+da	Jeg tror, 	I København.	0.00231549
+da	Jeg tror, 	Måske i morgen	0.00236628
+da	Jeg tror, 	Å nej	0.01838006
+da	Jeg tror, 	Bjørn	0.07903538
+da	DR: 	I København.	0.11706202
+da	DR: 	Måske i morgen	0.82437038
+da	DR: 	Å nej	0.98169492
+da	DR: 	Bjørn	0.99207914
+sv	Vi ska 	Gå hem nu.	0.00091297
+sv	Vi ska 	Å andra sidan	0.02027280
+sv	Vi ska 	I morgon	0.00084397
+sv	Vi ska 	Björn	0.02686758
+sv	Jag tror att Eva 	Gå hem nu.	0.03598182
+sv	Jag tror att Eva 	Å andra sidan	0.35716848
+sv	Jag tror att Eva 	I morgon	0.03552987
+sv	Jag tror att Eva 	Björn	0.24505956
+sv	SVT, 	Gå hem nu.	0.05786912
+sv	SVT, 	Å andra sidan	0.49400156
+sv	SVT, 	I morgon	0.05715855
+sv	SVT, 	Björn	0.52674782
+fi	Haluan 	Mennä kotiin.	0.02765773
+fi	Haluan 	Huomenna aamulla	0.15552162
+fi	Haluan 	Onni	0.42567397
+fi	Haluan 	Ja sitten	0.00322587
+fi	Luulen, että Matti 	Mennä kotiin.	0.00535741
+fi	Luulen, että Matti 	Huomenna aamulla	0.04033950
+fi	Luulen, että Matti 	Onni	0.11593030
+fi	Luulen, että Matti 	Ja sitten	0.00096835
+fi	Ei, 	Mennä kotiin.	0.00678539
+fi	Ei, 	Huomenna aamulla	0.05755836
+fi	Ei, 	Onni	0.25986491
+fi	Ei, 	Ja sitten	0.00145483
+ru	Мне нужно 	Сделать это.	0.00051331
+ru	Мне нужно 	А потом	0.02500383
+ru	Мне нужно 	Завтра утром!	0.01867326
+ru	Мне нужно 	Вера	0.01676173
+ru	Я думаю, Анна 	Сделать это.	0.00929841
+ru	Я думаю, Анна 	А потом	0.40212535
+ru	Я думаю, Анна 	Завтра утром!	0.33641308
+ru	Я думаю, Анна 	Вера	0.16282348
+ru	США, 	Сделать это.	0.02079816
+ru	США, 	А потом	0.46764024
+ru	США, 	Завтра утром!	0.46764024
+ru	США, 	Вера	0.55376764
+tr	Odadaki 	Işık parlak.	0.06307721
+tr	Odadaki 	İnsan iyi.	0.21781027
+tr	Odadaki 	Yarın sabah	0.03881508
+tr	Odadaki 	O geldi	0.09836541
+tr	Bence Ayşe 	Işık parlak.	0.09587560
+tr	Bence Ayşe 	İnsan iyi.	0.23267159
+tr	Bence Ayşe 	Yarın sabah	0.08647172
+tr	Bence Ayşe 	O geldi	0.07013223
+tr	TRT, 	Işık parlak.	0.03293499
+tr	TRT, 	İnsan iyi.	0.07013223
+tr	TRT, 	Yarın sabah	0.02791979
+tr	TRT, 	O geldi	0.04955723

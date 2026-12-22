@@ -1,0 +1,33 @@
+package com.envi.wispr.text
+
+/** The one answer to "does a sentence or a list item start here?". */
+internal object SentenceStart {
+    private const val OPENERS = "\"'([“‘"
+    private const val LINE_ENDS = "\n\r\u2028\u2029"
+    private const val SENTENCE_ENDS = ".!?"
+
+    /**
+     * True when only spaces and opening marks stand between [index] and the start of the text, the end of a
+     * sentence, a line break, or a list marker (`-`, `*`, `+`, `•`, `#`, `1)`) at the start of its line.
+     */
+    fun isAt(text: CharSequence, index: Int): Boolean {
+        var cursor = index - 1
+        while (cursor >= 0 && (text[cursor] == ' ' || text[cursor] == '\t' || text[cursor] in OPENERS)) cursor--
+        if (cursor < 0 || text[cursor] in SENTENCE_ENDS || text[cursor] in LINE_ENDS) return true
+        var markerStart = cursor
+        when (text[cursor]) {
+            '-', '*', '+', '•' -> Unit
+            '#' -> while (markerStart > 0 && text[markerStart - 1] == '#') markerStart--
+            ')' -> {
+                var digit = cursor - 1
+                while (digit >= 0 && text[digit] in '0'..'9') digit--
+                if (digit == cursor - 1) return false
+                markerStart = digit + 1
+            }
+            else -> return false
+        }
+        var previous = markerStart - 1
+        while (previous >= 0 && text[previous] in " \t") previous--
+        return previous < 0 || text[previous] in LINE_ENDS
+    }
+}

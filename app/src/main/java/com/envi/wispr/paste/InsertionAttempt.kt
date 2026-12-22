@@ -439,9 +439,9 @@ internal class InsertionAttempt(
     private fun nodeWindow(read: EditorRead?): SurroundingWindow? =
         read?.takeUnless { it.isShowingHintText }?.text?.let { SurroundingWindow(it, "", "", 0) }
 
-    /** Where a commit the node vouched for landed, only when it is the end of the field. */
+    /** Where a commit the node vouched for landed, only when it was written at the end of the field and is still there. */
     private fun landedAtEnd(record: Verification, read: EditorRead?): SurroundingWindow? = nodeWindow(read)?.takeIf {
-        record.action == AccessibilityInsertionRules.Action.COMMIT &&
+        record.action == AccessibilityInsertionRules.Action.COMMIT && record.beforeWindow?.after?.isBlank() == true &&
             foldSpaces(it.before).trimEnd().endsWith(foldSpaces(record.insertedText).trimEnd())
     }
 

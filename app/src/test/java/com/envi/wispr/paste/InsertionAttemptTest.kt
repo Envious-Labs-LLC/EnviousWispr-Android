@@ -110,13 +110,15 @@ class InsertionAttemptTest {
          * The pipe reads the editor's TRUE caret, which in this fake is the end of the field even
          * while the node reports 0/0 (Gmail's shape).
          */
+        var textAfterCaret = ""
+
         override fun readSurrounding(beforeChars: Int, afterChars: Int): AccessibilityInsertionRules.SurroundingWindow? {
             clock += readCostMs
             surroundingReads += 1
             if (!surroundingAvailable || !present) return null
             val whole = frozenSurrounding ?: (field ?: "")
             val before = whole.takeLast(beforeChars)
-            return AccessibilityInsertionRules.window(before, before.length, before.length, whole.length - before.length)
+            return AccessibilityInsertionRules.window(before + textAfterCaret, before.length, before.length, whole.length - before.length)
         }
 
         override fun stageClipboard(payload: String): Boolean {
@@ -1272,6 +1274,14 @@ class InsertionAttemptTest {
         assertTrue(attempt.tick() is InsertionAttempt.Tick.Verified)
         assertEquals("See you at five. Bring the charger ", editor.field)
         assertEquals(2, editor.commits)
+    }
+
+    @Test fun aTakePutBeforeOtherTextLeavesNothingToJoin() {
+        val seenByTheConnection = AccessibilityInsertionRules.SurroundingWindow("See you at five ", "", "draft", 0)
+        assertNull(PendingFullStop.after('.', seenByTheConnection, "field"))
+        // Seen only by the node, where the words that end the field happen to be the ones just dictated.
+        val editor = FakeEditor(field = "", frozenSurrounding = "").apply { textAfterCaret = "see you at five" }
+        assertNull(firstCasualTake(editor))
     }
 
     @Test fun aTakePutInTheMiddleOfTheTextLeavesNothingToJoin() {

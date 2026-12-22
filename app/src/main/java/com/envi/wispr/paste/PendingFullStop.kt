@@ -51,9 +51,10 @@ internal class PendingFullStop private constructor(
     companion object {
         private const val OWN_MARKS = ".,!?;:%)]}\u2026\u3002\u3001\uFF0C\uFF01\uFF1F\u0964"
 
-        /** Remembers [mark] for the take that [landed] shows at the caret, or null when nothing can vouch for it. */
+        /** Remembers [mark] for the take that [landed] shows at the end of the field, or null when nothing can vouch for it. */
         fun after(mark: Char?, landed: SurroundingWindow?, field: Any?): PendingFullStop? {
             if (mark == null || landed == null || field == null || landed.offset < 0) return null
+            if (landed.after.isNotBlank()) return null
             val ended = landed.before.trimEnd()
             if (ended.isEmpty()) return null
             return PendingFullStop(mark, field, landed.offset + landed.before.length, digestOf(ended))

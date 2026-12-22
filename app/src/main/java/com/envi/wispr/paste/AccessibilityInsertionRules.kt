@@ -271,7 +271,7 @@ internal object AccessibilityInsertionRules {
     }
 
     /**
-     * Judges a join against a later read off the same connection. It landed only when the payload sits at exactly the
+     * Judges a join against a later read of the field. It landed only when the payload sits at exactly the
      * replaced range with the old text before it and nothing but blank space after it; an editor may drop the one
      * trailing space. A read that cannot show this is [Judgement.UNREADABLE], and a join is never trusted unread.
      */

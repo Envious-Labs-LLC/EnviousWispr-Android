@@ -9,6 +9,7 @@ import com.envi.wispr.paste.AccessibilityInsertionRules.Judgement
 import com.envi.wispr.paste.AccessibilityInsertionRules.SurroundingWindow
 import com.envi.wispr.paste.AccessibilityInsertionRules.Verification
 import com.envi.wispr.paste.AccessibilityInsertionRules.WINDOW_CHARS
+import com.envi.wispr.paste.AccessibilityInsertionRules.foldSpaces
 
 /**
  * The pinned editor as the service can see it on one tick. `null` from [EditorWrites.locateTarget]
@@ -196,7 +197,11 @@ internal class InsertionAttempt(
         private set
     var evidence: Evidence = Evidence.NONE
         private set
-    /** The input connection's read that proved the write landed; null when anything else vouched for it. */
+    /**
+     * The read that shows this take where it landed: the input connection's own, or the node's whole text when only
+     * the node saw it. Gmail's connection still answers with the old text right after the first write into a new draft.
+     * Null when no read shows it.
+     */
     var landedWindow: SurroundingWindow? = null
         private set
     var observation: ObservedInsertion? = null
@@ -398,12 +403,23 @@ internal class InsertionAttempt(
         }
     }
 
-    /** A join is proved by the connection's own read or not at all; its text starts with a mark nobody spoke, so it teaches nothing. */
+    /**
+     * A join is proved by a read that shows it at its exact place, the connection's or the node's, or not at all. Its text
+     * starts with a mark nobody spoke, so it teaches nothing.
+     */
     private fun judgeJoin(join: PendingFullStop.Join): Tick {
-        val window = readSurrounding()
-        val judgement = window?.let { AccessibilityInsertionRules.judgeJoin(join, it) } ?: Judgement.UNREADABLE
-        lastJudgement = judgement
+        var window = readSurrounding()
+        var judgement = window?.let { AccessibilityInsertionRules.judgeJoin(join, it) } ?: Judgement.UNREADABLE
         evidence = if (judgement == Judgement.UNREADABLE) Evidence.UNREADABLE else Evidence.SURROUNDING
+        if (judgement != Judgement.VERIFIED) {
+            val node = nodeWindow(readNode())
+            if (node != null && AccessibilityInsertionRules.judgeJoin(join, node) == Judgement.VERIFIED) {
+                window = node
+                judgement = Judgement.VERIFIED
+                evidence = Evidence.NODE
+            }
+        }
+        lastJudgement = judgement
         observationRejection = "casual_join"
         if (judgement == Judgement.VERIFIED) landedWindow = window
         lastMissShape = if (judgement == Judgement.VERIFIED) null else {
@@ -411,6 +427,22 @@ internal class InsertionAttempt(
                 "afterLen=${window?.after?.length ?: -1} insertedLen=${join.payload.length} offset=${window?.offset ?: -1}"
         }
         return verdict(judgement)
+    }
+
+    private fun readNode(): EditorRead? = try {
+        editor.readTarget()
+    } catch (error: Exception) {
+        null
+    }
+
+    /** The node's text as a read of the whole field with the caret at its end. */
+    private fun nodeWindow(read: EditorRead?): SurroundingWindow? =
+        read?.takeUnless { it.isShowingHintText }?.text?.let { SurroundingWindow(it, "", "", 0) }
+
+    /** Where a commit the node vouched for landed, only when it is the end of the field. */
+    private fun landedAtEnd(record: Verification, read: EditorRead?): SurroundingWindow? = nodeWindow(read)?.takeIf {
+        record.action == AccessibilityInsertionRules.Action.COMMIT &&
+            foldSpaces(it.before).trimEnd().endsWith(foldSpaces(record.insertedText).trimEnd())
     }
 
     private fun judge(record: Verification): Tick {
@@ -448,16 +480,13 @@ internal class InsertionAttempt(
             }
             return verdict(byWindow)
         }
-        val read = try {
-            editor.readTarget()
-        } catch (error: Exception) {
-            null
-        }
+        val read = readNode()
         val judgement = if (read == null) Judgement.UNREADABLE else AccessibilityInsertionRules.judge(nodeRecord(record, read), read)
         lastJudgement = judgement
         if (judgement == Judgement.MISS) sawMiss = true
         if (judgement == Judgement.UNREADABLE && unreadableSinceMs < 0) unreadableSinceMs = editor.now()
         evidence = if (judgement == Judgement.UNREADABLE) Evidence.UNREADABLE else Evidence.NODE
+        if (judgement == Judgement.VERIFIED) landedWindow = landedAtEnd(record, read)
         if (captureObservation && judgement == Judgement.VERIFIED && read != null) {
             observation = nodeObservation(record, read)
         }
@@ -484,12 +513,9 @@ internal class InsertionAttempt(
      * only re-reads. Returns a Verified tick on rescue, or null to keep the window verdict.
      */
     private fun rescueCommitMissWithNode(record: Verification): Tick? {
-        val read = try {
-            editor.readTarget()
-        } catch (error: Exception) {
-            null
-        } ?: return null
+        val read = readNode() ?: return null
         if (AccessibilityInsertionRules.judge(nodeRecord(record, read), read) != Judgement.VERIFIED) return null
+        landedWindow = landedAtEnd(record, read)
         lastJudgement = Judgement.VERIFIED
         evidence = Evidence.NODE
         if (captureObservation) observation = nodeObservation(record, read)
@@ -499,11 +525,7 @@ internal class InsertionAttempt(
 
     /** Null when the pinned node, read now, holds exactly [text] and declares [placeholder] as its hint; else the failed check. */
     private fun nodeConfirmsPlaceholder(text: String, placeholder: String): String? {
-        val read = try {
-            editor.readTarget()
-        } catch (error: Exception) {
-            null
-        } ?: return "node_unreadable_after_write"
+        val read = readNode() ?: return "node_unreadable_after_write"
         val actual = read.text?.takeUnless { read.isShowingHintText } ?: return "node_unreadable_after_write"
         if (!AccessibilityInsertionRules.sameText(actual, text)) return "node_disagrees_after_write"
         if (read.hintText != placeholder) return "placeholder_not_declared_hint"

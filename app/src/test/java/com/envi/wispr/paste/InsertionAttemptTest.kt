@@ -1253,12 +1253,34 @@ class InsertionAttemptTest {
         val stop = firstCasualTake(editor)
         val attempt = casualTake(editor, "bring the charger", stop)
         editor.unreadableAfterAJoin = true
+        editor.readThrowsAfterWrite = true
         assertEquals(InsertionAttempt.Tick.Waiting, attempt.tick())
         editor.clock += 300L
         assertEquals("an ordinary write is trusted by now, a join is not", InsertionAttempt.Tick.Waiting, attempt.tick())
         editor.clock += 2_500L
         assertEquals(InsertionAttempt.Tick.Expired(written = true), attempt.tick())
         assertEquals("one write for each take", 2, editor.commits)
+    }
+
+    /** Gmail: right after a write the connection still answers with the text from before it, and the node is up to date. */
+    @Test fun aConnectionThatAnswersLateStillJoins() {
+        val editor = FakeEditor(field = "", frozenSurrounding = "")
+        val stop = firstCasualTake(editor)
+        editor.frozenSurrounding = null
+        val attempt = casualTake(editor, "bring the charger", stop)
+        editor.unreadableAfterAJoin = true
+        assertTrue(attempt.tick() is InsertionAttempt.Tick.Verified)
+        assertEquals("See you at five. Bring the charger ", editor.field)
+        assertEquals(2, editor.commits)
+    }
+
+    @Test fun aTakePutInTheMiddleOfTheTextLeavesNothingToJoin() {
+        val editor = FakeEditor(field = "Dear Sam, yours", frozenSurrounding = "Dear Sam, ", nodeAfterWrite = "Dear Sam, see you at five yours")
+        editor.commitEligible = true
+        editor.selection = EditorSelection(10, 10)
+        val attempt = InsertionAttempt(editor, "see you at five", smartInsertion = true, deadlineMs = 2_500L)
+        assertTrue(attempt.tick() is InsertionAttempt.Tick.Verified)
+        assertNull(PendingFullStop.after('.', attempt.landedWindow, "field"))
     }
 
     @Test fun chineseSentencesJoinWithTheirOwnStopAndNoSpace() {

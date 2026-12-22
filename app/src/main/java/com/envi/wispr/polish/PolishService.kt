@@ -923,7 +923,7 @@ class PolishService : Service() {
                 }
             }, canary = {
                 val input = "um please send the report tomorrow morning"
-                val (systemPrompt, userPrompt, maxTokens) = promptFor(model, input, S1ControlSettings.DEFAULT, CleanupLanguage.Unknown)
+                val (systemPrompt, userPrompt, maxTokens) = promptFor(model, input, S1ControlSettings.DEFAULT.copy(context = S1Context.GENERAL), CleanupLanguage.Unknown)
                 val runtime = checkNotNull(activeRuntime)
                 val generated = runtime.generate(
                     systemPrompt, userPrompt, maxTokens, LocalPolishBudget.forModel(model).cooperativeMs,
@@ -947,7 +947,7 @@ class PolishService : Service() {
     private fun polishWithS1(
         rawText: String,
         model: LocalPolishModel,
-        control: S1ControlSettings,
+        picks: S1ControlSettings,
         language: CleanupLanguage,
         cooperativeMs: Long,
         log: TakeLog,
@@ -959,6 +959,8 @@ class PolishService : Service() {
     ): String? {
         debugStall()
         val runtime = checkNotNull(activeRuntime) { "Local polish runtime is not loaded" }
+        // Once, on the whole take: every part below is polished under the same answer.
+        val control = picks.resolvedFor(rawText, language)
         when (model) {
             LocalPolishModel.S1_MINI -> log.log("S1 control line: ${control.controlLine()}")
             LocalPolishModel.EG1_MICRO -> log.log("EG-1 prompt language=${(language as? CleanupLanguage.Known)?.code ?: "unknown"}")

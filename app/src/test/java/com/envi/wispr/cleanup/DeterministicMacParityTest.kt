@@ -85,11 +85,7 @@ class DeterministicMacParityTest {
                     count++
                 }
             }
-        assertTrueNonEmptyReference(count)
+        assertEquals("The Mac reference rows were not all loaded", 3_316, count)
         assertEquals(failures.take(30).joinToString("\n"), 0, failures.size)
-    }
-
-    private fun assertTrueNonEmptyReference(count: Int) {
-        org.junit.Assert.assertTrue("Current reference input population was not loaded", count > 0)
     }
 }

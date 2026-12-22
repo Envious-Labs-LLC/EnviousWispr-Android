@@ -1,9 +1,9 @@
 {
-  "revision": "214e550071e782f8407371599f4467f5f001e566",
+  "revision": "37cd10e60b83159812310efa4cdf8d0d309b7e08",
   "sources": {
     "InverseTextNormalizerSpokenCodesTests.swift": {
-      "sha256": "7ffdaf5746175c14ef7118a94fd61bb31110ceaa35f5e2d28bbdedfe79038f8d",
-      "extracted_pairs": 89
+      "sha256": "a22c588b4776789e31352512346e14cfc73dac051178a6f12ce18b57699cce3f",
+      "english_rows": 312
     },
     "InverseTextNormalizerNeutralAddressesTests.swift": {
       "sha256": "b7ce0b338050ba56d1d2f6057501f8b1921b228cb54381be2dbb00746d00dac1",
@@ -14,54 +14,649 @@
       "extracted_pairs": 40
     },
     "InverseTextNormalizerStreetAddressTests.swift": {
-      "sha256": "6ba0a464000609e1d38d1a45e9e71274166b71819c6beca6a793048135f65f1d",
-      "extracted_pairs": 78
+      "sha256": "30c1792e64e4fe11f4c7dc0b99c87ed8b7f5e736cf26c3ff5efef6804ea9b466",
+      "english_rows": 306
     },
     "InverseTextNormalizerCountryTLDTests.swift": {
       "sha256": "2a3f6765fd55d2ae4f8b83d2dedd543c38248d524072f6ec50e28cd988c15d8c",
-      "extracted_pairs": 16
+      "english_rows": 16
     },
     "InverseTextNormalizerDottedEmailTests.swift": {
       "sha256": "4a7eb68af2d6266e434f68c4667912bb34a0f1114e3e12348272ee99ac922ac7",
-      "extracted_pairs": 32
+      "english_rows": 230
     },
     "InverseTextNormalizerDigitStringDecimalTests.swift": {
-      "sha256": "64c8a43ee2ddf078e451256c939881ca06d58b704f5d0b24f1310011dc5d87f6",
-      "extracted_pairs": 13
+      "sha256": "de5649128b534bac1e7cb732b0b4ff4c1fe69afa78df9b738c58439f748302cc",
+      "english_rows": 98
     },
     "InverseTextNormalizerNeighbourWindowTests.swift": {
       "sha256": "da1847d71d6322378f38fdec152ba6dfe162ec3ccd0ea194266a0774cc81c3e6",
-      "extracted_pairs": 15
+      "english_rows": 134
     },
     "InverseTextNormalizerLineStartPadTests.swift": {
       "sha256": "626e5b43b16205e4ef29583c8d5b35126295701aaf6167074a3c9fd73b46beaa",
-      "extracted_pairs": 13
+      "english_rows": 32
     },
     "InverseTextNormalizerSpanRestoreTests.swift": {
       "sha256": "64eb0dbfeb229dc8caaa22b50322491b360ddb2481cf4d51283a8c4d4675ff7f",
-      "extracted_pairs": 0
+      "english_rows": 38
     },
     "spoken-slash-core.jsonl": {
-      "sha256": "399bdacca14cf776f4c7ef380bf6186a14826eb6528016d2b111d74ff4806914"
+      "sha256": "399bdacca14cf776f4c7ef380bf6186a14826eb6528016d2b111d74ff4806914",
+      "english_rows": 154
     },
     "spoken-slash-traps.jsonl": {
-      "sha256": "322419256ab3a29695a08773e1cffde1e2ba0ef3fe946b247802beb379e26a01"
+      "sha256": "322419256ab3a29695a08773e1cffde1e2ba0ef3fe946b247802beb379e26a01",
+      "english_rows": 97
     },
     "parity.jsonl": {
-      "sha256": "713da332b63115f569a529acfe0cc5b46e4b84be8dcea143005e4bd0c87cfdf7"
+      "sha256": "e90afd88f95059679a3be6cd5fdcf2619e24900c35edb2d5661c2d388574f60f",
+      "english_rows": 125
     },
     "parity_holdout.jsonl": {
-      "sha256": "8387f7b4452606a7ffccb312767e3e01e2d5b905e8847d1d67372cb2ddbbddf5"
+      "sha256": "680e86bf0c107ac6f745d4a8e433334054899862cbf76b293a49e5d21fd5992a",
+      "english_rows": 0
     },
     "EmojiFormatter.swift": {
       "sha256": "f028472f021c82727af393bb7c9d5228e15cdb1b8a21531567f5b866f20dcaff",
       "oracle": "compiled pinned source over bundled canonical and synonym phrases"
+    },
+    "InverseTextNormalizerDigitListTests.swift": {
+      "sha256": "aa83ff86317d7eac18a52fb3d08540c0cb6120ca56e1841c19f2db8c0137ea5d",
+      "english_rows": 58
+    },
+    "InverseTextNormalizerDigitOclockTests.swift": {
+      "sha256": "b0c46273f1294275eeec8e470b03d1f03c3b4829a16040be1c191fb09a3a05f1",
+      "english_rows": 46
+    },
+    "InverseTextNormalizerParityTests.swift": {
+      "sha256": "ef1db100e094e32d159f0a74f2435e54c27f5cbdfc88fa187880793a523ea628",
+      "english_rows": 215
+    },
+    "SpokenFinalFullStopTests.swift": {
+      "sha256": "f0b0fb58a7d8178afff2412a9481c10117e18554d47d5bfe4d71df43f6c2757a",
+      "english_rows": 87
+    },
+    "SpokenPunctuationHelpArticleParityTests.swift": {
+      "sha256": "2ee9af2a056f71d567d27c3c37ee83e1d6bd5c6351f6598b99b648a9c88d2e5d",
+      "english_rows": 110
+    },
+    "SpokenPunctuationToggleTests.swift": {
+      "sha256": "35cf9043c0db33d0703ce10f5777af80fef1c8180b67ed10131f787e42b57c07",
+      "english_rows": 204
+    },
+    "SpokenSlashReadingTests.swift": {
+      "sha256": "fa579e9a39315115c3850112274db06faa6323989ffcf48264999bf85129dfc2",
+      "english_rows": 476
+    },
+    "SpokenSymbolsTests.swift": {
+      "sha256": "541bbf7585cc6a7b52a6dec201bb66993a73aa29f0e730ce5dc928203b8d7135",
+      "english_rows": 357
+    },
+    "marks-matrix": {
+      "sha256": "98e594528d59e59cc7db3e8eaa988e07d06c01d58e22e659efc0c42af9d79084",
+      "english_rows": 110
     }
   },
-  "notes": "Literal pairs from tracked reference suites; source tests with dynamic expectations require separately authored cases. No Android-generated expectations.",
+  "notes": "English answers come from running the compiled Mac source at the revision above over every literal in its suites. Other-language and emoji rows stay at their own older revision. No Android-generated expectations.",
   "fixture_sha256": {
     "current-mac-emoji.jsonl": "84e9ab005a20d8e8dd2eb65f489c1f0de803d591912510b2fce96b1791723889",
-    "current-mac-features.jsonl": "7800ebc162d41921725b0218c5f9bfc02843886abade882780effdb9dcf5881c",
-    "current-mac-overlays.jsonl": "a4ed1c77c550bc99fe5fbfd6f8f177164df853bfbd2866989f5392a23a8288de"
-  }
+    "current-mac-features.jsonl": "87943472b8971565d9b8a54c567aecb60fb3173fd3d25942b25b4a0342e43475",
+    "current-mac-overlays.jsonl": "a9a54b6bba021322961a60ea2c1773d2810634b82b0d169ab0e777b7e790269b"
+  },
+  "neutral_and_emoji_revision": "214e550071e782f8407371599f4467f5f001e566",
+  "english_rows_left_out": [
+    {
+      "input": "NASA%@ TWELVE times",
+      "punctuation": false,
+      "mac": "NASA%@ TWELVE times",
+      "reason": "a Swift format template, not a dictation"
+    },
+    {
+      "input": "Twenty%@ Niners arrived",
+      "punctuation": false,
+      "mac": "20 %@ Niners arrived",
+      "reason": "a Swift format template, not a dictation"
+    },
+    {
+      "input": "it covers two ́ square miles",
+      "punctuation": false,
+      "mac": "it covers 2 ́ square miles",
+      "reason": "a combining accent standing alone, which speech cannot produce"
+    },
+    {
+      "input": "Add Insert open quote a Insert close quote Insert plus sign Insert open quote b Insert close quote",
+      "punctuation": true,
+      "mac": "Add Insert \"a Insert\" Insert + Insert \"b Insert\"",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "Add open quote x close quote plus sign open quote y close quote",
+      "punctuation": true,
+      "mac": "Add \"x\" + \"y\"",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "Alpha Insert ampersand",
+      "punctuation": true,
+      "mac": "Alpha Insert &",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "Alpha Insert ampersand\nbeta",
+      "punctuation": true,
+      "mac": "Alpha Insert &\nbeta",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "Call Insert open paren x Insert comma Insert close paren",
+      "punctuation": true,
+      "mac": "Call Insert (x Insert, Insert)",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "Call Open open paren Open full stop Open close paren",
+      "punctuation": true,
+      "mac": "Call Open (Open. Open)",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "Call Open open paren Open period Open close paren",
+      "punctuation": true,
+      "mac": "Call Open (Open. Open)",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "Call Open open paren x",
+      "punctuation": true,
+      "mac": "Call Open (x",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "Call it Insert open paren Insert close paren",
+      "punctuation": true,
+      "mac": "Call it Insert (Insert)",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "Call open paren open paren x close paren close paren",
+      "punctuation": true,
+      "mac": "Call ((x))",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "Call open paren x comma close paren",
+      "punctuation": true,
+      "mac": "Call (x,)",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "Call the function open parenthesis close parenthesis now.",
+      "punctuation": true,
+      "mac": "Call the function () now.",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "Cat the file vertical bar grep error.",
+      "punctuation": true,
+      "mac": "Cat the file | grep error.",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "Done Insert period Insert hash sign beta",
+      "punctuation": true,
+      "mac": "Done Insert. Insert #beta",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "Done Insert period Insert open angle bracket beta",
+      "punctuation": true,
+      "mac": "Done Insert. Insert <beta",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "Done period close quote",
+      "punctuation": true,
+      "mac": "Done.\"",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "German start word: brackets, quotes, hyphen and ellipsis",
+      "punctuation": true,
+      "mac": "German start word: brackets, quotes-and…",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "Hello Insert underscore Insert comma",
+      "punctuation": true,
+      "mac": "Hello Insert_Insert,",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "Hello team dictate, comma, dictate new line. Thanks for the update, dictate period, dictate new paragraph. The next step is review dictate period.",
+      "punctuation": true,
+      "mac": "Hello team dictate, dictate. Thanks for the update, dictate. Dictate. The next step is review dictate.",
+      "reason": "the Mac drops the spoken line break before the recogniser's full stop, Android keeps it"
+    },
+    {
+      "input": "Hello team. Dictate, comma. Dictate new line. Thanks for the update. Dictate period. Dictate new paragraph. The next step is review. Dictate period.",
+      "punctuation": true,
+      "mac": "Hello team. Dictate, Dictate. Thanks for the update. Dictate. Dictate. The next step is review. Dictate.",
+      "reason": "the Mac drops the spoken line break before the recogniser's full stop, Android keeps it"
+    },
+    {
+      "input": "Hyphen separates words.",
+      "punctuation": true,
+      "mac": "-separates words.",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "Insert ampersand beta",
+      "punctuation": true,
+      "mac": "Insert & beta",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "Insert ampersand. Next",
+      "punctuation": true,
+      "mac": "Insert &. Next",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "Insert open paren Insert plus sign Insert close paren",
+      "punctuation": true,
+      "mac": "Insert (Insert + Insert)",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "It is a well-hyphen known fact.",
+      "punctuation": true,
+      "mac": "It is a well-known fact.",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "It is a well-hyphened known fact.",
+      "punctuation": true,
+      "mac": "It is a well-known fact.",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "It should say open paren user ID, colon string, close paren returns bool.",
+      "punctuation": true,
+      "mac": "It should say (user ID: string) returns bool.",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "Keep it open paren see above. close paren",
+      "punctuation": true,
+      "mac": "Keep it (see above.)",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "NASA%@ TWELVE times",
+      "punctuation": true,
+      "mac": "NASA%@ TWELVE times",
+      "reason": "a Swift format template, not a dictation"
+    },
+    {
+      "input": "Odd open paren,, x,, close paren",
+      "punctuation": true,
+      "mac": "Odd (,, x,,)",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "Only open paren here",
+      "punctuation": true,
+      "mac": "Only (here",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "Please review the doc open paren draft close paren before Friday.",
+      "punctuation": true,
+      "mac": "Please review the doc (draft) before Friday.",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "Rock Insert ampersand roll",
+      "punctuation": true,
+      "mac": "Rock Insert & roll",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "Rock ampersand roll",
+      "punctuation": true,
+      "mac": "Rock & roll",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "Run Insert open paren slash clear Insert close paren now",
+      "punctuation": true,
+      "mac": "Run Insert (/clear Insert) now",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "Run open angle bracket backslash path close angle bracket now",
+      "punctuation": true,
+      "mac": "Run <\\path> now",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "Run open angle bracket slash path close angle bracket",
+      "punctuation": true,
+      "mac": "Run </path>",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "Run open angle bracket,backslash path close angle bracket now",
+      "punctuation": true,
+      "mac": "Run <\\path> now",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "Run open paren backslash close paren now",
+      "punctuation": true,
+      "mac": "Run (\\) now",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "Run open paren comma close paren",
+      "punctuation": true,
+      "mac": "Run (,)",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "Run open paren slash clear close paren now.",
+      "punctuation": true,
+      "mac": "Run (/clear) now.",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "Run open paren x close paren now",
+      "punctuation": true,
+      "mac": "Run (x) now",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "Say hi close paren.",
+      "punctuation": true,
+      "mac": "Say hi).",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "Say open paren open quote hi close quote close paren",
+      "punctuation": true,
+      "mac": "Say (\"hi\")",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "Say open parenthesis, urgent, close parenthesis, send it today.",
+      "punctuation": true,
+      "mac": "Say (urgent), send it today.",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "See open paren and slash close paren now",
+      "punctuation": true,
+      "mac": "See (and slash) now",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "See the note asterisk.",
+      "punctuation": true,
+      "mac": "See the note*.",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "Set API, underscore, key first.",
+      "punctuation": true,
+      "mac": "Set API_key first.",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "Set Insert open quote Insert close quote",
+      "punctuation": true,
+      "mac": "Set Insert \"Insert\"",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "Set Insert open quote Insert comma",
+      "punctuation": true,
+      "mac": "Set Insert \"Insert,",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "Set Insert open quote Insert plus sign Insert close quote",
+      "punctuation": true,
+      "mac": "Set Insert \"Insert + Insert\"",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "Set Insert open quote Insert underscore x",
+      "punctuation": true,
+      "mac": "Set Insert \"Insert_x",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "Set Insert open quote x Insert close quote Insert ampersand y",
+      "punctuation": true,
+      "mac": "Set Insert \"x Insert\" Insert & y",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "Set Insert open quote x Insert close quote Insert comma",
+      "punctuation": true,
+      "mac": "Set Insert \"x Insert\" Insert,",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "Set open paren plus sign close paren",
+      "punctuation": true,
+      "mac": "Set (+)",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "Set open quote plus sign close quote",
+      "punctuation": true,
+      "mac": "Set \"+\"",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "Set x Insert equals sign, then y",
+      "punctuation": true,
+      "mac": "Set x Insert =, then y",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "Set x Insert plus sign Insert open quote y Insert close quote",
+      "punctuation": true,
+      "mac": "Set x Insert + Insert \"y Insert\"",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "Set x equals sign backslash path now",
+      "punctuation": true,
+      "mac": "Set x =\\path now",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "Set x equals sign, then y",
+      "punctuation": true,
+      "mac": "Set x =, then y",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "She said open quote I will be there close quote and left.",
+      "punctuation": true,
+      "mac": "She said \"I will be there\" and left.",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "Tag it hash sign urgent.",
+      "punctuation": true,
+      "mac": "Tag it #urgent.",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "The file name is report underscore final.",
+      "punctuation": true,
+      "mac": "The file name is report_final.",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "The key is open single quote yes close single quote.",
+      "punctuation": true,
+      "mac": "The key is 'yes'.",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "The list is open square bracket apples close square bracket.",
+      "punctuation": true,
+      "mac": "The list is [apples].",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "The meeting is on Tuesday left parenthesis the 14th right parenthesis and it starts at noon.",
+      "punctuation": true,
+      "mac": "The meeting is on Tuesday (the 14th) and it starts at noon.",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "The result was great em dash better than expected.",
+      "punctuation": true,
+      "mac": "The result was great—better than expected.",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "Tuesday left parenthesis after lunch right parenthesis",
+      "punctuation": true,
+      "mac": "Tuesday (after lunch)",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "Tuesday left parenthesis the 14th right parenthesis",
+      "punctuation": true,
+      "mac": "Tuesday (the 14th)",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "Twenty%@ Niners arrived",
+      "punctuation": true,
+      "mac": "20 %@ Niners arrived",
+      "reason": "a Swift format template, not a dictation"
+    },
+    {
+      "input": "Type Slash close paren now",
+      "punctuation": true,
+      "mac": "Type Slash) now",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "Type backslash underscore name now",
+      "punctuation": true,
+      "mac": "Type\\_name now",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "Type underscore Slash now",
+      "punctuation": true,
+      "mac": "Type_Slash now",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "Type underscore backslash now",
+      "punctuation": true,
+      "mac": "Type_\\now",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "Wait for it ellipsis",
+      "punctuation": true,
+      "mac": "Wait for it…",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "We love rock ampersand roll.",
+      "punctuation": true,
+      "mac": "We love rock & roll.",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "a b three hyphen s d d dash three at g mail dot com",
+      "punctuation": true,
+      "mac": "a b three-s d d dash three at g mail.com",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "a b three hyphen s d d dash three at g mail.com",
+      "punctuation": true,
+      "mac": "a b three-s d d dash three at g mail.com",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "alpha Open underscore Open period beta",
+      "punctuation": true,
+      "mac": "alpha Open_Open. Beta",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "alpha underscore period beta",
+      "punctuation": true,
+      "mac": "alpha_. Beta",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "example.com slash user underscore settings",
+      "punctuation": true,
+      "mac": "example.com/user_settings",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "example.com/user underscore settings",
+      "punctuation": true,
+      "mac": "example.com/user_settings",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "hello period new line new paragraph.",
+      "punctuation": true,
+      "mac": "hello..",
+      "reason": "the Mac leaves the recogniser's second full stop, Android drops it"
+    },
+    {
+      "input": "it covers two ́ square miles",
+      "punctuation": true,
+      "mac": "it covers 2 ́ square miles",
+      "reason": "a combining accent standing alone, which speech cannot produce"
+    },
+    {
+      "input": "new line",
+      "punctuation": true,
+      "mac": "",
+      "reason": "lone break: Android keeps the words, the Mac writes nothing"
+    },
+    {
+      "input": "new paragraph",
+      "punctuation": true,
+      "mac": "",
+      "reason": "lone break: Android keeps the words, the Mac writes nothing"
+    },
+    {
+      "input": "open paren full stop close paren",
+      "punctuation": true,
+      "mac": "(.)",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "open paren period close paren",
+      "punctuation": true,
+      "mac": "(.)",
+      "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "see you period close paren",
+      "punctuation": true,
+      "mac": "see you.)",
+      "reason": "spoken symbols, not built on Android yet"
+    }
+  ]
 }

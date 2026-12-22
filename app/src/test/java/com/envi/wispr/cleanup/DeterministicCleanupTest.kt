@@ -71,6 +71,83 @@ class DeterministicCleanupTest {
         }
     }
 
+    /** Product Outcome. When this fails a dictated list of numbers is delivered as one invented total. */
+    @Test fun aListOfNumbersIsNeverAddedUp() {
+        val cases = listOf(
+            "this 40, 20, 10 percent" to "this 40, 20, 10%",
+            "this 40 20 10 percent" to "this 40 20 10 percent",
+            "it was 100 20 percent" to "it was 100 20 percent",
+            "it cost 100 and 5 dollars" to "it cost \$105",
+            "it cost 1,500 dollars" to "it cost \$1,500",
+            "The survey showed 20 45 100 percent" to "The survey showed 20 45 100 percent",
+            "The options are 250 1000 dollars" to "The options are 250 1000 dollars",
+            "The increases were 20 45 100.5 percent" to "The increases were 20 45 100.5%",
+            "The lot sizes are 20 45 100 square feet" to "The lot sizes are 20 45 100 square feet",
+            "The lots are 100 250 1000 square feet" to "The lots are 100 250 1000 square feet",
+            "we counted 20 45 100 people" to "we counted 20 45 100 people",
+            "the options are 250 1000 and 3000 dollars" to "the options are 250 1000 and 3000 dollars",
+            "call 555 123 4567" to "call 555-123-4567",
+            "call 555 1234 and 555 5678" to "call 555-1234 and 555-5678",
+            "call five five five one two three four" to "call 555-1234",
+            "Call us at 555 123 4567 day or night" to "Call us at 555-123-4567 day or night",
+            "My number is 555 123 4567 and 2 days later they called" to "My number is 555-123-4567 and 2 days later they called",
+            "Text 555 123 4567 and 10 percent comes off" to "Text 555-123-4567 and 10 percent comes off",
+            "The rates were 1.5 250 1000" to "The rates were 1.5 250 1000",
+            "The tiers are \$250 500 1000" to "The tiers are \$250 500 1000",
+            "My birthday is 5 12 1990" to "My birthday is 5 12 1990",
+            "The date is 1 15 2026" to "The date is 1 15 2026",
+            "The split is 100 50 25" to "The split is 100 50 25",
+            "We tried 100 200 1000 samples" to "We tried 100 200 1000 samples",
+            "The growth was zero 5 10 percent" to "The growth was zero 5 10 percent",
+            "The doses are 1, .5, and .25 mg" to "The doses are 1, .5, and .25 mg",
+            "It cost 1,50,000 dollars" to "It cost 1,50,000 dollars",
+            "It costs \$100 and 50 cents" to "It costs \$100 and \$0.50",
+            "It costs between \$20 and 30 dollars" to "It costs between \$20 and \$30",
+            "My mobile is 082 555 1234" to "My mobile is 082-555-1234",
+            "It weighs 10 oh 5 pounds" to "It weighs 1005 pounds",
+            "Send it to 555 123 4567 and \$20, please" to "Send it to 555-123-4567 and \$20, please",
+            "Text 555 123 4567 and 10.5 percent comes off" to "Text 555-123-4567 and 10.5% comes off",
+            "it is one oh five degrees" to "it is 105 degrees",
+        )
+        cases.forEach { (input, expected) -> assertEquals(input, expected, DeterministicCleanup.apply(input).text) }
+    }
+
+    /** Product Outcome. When this fails the user sees an hour rewritten that was already right. */
+    @Test fun anHourTheEngineWroteInDigitsStaysAsItIs() {
+        val cases = listOf(
+            "Meet me at 3 o'clock" to "Meet me at 3 o'clock",
+            "Meet me at 3 o\u2019clock" to "Meet me at 3 o\u2019clock",
+            "Meet me at three o'clock" to "Meet me at 3:00",
+        )
+        cases.forEach { (input, expected) -> assertEquals(input, expected, DeterministicCleanup.apply(input).text) }
+    }
+
+    /** Product Outcome. When this fails stray marks and spaces are left around what the user dictated. */
+    @Test fun theEnginesOwnMarksBesideSpokenCommandsAreDropped() {
+        val cases = listOf(
+            "We need three things. Colon eggs. Comma milk." to "We need three things: eggs, milk.",
+            "Hello there. New line. World" to "Hello there.\nWorld",
+            "alpha new line beta" to "alpha\nbeta",
+            "First item new line. Second item" to "First item\nSecond item",
+            "See you tomorrow new line." to "See you tomorrow.",
+            "Option 1 new line .5 is the threshold" to "Option 1\n.5 is the threshold",
+            "Option 1 new paragraph .5 is the threshold" to "Option 1\n\n.5 is the threshold",
+            "eggs new line period milk" to "eggs\n. Milk",
+            "John Jr. comma please sit" to "John Jr., please sit",
+            "He said \"see you\"? Period." to "He said \"see you\".",
+            "Great job \uD83D\uDC4D, comma, see you soon" to "Great job \uD83D\uDC4D, see you soon",
+            "I love C#. Period. See you" to "I love C#. See you",
+            "That is great! New line! See you soon" to "That is great!\nSee you soon",
+            "We won. New paragraph: next steps" to "We won.\n\nNext steps",
+            "He said \"I am done. New line.\"" to "He said \"I am done.\n\"",
+            "New line." to "New line.",
+            "New paragraph." to "New paragraph.",
+        )
+        cases.forEach { (input, expected) ->
+            assertEquals(input, expected, DeterministicCleanup.apply(input, CleanupOptions(spokenPunctuation = true)).text)
+        }
+    }
+
     @Test fun spokenCommandPreparationPreservesEllipsesMixedMarksAndUnrelatedText() {
         val cases = listOf(
             "Hello... period" to "Hello....",
@@ -78,8 +155,8 @@ class DeterministicCleanupTest {
             "Hello… period" to "Hello….",
             "Hello?! question mark" to "Hello?!?",
             "Hello question mark?!" to "Hello??!",
-            "Hello. comma world" to "Hello., world",
-            "Hello, period" to "Hello,.",
+            "Hello. comma world" to "Hello, world",
+            "Hello, period" to "Hello.",
             "commander periodical" to "commander periodical",
             "Hello... world?!" to "Hello... World?!",
         )
@@ -90,13 +167,12 @@ class DeterministicCleanupTest {
 
     @Test fun recognizerMarkPreparationDoesNotCrossLineOrSuffixWordBoundaries() {
         val cases = listOf(
-            "Hello,\ncomma world" to "Hello,, world",
-            "Hello comma\n, world" to "Hello,, world",
+            "Hello,\ncomma world" to "Hello\n, world",
+            "Hello comma\n, world" to "Hello,\n, world",
             "Hello comma,world" to "Hello,,world",
             "Hello, commas" to "Hello, commas",
         )
         cases.forEach { (input, expected) ->
-            // These controls retain the existing conversion behavior; preparation is narrower.
             assertEquals(input, expected, DeterministicCleanup.apply(input, CleanupOptions(spokenPunctuation = true)).text)
         }
     }

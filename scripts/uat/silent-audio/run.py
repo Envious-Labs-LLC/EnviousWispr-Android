@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """One real take into the already focused editor. PCM remains on the phone.
 Requires existing authorized ADB, unlocked phone, and EnviousWispr auto-paste bound.
+Requires NO Bluetooth headset with a microphone connected and the app's Input Device on Auto (README.md).
 No APK installation, volume changes, root, permissions changes or microphone upload.
 """
 import argparse
@@ -19,6 +20,48 @@ import uuid
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 import wispr_eyes as eyes
+
+# The inputs the app names as its PREFERRED microphone on Auto (`InputDeviceResolver.BLUETOOTH`, applied by
+# `TakeRoute.applyPreferred`). A preferred microphone beats the injection mix. Wired and USB inputs are not
+# here because Auto never names them as preferred; if one is opened anyway, `trouble` ends the take.
+HEADSET_INPUTS = ('AUDIO_DEVICE_IN_BLUETOOTH_SCO_HEADSET', 'AUDIO_DEVICE_IN_BLE_HEADSET')
+TAKE_STARTED = 'Recording started (PID:'
+
+
+def headset_microphones(dump):
+    """Names of the connected Bluetooth microphones in a `dumpsys media.audio_policy` dump.
+
+    Raises when the list cannot be read whole: Android prints its own count, and a partial read would look
+    like "no headset".
+    """
+    lines = dump.splitlines()
+    heads = [(at, int(match[1])) for at, line in enumerate(lines)
+             if (match := re.match(r'\s*Available input devices \((\d+)\):', line))]
+    if len(heads) != 1: raise RuntimeError('Cannot read which microphones are connected to the phone')
+    start, count = heads[0]
+    ports = []
+    for line in lines[start + 1:]:
+        if re.match(r' ?\S', line): break
+        if port := re.match(r'  \d+\. Port ID: \d+; "[^"]*"; \{(\w+)', line): ports.append([port[1], ''])
+        elif ports and not ports[-1][1] and (name := re.fullmatch(r'     "(.*)"', line)): ports[-1][1] = name[1]
+    if len(ports) != count:
+        raise RuntimeError(f'Cannot read which microphones are connected: Android lists {count}, {len(ports)} were read')
+    return [name or 'no name' for kind, name in ports if kind in HEADSET_INPUTS]
+
+
+def trouble(line):
+    """Why this line of the take's own log means the take must stop now, or None.
+
+    `TerminalReason.COMPLETED` is written before the insertion answers, so it alone is not an ending here.
+    """
+    route = re.search(r'AudioCapture: route (?:start|change|live)=.*', line)
+    if route and not re.search(r'=remote-submix (?:kind=NONE|at|after) ', route[0]):
+        return ('A REAL MICROPHONE was opened, so the take is being cancelled. Disconnect any Bluetooth headset and set '
+                "the app's Input Device to Auto. The app said: " + route[0])
+    ending = re.search(r'Take terminal: (\w+)', line)
+    if ending and ending[1] != 'COMPLETED': return 'The take ended without an insertion: ' + ending[1]
+    if 'Accessibility unavailable; transcript' in line: return 'The take ended without an insertion: ' + line.strip()
+    return None
 
 
 def run():
@@ -53,6 +96,10 @@ def run():
     eyes.device(args.serial)
     if not eyes.ready() or not eyes.bound(): raise RuntimeError('Phone or auto-paste not ready')
     if eyes.recording(): raise RuntimeError('Another take is active')
+    if headsets := headset_microphones(shell('dumpsys media.audio_policy')):
+        raise RuntimeError('A Bluetooth headset with a microphone is connected (' + ', '.join(headsets) + '). The app would '
+                           'record the room through it instead of the test speech. Disconnect it, then run again. '
+                           'No take was started.')
     focus_point = None
     if args.focus_between_at:
         focus_point = tuple(int(part) for part in args.focus_between_at.split(','))
@@ -71,12 +118,17 @@ def run():
     remote = '/data/local/tmp/wispr-silent-' + uuid.uuid4().hex + '.jar'
     rows = []
     processes = []
+    faults = []
     take_started = False
-    def monitor(process):
+    def monitor(process, take_log=False):
         q = queue.Queue()
         def pump():
+            # Judged only from this take's own start: `logcat -T 1` can open with a line of the take before.
+            judged = False
             for line in process.stdout:
                 rows.append(line)
+                judged = judged or (take_log and TAKE_STARTED in line)
+                if judged and (fault := trouble(line)): faults.append(fault)
                 q.put(line)
             q.put(None)
         threading.Thread(target=pump, daemon=True).start()
@@ -84,8 +136,12 @@ def run():
     def wait(q, text, seconds=35):
         end = time.monotonic() + seconds
         while True:
-            try: line = q.get(timeout=max(0, end-time.monotonic()))
-            except queue.Empty: raise RuntimeError('Deadline waiting for ' + text)
+            # Short reads, so a fault in the take's log ends a wait on the injector too.
+            try: line = q.get(timeout=max(0, min(0.2, end-time.monotonic())))
+            except queue.Empty:
+                if not faults and time.monotonic() >= end: raise RuntimeError('Deadline waiting for ' + text)
+                line = ''
+            if faults: raise RuntimeError(faults[0])
             if line is None: raise RuntimeError('Process ended waiting for ' + text)
             if text in line:
                 print(line.strip(), flush=True)
@@ -104,7 +160,7 @@ def run():
             subprocess.run(adb + ['push', str(temp/'helper.jar'), remote], check=True)
         logs = subprocess.Popen(adb + ['logcat', '-T', '1', '-v', 'threadtime', 'AudioCapture:I', 'DictationSession:I', 'AsrService:I', 'PasteService:I', '*:S'], stdout=subprocess.PIPE, text=True)
         processes.append(logs)
-        logq = monitor(logs)
+        logq = monitor(logs, take_log=True)
         helper = subprocess.Popen(adb + ['shell', 'CLASSPATH=' + shlex.quote(remote) + ' app_process /system/bin SilentAudio ' + shlex.quote(args.pcm) + ' ' + str(args.tail_blocks)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         processes.append(helper)
         hq = monitor(helper)
@@ -113,7 +169,9 @@ def run():
         wait(hq, 'ARMED')
         take_started = True
         shell('am start -n com.envi.wispr/.ui.VoiceInputActivity --ez toggle true')
-        wait(logq, 'Recording started (PID:')
+        wait(logq, TAKE_STARTED)
+        # The injector checks only its own track. This is the source the APP opened; no speech is sent before it.
+        wait(logq, 'route start=', 5)
         routing = shell('dumpsys media.audio_policy')
         (args.receipt/'routing.txt').write_text(routing)
         helper.stdin.write('GO\n'); helper.stdin.flush()

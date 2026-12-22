@@ -1,5 +1,6 @@
 package com.envi.wispr.paste
 
+import com.envi.wispr.insertion.InsertionText
 import com.envi.wispr.paste.AccessibilityInsertionRules.EditorRead
 import com.envi.wispr.paste.AccessibilityInsertionRules.EditorSelection
 import com.envi.wispr.paste.AccessibilityInsertionRules.Judgement
@@ -1298,5 +1299,191 @@ class InsertionAttemptTest {
         val stop = firstCasualTake(editor, "\u6211\u4ECA\u5929\u4E0D\u6765\u4E86", mark = '\u3002')
         casualTake(editor, "\u660E\u5929\u89C1", stop).tick()
         assertEquals("\u6211\u4ECA\u5929\u4E0D\u6765\u4E86\u3002\u660E\u5929\u89C1", editor.field)
+    }
+
+    // ---- A capital in the middle of a sentence: asked once, answered within one turn, never waited for ----
+
+    /** An editor that keeps every question about a capital. */
+    private class AskingEditor(val fake: FakeEditor, private val fails: Boolean = false) : EditorWrites by fake {
+        val asked = mutableListOf<InsertionText.ContinuationSeam>()
+        override fun askCasing(seam: InsertionText.ContinuationSeam) {
+            asked += seam
+            if (fails) throw IllegalStateException("no worker")
+        }
+    }
+
+    private fun continuing(field: String, commit: Boolean = true) =
+        AskingEditor(FakeEditor(field = field, selection = EditorSelection(field.length, field.length), commitEligible = commit))
+
+    private fun continuation(
+        editor: AskingEditor,
+        text: String = "Call me later.",
+        after: PendingFullStop? = null,
+        smart: Boolean = true,
+        continues: Boolean = true,
+        deadline: Long = 2_500L,
+    ) = InsertionAttempt(
+        editor, text, smartInsertion = smart, deadlineMs = deadline, captureObservation = true,
+        pendingFullStop = after, continuesSentences = continues,
+    )
+
+    @Test fun anAnswerInTimeWritesTheLoweredWordOnBothRoutes() {
+        for (commit in listOf(true, false)) {
+            val editor = continuing("and maybe", commit)
+            val attempt = continuation(editor)
+            assertEquals(InsertionAttempt.Tick.Waiting, attempt.tick())
+            assertEquals("nothing is written or put on the clipboard while the question is open", 0, editor.fake.commits + editor.fake.stagings)
+            assertEquals(listOf(InsertionText.ContinuationSeam("and maybe", "Call me later.")), editor.asked)
+            assertTrue(attempt.casingAnswered("call me later."))
+            assertTrue(attempt.tick() is InsertionAttempt.Tick.Verified)
+            assertEquals("and maybe call me later. ", editor.fake.field)
+            assertEquals(1, editor.fake.commits + editor.fake.pastes)
+        }
+    }
+
+    @Test fun noAnswerByTheNextTurnWritesTodaysTextOnce() {
+        for (failsToAnswer in listOf(false, true)) {
+            val editor = continuing("and maybe")
+            val attempt = continuation(editor)
+            attempt.tick()
+            if (failsToAnswer) assertTrue(attempt.casingAnswered(null))
+            assertTrue(attempt.tick() is InsertionAttempt.Tick.Verified)
+            assertEquals("and maybe Call me later. ", editor.fake.field)
+            assertFalse("the words are already in", attempt.casingAnswered("call me later."))
+            assertEquals(1, editor.fake.commits)
+            assertEquals(1, editor.asked.size)
+        }
+    }
+
+    @Test fun aQuestionThatCouldNotBeSentCostsNoTurn() {
+        val editor = AskingEditor(FakeEditor(field = "and maybe", commitEligible = true), fails = true)
+        assertTrue(continuation(editor).tick() is InsertionAttempt.Tick.Verified)
+        assertEquals("and maybe Call me later. ", editor.fake.field)
+    }
+
+    @Test fun anAnswerForTextThatHasSinceChangedIsNotUsed() {
+        for ((now, expected) in mapOf(
+            "and maybe. " to "and maybe. Call me later. ",
+            "and maybe Mark " to "and maybe Mark Call me later. ",
+            "" to "Call me later. ",
+        )) {
+            for (commit in listOf(true, false)) {
+                val editor = continuing("and maybe ", commit)
+                val attempt = continuation(editor)
+                attempt.tick()
+                attempt.casingAnswered("call me later.")
+                editor.fake.field = now
+                editor.fake.selection = EditorSelection(now.length, now.length)
+                attempt.tick()
+                assertEquals(expected, editor.fake.field)
+                assertEquals("never asked twice", 1, editor.asked.size)
+            }
+        }
+    }
+
+    @Test fun aTurnThatFindsNoFieldClosesTheQuestion() {
+        val editor = continuing("and maybe")
+        val attempt = continuation(editor)
+        attempt.tick()
+        editor.fake.present = false
+        assertEquals(InsertionAttempt.Tick.Waiting, attempt.tick())
+        assertFalse(attempt.casingAnswered("call me later."))
+        editor.fake.present = true
+        assertTrue(attempt.tick() is InsertionAttempt.Tick.Verified)
+        assertEquals("and maybe Call me later. ", editor.fake.field)
+        assertEquals(1, editor.asked.size)
+    }
+
+    @Test fun aFieldThatReturnsWithLittleTimeLeftIsWrittenAtOnce() {
+        val editor = continuing("and maybe")
+        editor.fake.present = false
+        val attempt = continuation(editor)
+        assertEquals(InsertionAttempt.Tick.Waiting, attempt.tick())
+        editor.fake.present = true
+        editor.fake.clock = 2_300L
+        assertTrue(attempt.tick() is InsertionAttempt.Tick.Verified)
+        assertEquals("and maybe Call me later. ", editor.fake.field)
+        assertEquals(0, editor.asked.size)
+    }
+
+    @Test fun aFieldThatLostFocusWhileTheAnswerCameIsNeverWrittenTo() {
+        val editor = continuing("and maybe")
+        val attempt = continuation(editor)
+        attempt.tick()
+        attempt.casingAnswered("call me later.")
+        editor.fake.present = false
+        assertEquals(InsertionAttempt.Tick.Waiting, attempt.tick())
+        editor.fake.clock = 2_500L
+        assertEquals(InsertionAttempt.Tick.Expired(written = false), attempt.tick())
+        assertEquals("and maybe", editor.fake.field)
+        assertEquals(0, editor.fake.commits + editor.fake.pastes + editor.fake.stagings)
+    }
+
+    @Test fun aNotesConnectionThatEndedWhileTheAnswerCameNeverFallsThroughToPaste() {
+        val editor = AskingEditor(FakeEditor(field = "and maybe", commitEligible = true, requiresVerifiedCommit = true))
+        val attempt = continuation(editor)
+        assertEquals(InsertionAttempt.Tick.Waiting, attempt.tick())
+        attempt.casingAnswered("call me later.")
+        editor.fake.commitEligible = false
+        assertEquals(InsertionAttempt.Tick.Expired(written = false), attempt.tick())
+        assertEquals("and maybe", editor.fake.field)
+        assertEquals(0, editor.fake.commits + editor.fake.pastes + editor.fake.stagings)
+    }
+
+    @Test fun theEditWatchLearnsFromTheLoweredTextOnScreen() {
+        val editor = continuing("and maybe")
+        val attempt = continuation(editor)
+        attempt.tick()
+        attempt.casingAnswered("call me later.")
+        attempt.tick()
+        val observed = checkNotNull(attempt.observation)
+        assertEquals("call me later.", observed.text.substring(observed.start, observed.end).trim())
+    }
+
+    @Test fun aRepeatedWordIsRemovedFromTheLoweredText() {
+        val editor = continuing("I like the")
+        val attempt = continuation(editor, "The Review is ready")
+        attempt.tick()
+        attempt.casingAnswered("the Review is ready")
+        attempt.tick()
+        assertEquals("I like the Review is ready ", editor.fake.field)
+    }
+
+    @Test fun aCasualTakeThatOwesAFullStopIsNeverAskedAbout() {
+        val joined = continuing("")
+        val stop = checkNotNull(firstCasualTake(joined.fake))
+        assertTrue(continuation(joined, "Bring the charger", after = stop).tick() is InsertionAttempt.Tick.Verified)
+        assertEquals("See you at five. Bring the charger ", joined.fake.field)
+
+        val typing = continuing("")
+        val second = checkNotNull(firstCasualTake(typing.fake))
+        typing.fake.holdsAWord = true
+        continuation(typing, "Bring the charger", after = second).tick()
+        assertEquals("See you at five Bring the charger ", typing.fake.field)
+
+        for (commit in listOf(true, false)) {
+            val unseen = continuing("")
+            val third = checkNotNull(firstCasualTake(unseen.fake))
+            unseen.fake.surroundingAvailable = false
+            unseen.fake.commitEligible = commit
+            unseen.fake.selection = EditorSelection(16, 16)
+            continuation(unseen, "Bring the charger", after = third).tick()
+            assertEquals("See you at five Bring the charger ", unseen.fake.field)
+            assertEquals(0, unseen.asked.size)
+        }
+        assertEquals(0, joined.asked.size + typing.asked.size)
+    }
+
+    @Test fun nothingIsAskedWithoutSmartInsertionAReadableFieldOrATake() {
+        val off = continuing("and maybe")
+        continuation(off, smart = false).tick()
+        assertEquals("and maybeCall me later.", off.fake.field)
+        val history = continuing("and maybe")
+        continuation(history, continues = false).tick()
+        assertEquals("and maybe Call me later. ", history.fake.field)
+        val unreadable = AskingEditor(FakeEditor(field = null, commitEligible = true, surroundingAvailable = false))
+        continuation(unreadable).tick()
+        assertEquals("Call me later.", unreadable.fake.field)
+        assertEquals(0, off.asked.size + history.asked.size + unreadable.asked.size)
     }
 }

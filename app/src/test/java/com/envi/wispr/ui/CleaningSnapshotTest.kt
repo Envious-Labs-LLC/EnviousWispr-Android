@@ -3,6 +3,7 @@ package com.envi.wispr.ui
 import com.envi.wispr.cleanup.EnglishSpelling
 import com.envi.wispr.polish.PolishPolicy
 import com.envi.wispr.settings.AppPreferencesState
+import com.envi.wispr.settings.clipboardInsertionPolicy
 import com.envi.wispr.vocabulary.CustomTerm
 import com.envi.wispr.vocabulary.StructuredTermRestorer
 import kotlinx.coroutines.CoroutineScope
@@ -50,5 +51,29 @@ class CleaningSnapshotTest {
             assertEquals(EnglishSpelling.BRITISH, frozen.cleanup.englishSpelling)
             assertEquals(setOf("kennedy center", "kennedy", "center"), frozen.cleanup.spellingProtectedWords)
         } finally { scope.cancel() }
+    }
+
+    /** A Dictionary word written with a capital keeps it in the middle of a sentence, or no capital is touched at all. */
+    @Test fun theDictionaryTravelsWithTheTakeOnlyWhenItWasRead() = runBlocking {
+        suspend fun frozenSpellings(words: kotlinx.coroutines.flow.Flow<List<CustomTerm>>, waitMs: Long = 10_000): List<String>? {
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val source = SessionPreferencesSource(MutableStateFlow(AppPreferencesState()), words, {}, DictationSessionRig.FakeLog())
+            return try {
+                source.start(scope)
+                source.freeze(source.awaitAnswers(waitMs), StructuredTermRestorer.compile(emptyList()), PolishPolicy.Off)
+                    .clipboard.continuationSpellings
+            } finally { scope.cancel() }
+        }
+        val read = checkNotNull(frozenSpellings(MutableStateFlow(listOf(CustomTerm("Hope")))))
+        assertTrue("the user's word", "Hope" in read)
+        assertTrue("a built-in spelling", "macOS" in read)
+        assertTrue("built-in spellings with an empty Dictionary", "macOS" in checkNotNull(frozenSpellings(MutableStateFlow(emptyList()))))
+        assertNull("failed", frozenSpellings(kotlinx.coroutines.flow.flow { throw java.io.IOException("disk") }))
+        assertNull("timed out", frozenSpellings(kotlinx.coroutines.flow.flow { kotlinx.coroutines.awaitCancellation() }, waitMs = 50))
+    }
+
+    @Test fun insertedTextWithNoTakeBehindItNeverChangesACapital() {
+        assertNull(com.envi.wispr.insertion.ClipboardInsertionPolicy().continuationSpellings)
+        assertNull("History", AppPreferencesState().clipboardInsertionPolicy().continuationSpellings)
     }
 }

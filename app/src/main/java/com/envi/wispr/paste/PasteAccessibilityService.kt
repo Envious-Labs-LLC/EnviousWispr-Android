@@ -380,6 +380,7 @@ class PasteAccessibilityService : AccessibilityService() {
         tracker,
         setContentChanges = ::configureEventMode,
         inputSession = { editorInputSession },
+        workScope = historyScope,
         onObservedInsertion = if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) ::armDictionaryWatch else null,
     )
     private val bubble = AccessibilityBubbleHost(this, mainHandler, tracker, historyScope)

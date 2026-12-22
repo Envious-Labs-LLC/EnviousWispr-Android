@@ -348,3 +348,9 @@ Measured on the approved public sentences, split in two halves. Every choice bel
 | Spanish | 88.6% | 0.65% |
 | Swedish | 95.7% | 0.21% |
 | Turkish | 86.8% | 0.62% |
+
+## 17. What changed while building PR 2 (2026-12-22)
+
+1. **No release note in this PR.** `ReleaseNotesTest` ties the newest note to the shipped version, so the note is written when the next version is prepared. Its text is in the PR description.
+2. **The log line says whether the answer was in time:** `Continuation casing: lowered|kept reason=<token> lang=<code> ms=<n> used=<true|false>`. Without `used`, a late answer reads like a change the user saw.
+3. **A Casual take whose field cannot be read is not asked about either.** The full stop it owes may still be missing, so the dictation may open a new sentence.

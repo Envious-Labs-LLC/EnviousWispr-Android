@@ -27,11 +27,13 @@ right answer.
 from __future__ import annotations
 
 import collections
+import hashlib
 import random
 import re
 import sys
 from pathlib import Path
 
+LANGUAGES = {path.stem for path in (Path(__file__).parents[3] / "app/src/main/assets/casing").glob("*.graph")}
 PER_LANGUAGE = 4000
 MIN_FIXED, MAX_WRONG, MAX_NOUNS = 80.0, 1.5, 0.5
 SEAM = re.compile(r"[\w,;:\-–—]")
@@ -80,20 +82,33 @@ def prepare(source: Path, out: Path, tuning: bool) -> None:
             found = list(seams(path, tuning))
             random.Random(1803).shuffle(found)
             for i, (lowercase, speech, left, right) in enumerate(found[:PER_LANGUAGE]):
-                sink.write(f"{language}\t{i}\t{int(lowercase)}\t{speech}\t{left}\t{right[:400]}\n")
+                row = f"{int(lowercase)}\t{speech}\t{left}\t{right[:400]}"
+                key = hashlib.sha256(f"{path.name}\t{i}\t{row}".encode()).hexdigest()[:16]
+                sink.write(f"{language}\t{key}\t{row}\n")
             print(f"{language}: {min(len(found), PER_LANGUAGE)} of {len(found)} seams")
 
 
+def read(path: Path) -> dict[tuple[str, str], list[str]]:
+    """The rows by language and key; a key names one row of one cut, so answers from another cut never match."""
+    rows = {}
+    for line in path.read_text(encoding="utf-8").split("\n")[:-1]:
+        language, key, *rest = line.split("\t")
+        if (language, key) in rows:
+            sys.exit(f"{path}: {language} {key} is there twice")
+        rows[language, key] = rest
+    return rows
+
+
 def score(out: Path) -> int:
-    answers = {}
-    for line in (out / "answers.tsv").read_text(encoding="utf-8").splitlines():
-        language, i, outcome, _ = line.split("\t")
-        answers[language, i] = outcome
+    asked, answers = read(out / "seams.tsv"), read(out / "answers.tsv")
+    if missing := LANGUAGES ^ {language for language, _ in asked}:
+        sys.exit(f"the seams and the app's languages differ: {sorted(missing)}")
+    if asked.keys() != answers.keys():
+        sys.exit(f"{len(asked.keys() - answers.keys())} seams have no answer, {len(answers.keys() - asked.keys())} answers have no seam")
     table = collections.defaultdict(collections.Counter)
     kept = collections.defaultdict(collections.Counter)
-    for line in (out / "seams.tsv").read_text(encoding="utf-8").splitlines():
-        language, i, lowercase, speech, _, _ = line.split("\t")
-        outcome = answers[language, i]
+    for (language, key), (lowercase, speech, _, _) in asked.items():
+        outcome = answers[language, key][0]
         lowered = outcome == "LOWERED"
         table[language][lowercase, lowered] += 1
         if speech == "NOUN" and lowercase == "0":

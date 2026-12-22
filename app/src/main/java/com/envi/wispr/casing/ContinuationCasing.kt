@@ -71,8 +71,7 @@ internal object ContinuationCasing {
     private const val LANGUAGE_SAMPLE_CHARS = 200
 
     // Closed classes of grammar, not samples of vocabulary: the words these languages always capitalise.
-    private val english = setOf(
-        "i", "i'm", "i've", "i'll", "i'd",
+    private val englishDates = setOf(
         "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
         "january", "february", "march", "april", "may", "june", "july", "august",
         "september", "october", "november", "december",
@@ -94,7 +93,8 @@ internal object ContinuationCasing {
         fun keep(outcome: Outcome, language: String? = null) = Answer(dictation, outcome, language)
 
         val bare = dictation.takeWhile { !it.isWhitespace() }.trimEnd(*EDGES)
-        val opensWithIj = bare.startsWith("IJ") && bare.drop(2).none(Char::isUpperCase)
+        // "IJs" is one Dutch capital written with two letters; "IJ" on its own is the water in Amsterdam.
+        val opensWithIj = bare.startsWith("IJ") && bare.getOrNull(2)?.isLowerCase() == true && bare.drop(2).none(Char::isUpperCase)
         if (bare.firstOrNull()?.isUpperCase() != true) return keep(Outcome.MIXED_CASE)
         if (bare.drop(1).any(Char::isUpperCase) && !opensWithIj) return keep(Outcome.MIXED_CASE)
         if (bare.any(Char::isDigit)) return keep(Outcome.DIGIT)
@@ -105,7 +105,7 @@ internal object ContinuationCasing {
 
         val locale = Locale.forLanguageTag(language)
         val word = bare.lowercase(locale).replace('’', '\'')
-        if (language == "en" && word in english) return keep(Outcome.ENGLISH, language)
+        if (language == "en" && (word.split(*joiners).first() == "i" || word in englishDates)) return keep(Outcome.ENGLISH, language)
         if (word in polite[language].orEmpty()) return keep(Outcome.POLITE, language)
 
         val keepFrom = when (entry(word, resources.words(language))) {

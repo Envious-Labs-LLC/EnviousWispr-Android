@@ -1279,10 +1279,10 @@ class InsertionAttemptTest {
 
     @Test fun aTakePutBeforeOtherTextLeavesNothingToJoin() {
         val seenByTheConnection = AccessibilityInsertionRules.SurroundingWindow("See you at five ", "", "draft", 0)
-        assertNull(PendingFullStop.after('.', seenByTheConnection, "field"))
+        assertFalse(checkNotNull(PendingFullStop.after('.', seenByTheConnection, "field")).recognisable)
         // Seen only by the node, where the words that end the field happen to be the ones just dictated.
         val editor = FakeEditor(field = "", frozenSurrounding = "").apply { textAfterCaret = "see you at five" }
-        assertNull(firstCasualTake(editor))
+        assertFalse(checkNotNull(firstCasualTake(editor)).recognisable)
     }
 
     @Test fun aTakePutInTheMiddleOfTheTextLeavesNothingToJoin() {
@@ -1291,7 +1291,7 @@ class InsertionAttemptTest {
         editor.selection = EditorSelection(10, 10)
         val attempt = InsertionAttempt(editor, "see you at five", smartInsertion = true, deadlineMs = 2_500L)
         assertTrue(attempt.tick() is InsertionAttempt.Tick.Verified)
-        assertNull(PendingFullStop.after('.', attempt.landedWindow, "field"))
+        assertFalse(checkNotNull(PendingFullStop.after('.', attempt.landedWindow, "field")).recognisable)
     }
 
     @Test fun chineseSentencesJoinWithTheirOwnStopAndNoSpace() {
@@ -1487,6 +1487,23 @@ class InsertionAttemptTest {
             assertEquals(0, unseen.asked.size)
         }
         assertEquals(0, joined.asked.size + typing.asked.size)
+    }
+
+    /** A pasted take, and one nobody could confirm, leave no ending to recognise. The stop is still missing there. */
+    @Test fun aCasualTakeWithNoKnownEndingStillOwesItsFullStop() {
+        for (commit in listOf(true, false)) {
+            val editor = continuing("", commit = false)
+            val first = InsertionAttempt(editor, "See you at five", smartInsertion = true, deadlineMs = 2_500L)
+            assertTrue(first.tick() is InsertionAttempt.Tick.Verified)
+            val stop = checkNotNull(PendingFullStop.after('.', first.landedWindow, "field"))
+            assertFalse(stop.recognisable)
+            editor.fake.commitEligible = commit
+            editor.fake.selection = EditorSelection(16, 16)
+            assertTrue(continuation(editor, "Bring the charger", after = stop).tick() is InsertionAttempt.Tick.Verified)
+            assertEquals("See you at five Bring the charger ", editor.fake.field)
+            assertEquals(0, editor.asked.size)
+        }
+        assertNull("a take that kept its mark owes nothing", PendingFullStop.after(null, null, "field"))
     }
 
     @Test fun nothingIsAskedWithoutSmartInsertionAReadableFieldOrATake() {

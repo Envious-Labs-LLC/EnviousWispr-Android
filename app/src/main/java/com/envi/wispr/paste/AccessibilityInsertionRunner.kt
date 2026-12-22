@@ -298,9 +298,7 @@ internal class AccessibilityInsertionRunner(
                     DebugLogger.log("DictionaryEdit", "Not watching: check=$missing", owner)
                 }
                 if (attempt.verification?.join != null) DebugLogger.log(TAG, "Casual mode joined this take to the last one", owner)
-                // Before `finish` releases the pin this reads. A snippet's ending is the snippet's own, never Casual's.
-                pendingFullStop = pending.policy.takeIf { it.snippetWordSpacing == null }?.casual
-                    ?.let { PendingFullStop.after(it.leftOffMark, attempt.landedWindow, tracker.pinnedFieldKey()) }
+                rememberFullStop(pending)
                 finish(pending, InsertionOutcomeLine.Outcome.VERIFIED)
                 if (pending.policy.restoreClipboardAfterPaste) {
                     restorePreviousClipboardIfSafe(pending)
@@ -338,6 +336,7 @@ internal class AccessibilityInsertionRunner(
                         "Original editor did not return after ${attempt.attempts} attempts; clipboard only"
                     },
                 )
+                if (tick.written) rememberFullStop(pending)
                 finish(
                     pending,
                     if (tick.written) {
@@ -356,6 +355,12 @@ internal class AccessibilityInsertionRunner(
                 )
             }
         }
+    }
+
+    /** Call before [finish], which releases the pin this reads. A snippet's ending is the snippet's own, never Casual's. */
+    private fun rememberFullStop(pending: PendingInsertion) {
+        pendingFullStop = pending.policy.takeIf { it.snippetWordSpacing == null }?.casual
+            ?.let { PendingFullStop.after(it.leftOffMark, pending.attempt.landedWindow, tracker.pinnedFieldKey()) }
     }
 
     /** Ends the attempt, releases the pin, and writes the ONE content-free outcome line. */

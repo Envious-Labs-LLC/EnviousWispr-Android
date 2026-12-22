@@ -312,7 +312,7 @@ Estimate: about 600 production lines in PR 1 and 200 in PR 2.
 - Apps that do not report the text before the caret keep the capital.
 - About 1 in 12 very short continuations (three words typed, three dictated) stay as today because the language is not certain. With them, about 74% of stray capitals are fixed in Portuguese and 77% in Danish; the other languages stay above 80%.
 - Norwegian is often recognised as Swedish (174 of 215 local phrases, which were machine-made). Both write ordinary words in lowercase, so most results are still right, but no Norwegian word list was used to get there.
-- After a Casual dictation whose join is refused because the user moved the caret or edited the text, the next dictation can now start in lowercase with no full stop before it.
+- After a Casual dictation whose join is refused because the user moved the caret, edited the text or dictated somewhere else in between, the next dictation can now start in lowercase with no full stop before it.
 - S26 speed is not measured until the founder allows a phone run.
 
 ## 14. Open questions
@@ -355,5 +355,5 @@ Measured on the approved public sentences, split in two halves. Every choice bel
 2. **The log line says whether the answer was in time:** `Continuation casing: lowered|kept reason=<token> lang=<code> ms=<n> in_time=<true|false>`. Without `in_time`, a late answer reads like a change the user saw.
 3. **A line that starts with a long dash is a list item**, like one that starts with a hyphen. The shared rule did not know the two long dashes; British spelling follows it too.
 4. **German "Morgen früh" keeps its capital** on the emulator, where §11.1 expected it lowered. "Morgen" is also a noun, and the stricter cut-off of §16 leaves those alone. "Später nach Hause" takes its place in the check.
-5. **A Casual take whose field cannot be read is not asked about either.** The full stop it owes may still be missing, so the dictation may open a new sentence.
+5. **A Casual take that may still owe its full stop is not asked about either.** That is so when the field cannot be read, when the last take was pasted, when it could not be confirmed, and when it did not land at the end of the text. The full stop cannot be put back there (as before), so the capital is the only sign of a new sentence.
 6. **An answer that came in time still counts when the field is gone for one turn and comes back unchanged.** §3 step 3 delivers today's text there. The text left of the caret and the dictation are the ones the question was asked about, so the answer is still right, and dropping it would put the stray capital back.

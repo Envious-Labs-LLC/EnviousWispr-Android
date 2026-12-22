@@ -303,7 +303,7 @@ internal class InsertionAttempt(
                 val selection = window?.let { EditorSelection(it.before.length, it.before.length + it.selected.length) }
                     ?: target.selection
                 // The last Casual take still owes its full stop here, so this one opens a new sentence.
-                val owesFullStop = join != null || pendingFullStop != null && window == null
+                val owesFullStop = join != null || pendingFullStop != null && (window == null || !pendingFullStop.recognisable)
                 val plan = payloadFor(existing, selection, opensSentence = owesFullStop) ?: return Tick.Waiting
                 val atDocumentEnd = AccessibilityInsertionRules.isCompleteDocumentEndCommitWindow(
                     beforeText = baseline,

@@ -97,7 +97,7 @@ internal object DeterministicCleanup {
         ).split(" ").toSet()
     private val initialOrInitialism = cleaningRegex("^\\p{Lu}$|\\p{L}\\.\\p{L}$")
 
-    private fun keepsItsDot(before: String): Boolean {
+    internal fun keepsItsDot(before: String): Boolean {
         val token = before.takeLastWhile { !it.isWhitespace() }
         if (token.lastOrNull()?.isDigit() != false) return false
         val word = token.dropWhile { !it.isLetterOrDigit() }

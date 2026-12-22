@@ -89,6 +89,24 @@ class DeterministicCleanupTest {
             "call 555 123 4567" to "call 555-123-4567",
             "call 555 1234 and 555 5678" to "call 555-1234 and 555-5678",
             "call five five five one two three four" to "call 555-1234",
+            "Call us at 555 123 4567 day or night" to "Call us at 555-123-4567 day or night",
+            "My number is 555 123 4567 and 2 days later they called" to "My number is 555-123-4567 and 2 days later they called",
+            "Text 555 123 4567 and 10 percent comes off" to "Text 555-123-4567 and 10 percent comes off",
+            "The rates were 1.5 250 1000" to "The rates were 1.5 250 1000",
+            "The tiers are \$250 500 1000" to "The tiers are \$250 500 1000",
+            "My birthday is 5 12 1990" to "My birthday is 5 12 1990",
+            "The date is 1 15 2026" to "The date is 1 15 2026",
+            "The split is 100 50 25" to "The split is 100 50 25",
+            "We tried 100 200 1000 samples" to "We tried 100 200 1000 samples",
+            "The growth was zero 5 10 percent" to "The growth was zero 5 10 percent",
+            "The doses are 1, .5, and .25 mg" to "The doses are 1, .5, and .25 mg",
+            "It cost 1,50,000 dollars" to "It cost 1,50,000 dollars",
+            "It costs \$100 and 50 cents" to "It costs \$100 and \$0.50",
+            "It costs between \$20 and 30 dollars" to "It costs between \$20 and \$30",
+            "My mobile is 082 555 1234" to "My mobile is 082-555-1234",
+            "It weighs 10 oh 5 pounds" to "It weighs 1005 pounds",
+            "Send it to 555 123 4567 and \$20, please" to "Send it to 555-123-4567 and \$20, please",
+            "Text 555 123 4567 and 10.5 percent comes off" to "Text 555-123-4567 and 10.5% comes off",
             "it is one oh five degrees" to "it is 105 degrees",
         )
         cases.forEach { (input, expected) -> assertEquals(input, expected, DeterministicCleanup.apply(input).text) }
@@ -117,6 +135,13 @@ class DeterministicCleanupTest {
             "eggs new line period milk" to "eggs\n. Milk",
             "John Jr. comma please sit" to "John Jr., please sit",
             "He said \"see you\"? Period." to "He said \"see you\".",
+            "Great job \uD83D\uDC4D, comma, see you soon" to "Great job \uD83D\uDC4D, see you soon",
+            "I love C#. Period. See you" to "I love C#. See you",
+            "That is great! New line! See you soon" to "That is great!\nSee you soon",
+            "We won. New paragraph: next steps" to "We won.\n\nNext steps",
+            "He said \"I am done. New line.\"" to "He said \"I am done.\n\"",
+            "New line." to "New line.",
+            "New paragraph." to "New paragraph.",
         )
         cases.forEach { (input, expected) ->
             assertEquals(input, expected, DeterministicCleanup.apply(input, CleanupOptions(spokenPunctuation = true)).text)

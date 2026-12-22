@@ -70,12 +70,13 @@ internal object DeterministicCleanup {
     private val markCommandNames = punctuation.filterValues { '\n' !in it }.keys.sortedByDescending { it.length }
         .joinToString("|") { Regex.escape(it) }
     private val breakCommandNames = punctuation.filterValues { '\n' in it }.keys.joinToString("|") { Regex.escape(it) }
+    private val onlyBreaks = cleaningRegex("\\s*(?:(?:$breakCommandNames)[.,;:!?]?\\s*)+", RegexOption.IGNORE_CASE)
     private const val CLOSERS = "\u201D\u2019\"')]}»"
     private val closer = "[${CLOSERS.replace("]", "\\]")}]"
     private val closers = "$closer{0,3}"
     // The engine's own mark, glued to the word before a mark command: one mark, or the same mark twice.
     private val recognizerMarkBeforePattern = cleaningRegex(
-        "(?<=[\\p{L}\\p{N}%]|$closer)([.,;:!?])\\1?(?![.,;:!?…])(?=$closers\\s+($markCommandNames)\\b)",
+        "(?<=[^\\s.,;:!?…])([.,;:!?])\\1?(?![.,;:!?…])(?=$closers\\s+($markCommandNames)\\b)",
         RegexOption.IGNORE_CASE,
     )
     private val recognizerMarkAfterPattern = cleaningRegex(
@@ -106,12 +107,13 @@ internal object DeterministicCleanup {
     /**
      * How each command is written, in order. A break also takes the spaces beside it, so the next line never
      * starts with one, and the engine's own mark when more text follows ("Hello. New line. World"). A mark never
-     * takes a line break the user asked for: "Option 1 new line .5" must not become "1.5".
+     * takes a line break the user asked for: "Option 1 new line .5" must not become "1.5". After a sentence that
+     * already has its end, the engine's mark goes even with nothing behind it ("Great! New line!").
      */
     private val punctuationRows: List<Pair<Regex, String>> = run {
         val (breaks, marks) = punctuation.entries.partition { '\n' in it.value }
         val sentenceEnd = "(?<=[.!?…]$closers"
-        breaks.map { (phrase, mark) -> "(?:$sentenceEnd)[ \\t]+|$sentenceEnd[\\r\\n]))$phrase\\b[.,]?[ \\t]*" to mark } +
+        breaks.map { (phrase, mark) -> "(?:$sentenceEnd)[ \\t]+|$sentenceEnd[\\r\\n]))$phrase\\b(?:([.,;:!?])\\1?(?=$closers(?:\\s|$)))?[ \\t]*" to mark } +
             breaks.map { (phrase, mark) -> "[ \\t]*\\b$phrase\\b(?:([.,;:!?])\\1?(?=\\s+\\S))?[ \\t]*" to mark } +
             marks.map { (phrase, mark) -> "(?:$horizontalSpace+|(?<!\\S))$phrase\\b" to mark }
     }.map { (pattern, mark) -> cleaningRegex(pattern, RegexOption.IGNORE_CASE) to mark }
@@ -219,11 +221,15 @@ internal object DeterministicCleanup {
     )
     private val agePeriods = setOf("year", "years", "month", "months", "week", "weeks", "day", "days")
 
-    /** What follows a list of amounts and never a phone number: a decimal, a unit, or a last item that has one. */
+    /**
+     * What follows a list of amounts and never a phone number: a decimal, a unit, or a last item that has one. That
+     * item is as long as the ones before it, so "555 1234 and 2 days later" is still a phone number, and so is a
+     * number to call "day or night".
+     */
     private val amountAhead = run {
         val units = (unitNouns + agePeriods).joinToString("|") + "|dollars?|cents?|per\\s+cent"
-        val quantity = "(?:\\s*%|[-\\s]+(?:(?:square|cubic)\\s+)?(?:$units)\\b)"
-        cleaningRegex("(?i)^(?:[.,]\\d|$quantity|\\s+(?:and|or)\\s+(?:[\\$€£]\\d|\\d[\\d,.]*$quantity))")
+        val quantity = "(?:\\s*%|[-\\s]+(?:(?:square|cubic)\\s+)?(?:$units)\\b(?!\\s+(?:or|and)\\s+night\\b))"
+        cleaningRegex("(?i)^(?:[.,]\\d|$quantity|\\s+(?:and|or)\\s+(?:[\\$€£]\\d[\\d,]*\\d\\d|\\d[\\d,]*\\d\\d(?:\\.\\d+)?$quantity))")
     }
 
     /**
@@ -286,7 +292,8 @@ internal object DeterministicCleanup {
                 trace("structured", value)
             }
             var punctuationFinalFullStop = false
-            if (options.spokenPunctuation && !skipEnglishRewrites) {
+            // A dictation of nothing but breaks keeps its words: the engine's full stop alone would be all that is left.
+            if (options.spokenPunctuation && !skipEnglishRewrites && !onlyBreaks.matches(value)) {
                 // Padded, so a command that opens the dictation has the space every command needs before it.
                 value = prepareSpokenPunctuation(" $value ")
                 punctuationFinalFullStop = spokenFinalFullStopPattern.containsMatchIn(value)
@@ -429,20 +436,25 @@ internal object DeterministicCleanup {
         }
     }
 
+    /** What a figure or word right behind belongs to already: "$100 and 50 cents", "1.5 dollars", "1,50,000 dollars". */
+    private const val WRITTEN_AMOUNT = "[\\d.\\$€£]|\\d,"
+    /** "$20 and 30 dollars": the second amount starts at the 30, so the "and" between them stays. */
+    private const val NOT_MID_AMOUNT = "(?!(?<=\\d\\s)(?:and|hundred|thousand|million|billion)\\b)"
+
     private fun moneyPercent(input: String): String {
-        var text = cleaningRegex("(?i)(?<![\\d.])\\b($numberRun)\\s+dollars?\\s+($numberRunNoLeadingAnd)\\s+cents?\\b").replace(input) {
+        var text = cleaningRegex("(?i)(?<!$WRITTEN_AMOUNT)$NOT_MID_AMOUNT\\b($numberRun)\\s+dollars?\\s+($numberRunNoLeadingAnd)\\s+cents?\\b").replace(input) {
             val dollars = wordsToLong(it.groupValues[1]) ?: return@replace it.value
             val cents = wordsToLong(it.groupValues[2]) ?: return@replace it.value
             "$${comma(dollars)} $${"%.2f".format(Locale.US, cents / 100.0)}"
         }
-        text = cleaningRegex("(?i)(?<![\\d.])\\b($numberRun)\\s+dollars?(?:\\s+and\\s+($numberRun)\\s+cents?)?\\b").replace(text) {
+        text = cleaningRegex("(?i)(?<!$WRITTEN_AMOUNT)$NOT_MID_AMOUNT\\b($numberRun)\\s+dollars?(?:\\s+and\\s+($numberRun)\\s+cents?)?\\b").replace(text) {
             val dollars = wordsToLong(it.groupValues[1]) ?: return@replace it.value
             if (it.groupValues[2].isBlank()) "$${comma(dollars)}" else {
                 val cents = wordsToLong(it.groupValues[2]) ?: return@replace it.value
                 "$${comma(dollars)}.${cents.toString().padStart(2, '0')}"
             }
         }
-        text = cleaningRegex("(?i)(?<![\\d.])\\b($numberRun)\\s+cents?\\b").replace(text) {
+        text = cleaningRegex("(?i)(?<!$WRITTEN_AMOUNT)$NOT_MID_AMOUNT\\b($numberRun)\\s+cents?\\b").replace(text) {
             val cents = wordsToLong(it.groupValues[1]) ?: return@replace it.value
             "$${"%.2f".format(Locale.US, cents / 100.0)}"
         }
@@ -557,22 +569,31 @@ internal object DeterministicCleanup {
     // An "o" glued to an apostrophe and a letter ("o'clock", "O'Neill") is part of a word, never a spoken zero.
     private val digitRead = "(?:(?:$digitAlt)\\b(?!(?<=\\bo)['\u2019]\\p{L})|\\d{1,4})"
 
+    /** No area code or exchange starts with 1, and "100 200 1000" is a list; people do dictate "123" as a sample. */
+    private val notAnAreaCode = cleaningRegex("(?!123)1\\d\\d")
+    private val writtenDate = cleaningRegex("(?:0?[1-9]|[12]\\d|3[01]) (?:0?[1-9]|[12]\\d|3[01]) (?:19|20)\\d\\d")
+
     /**
      * Joins digits read out one by one or in groups. A phone number's groups line up with its dashes ("203 555
-     * 1212"), and no amount comes before or after it; "20 45 100" and "250 1000 dollars" are lists and stay apart.
+     * 1212"), it does not open like a round figure or a written date, and no amount comes before or after it. "20 45
+     * 100", "250 1000 dollars" and "5 12 1990" stay apart.
      */
     private fun digitRuns(input: String): String = cleaningRegex(
-        "(?i)(?<![\\$€£]|\\d[.,])\\b$digitRead(?:\\s+$digitRead)+\\b",
+        "(?i)([\\$€£]|(?<=\\d)[.,])?\\b$digitRead(?:\\s+$digitRead)+\\b",
     ).replace(input) {
+        // A run that starts inside an amount ("1.5 250 1000") is left alone whole, not from its second figure on.
+        if (it.groupValues[1].isNotEmpty()) return@replace it.value
         val tokens = it.value.split(cleaningRegex("\\s+"))
         val groups = tokens.map { token -> units[token.lowercase()]?.takeIf { n -> n < 10 }?.toString() ?: token }
         val digits = groups.joinToString("")
         val dashes = groups.runningFold(0) { end, group -> end + group.length }
-        val phone = 3 in dashes && !amountAhead.containsMatchIn(input.substring(it.range.last + 1))
+        val amount = amountAhead.containsMatchIn(input.substring(it.range.last + 1))
+        val phone = 3 in dashes && !amount && !notAnAreaCode.matches(tokens[0]) && !writtenDate.matches(groups.joinToString(" "))
         when {
             phone && digits.length == 10 && 6 in dashes -> "${digits.take(3)}-${digits.substring(3, 6)}-${digits.takeLast(4)}"
             phone && digits.length == 7 -> "${digits.take(3)}-${digits.takeLast(4)}"
-            tokens.any { token -> token.lowercase() in setOf("zero", "oh", "o") } && digits.length <= 6 -> digits
+            tokens.any { token -> token.lowercase() in setOf("zero", "oh", "o") } && digits.length <= 6 &&
+                !(amount && groups[0] == "0" && groups.any { group -> group.length > 1 }) -> digits
             else -> it.value
         }
     }
@@ -690,8 +711,8 @@ internal object DeterministicCleanup {
         // With nothing but marks after it, a line break would only push the last mark onto a line of its own.
         value = value.replace(cleaningRegex("\\s+(?=[,;:?!.]+\\s*$)"), "")
         value = value.replace(cleaningRegex("$horizontalSpace+([,;:?!])"), "$1")
-        // The space between a word and a leading-dot decimal stays ("is .567"). Every other one closes.
-        value = value.replace(cleaningRegex("(?<![\\p{L}\\s])$horizontalSpace+(?=\\.)|$horizontalSpace+(?=\\.(?!\\d))"), "")
+        // The space between a word or a mark and a leading-dot decimal stays ("is .567", "1, .5"). Every other one closes.
+        value = value.replace(cleaningRegex("(?<![\\p{L}\\s.,;:?!])$horizontalSpace+(?=\\.)|$horizontalSpace+(?=\\.(?!\\d))"), "")
         value = value.replace(cleaningRegex("([.!?]\\s+)([\\p{Ll}])")) { "${it.groupValues[1]}${it.groupValues[2].uppercase()}" }
         return value.trim()
     }

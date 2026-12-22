@@ -326,8 +326,23 @@ class DeterministicCleanupTest {
             "Label this open quote Final draft close quote" to "Label this \"Final draft\"",
             "Type the open quote and then the close quote" to "Type the open quote and then the close quote",
             "Set count to 10 new line underscore total equals sign 10" to "Set count to 10\n_total = 10",
+            "Hello. New line. Underscore total" to "Hello.\n_total",
+            "Hello. New line. Hyphen milk" to "Hello.\n-milk",
+            "Hello. New paragraph! Asterisk milk" to "Hello.\n\n* milk",
             "Put it in x comma underscore y" to "Put it in x,_y",
             "The field is colon_total" to "The field is colon_total",
+            // The engine writes a full stop at a pause, and none belongs just inside a pair or twice around its end.
+            "We met Sam. Open paren. The new guy. Close paren. And talked." to "We met Sam. (The new guy.) And talked.",
+            "She said, open quote. I need this. Close quote." to "She said, \"I need this.\"",
+            "Press hash sign. Then enter" to "Press #. Then enter",
+            // Everyday words that are not commands.
+            "The open paren and close paren are missing" to "The open paren and close paren are missing",
+            "Our open quotes are up. We will close quotes by Friday" to "Our open quotes are up. We will close quotes by Friday",
+            "The quote unquote expert told me to wait" to "The quote unquote expert told me to wait",
+            "She said open quote I am done unquote and left" to "She said \"I am done\" and left",
+            "We use underscore.js in the app" to "We use underscore.js in the app",
+            "Come on Friday, plus sign up for the newsletter" to "Come on Friday, plus sign up for the newsletter",
+            "Make two vertical bar charts for the deck" to "Make two vertical bar charts for the deck",
             "open angle bracket backslash path close angle bracket" to "<\\path>",
             // Shorter than a quarter of what was said: still delivered with its capital and spacing.
             "question mark! see open parenthesis, close parenthesis" to "? See ()",

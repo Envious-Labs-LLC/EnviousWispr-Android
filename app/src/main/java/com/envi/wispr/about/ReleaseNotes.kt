@@ -47,6 +47,14 @@ internal object ReleaseNotes {
 
     val entries: List<ReleaseNote> = listOf(
         ReleaseNote(
+            version = "0.5.4",
+            date = "December 2026",
+            lines = listOf(
+                "We changed when the app asks for a Google Play rating. It only asks after regular use, and waits until you have finished dictating.",
+                "You may also see one silent notification about rating. It appears only once, and you can ignore it.",
+            ),
+        ),
+        ReleaseNote(
             version = "0.5.3",
             date = "December 2026",
             lines = listOf(
@@ -66,7 +74,7 @@ internal object ReleaseNotes {
             version = "0.5.1",
             date = "December 2026",
             lines = listOf(
-                "EG-1 Micro now polishes longer dictations in parts. If it runs out of time, you keep the parts it finished.",
+                "EG-1 Micro now polishes longer dictations in parts, and can keep finished parts when time runs short.",
                 "Fixed: with a custom processing order, AI Polish could stop working after an Android update.",
             ),
         ),

@@ -356,6 +356,8 @@ Console ratings with the 30 days before release. Neither count proves the reques
 
 ## 13b. Known limits
 
+- Android's notification design guide advises against rating requests; Play's notification policy does not name them.
+  Founder decision 2026-12-21: keep the notification. If Google objects, remove it and resubmit.
 - The notification cannot know whether someone already rated.
 - People with notifications off never get it, even if they turn them on later. They can still get the card.
 - Clipboard-only users never reach the usage count, as in #611.

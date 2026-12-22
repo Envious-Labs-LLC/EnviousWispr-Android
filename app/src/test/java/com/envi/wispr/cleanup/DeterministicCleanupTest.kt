@@ -81,7 +81,15 @@ class DeterministicCleanupTest {
             "it cost 1,500 dollars" to "it cost \$1,500",
             "The survey showed 20 45 100 percent" to "The survey showed 20 45 100 percent",
             "The options are 250 1000 dollars" to "The options are 250 1000 dollars",
+            "The increases were 20 45 100.5 percent" to "The increases were 20 45 100.5%",
+            "The lot sizes are 20 45 100 square feet" to "The lot sizes are 20 45 100 square feet",
+            "The lots are 100 250 1000 square feet" to "The lots are 100 250 1000 square feet",
+            "we counted 20 45 100 people" to "we counted 20 45 100 people",
+            "the options are 250 1000 and 3000 dollars" to "the options are 250 1000 and 3000 dollars",
             "call 555 123 4567" to "call 555-123-4567",
+            "call 555 1234 and 555 5678" to "call 555-1234 and 555-5678",
+            "call five five five one two three four" to "call 555-1234",
+            "it is one oh five degrees" to "it is 105 degrees",
         )
         cases.forEach { (input, expected) -> assertEquals(input, expected, DeterministicCleanup.apply(input).text) }
     }

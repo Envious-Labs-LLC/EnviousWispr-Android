@@ -217,8 +217,14 @@ internal object DeterministicCleanup {
         "milliliters", "ml", "millimeter", "millimeters", "mm", "lb", "lbs", "oz", "metre",
         "metres", "litre", "litres", "tbsp", "tsp",
     )
-    private val quantityAhead = cleaningRegex("(?i)^\\s+(?:${unitNouns.joinToString("|")}|dollars?|cents?|per\\s+cent)\\b")
     private val agePeriods = setOf("year", "years", "month", "months", "week", "weeks", "day", "days")
+
+    /** What follows a list of amounts and never a phone number: a decimal, a unit, or a last item that has one. */
+    private val amountAhead = run {
+        val units = (unitNouns + agePeriods).joinToString("|") + "|dollars?|cents?|per\\s+cent"
+        val quantity = "(?:\\s*%|[-\\s]+(?:(?:square|cubic)\\s+)?(?:$units)\\b)"
+        cleaningRegex("(?i)^(?:[.,]\\d|$quantity|\\s+(?:and|or)\\s+(?:[\\$€£]\\d|\\d[\\d,.]*$quantity))")
+    }
 
     /**
      * [trace] receives the text after each enabled family (#378: the local log's words per cleanup step). It is
@@ -551,16 +557,21 @@ internal object DeterministicCleanup {
     // An "o" glued to an apostrophe and a letter ("o'clock", "O'Neill") is part of a word, never a spoken zero.
     private val digitRead = "(?:(?:$digitAlt)\\b(?!(?<=\\bo)['\u2019]\\p{L})|\\d{1,4})"
 
-    private fun digitRuns(input: String): String = cleaningRegex("(?i)\\b$digitRead(?:\\s+$digitRead)+\\b").replace(input) {
+    /**
+     * Joins digits read out one by one or in groups. A phone number's groups line up with its dashes ("203 555
+     * 1212"), and no amount comes before or after it; "20 45 100" and "250 1000 dollars" are lists and stay apart.
+     */
+    private fun digitRuns(input: String): String = cleaningRegex(
+        "(?i)(?<![\\$€£]|\\d[.,])\\b$digitRead(?:\\s+$digitRead)+\\b",
+    ).replace(input) {
         val tokens = it.value.split(cleaningRegex("\\s+"))
-        val digits = tokens.joinToString("") { token -> units[token.lowercase()]?.takeIf { n -> n < 10 }?.toString() ?: token }
-        // "20 45 100 percent" is a list of amounts, not a phone number.
-        val amounts = tokens.all { token -> token.all(Char::isDigit) } &&
-            quantityAhead.containsMatchIn(input.substring(it.range.last + 1))
+        val groups = tokens.map { token -> units[token.lowercase()]?.takeIf { n -> n < 10 }?.toString() ?: token }
+        val digits = groups.joinToString("")
+        val dashes = groups.runningFold(0) { end, group -> end + group.length }
+        val phone = 3 in dashes && !amountAhead.containsMatchIn(input.substring(it.range.last + 1))
         when {
-            amounts -> it.value
-            digits.length == 10 -> "${digits.take(3)}-${digits.substring(3, 6)}-${digits.takeLast(4)}"
-            digits.length == 7 -> "${digits.take(3)}-${digits.takeLast(4)}"
+            phone && digits.length == 10 && 6 in dashes -> "${digits.take(3)}-${digits.substring(3, 6)}-${digits.takeLast(4)}"
+            phone && digits.length == 7 -> "${digits.take(3)}-${digits.takeLast(4)}"
             tokens.any { token -> token.lowercase() in setOf("zero", "oh", "o") } && digits.length <= 6 -> digits
             else -> it.value
         }

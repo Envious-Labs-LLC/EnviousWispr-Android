@@ -30,6 +30,15 @@ onnx-asr audio front end
 --------------------------------------------------------------------------------
 
 --------------------------------------------------------------------------------
+Capital context model
+  Version: arm_b_v2
+  License: Envious Labs weights, trained on CC BY and CC BY-SA data
+  Source:  https://universaldependencies.org/
+  Note:    The file app/src/main/assets/casing/context.weights, unmodified from EnviousWispr for Windows.
+  Read from: LICENSE.txt and README.md of each of the 14 treebanks at tag r2.15. Their list is in docs/distribution/artifact-license-inventory.md in the EnviousWispr for Windows repository at commit 0b2021d.
+--------------------------------------------------------------------------------
+
+--------------------------------------------------------------------------------
 llama.cpp
   Version: ca3d5a3e10d53f7ea672cb9b6178faca3e2807bc
   License: MIT License

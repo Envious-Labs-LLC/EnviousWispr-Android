@@ -1,15 +1,38 @@
 package com.envi.wispr.insertion
 
+import com.envi.wispr.text.SentenceStart
 import com.envi.wispr.text.UnspacedWriting
 
 internal object InsertionText {
     private const val CONTEXT_LIMIT = 64
+    private const val SENTENCE_GOES_ON = ",;:-\u2013\u2014"
 
     data class SmartPayloadPlan(
         val text: String,
         val changesDictatedText: Boolean,
         val appendedTrailingSpace: Boolean = false,
     )
+
+    /** Where a dictation that opens with a capital goes on with a sentence: the text left of the caret, and the dictation. */
+    data class ContinuationSeam(val left: String, val dictation: String)
+
+    /**
+     * The seam at which the dictation's first capital may be unwanted, or null when it stands as it is: a
+     * new sentence, line or list item, a caret inside a word, or no lone capital to begin with. Whether the
+     * word may lose it is `ContinuationCasing`'s question.
+     */
+    fun continuationSeam(existing: String, inserted: String, selectionStart: Int, selectionEnd: Int): ContinuationSeam? {
+        if (selectionStart !in 0..existing.length || selectionEnd !in selectionStart..existing.length) return null
+        val firstWord = inserted.takeWhile { !it.isWhitespace() }
+        if (firstWord.firstOrNull()?.isUpperCase() != true) return null
+        if (firstWord.drop(1).any(Char::isUpperCase) && !firstWord.startsWith("IJ")) return null
+        val left = existing.substring(0, selectionStart).takeLast(CONTEXT_LIMIT)
+        val right = existing.substring(selectionEnd).take(CONTEXT_LIMIT)
+        if (selectionStart == selectionEnd && insideWord(left, right)) return null
+        val before = left.trimEnd(' ', '\t').lastOrNull() ?: return null
+        if (!before.isLetterOrDigit() && before !in SENTENCE_GOES_ON || SentenceStart.isAt(left, left.length)) return null
+        return ContinuationSeam(left, inserted)
+    }
 
     /**
      * Conservatively repairs only unambiguous editor seams. The full editor text is never
@@ -40,17 +63,7 @@ internal object InsertionText {
         val right = existing.substring(end).take(CONTEXT_LIMIT)
 
         // A caret inside an existing word is ambiguous. Preserve the dictated text exactly.
-        if (start == end) {
-            val betweenWordCharacters = left.lastOrNull()?.isLetterOrDigit() == true &&
-                right.firstOrNull()?.isLetterOrDigit() == true
-            val afterWordJoiner = left.lastOrNull()?.let { it in "'\u2019-" } == true &&
-                left.dropLast(1).lastOrNull()?.isLetterOrDigit() == true
-            val beforeWordJoiner = right.firstOrNull()?.let { it in "'\u2019-" } == true &&
-                right.drop(1).firstOrNull()?.isLetterOrDigit() == true
-            if (betweenWordCharacters || afterWordJoiner || beforeWordJoiner) {
-                return SmartPayloadPlan(inserted, false)
-            }
-        }
+        if (start == end && insideWord(left, right)) return SmartPayloadPlan(inserted, false)
 
         var payload = removeDuplicateSeamWord(inserted, left, fromStart = true)
         payload = removeDuplicateSeamWord(payload, right, fromStart = false)
@@ -91,6 +104,16 @@ internal object InsertionText {
         val start = selectionStart.coerceIn(0, existing.length)
         val end = selectionEnd.coerceIn(start, existing.length)
         return existing.substring(0, start) + inserted + existing.substring(end)
+    }
+
+    private fun insideWord(left: String, right: String): Boolean {
+        val betweenWordCharacters = left.lastOrNull()?.isLetterOrDigit() == true &&
+            right.firstOrNull()?.isLetterOrDigit() == true
+        val afterWordJoiner = left.lastOrNull()?.let { it in "'\u2019-" } == true &&
+            left.dropLast(1).lastOrNull()?.isLetterOrDigit() == true
+        val beforeWordJoiner = right.firstOrNull()?.let { it in "'\u2019-" } == true &&
+            right.drop(1).firstOrNull()?.isLetterOrDigit() == true
+        return betweenWordCharacters || afterWordJoiner || beforeWordJoiner
     }
 
     private fun capitalizeAtSentenceStart(value: String, left: String): String {

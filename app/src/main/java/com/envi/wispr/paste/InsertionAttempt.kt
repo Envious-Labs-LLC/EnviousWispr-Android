@@ -122,6 +122,12 @@ internal interface EditorWrites {
     fun readTarget(): EditorRead?
 
     /**
+     * Asks in the background whether the dictation's first capital may go where the sentence continues. The
+     * answer comes back through [InsertionAttempt.casingAnswered] on this thread, or never.
+     */
+    fun askCasing(seam: InsertionText.ContinuationSeam) = Unit
+
+    /**
      * Whether the input session captured for the commit is STILL the pipe's current live one. A commit
      * accepts (`SENT`) even when the connection is discarded server-side just after the local liveness
      * check, so a `SENT` return is not proof the words landed. Trusting an unconfirmed commit on expiry
@@ -160,6 +166,8 @@ internal class InsertionAttempt(
     internal val captureObservation: Boolean = false,
     /** The full stop the last Casual take left off in this same field, when this take may put it back. */
     private val pendingFullStop: PendingFullStop? = null,
+    /** Whether a capital in the middle of a sentence may be asked about. */
+    private val continuesSentences: Boolean = false,
 ) {
     /** Raises the deadline up to [newDeadlineMs] when a UI fallback switches from auto-return to manual switch (#17). */
     fun extendDeadline(newDeadlineMs: Long) {
@@ -238,6 +246,19 @@ internal class InsertionAttempt(
     // short enough to feel instant.
     private var unreadableSinceMs: Long = -1L
 
+    // The one question about the first capital. The next turn closes it, whatever that turn finds, so nothing
+    // waits longer than one retry. An answer that came in time is used only at the very seam it was asked about.
+    private var casingAsked: InsertionText.ContinuationSeam? = null
+    private var casingOpen: Boolean = false
+    private var casingText: String? = null
+
+    /** The dictation as it should read at the seam asked about. False when nobody waits for it any more. */
+    fun casingAnswered(text: String?): Boolean {
+        if (!casingOpen) return false
+        casingText = text
+        return true
+    }
+
     /** Why the last judgement said no, in SHAPES only (`kotlin-patterns.md` RULE: no-content-in-diagnostics). */
     var lastMissShape: String? = null
         private set
@@ -254,6 +275,7 @@ internal class InsertionAttempt(
     }
 
     private fun prepareAndWrite(): Tick {
+        casingOpen = false
         val target = locate() ?: return refocusThenWait()
         if (expired()) return Tick.Expired(false)
 
@@ -277,14 +299,12 @@ internal class InsertionAttempt(
                     return writeCommit(target, baseline, join.payload, window, placeholder = null, join = join)
                 }
                 val placeholder = AccessibilityInsertionRules.placeholderOf(target.read, target.selection, window)
-                val plan = if (window != null) {
-                    payloadFor(
-                        window.before + window.selected + window.after,
-                        EditorSelection(window.before.length, window.before.length + window.selected.length),
-                    )
-                } else {
-                    payloadFor(baseline, target.selection)
-                }
+                val existing = window?.let { it.before + it.selected + it.after } ?: baseline
+                val selection = window?.let { EditorSelection(it.before.length, it.before.length + it.selected.length) }
+                    ?: target.selection
+                // The last Casual take still owes its full stop here, so this one opens a new sentence.
+                val owesFullStop = join != null || pendingFullStop != null && (window == null || !pendingFullStop.recognisable)
+                val plan = payloadFor(existing, selection, opensSentence = owesFullStop) ?: return Tick.Waiting
                 val atDocumentEnd = AccessibilityInsertionRules.isCompleteDocumentEndCommitWindow(
                     beforeText = baseline,
                     selection = target.selection,
@@ -299,7 +319,10 @@ internal class InsertionAttempt(
                     allowsTrimmedTrailingSpace = plan.appendedTrailingSpace && atDocumentEnd,
                 )
             }
-            InsertionRoute.PASTE -> writePaste(target, baseline, payloadFor(baseline, target.selection))
+            InsertionRoute.PASTE -> {
+                val plan = payloadFor(baseline, target.selection, opensSentence = pendingFullStop != null) ?: return Tick.Waiting
+                writePaste(target, baseline, plan)
+            }
         }
     }
 
@@ -617,11 +640,38 @@ internal class InsertionAttempt(
         null
     }
 
-    private fun payloadFor(baseline: String?, selection: EditorSelection?): InsertionText.SmartPayloadPlan {
+    /** What to write here; null when the question about its first capital just went out, which ends this turn. */
+    private fun payloadFor(
+        baseline: String?,
+        selection: EditorSelection?,
+        opensSentence: Boolean,
+    ): InsertionText.SmartPayloadPlan? {
         if (!smartInsertion || baseline == null || selection == null) {
             return InsertionText.SmartPayloadPlan(text, false)
         }
-        return InsertionText.smartPayloadPlan(baseline, text, selection.start, selection.end)
+        val seam = if (opensSentence || !continuesSentences) null else {
+            InsertionText.continuationSeam(baseline, text, selection.start, selection.end)
+        }
+        if (seam != null && askCasing(seam)) return null
+        val dictation = casingText?.takeIf { seam == casingAsked } ?: text
+        return InsertionText.smartPayloadPlan(baseline, dictation, selection.start, selection.end)
+    }
+
+    /**
+     * True when the question went out. Asked once, and never so late that the turn after it could miss the
+     * deadline: the words matter more than their first letter.
+     */
+    private fun askCasing(seam: InsertionText.ContinuationSeam): Boolean {
+        if (casingAsked != null) return false
+        if (deadlineMs - editor.now() < 2 * AccessibilityInsertionRunner.RETRY_INTERVAL_MS) return false
+        casingAsked = seam
+        casingOpen = true
+        try {
+            editor.askCasing(seam)
+        } catch (error: Exception) {
+            casingOpen = false
+        }
+        return casingOpen
     }
 
     /**

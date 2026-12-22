@@ -119,4 +119,63 @@ class InsertionTextTest {
             InsertionText.mergeAtSelection("world", "hello", 0, 0),
         )
     }
+
+    // ---- A dictation that goes on with the sentence already in the field --------------------------------
+
+    private fun seam(left: String, dictation: String, right: String = "") =
+        InsertionText.continuationSeam(left + right, dictation, left.length, left.length)
+
+    @Test
+    fun aCapitalAfterAnUnfinishedSentenceIsAskedAbout() {
+        for (left in listOf(
+            "and maybe", "and maybe ", "and maybe  ", "and maybe\t", "Room 12 ", "Hello Sam, ", "one thing; ", "remember: ",
+            "well - ", "well \u2013 ", "well \u2014 ", "well\u2014", "e.g. this one ", "Done. Then we ", "Hi\nand then ",
+            "caf\u00E9 ", "\u044F \u0434\u0443\u043C\u0430\u044E ",
+        )) {
+            assertEquals(left, InsertionText.ContinuationSeam(left, "Call me later."), seam(left, "Call me later."))
+        }
+    }
+
+    @Test
+    fun aCapitalThatOpensASentenceALineOrAnItemIsNeverAskedAbout() {
+        for (left in listOf(
+            "", " ", "See you at five.", "See you at five. ", "Really? ", "Stop! ", "He said yes.) ", "Dear Sam,\n", "a line\n\n",
+            "a line\n  ", "- ", "\u2013 ", "To do:\n\u2014 ", "\u2022 ", "* ", "1. ", "2) ", "Shopping:\n- ", "wait\u2026 ", "wait... ",
+            "he said \"", "he said \u201C", "see (", "and/", "mail@",
+        )) {
+            assertEquals("[$left]", null, seam(left, "Call me later."))
+        }
+    }
+
+    @Test
+    fun onlyALoneCapitalAtTheStartIsAskedAbout() {
+        for (dictation in listOf("call me", "NASA called", "iPhone is here", "McDonald is here", "\"Call me\"", "(Call me)", "5 people", "", " Call me", "-Call")) {
+            assertEquals("[$dictation]", null, seam("and maybe ", dictation))
+        }
+        for (dictation in listOf("I think so", "A dog", "\u00C9tait", "\u041F\u043E\u0437\u0432\u043E\u043D\u0438", "IJs eten", "Call, me")) {
+            assertEquals(dictation, seam("and maybe ", dictation)?.dictation)
+        }
+    }
+
+    @Test
+    fun aCaretInsideAWordIsNeverAskedAbout() {
+        assertEquals(null, seam("under", "Call", "stand"))
+        assertEquals(null, seam("don'", "Call", "t"))
+        assertEquals(null, seam("well-", "Call"))
+        assertEquals(null, seam("dog", "Call", "'s"))
+        assertEquals("and maybe ", seam("and maybe ", "Call me", "tomorrow")?.left)
+        assertEquals(null, InsertionText.continuationSeam("and maybe", "Call me", 99, 120))
+        assertEquals(null, InsertionText.continuationSeam("and maybe", "Call me", 4, 2))
+    }
+
+    @Test
+    fun aReplacedSelectionIsJudgedByWhatStandsBeforeIt() {
+        assertEquals("and ", InsertionText.continuationSeam("and maybe later", "Call me", 4, 9)?.left)
+        assertEquals(null, InsertionText.continuationSeam("Hello old world", "Call me", 0, 5))
+    }
+
+    @Test
+    fun onlyTheLastSixtyFourCharactersAreHandedOver() {
+        assertEquals("word ".repeat(40).takeLast(64), seam("word ".repeat(40), "Call me")?.left)
+    }
 }

@@ -8,7 +8,7 @@ internal object SentenceStart {
 
     /**
      * True when only spaces and opening marks stand between [index] and the start of the text, the end of a
-     * sentence, a line break, or a list marker (`-`, `*`, `+`, `•`, `#`, `1)`) at the start of its line.
+     * sentence, a line break, or a list marker (any dash, `*`, `+`, `•`, `#`, `1)`) at the start of its line.
      */
     fun isAt(text: CharSequence, index: Int): Boolean {
         var cursor = index - 1
@@ -16,7 +16,7 @@ internal object SentenceStart {
         if (cursor < 0 || text[cursor] in SENTENCE_ENDS || text[cursor] in LINE_ENDS) return true
         var markerStart = cursor
         when (text[cursor]) {
-            '-', '*', '+', '•' -> Unit
+            '-', '\u2013', '\u2014', '*', '+', '•' -> Unit
             '#' -> while (markerStart > 0 && text[markerStart - 1] == '#') markerStart--
             ')' -> {
                 var digit = cursor - 1

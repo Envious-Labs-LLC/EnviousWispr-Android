@@ -134,7 +134,9 @@ class SettingsActivity : ComponentActivity() {
 
         // #611, #671: what makes a later start a visit that may show Google Play's rating card.
         restored = savedInstanceState != null
-        openedByUser = savedInstanceState?.getBoolean(STATE_OPENED_BY_USER) ?: isUserOpen(
+        // A screen saved by a version from before #671 carries no answer, so it is worked out again.
+        val savedAnswer = savedInstanceState?.takeIf { it.containsKey(STATE_OPENED_BY_USER) }?.getBoolean(STATE_OPENED_BY_USER)
+        openedByUser = savedAnswer ?: isUserOpen(
             action = intent?.action,
             launcherCategory = intent?.hasCategory(Intent.CATEGORY_LAUNCHER) == true,
             hasData = intent?.data != null,

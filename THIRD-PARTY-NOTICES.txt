@@ -13,7 +13,7 @@ GENERATED FILE. Do not edit by hand. Regenerate with:
 Licence names for Maven dependencies are read from each publisher's own POM. Components
 with no Maven coordinate are listed first and name the file or URL their licence was read
 from. The app separately ships app/src/main/assets/THIRD_PARTY_NOTICES.txt, which covers
-the speech and polish MODELS, the bundled font, the voice activity detector and the
+the speech and polish MODELS, the word lists, the bundled font, the voice detector and the
 provider icons, and is the file a user can read from inside the app.
 
 
@@ -27,6 +27,15 @@ onnx-asr audio front end
   Source:  https://github.com/istupakov/onnx-asr
   Note:    The file app/src/main/assets/nemo128.onnx (NeMo 128-bin log-mel features), taken unmodified from the onnx-asr 0.12.0 package. Feeds the speech model.
   Read from: Its SHA-256 (prefix 5b4a84c52eeaa615) matches onnx_asr/preprocessors/data/nemo128.onnx in the onnx-asr 0.12.0 wheel on PyPI. Licence read from that wheel's dist-info licenses/LICENSE.
+--------------------------------------------------------------------------------
+
+--------------------------------------------------------------------------------
+Capital context model
+  Version: arm_b_v2
+  License: Envious Labs weights, trained on CC BY and CC BY-SA data
+  Source:  https://universaldependencies.org/
+  Note:    The file app/src/main/assets/casing/context.weights, unmodified from EnviousWispr for Windows.
+  Read from: LICENSE.txt and README.md of each of the 14 treebanks at tag r2.15. Their list is in docs/distribution/artifact-license-inventory.md in the EnviousWispr for Windows repository at commit 0b2021d.
 --------------------------------------------------------------------------------
 
 --------------------------------------------------------------------------------
@@ -45,6 +54,15 @@ MNN
   Source:  https://github.com/alibaba/MNN
   Note:    Built from source as the :mnn-android module (#531). Runs EG-1 Micro.
   Read from: Commit read from this repository's index entry for the submodule, not from the working checkout. Licence read from third_party/MNN/LICENSE.txt in this checkout; the pinned tree has no NOTICE file.
+--------------------------------------------------------------------------------
+
+--------------------------------------------------------------------------------
+Word lists for 12 languages
+  Version: 11 dictionaries from wooorm/dictionaries, and hunspell-fi 0.2
+  License: One per dictionary, listed with its full text in app/src/main/assets/THIRD_PARTY_NOTICES.txt
+  Source:  https://github.com/Envious-Labs-LLC/enviouswispr-windows
+  Note:    The files app/src/main/assets/casing/*.graph, built from open Hunspell dictionaries by scripts/build-casing-assets.py, which pins every input. They decide which mid-sentence capitals may be lowered.
+  Read from: The licence file beside each dictionary in the source above, directory Resources/Casing/Licenses.
 --------------------------------------------------------------------------------
 
 

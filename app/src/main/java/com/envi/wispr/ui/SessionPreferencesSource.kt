@@ -295,7 +295,11 @@ internal class SessionPreferencesSource(
             matcher = matcher,
             // The stand-in for a read that never answered: today's null branch, kept on purpose (#193 plan
             // §14 weighs auto-copy on against off for this one case).
-            clipboard = start.settings.clipboardPolicy ?: ClipboardInsertionPolicy(),
+            clipboard = (start.settings.clipboardPolicy ?: ClipboardInsertionPolicy()).copy(
+                // A Dictionary that did not answer cannot protect its words, so no capital is touched then.
+                continuationSpellings = start.terms.structuredTerms.map(CustomTerm::spelling)
+                    .takeIf { start.terms.read == PreferenceRead.Fresh },
+            ),
             policy = when (policy) {
                 is PolishPolicy.Cloud -> policy.copy(
                     customVocabulary = policy.customVocabulary

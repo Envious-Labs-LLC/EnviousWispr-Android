@@ -102,6 +102,18 @@ BUNDLED = [
         ),
     },
     {
+        "name": "Capital context model",
+        "version": "arm_b_v2",
+        "license": "Envious Labs weights, trained on CC BY and CC BY-SA data",
+        "source": "https://universaldependencies.org/",
+        "note": "The file app/src/main/assets/casing/context.weights, unmodified from EnviousWispr for Windows.",
+        "evidence": (
+            "LICENSE.txt and README.md of each of the 14 treebanks at tag r2.15. Their list is in "
+            "docs/distribution/artifact-license-inventory.md in the EnviousWispr for Windows repository at commit "
+            "0b2021d."
+        ),
+    },
+    {
         "name": "llama.cpp",
         "version": "(read from the submodule at generation time)",
         "license": "MIT License",
@@ -124,6 +136,18 @@ BUNDLED = [
             "working checkout. Licence read from third_party/MNN/LICENSE.txt in this checkout; "
             "the pinned tree has no NOTICE file."
         ),
+    },
+    {
+        "name": "Word lists for 12 languages",
+        "version": "11 dictionaries from wooorm/dictionaries, and hunspell-fi 0.2",
+        "license": "One per dictionary, listed with its full text in app/src/main/assets/THIRD_PARTY_NOTICES.txt",
+        "source": "https://github.com/Envious-Labs-LLC/enviouswispr-windows",
+        "note": (
+            "The files app/src/main/assets/casing/*.graph, built from open Hunspell dictionaries by "
+            "scripts/build-casing-assets.py, which pins every input. They decide which mid-sentence capitals "
+            "may be lowered."
+        ),
+        "evidence": "The licence file beside each dictionary in the source above, directory Resources/Casing/Licenses.",
     },
 ]
 
@@ -565,7 +589,7 @@ def main() -> None:
         "Licence names for Maven dependencies are read from each publisher's own POM. Components",
         "with no Maven coordinate are listed first and name the file or URL their licence was read",
         "from. The app separately ships app/src/main/assets/THIRD_PARTY_NOTICES.txt, which covers",
-        "the speech and polish MODELS, the bundled font, the voice activity detector and the",
+        "the speech and polish MODELS, the word lists, the bundled font, the voice detector and the",
         "provider icons, and is the file a user can read from inside the app.",
         "",
         "",

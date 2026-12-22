@@ -17,14 +17,21 @@ import android.os.VibratorManager
 import android.provider.Settings
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Toast
+import com.envi.wispr.casing.CasingResources
+import com.envi.wispr.casing.ContinuationCasing
 import com.envi.wispr.debug.DebugLogger
 import com.envi.wispr.history.TranscriptEntity
 import com.envi.wispr.insertion.ClipboardInsertionPolicy
 import com.envi.wispr.insertion.ClipboardOutcome
 import com.envi.wispr.insertion.FallbackAnnouncement
 import com.envi.wispr.insertion.InsertionResults
+import com.envi.wispr.insertion.InsertionText
 import com.envi.wispr.insertion.ServiceFallbackReason
+import com.envi.wispr.polish.MlKitLanguageDetector
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 
 /**
  * One dictation's insertion, from request to terminal outcome (#217): the pending attempt and its retry,
@@ -40,6 +47,8 @@ internal class AccessibilityInsertionRunner(
     private val setContentChanges: (Boolean) -> Unit,
     /** The service's input-method pipe, when the framework created it. */
     private val inputSession: () -> EditorInputSession?,
+    /** Where a question about a capital is answered, off the main thread; it ends with the service. */
+    private val workScope: CoroutineScope,
     /**
      * Where an accepted insertion's ending is recorded (#359): its History outcome and its terminal event. Built
      * from the service itself, never its application context: the runner is built in a field initializer, before
@@ -187,6 +196,7 @@ internal class AccessibilityInsertionRunner(
             pendingFullStop = leftOff?.takeIf {
                 policy.casual != null && policy.smartInsertion && policy.snippetWordSpacing == null && it.field == tracker.pinnedFieldKey()
             },
+            continuesSentences = policy.continuationSpellings != null,
         )
         if (onObservedInsertion != null && takeId != null && recoveryTranscriptId == null && !pending.attempt.captureObservation) {
             // Decided here, so it is logged whatever the insertion's outcome.
@@ -288,9 +298,7 @@ internal class AccessibilityInsertionRunner(
                     DebugLogger.log("DictionaryEdit", "Not watching: check=$missing", owner)
                 }
                 if (attempt.verification?.join != null) DebugLogger.log(TAG, "Casual mode joined this take to the last one", owner)
-                // Before `finish` releases the pin this reads. A snippet's ending is the snippet's own, never Casual's.
-                pendingFullStop = pending.policy.takeIf { it.snippetWordSpacing == null }?.casual
-                    ?.let { PendingFullStop.after(it.leftOffMark, attempt.landedWindow, tracker.pinnedFieldKey()) }
+                rememberFullStop(pending)
                 finish(pending, InsertionOutcomeLine.Outcome.VERIFIED)
                 if (pending.policy.restoreClipboardAfterPaste) {
                     restorePreviousClipboardIfSafe(pending)
@@ -328,6 +336,7 @@ internal class AccessibilityInsertionRunner(
                         "Original editor did not return after ${attempt.attempts} attempts; clipboard only"
                     },
                 )
+                if (tick.written) rememberFullStop(pending)
                 finish(
                     pending,
                     if (tick.written) {
@@ -346,6 +355,12 @@ internal class AccessibilityInsertionRunner(
                 )
             }
         }
+    }
+
+    /** Call before [finish], which releases the pin this reads. A snippet's ending is the snippet's own, never Casual's. */
+    private fun rememberFullStop(pending: PendingInsertion) {
+        pendingFullStop = pending.policy.takeIf { it.snippetWordSpacing == null }?.casual
+            ?.let { PendingFullStop.after(it.leftOffMark, pending.attempt.landedWindow, tracker.pinnedFieldKey()) }
     }
 
     /** Ends the attempt, releases the pin, and writes the ONE content-free outcome line. */
@@ -386,6 +401,45 @@ internal class AccessibilityInsertionRunner(
     }
 
     /**
+     * Answers one question about a capital (`ContinuationCasing`) and runs the waiting retry at once. The
+     * detector and the word data live only as long as this job.
+     */
+    private fun decideCasing(pending: PendingInsertion, seam: InsertionText.ContinuationSeam) {
+        val spellings = pending.policy.continuationSpellings ?: return
+        workScope.launch {
+            val startedAtMs = SystemClock.elapsedRealtime()
+            val answer = try {
+                MlKitLanguageDetector(service).use { detector ->
+                    ContinuationCasing.decide(seam.left, seam.dictation, spellings, detector, CasingResources.from(service.assets))
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                DebugLogger.warn(TAG, "Continuation casing failed: ${error.javaClass.simpleName}")
+                null
+            }
+            val elapsedMs = SystemClock.elapsedRealtime() - startedAtMs
+            mainHandler.post {
+                val inTime = pending === pendingInsertion && pending.attempt.casingAnswered(answer?.text)
+                if (answer != null) {
+                    val verdict = if (answer.outcome == ContinuationCasing.Outcome.LOWERED) "lowered" else "kept"
+                    DebugLogger.log(
+                        TAG,
+                        "Continuation casing: $verdict reason=${answer.outcome.name.lowercase()} " +
+                            "lang=${answer.language ?: "none"} ms=$elapsedMs in_time=$inTime",
+                        pending.takeId,
+                    )
+                }
+                if (inTime) {
+                    mainHandler.removeCallbacks(retryRunnable)
+                    retryScheduled = false
+                    scheduleRetry(delayMs = 0L)
+                }
+            }
+        }
+    }
+
+    /**
      * The accessibility calls behind [InsertionAttempt], with every framework read and write in one
      * place. Throws are allowed to escape: the attempt classifies them by when they happened.
      */
@@ -401,6 +455,8 @@ internal class AccessibilityInsertionRunner(
                     selection = snapshot.selection,
                 )
             }?.takeIf { tracker.pinnedWindowFocused() }
+
+        override fun askCasing(seam: InsertionText.ContinuationSeam) = decideCasing(pending, seam)
 
         /** #201: one try to give focus back to the pinned field; a counts-only breadcrumb, never text. */
         override fun refocusOriginal(): RefocusResult {

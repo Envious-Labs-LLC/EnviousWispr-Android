@@ -81,7 +81,7 @@ class ThirdPartyNoticesTest {
     fun theNoticesDoNotStillNameARevisionNothingPins() {
         // The failing shape is not an absent revision, it is a SECOND one left behind beside the right
         // one. Anything shaped like a full commit hash has to be a revision something still pins.
-        val known = ModelManifest.all.map { it.pinnedRevision }.toSet() + SUBMODULE_LLAMA_CPP + SUBMODULE_MNN
+        val known = ModelManifest.all.map { it.pinnedRevision }.toSet() + SUBMODULE_LLAMA_CPP + SUBMODULE_MNN + WORD_LIST_SOURCE
         // PART 3B reproduces each Rust crate's own licence files verbatim; links inside them are not our pins.
         val root = rootFile.readText().let { text ->
             val crates = text.indexOf("PART 3B")
@@ -96,6 +96,19 @@ class ThirdPartyNoticesTest {
                     (named - known).isEmpty(),
                 )
             }
+    }
+
+    @Test
+    fun theDictionaryFilesAreLinkedAtTheCommitTheyWereBuiltFrom() {
+        assertTrue("the shipped notices must link the exact dictionary files", shipped.contains("/tree/$WORD_LIST_SOURCE/"))
+        // The build script arrives with the word lists, one change after their notices.
+        val script = File("../scripts/build-casing-assets.py")
+        if (script.isFile()) {
+            assertTrue(
+                "scripts/build-casing-assets.py must name the same commit",
+                script.readText().contains("commit ${WORD_LIST_SOURCE.take(7)} of "),
+            )
+        }
     }
 
     @Test
@@ -279,5 +292,8 @@ class ThirdPartyNoticesTest {
          */
         const val SUBMODULE_LLAMA_CPP = "ca3d5a3e10d53f7ea672cb9b6178faca3e2807bc"
         const val SUBMODULE_MNN = "b6a32165e2855106b76852fba80793d58a829663"
+
+        /** The EnviousWispr for Windows commit that holds the dictionary files; scripts/build-casing-assets.py reads them there. */
+        const val WORD_LIST_SOURCE = "0b2021d29a6a5545263a36de94dd546f269f19a3"
     }
 }

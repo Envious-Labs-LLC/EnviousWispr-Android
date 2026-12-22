@@ -1,5 +1,7 @@
 package com.envi.wispr.cleanup
 
+import com.envi.wispr.text.SentenceStart
+
 internal enum class EnglishSpelling {
     AMERICAN, BRITISH;
     companion object {
@@ -28,7 +30,7 @@ internal object BritishSpelling {
             val inCode = (start > 0 && codeNeighbour(text.codePointBefore(start))) || (index < text.length && codeNeighbour(text.codePointAt(index))) ||
                 (start > 1 && text[start - 1] in ".:" && !text[start - 2].isWhitespace()) ||
                 (index + 1 < text.length && text[index] in ".:" && !text[index + 1].isWhitespace() && text[index + 1] !in "\"')]”’")
-            if (replacement == null || key in protectedWords || inCode || !(lower || title && sentenceStart(text, start))) out.append(token)
+            if (replacement == null || key in protectedWords || inCode || !(lower || title && SentenceStart.isAt(text, start))) out.append(token)
             else {
                 var rendered = if (title) replacement.replaceFirstChar(Char::uppercase) else replacement
                 if ('’' in token) rendered = rendered.replace('\'', '’')
@@ -36,26 +38,6 @@ internal object BritishSpelling {
             }
         }
         return if (changed) out.toString() else text
-    }
-    private fun sentenceStart(text: String, start: Int): Boolean {
-        var cursor = start - 1
-        while (cursor >= 0 && (text[cursor] == ' ' || text[cursor] == '\t' || text[cursor] in "\"'([“‘")) cursor--
-        if (cursor < 0 || text[cursor] in ".!?\n\r\u2028\u2029") return true
-        var markerStart = cursor
-        when (text[cursor]) {
-            '-', '*', '+', '•' -> Unit
-            '#' -> while (markerStart > 0 && text[markerStart - 1] == '#') markerStart--
-            ')' -> {
-                var digit = cursor - 1
-                while (digit >= 0 && text[digit] in '0'..'9') digit--
-                if (digit == cursor - 1) return false
-                markerStart = digit + 1
-            }
-            else -> return false
-        }
-        var previous = markerStart - 1
-        while (previous >= 0 && text[previous] in " \t") previous--
-        return previous < 0 || text[previous] in "\n\r\u2028\u2029"
     }
     fun protectedWords(userCanonicals: Collection<String>): Set<String> = userCanonicals.flatMap { canonical ->
         val lower = canonical.lowercase(java.util.Locale.ROOT).replace('’', '\'')

@@ -98,6 +98,8 @@ android {
         // Defl:N while ML Kit's model asset is Stored, and the only reason theirs is stored is that they
         // renamed it to .jpg to reach AAPT's built-in never-compress list. .onnx is not on that list.
         noCompress += "onnx"
+        // Memory-mapped where they lie in the APK (`casing/CasingResources.kt`), which needs them stored.
+        noCompress += listOf("graph", "weights")
     }
 
     buildFeatures {

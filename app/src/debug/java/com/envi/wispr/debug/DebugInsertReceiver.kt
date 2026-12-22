@@ -2,6 +2,7 @@ package com.envi.wispr.debug
 
 import com.envi.wispr.BuildConfig
 import com.envi.wispr.history.HistoryRow
+import com.envi.wispr.insertion.ClipboardInsertionPolicy
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -27,7 +28,9 @@ class DebugInsertReceiver : BroadcastReceiver() {
         val dictionaryTake = if (BuildConfig.DICTIONARY_LAB) java.util.UUID.randomUUID().toString() else null
         dictionaryTake?.let(PasteAccessibilityService::noteDictionaryTake)
         val pin = PasteAccessibilityService.pinTargetForDictation()
-        val handoff = PasteAccessibilityService.pasteWhenTargetReturns(HistoryRow.None, text, takeId = dictionaryTake)
+        // An empty Dictionary, so the rig changes a mid-sentence capital as a real dictation does.
+        val policy = ClipboardInsertionPolicy(continuationSpellings = emptyList())
+        val handoff = PasteAccessibilityService.pasteWhenTargetReturns(HistoryRow.None, text, policy = policy, takeId = dictionaryTake)
         DebugLogger.log("DebugInsert", "pin=$pin handoff=$handoff textChars=${text.length}")
     }
 }

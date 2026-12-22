@@ -106,14 +106,14 @@ class PolishPolicyTest {
     @Test fun storedS1PicksRideOnTheLocalPolicy() {
         assertEquals(
             PolishPolicy.LocalS1(S1ControlSettings(S1Styling.CASUAL, S1Structure.PROSE, S1Context.EMAIL)),
-            decode("mode" to PolishMode.OFFLINE_S1.name, "s1_styling" to "casual", "s1_structure" to "prose", "s1_context" to "email"),
+            decode("mode" to PolishMode.OFFLINE_S1.name, "s1_styling" to "casual", "s1_structure" to "prose", "s1_context_pick" to "email"),
         )
     }
 
     @Test fun anAbsentOrUnknownS1PickReadsAsTheShippedDefaultPerAxis() {
         assertEquals(
             "one axis set, the other two absent",
-            PolishPolicy.LocalS1(S1ControlSettings(S1Styling.SEMI_FORMAL, S1Structure.PROSE, S1Context.GENERAL)),
+            PolishPolicy.LocalS1(S1ControlSettings(S1Styling.SEMI_FORMAL, S1Structure.PROSE, S1Context.AUTO)),
             decode("mode" to PolishMode.OFFLINE_S1.name, "s1_structure" to "prose"),
         )
         assertEquals(
@@ -121,6 +121,16 @@ class PolishPolicyTest {
             PolishPolicy.LocalS1(S1ControlSettings.DEFAULT),
             decode("mode" to PolishMode.OFFLINE_S1.name, "s1_styling" to "shouty", "s1_structure" to "LISTS", "s1_context" to ""),
         )
+    }
+
+    /** Before Automatic, a change of Tone stored "general" too, so it says nothing about what the user wants. */
+    @Test fun ofTheOldContextPicksOnlyEmailWasAChoice() {
+        fun context(vararg values: Pair<String, String>) = ProviderConfigurationRepository.decodeS1Control(mapOf(*values)).context
+        assertEquals(S1Context.EMAIL, context("s1_context" to "email"))
+        assertEquals(S1Context.AUTO, context("s1_context" to "general", "s1_styling" to "casual"))
+        assertEquals(S1Context.AUTO, context())
+        assertEquals("the new pick wins", S1Context.GENERAL, context("s1_context" to "email", "s1_context_pick" to "general"))
+        assertEquals(S1Context.AUTO, context("s1_context" to "email", "s1_context_pick" to "auto"))
     }
 
     @Test fun s1PicksUnderACloudOrOffModeDoNotChangeThePolicy() {

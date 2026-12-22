@@ -1,5 +1,6 @@
 package com.envi.wispr.polish
 
+import com.envi.wispr.cleanup.CleanupLanguage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
 import org.junit.Test
@@ -40,7 +41,22 @@ class S1ControlSettingsTest {
             S1ControlSettings(S1Styling.SEMI_FORMAL, S1Structure.LISTS, S1Context.EMAIL).controlLine(),
         )
         assertEquals(listOf("prose", "lists"), S1Structure.entries.map { it.token })
-        assertEquals(listOf("general", "email"), S1Context.entries.map { it.token })
+        assertEquals(listOf("auto", "general", "email"), S1Context.entries.map { it.token })
+    }
+
+    @Test fun automaticIsDecidedForEachTakeAndTheModelNeverSeesTheWord() {
+        val email = S1ControlSettings.DEFAULT.resolvedFor(LETTER, CleanupLanguage.Unknown)
+        assertEquals("[Styling: semi-formal] [Structure: lists] [Context: email]", email.controlLine())
+        assertSame(S1Context.EMAIL, S1ControlSettings.DEFAULT.resolvedFor(LETTER, CleanupLanguage.Known("en")).context)
+        assertSame(S1Context.GENERAL, S1ControlSettings.DEFAULT.resolvedFor("Hey, what's up?", CleanupLanguage.Unknown).context)
+        assertSame(S1Context.GENERAL, S1ControlSettings.DEFAULT.resolvedFor(LETTER, CleanupLanguage.Known("de")).context)
+        assertEquals("[Styling: semi-formal] [Structure: lists] [Context: general]", S1ControlSettings.DEFAULT.controlLine())
+    }
+
+    @Test fun aPickOfGeneralOrEmailHoldsWhateverWasDictated() {
+        for (pick in listOf(S1Context.GENERAL, S1Context.EMAIL)) for (text in listOf(LETTER, "Hey, what's up?")) {
+            assertSame(pick, S1ControlSettings.DEFAULT.copy(context = pick).resolvedFor(text, CleanupLanguage.Unknown).context)
+        }
     }
 
     @Test fun everyTokenRoundTripsAndAnythingElseIsTheDefault() {
@@ -50,6 +66,10 @@ class S1ControlSettingsTest {
         assertSame(S1Styling.SEMI_FORMAL, S1Styling.fromToken(null))
         assertSame(S1Styling.SEMI_FORMAL, S1Styling.fromToken("Formal"))
         assertSame(S1Structure.LISTS, S1Structure.fromToken(""))
-        assertSame(S1Context.GENERAL, S1Context.fromToken("slack"))
+        assertSame(S1Context.AUTO, S1Context.fromToken("slack"))
+    }
+
+    private companion object {
+        const val LETTER = "Hi Priya, the venue called and they can only hold the room until Friday, so please send the deposit today. Thanks, Sam"
     }
 }

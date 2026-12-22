@@ -335,7 +335,8 @@ internal class ProviderConfigurationRepository internal constructor(
         val committed = preferences.edit()
             .putString(KEY_S1_STYLING, control.styling.token)
             .putString(KEY_S1_STRUCTURE, control.structure.token)
-            .putString(KEY_S1_CONTEXT, control.context.token)
+            .putString(KEY_S1_CONTEXT_PICK, control.context.token)
+            .remove(KEY_S1_CONTEXT_BEFORE_AUTO)
             .commit()
         check(committed) { "could not persist S1 control settings" }
     }
@@ -501,13 +502,15 @@ internal class ProviderConfigurationRepository internal constructor(
         }
 
         /**
-         * An absent or unknown pick reads as the shipped default, per axis, so an install from before
-         * #152 produces the same control line it always did.
+         * An absent or unknown pick reads as the shipped default, per axis. Before Automatic existed, a change of Tone or
+         * Structure also stored "general" without the user choosing it, so of the old key only "email" is a choice.
          */
         fun decodeS1Control(values: Map<String, *>): S1ControlSettings = S1ControlSettings(
             styling = S1Styling.fromToken(values[KEY_S1_STYLING] as? String),
             structure = S1Structure.fromToken(values[KEY_S1_STRUCTURE] as? String),
-            context = S1Context.fromToken(values[KEY_S1_CONTEXT] as? String),
+            context = (values[KEY_S1_CONTEXT_PICK] as? String)?.let(S1Context::fromToken)
+                ?: S1Context.EMAIL.takeIf { values[KEY_S1_CONTEXT_BEFORE_AUTO] == it.token }
+                ?: S1ControlSettings.DEFAULT.context,
         )
 
         /** An absent or unparseable mode reads as the offline default, as it always has. */
@@ -557,7 +560,8 @@ internal class ProviderConfigurationRepository internal constructor(
         private const val KEY_EG1_QUALIFICATION = "eg1_processing_qualification"
         private const val KEY_S1_STYLING = "s1_styling"
         private const val KEY_S1_STRUCTURE = "s1_structure"
-        private const val KEY_S1_CONTEXT = "s1_context"
+        private const val KEY_S1_CONTEXT_PICK = "s1_context_pick"
+        private const val KEY_S1_CONTEXT_BEFORE_AUTO = "s1_context"
         private const val MAX_MODEL_CHARS = 256
 
         internal fun decodeLocalPolishModel(values: Map<String, *>): com.envi.wispr.polish.LocalPolishModel =

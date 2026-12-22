@@ -487,7 +487,7 @@ internal fun S1ControlCard(
                 )
             }
         }
-        ControlAxis(S1ControlCopy.CONTEXT_LABEL) {
+        ControlAxis(S1ControlCopy.CONTEXT_LABEL, note = S1ControlCopy.contextNote(control.context)) {
             S1Context.entries.forEach { option ->
                 FilterChip(
                     selected = control.context == option,

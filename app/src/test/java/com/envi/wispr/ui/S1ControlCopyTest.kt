@@ -50,6 +50,12 @@ class S1ControlCopyTest {
         assertEquals(null, S1ControlCopy.stylingNote(S1Styling.FORMAL))
     }
 
+    @Test fun onlyAutomaticExplainsItself() {
+        assertEquals("Lays out longer messages with a greeting or a sign-off as an email.", S1ControlCopy.contextNote(S1Context.AUTO))
+        assertEquals(null, S1ControlCopy.contextNote(S1Context.GENERAL))
+        assertEquals(null, S1ControlCopy.contextNote(S1Context.EMAIL))
+    }
+
     @Test fun noUserFacingLineCarriesADash() {
         for (line in S1ControlCopy.allStrings()) assertFalse(line, line.contains('—') || line.contains('–'))
     }

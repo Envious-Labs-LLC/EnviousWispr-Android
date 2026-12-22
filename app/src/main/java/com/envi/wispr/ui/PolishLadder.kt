@@ -414,6 +414,7 @@ internal object S1ControlCopy {
     const val STRUCTURE_HINT = "Lists turns a spoken run of items into bullet points. Prose keeps everything as sentences."
     const val CONTEXT_LABEL = "Context"
     const val CONTEXT_HINT = "Email lays out a greeting line and a sign-off block when you dictate them. It changes nothing else."
+    const val AUTO_CONTEXT_NOTE = "Lays out longer messages with a greeting or a sign-off as an email."
 
     fun stylingNote(styling: S1Styling): String? = when (styling) {
         S1Styling.CASUAL, S1Styling.SEMI_CASUAL -> CASUAL_STYLING_NOTE
@@ -432,7 +433,13 @@ internal object S1ControlCopy {
         S1Structure.LISTS -> "Lists"
     }
 
+    fun contextNote(context: S1Context): String? = when (context) {
+        S1Context.AUTO -> AUTO_CONTEXT_NOTE
+        S1Context.GENERAL, S1Context.EMAIL -> null
+    }
+
     fun label(context: S1Context): String = when (context) {
+        S1Context.AUTO -> "Automatic"
         S1Context.GENERAL -> "General"
         S1Context.EMAIL -> "Email"
     }
@@ -449,6 +456,7 @@ internal object S1ControlCopy {
             STRUCTURE_HINT,
             CONTEXT_LABEL,
             CONTEXT_HINT,
+            AUTO_CONTEXT_NOTE,
         ) +
             S1Styling.entries.map(::label) + S1Structure.entries.map(::label) + S1Context.entries.map(::label)
 }

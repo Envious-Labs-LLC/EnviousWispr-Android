@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -18,6 +19,7 @@ import androidx.compose.ui.test.hasAnyChild
 import androidx.compose.ui.test.hasAnySibling
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -118,7 +120,8 @@ class Eg1LocalPolishUiDeviceTest {
         compose.onNodeWithText("Lists").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("General").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Email").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("Automatic").performScrollTo().assertIsDisplayed()
+        // One in Context, one in Processing.
+        compose.onAllNodesWithText("Automatic").assertCountEquals(2)
         compose.onNodeWithText("Change").assertDoesNotExist()
         compose.onNodeWithText(LocalPolishBenchmarkFacts.CARD_TITLE).assertDoesNotExist()
 

@@ -6,7 +6,7 @@ internal object SpokenSlash {
     private data class Token(val raw: String, val core: String, val edge: Int)
     private val t = CleanupReferenceTables
     private val marker = cleaningRegex("[^\\S\\r\\n]*(?:(?<=\\S),)?[^\\S\\r\\n]*(?<![^\\s\"'(\\[{“‘«])(back[^\\S\\r\\n]*slash|(?:forward[^\\S\\r\\n]+)?slash)(?![^\\s.,;:!?])(?![.,;:!?]\\S)[^\\S\\r\\n]*", RegexOption.IGNORE_CASE)
-    private val sentenceBreak = cleaningRegex("(?:(?<![^\\p{L}\\p{M}][\\p{L}\\p{M}])(?<!^[\\p{L}\\p{M}])(?<!\\b(?i:${t.slashAbbreviations.joinToString("|")}))\\.|[!?…])[\"'”’»)\\]}]*\\s|\\R")
+    internal val sentenceBreak = cleaningRegex("(?:(?<![^\\p{L}\\p{M}][\\p{L}\\p{M}])(?<!^[\\p{L}\\p{M}])(?<!\\b(?i:${t.slashAbbreviations.joinToString("|")}))\\.|[!?…])[\"'”’»)\\]}]*\\s|\\R")
     private fun horizontal(c: Char) = c.isWhitespace() && c != '\r' && c != '\n'
     /** What a neighbour may carry and still be the same word. A written symbol such as "+" or "~" is a neighbour itself. */
     private const val AROUND_A_WORD = "\"'“”‘’([{<«)]}>».,;:!?-—–*•"

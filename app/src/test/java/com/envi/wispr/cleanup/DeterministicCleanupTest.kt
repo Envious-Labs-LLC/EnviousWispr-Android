@@ -335,6 +335,10 @@ class DeterministicCleanupTest {
             "We met Sam. Open paren. The new guy. Close paren. And talked." to "We met Sam. (The new guy.) And talked.",
             "She said, open quote. I need this. Close quote." to "She said, \"I need this.\"",
             "Press hash sign. Then enter" to "Press #. Then enter",
+            "The error says missing open brace. I fixed it" to "The error says missing {. I fixed it",
+            "We hired a firm open paren Acme Inc. close paren. They are good" to "We hired a firm (Acme Inc.). They are good",
+            "I met my open quote Mr. Perfect. Close quote. He left" to "I met my \"Mr. Perfect.\" He left",
+            "Open quote my open quotes are up. We win. Close quote." to "\"my open quotes are up. We win.\"",
             // Everyday words that are not commands.
             "The open paren and close paren are missing" to "The open paren and close paren are missing",
             "Our open quotes are up. We will close quotes by Friday" to "Our open quotes are up. We will close quotes by Friday",

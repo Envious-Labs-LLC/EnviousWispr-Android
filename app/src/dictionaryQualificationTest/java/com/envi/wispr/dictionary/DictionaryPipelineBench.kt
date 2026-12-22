@@ -21,6 +21,7 @@ import com.envi.wispr.polish.LocalPolishModel
 import com.envi.wispr.polish.PolishOutcome
 import com.envi.wispr.polish.PolishPolicy
 import com.envi.wispr.polish.PolishService
+import com.envi.wispr.polish.S1Context
 import com.envi.wispr.polish.S1ControlSettings
 import com.envi.wispr.processing.ProcessingPreference
 import com.envi.wispr.processing.ProcessingQualification
@@ -105,7 +106,7 @@ class DictionaryPipelineBench {
             assertTrue("EG-1 Micro checker cache must be prepared", prepared == true)
         }
         val policy = when (route) {
-            "s1" -> PolishPolicy.LocalS1(S1ControlSettings.DEFAULT)
+            "s1" -> PolishPolicy.LocalS1(S1ControlSettings.DEFAULT.copy(context = S1Context.GENERAL))
             "eg1" -> PolishPolicy.LocalS1(S1ControlSettings.DEFAULT, ProcessingPreference.DEFAULT, ProcessingQualification.NONE, LocalPolishModel.EG1_MICRO)
             else -> PolishPolicy.Off
         }

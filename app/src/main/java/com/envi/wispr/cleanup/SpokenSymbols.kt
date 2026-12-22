@@ -94,7 +94,11 @@ internal object SpokenSymbols {
 
     /** The engine glues a spoken hyphen to the word before it: "well-hyphen known", "well-hyphened known". */
     private val gluedHyphen = cleaningRegex("(\\p{L})-hyphen(?:ed)?\\b", RegexOption.IGNORE_CASE)
-    private val markBehind = cleaningRegex("(?<!\\S)(?:${DeterministicCleanup.markAndBreakNames})\\z", RegexOption.IGNORE_CASE)
+    // With the engine's own mark, which goes only while a space still follows it: "New line. Underscore total".
+    private val markBehind = cleaningRegex(
+        "(?<!\\S)(?:${DeterministicCleanup.markAndBreakNames})(?:([.,;:!?])\\1?)?\\z",
+        RegexOption.IGNORE_CASE,
+    )
     private val markAhead =
         cleaningRegex("\\A$HORIZONTAL*(?:${DeterministicCleanup.markAndBreakNames})\\b", RegexOption.IGNORE_CASE)
 
@@ -126,7 +130,7 @@ internal object SpokenSymbols {
                 Spacing.OPENS -> out + symbol.mark
                 Spacing.CLOSES, Spacing.JOINS -> {
                     val before = withoutPauseCommaAtEnd(out)
-                    val hidesWord = slashBehind.containsMatchIn(before) || symbol.mark == "_" && markBehind.containsMatchIn(before)
+                    val hidesWord = slashBehind.containsMatchIn(before) || markBehind.containsMatchIn(before)
                     before + (if (keepWordGap && hidesWord) "$WORD_GAP" else "") + symbol.mark
                 }
                 Spacing.SPACED -> {

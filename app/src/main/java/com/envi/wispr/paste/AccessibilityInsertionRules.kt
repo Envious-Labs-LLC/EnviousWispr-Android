@@ -67,6 +67,8 @@ internal object AccessibilityInsertionRules {
          * insertion appended a single trailing ASCII space (#495).
          */
         val allowsTrimmedTrailingSpace: Boolean = false,
+        /** Set when this write also puts back the last take's full stop: only [judgeJoin] may judge it. */
+        val join: PendingFullStop.Join? = null,
     )
 
     /**
@@ -266,6 +268,24 @@ internal object AccessibilityInsertionRules {
             else -> return null
         }
         return Judgement.VERIFIED
+    }
+
+    /**
+     * Judges a join against a later read off the same connection. It landed only when the payload sits at exactly the
+     * replaced range with the old text before it and nothing but blank space after it; an editor may drop the one
+     * trailing space. A read that cannot show this is [Judgement.UNREADABLE], and a join is never trusted unread.
+     */
+    fun judgeJoin(join: PendingFullStop.Join, after: SurroundingWindow): Judgement {
+        if (after.offset < 0) return Judgement.UNREADABLE
+        val expected = foldSpaces(join.before).takeLast(WINDOW_CHARS) + foldSpaces(join.payload)
+        val actual = foldSpaces(after.before)
+        if (actual.length < expected.length - 1 && !after.atDocumentStart) return Judgement.UNREADABLE
+        if (after.selected.isNotEmpty() || after.after.isNotBlank()) return Judgement.MISS
+        val caret = after.offset + actual.length
+        val end = join.start + join.payload.length
+        val landed = caret == end && actual.endsWith(expected) ||
+            expected.endsWith(' ') && caret == end - 1 && actual.endsWith(expected.dropLast(1))
+        return if (landed) Judgement.VERIFIED else Judgement.MISS
     }
 
     /**

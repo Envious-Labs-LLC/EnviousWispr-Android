@@ -160,6 +160,20 @@ class InsertionAttemptTest {
             return CommitOutcome.SENT
         }
 
+        /** The keyboard holds a half-typed word. */
+        var holdsAWord = false
+        /** An app that ignores the selection and takes the text at the caret. */
+        var ignoresSelection = false
+        /** The connection answers nothing once a join was sent. */
+        var unreadableAfterAJoin = false
+
+        override fun composing(): Boolean = holdsAWord
+
+        override fun commitOver(start: Int, end: Int, payload: String): CommitOutcome {
+            if (!ignoresSelection) field = field.orEmpty().removeRange(start, end)
+            return commit(payload).also { if (unreadableAfterAJoin) surroundingAvailable = false }
+        }
+
         private fun mutate(payload: String) {
             written = true
             // The real editor inserts at its true caret, which Gmail reports as 0/0: put it at the END.
@@ -1129,5 +1143,128 @@ class InsertionAttemptTest {
         longBase.clock = 2_500L
         assertEquals(InsertionAttempt.Tick.Expired(written = true), longAttempt.tick())
         assertEquals(1, longBase.commits)
+    }
+
+    // ---- Casual mode: the next dictation puts back the full stop the last one left off -----------------
+
+    private fun casualTake(editor: FakeEditor, text: String, after: PendingFullStop? = null): InsertionAttempt {
+        editor.commitEligible = true
+        editor.selection = null
+        return InsertionAttempt(editor, text, smartInsertion = true, deadlineMs = editor.clock + 2_500L, captureObservation = true, pendingFullStop = after)
+    }
+
+    /** Delivers [text] the way the first of two Casual takes is, and remembers its full stop. */
+    private fun firstCasualTake(editor: FakeEditor, text: String = "See you at five", mark: Char? = '.'): PendingFullStop? {
+        val attempt = casualTake(editor, text)
+        assertTrue(attempt.tick() is InsertionAttempt.Tick.Verified)
+        return PendingFullStop.after(mark, attempt.landedWindow, "field")
+    }
+
+    @Test fun backToBackCasualTakesReadAsSentences() {
+        val editor = FakeEditor(field = "")
+        var stop = firstCasualTake(editor)
+        assertEquals("See you at five ", editor.field)
+        for (next in listOf("bring the charger", "thanks")) {
+            val attempt = casualTake(editor, next, stop)
+            assertTrue(attempt.tick() is InsertionAttempt.Tick.Verified)
+            assertNull("a join never teaches the dictionary", attempt.observation)
+            stop = PendingFullStop.after('.', attempt.landedWindow, "field")
+        }
+        assertEquals("See you at five. Bring the charger. Thanks ", editor.field)
+    }
+
+    @Test fun aJoinWorksWhenTheAppDroppedOrChangedTheSpace() {
+        for (left in listOf("See you at five", "See you at five\u00A0")) {
+            val editor = FakeEditor(field = "")
+            val stop = firstCasualTake(editor)
+            editor.field = left
+            assertTrue(casualTake(editor, "bring the charger", stop).tick() is InsertionAttempt.Tick.Verified)
+            assertEquals("See you at five. Bring the charger ", editor.field)
+        }
+    }
+
+    @Test fun anEditEarlierInALongDraftDoesNotCancelTheJoin() {
+        val opening = "Dear Sam, " + "this is a long opening line that fills the space. ".repeat(3)
+        val editor = FakeEditor(field = opening)
+        val stop = firstCasualTake(editor, "I am running late")
+        editor.field = editor.field?.replace("Sam", "Pam")
+        casualTake(editor, "start without me", stop).tick()
+        assertEquals(opening.replace("Sam", "Pam") + "I am running late. Start without me ", editor.field)
+    }
+
+    @Test fun anythingTheUserDidSinceMakesItAnOrdinaryInsertion() {
+        val changed = mapOf(
+            "" to "Bring the charger ",
+            "See you at six " to "See you at six bring the charger ",
+            "See you at five or " to "See you at five or bring the charger ",
+            "See you at five\n" to "See you at five\nBring the charger ",
+            "See you at five  " to "See you at five  bring the charger ",
+            "See you at five? " to "See you at five? Bring the charger ",
+        )
+        for ((now, expected) in changed) {
+            val editor = FakeEditor(field = "")
+            val stop = firstCasualTake(editor)
+            editor.field = now
+            casualTake(editor, "bring the charger", stop).tick()
+            assertEquals(expected, editor.field)
+        }
+    }
+
+    @Test fun aHalfTypedWordOrATakeWithItsOwnMarkIsNeverJoined() {
+        val typing = FakeEditor(field = "")
+        val stop = firstCasualTake(typing)
+        typing.holdsAWord = true
+        casualTake(typing, "bring the charger", stop).tick()
+        assertEquals("See you at five bring the charger ", typing.field)
+
+        val ownMark = FakeEditor(field = "")
+        casualTake(ownMark, ", and bring the charger", firstCasualTake(ownMark)).tick()
+        assertEquals("See you at five , and bring the charger ", ownMark.field)
+    }
+
+    @Test fun aTakeThatKeptItsEndingLeavesNothingToPutBack() {
+        assertNull(firstCasualTake(FakeEditor(field = ""), "Are you coming?", mark = null))
+    }
+
+    @Test fun aReadThatDoesNotProveTheEndOfTheFieldIsNotJoined() {
+        val stop = checkNotNull(firstCasualTake(FakeEditor(field = "")))
+        val window = AccessibilityInsertionRules.SurroundingWindow("See you at five ", "", "", 0)
+        assertNotNull(stop.joinWith("bring it", window, 16))
+        assertNull(stop.joinWith("bring it", window, null))
+        assertNull(stop.joinWith("bring it", window, 40))
+        assertNull(stop.joinWith("bring it", window.copy(after = "tomorrow"), 24))
+        assertNull(stop.joinWith("bring it", window.copy(before = "See you at five", selected = " "), 16))
+    }
+
+    @Test fun aJoinTheAppPutInTheWrongPlaceIsNeverCalledDelivered() {
+        val editor = FakeEditor(field = "")
+        val stop = firstCasualTake(editor)
+        editor.ignoresSelection = true
+        val attempt = casualTake(editor, "bring the charger", stop)
+        assertEquals(InsertionAttempt.Tick.Waiting, attempt.tick())
+        assertEquals(Judgement.MISS, attempt.lastJudgement)
+        editor.clock += 2_500L
+        assertEquals(InsertionAttempt.Tick.Expired(written = true), attempt.tick())
+        assertEquals("one write for each take", 2, editor.commits)
+    }
+
+    @Test fun aJoinThatCannotBeReadIsNeverTrustedAndNeverSentTwice() {
+        val editor = FakeEditor(field = "")
+        val stop = firstCasualTake(editor)
+        val attempt = casualTake(editor, "bring the charger", stop)
+        editor.unreadableAfterAJoin = true
+        assertEquals(InsertionAttempt.Tick.Waiting, attempt.tick())
+        editor.clock += 300L
+        assertEquals("an ordinary write is trusted by now, a join is not", InsertionAttempt.Tick.Waiting, attempt.tick())
+        editor.clock += 2_500L
+        assertEquals(InsertionAttempt.Tick.Expired(written = true), attempt.tick())
+        assertEquals("one write for each take", 2, editor.commits)
+    }
+
+    @Test fun chineseSentencesJoinWithTheirOwnStopAndNoSpace() {
+        val editor = FakeEditor(field = "")
+        val stop = firstCasualTake(editor, "\u6211\u4ECA\u5929\u4E0D\u6765\u4E86", mark = '\u3002')
+        casualTake(editor, "\u660E\u5929\u89C1", stop).tick()
+        assertEquals("\u6211\u4ECA\u5929\u4E0D\u6765\u4E86\u3002\u660E\u5929\u89C1", editor.field)
     }
 }

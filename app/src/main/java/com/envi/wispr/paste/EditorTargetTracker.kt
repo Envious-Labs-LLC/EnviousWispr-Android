@@ -617,6 +617,15 @@ internal class EditorTargetTracker(
         return DictationTargetPin.PINNED
     }
 
+    /** The pinned editor's key, the same identity [rememberedFieldKey] uses; null when nothing is pinned. */
+    fun pinnedFieldKey(): Any? = pinnedTarget?.let { pin ->
+        if (pin.session != null) {
+            SessionFieldKey(pin.windowId, pin.packageName, pin.session.host.hashCode())
+        } else {
+            FieldKey(pin.windowId, pin.node.hashCode())
+        }
+    }
+
     /**
      * The remembered editor's key for the bubble's hide-until-the-next-field, or null when nothing is
      * remembered.

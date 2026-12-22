@@ -36,6 +36,10 @@ internal class EditorInputSession(service: AccessibilityService) : InputMethod(s
 
     private var dictionaryWatch: DictionaryEditWatch? = null
 
+    /** Whether the keyboard holds a half-typed word: a commit would replace that word, not only add to it. */
+    var composing = false
+        private set
+
     /** The package and time (uptime) of the last session to end (#589). */
     private var endedPackage: String? = null
     private var endedAtUptimeMs = 0L
@@ -81,6 +85,7 @@ internal class EditorInputSession(service: AccessibilityService) : InputMethod(s
         oldSelStart: Int, oldSelEnd: Int, newSelStart: Int, newSelEnd: Int, candidatesStart: Int, candidatesEnd: Int,
     ) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        composing = candidatesStart in 0 until candidatesEnd
         dictionaryWatch?.onSelection(generation, oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
     }
 
@@ -88,6 +93,7 @@ internal class EditorInputSession(service: AccessibilityService) : InputMethod(s
         super.onStartInput(attribute, restarting)
         // A start with no finish between ends the earlier session too.
         recordEndedSession()
+        composing = false
         gate.onStart(attribute.packageName, attribute.inputType)
         // The field's own text as the app hands it to the keyboard: how the watch ties a reconnect to its field (#574).
         // Read lazily: only a live watch in the same app on a field that allows learning asks for it.

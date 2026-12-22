@@ -124,11 +124,11 @@ class PinRefocusWaitTest {
     @Test
     fun `a late pin's commit and paste prove window focus at the write`() {
         val runner = PasteSources.runner
-        val commit = PasteSources.slice(runner, "override fun commit(payload: String): CommitOutcome {", "\n        }\n")
+        val commit = PasteSources.slice(runner, "private fun send(write: (AccessibilityInputConnection) -> Unit): CommitOutcome {", "\n        }\n")
         assertTrue(commit.contains("if ((pending.recoveryTranscriptId != null || tracker.pinnedLate) &&"))
-        assertTrue(commit.indexOf("tracker.pinnedLate") < commit.indexOf("commitText("))
+        assertTrue(commit.indexOf("tracker.pinnedLate") < commit.indexOf("write(captured.connection)"))
         val last = commit.indexOf("if (if (requiresVerifiedCommit) !tracker.beginSessionCommit(captured) else !tracker.pinnedWindowFocused()) {")
-        assertTrue(last > commit.indexOf("liveCommitSession()") && last < commit.indexOf("commitText("))
+        assertTrue(last > commit.indexOf("liveCommitSession()") && last < commit.indexOf("write(captured.connection)"))
         val paste = PasteSources.slice(runner, "override fun paste(", "\n        }\n")
         val guard = paste.indexOf("!tracker.pinnedWindowFocused() -> PasteOutcome.TARGET_GONE")
         assertTrue(guard > 0 && guard < paste.indexOf("asked = true"))

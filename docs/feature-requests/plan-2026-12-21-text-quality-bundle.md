@@ -69,7 +69,7 @@ Four independent text fixes, shipped as four small PRs. **A:** English cleanup c
 
 ### 1. Producer → owner → consumer
 
-**A and D.** Speech text enters `DeterministicCleanup.apply`. The structured stage uses `numberRun` (`cleanup/DeterministicCleanup.kt:145`) and `wordsToLong` (`:643`). `wordsToLong` has further callers in `ListMarkers.kt`, `SpokenIdentifiers.kt` and `StreetAddresses.kt`. The spoken punctuation block is at `:244-263`, followed by `SpokenSlash.apply` at `:264`. Each stage passes `TextSafety.isDeterministicSafe` before it is kept. Output goes to local or cloud polish, or straight to delivery.
+**A and D.** Speech text enters `DeterministicCleanup.apply`. The structured stage uses `numberRun` (`cleanup/DeterministicCleanup.kt:184`) and `wordsToLong` (`:720`). `wordsToLong` has further callers in `ListMarkers.kt`, `SpokenIdentifiers.kt` and `StreetAddresses.kt`. The spoken punctuation block starts at `:296`, followed by `SpokenSlash.apply` at `:302`. Each stage passes `TextSafety.isDeterministicSafe` before it is kept. Output goes to local or cloud polish, or straight to delivery.
 
 **B.** For a dictation being delivered, the final full stop is removed in two places, both in `TakePolishController`: the polished answer (`ui/TakePolishController.kt:382`) and the fallback (`:499`, through `finalizeCasualFallback`). Every other caller of `CasualEnding` (`PolishPipeline`, `PolishFallback`, recovered takes in `cleanup/DeterministicText.kt`) does not lead to this delivery path with Casual mode on. The result travels as `PreparedText` to `ui/DictationSessionCoordinator.kt:1188`, then `ui/SessionFinalizer.kt:408`, which copies a per-take value onto `ClipboardInsertionPolicy`. `AccessibilityInsertionRunner.requestInsertion` builds one `InsertionAttempt`. `InsertionAttempt.prepareAndWrite` reads the text around the caret, asks `InsertionText.smartPayloadPlan` for the payload, writes once, then judges.
 
@@ -146,7 +146,7 @@ Rejected: leaving no trailing space in Casual mode. It needs no selection, but a
 
 ### C. Automatic email layout
 
-`S1Context` gains `AUTO` (proposed), shown as "Automatic", and it becomes the default. `PolishService` resolves it once per take, from the whole cleaned text and before the split, so only the two trained values ever reach the model or the log, and every part of the take uses the same value. The backend self-check is pinned to General, so existing speed and safety results stay valid. A pure rule, `LetterShape` (proposed), returns email when the text has 20 or more words and opens with a greeting or ends with a sign-off (optionally followed by up to three words, for a name). Otherwise it returns general. General and Email keep their present meaning.
+`S1Context` gains `AUTO` (proposed), shown as "Automatic", and it becomes the default. `PolishService` resolves it once per take, from the whole cleaned text and before the split, so only the two trained values ever reach the model or the log, and every part of the take uses the same value. The backend self-check is pinned to General, so existing speed and safety results stay valid. A pure rule, `LetterShape` (proposed), returns email when the text has 20 or more words and opens with a greeting or ends with a sign-off (optionally followed by up to three words, for a name). Otherwise it returns general. A take known to be in another language also returns general, because the rule reads English words. General and Email keep their present meaning.
 
 **The 20-word rule narrows the founder's "every app" choice.** It applies in every app, but not to short messages. It needs his explicit yes at Gate 2.
 
@@ -301,6 +301,7 @@ The phone half of the target is checked with the §11.1 recipe.
 - 92 refreshed macOS inputs are left out of the corpus, each with its reason in `current-mac-reference.json`. 81 need Part D. Of the other eleven, four are Swift format templates and two hold a lone combining accent, which speech cannot produce. A dictation of only "new line" or "new paragraph" keeps its words, where macOS writes nothing. After "period new line new paragraph." macOS leaves a second full stop that Android drops. In two, macOS loses the spoken line break before the recogniser's full stop, and Android keeps it.
 - Android is deliberately better than macOS in two more places the code review found: "Option 1 new line .5" keeps its line break (macOS writes "1.5"), and "20 45 100 percent" stays a list (macOS writes "204-5100 percent"). Both still need fixing on macOS.
 - "3 o'clock" now stays as the recogniser wrote it. It used to become "3:00". Spoken "three o'clock" still does.
+- "I have a coupon and 20 percent off" loses its "and". It did before Part A, and macOS does the same. Tracked in #674.
 - The macOS row "Escribe a juan.perez arroba gmail.com" needs the other-language rules and stays out of Part A.
 
 ## 14. Open questions

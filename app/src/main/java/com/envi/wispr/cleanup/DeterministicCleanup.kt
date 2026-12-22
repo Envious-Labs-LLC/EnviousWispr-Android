@@ -59,12 +59,12 @@ internal object DeterministicCleanup {
     )
     // Prepare command words before any replacement writes marks, so two explicit aliases stay two.
     // Only identical adjacent one/two-mark runs are absorbed; ellipses and mixed runs keep their intent.
-    private val allCommandNames = punctuation.keys.sortedByDescending { it.length }
+    internal val markAndBreakNames = punctuation.keys.sortedByDescending { it.length }
         .joinToString("|") { Regex.escape(it) }
     private val horizontalSpace = "[ \\t\\u00A0\\u202F]"
-    private val primaryCommandPattern = cleaningRegex("(?<!\\S)($allCommandNames)\\b", RegexOption.IGNORE_CASE)
+    private val primaryCommandPattern = cleaningRegex("(?<!\\S)($markAndBreakNames)\\b", RegexOption.IGNORE_CASE)
     private val repeatedCommandPattern = cleaningRegex(
-        "\\A$horizontalSpace*(?:[.,;:!?]|[.]{2}|,{2}|;{2}|:{2}|!{2}|[?]{2})(?![.,;:!?…])$horizontalSpace*($allCommandNames)\\b",
+        "\\A$horizontalSpace*(?:[.,;:!?]|[.]{2}|,{2}|;{2}|:{2}|!{2}|[?]{2})(?![.,;:!?…])$horizontalSpace*($markAndBreakNames)\\b",
         RegexOption.IGNORE_CASE,
     )
     private val markCommandNames = punctuation.filterValues { '\n' !in it }.keys.sortedByDescending { it.length }
@@ -97,7 +97,7 @@ internal object DeterministicCleanup {
         ).split(" ").toSet()
     private val initialOrInitialism = cleaningRegex("^\\p{Lu}$|\\p{L}\\.\\p{L}$")
 
-    private fun keepsItsDot(before: String): Boolean {
+    internal fun keepsItsDot(before: String): Boolean {
         val token = before.takeLastWhile { !it.isWhitespace() }
         if (token.lastOrNull()?.isDigit() != false) return false
         val word = token.dropWhile { !it.isLetterOrDigit() }
@@ -292,22 +292,28 @@ internal object DeterministicCleanup {
                 trace("structured", value)
             }
             var punctuationFinalFullStop = false
+            val beforePunctuation = value
+            val keepWordGap = SpokenSymbols.WORD_GAP !in value
             // A dictation of nothing but breaks keeps its words: the engine's full stop alone would be all that is left.
             if (options.spokenPunctuation && !skipEnglishRewrites && !onlyBreaks.matches(value)) {
                 // Padded, so a command that opens the dictation has the space every command needs before it.
-                value = prepareSpokenPunctuation(" $value ")
+                value = SpokenSymbols.apply(prepareSpokenPunctuation(" $value "), keepWordGap)
                 punctuationFinalFullStop = spokenFinalFullStopPattern.containsMatchIn(value)
                 value = punctuationRows.fold(value) { text, (command, mark) -> command.replace(text, mark) }.trim(' ')
             }
-            if (!skipEnglishRewrites) value = SpokenSlash.apply(value, options.spokenPunctuation)
-            else value = SpokenIdentifiers.normalize(NeutralAddresses.normalize(value, neutral = true), english = false)
+            if (!skipEnglishRewrites) {
+                value = SpokenSlash.apply(value, options.spokenPunctuation)
+                if (keepWordGap) value = value.replace("${SpokenSymbols.WORD_GAP}", "")
+            } else value = SpokenIdentifiers.normalize(NeutralAddresses.normalize(value, neutral = true), english = false)
             if (!TextSafety.isDeterministicSafe(lastGood, value, true)) return CleanupResult(lastGood, lastGood != original, true)
+            val punctuationChanged = value != beforePunctuation
             lastGood = value
             punctuationCommitted = punctuationFinalFullStop
             if (options.spokenPunctuation && !skipEnglishRewrites) trace("punctuation", value)
             value = formatText(value)
             value = BritishSpelling.convert(value, options.englishSpelling, language, options.spellingProtectedWords)
-            if (!TextSafety.isDeterministicSafe(original, value, structuredChanged || emojiChanged)) {
+            // Spoken marks and symbols shorten a take as much as numbers do: "open paren x close paren" is "(x)".
+            if (!TextSafety.isDeterministicSafe(original, value, structuredChanged || emojiChanged || punctuationChanged)) {
                 return CleanupResult(lastGood, lastGood != original, true, punctuationCommitted)
             }
             lastGood = value

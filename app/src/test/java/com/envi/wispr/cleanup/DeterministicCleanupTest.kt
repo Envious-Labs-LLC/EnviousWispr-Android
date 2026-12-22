@@ -312,6 +312,56 @@ class DeterministicCleanupTest {
         )
     }
 
+    @Test fun spokenBracketsAndQuotesTakeTheEnginesPauseCommas() {
+        val spoken = CleanupOptions(spokenPunctuation = true)
+        mapOf(
+            "The meeting is on Tuesday, open paren, urgent, close paren, and it starts at noon." to
+                "The meeting is on Tuesday, (urgent), and it starts at noon.",
+            "Open parenthesis x comma close parenthesis" to "(x,)",
+            "She said open quote I will be there. close quote" to "She said \"I will be there.\"",
+            "Save it as report underscore final" to "Save it as report_final",
+            "Use an asterisk for the footnote" to "Use an asterisk for the footnote",
+            // A pair is a command when either end is, so a quote that ends in "that" still closes.
+            "She said open quote I love that close quote and left" to "She said \"I love that\" and left",
+            "Label this open quote Final draft close quote" to "Label this \"Final draft\"",
+            "Type the open quote and then the close quote" to "Type the open quote and then the close quote",
+            "Set count to 10 new line underscore total equals sign 10" to "Set count to 10\n_total = 10",
+            "Hello. New line. Underscore total" to "Hello.\n_total",
+            "Hello. New line. Hyphen milk" to "Hello.\n-milk",
+            "Hello. New paragraph! Asterisk milk" to "Hello.\n\n* milk",
+            "Put it in x comma underscore y" to "Put it in x,_y",
+            "The field is colon_total" to "The field is colon_total",
+            // The engine writes a full stop at a pause, and none belongs just inside a pair or twice around its end.
+            "We met Sam. Open paren. The new guy. Close paren. And talked." to "We met Sam. (The new guy.) And talked.",
+            "She said, open quote. I need this. Close quote." to "She said, \"I need this.\"",
+            "Press hash sign. Then enter" to "Press #. Then enter",
+            "The error says missing open brace. I fixed it" to "The error says missing {. I fixed it",
+            "We hired a firm open paren Acme Inc. close paren. They are good" to "We hired a firm (Acme Inc.). They are good",
+            "I met my open quote Mr. Perfect. Close quote. He left" to "I met my \"Mr. Perfect.\" He left",
+            "Open quote my open quotes are up. We win. Close quote." to "\"my open quotes are up. We win.\"",
+            // Everyday words that are not commands.
+            "The open paren and close paren are missing" to "The open paren and close paren are missing",
+            "Our open quotes are up. We will close quotes by Friday" to "Our open quotes are up. We will close quotes by Friday",
+            "The quote unquote expert told me to wait" to "The quote unquote expert told me to wait",
+            "She said open quote I am done unquote and left" to "She said \"I am done\" and left",
+            "We use underscore.js in the app" to "We use underscore.js in the app",
+            "Come on Friday, plus sign up for the newsletter" to "Come on Friday, plus sign up for the newsletter",
+            "Make two vertical bar charts for the deck" to "Make two vertical bar charts for the deck",
+            "open angle bracket backslash path close angle bracket" to "<\\path>",
+            // Shorter than a quarter of what was said: still delivered with its capital and spacing.
+            "question mark! see open parenthesis, close parenthesis" to "? See ()",
+        ).forEach { (said, delivered) -> assertEquals(said, delivered, DeterministicCleanup.apply(said, spoken).text) }
+    }
+
+    @Test fun spokenBracketsStayWordsWithTheSwitchOffOrInAnotherLanguage() {
+        val said = "Note open paren urgent close paren"
+        assertEquals(said, DeterministicCleanup.apply(said).text)
+        assertEquals(
+            said,
+            DeterministicCleanup.apply(said, CleanupOptions(spokenPunctuation = true), CleanupLanguage.Known("de")).text,
+        )
+    }
+
     @Test fun emojiRequiresAnExplicitNonDiscussionTrigger() {
         assertEquals("fire weather", DeterministicCleanup.apply("fire weather").text)
         assertEquals("send a 🔥", DeterministicCleanup.apply("send a fire emoji").text)

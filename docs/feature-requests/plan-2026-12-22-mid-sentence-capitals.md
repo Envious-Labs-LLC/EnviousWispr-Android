@@ -356,3 +356,4 @@ Measured on the approved public sentences, split in two halves. Every choice bel
 3. **A line that starts with a long dash is a list item**, like one that starts with a hyphen. The shared rule did not know the two long dashes; British spelling follows it too.
 4. **German "Morgen früh" keeps its capital** on the emulator, where §11.1 expected it lowered. "Morgen" is also a noun, and the stricter cut-off of §16 leaves those alone. "Später nach Hause" takes its place in the check.
 5. **A Casual take whose field cannot be read is not asked about either.** The full stop it owes may still be missing, so the dictation may open a new sentence.
+6. **An answer that came in time still counts when the field is gone for one turn and comes back unchanged.** §3 step 3 delivers today's text there. The text left of the caret and the dictation are the ones the question was asked about, so the answer is still right, and dropping it would put the stray capital back.

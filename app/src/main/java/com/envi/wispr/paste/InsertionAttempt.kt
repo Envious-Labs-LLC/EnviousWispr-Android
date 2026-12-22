@@ -246,8 +246,8 @@ internal class InsertionAttempt(
     // short enough to feel instant.
     private var unreadableSinceMs: Long = -1L
 
-    // The one question about the first capital. It is open for exactly one turn: whatever the next turn finds,
-    // it closes the question, so an answer can never change text composed against another field.
+    // The one question about the first capital. The next turn closes it, whatever that turn finds, so nothing
+    // waits longer than one retry. An answer that came in time is used only at the very seam it was asked about.
     private var casingAsked: InsertionText.ContinuationSeam? = null
     private var casingOpen: Boolean = false
     private var casingText: String? = null

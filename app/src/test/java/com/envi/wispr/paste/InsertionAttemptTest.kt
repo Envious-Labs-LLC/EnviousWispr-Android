@@ -1394,6 +1394,21 @@ class InsertionAttemptTest {
         assertEquals(1, editor.asked.size)
     }
 
+    @Test fun anAnswerInTimeStillCountsWhenTheSameTextComesBackATurnLater() {
+        for ((now, expected) in mapOf("and maybe" to "and maybe call me later. ", "and maybe." to "and maybe. Call me later. ")) {
+            val editor = continuing("and maybe")
+            val attempt = continuation(editor)
+            attempt.tick()
+            assertTrue(attempt.casingAnswered("call me later."))
+            editor.fake.present = false
+            assertEquals(InsertionAttempt.Tick.Waiting, attempt.tick())
+            editor.fake.present = true
+            editor.fake.field = now
+            assertTrue(attempt.tick() is InsertionAttempt.Tick.Verified)
+            assertEquals(expected, editor.fake.field)
+        }
+    }
+
     @Test fun aFieldThatReturnsWithLittleTimeLeftIsWrittenAtOnce() {
         val editor = continuing("and maybe")
         editor.fake.present = false

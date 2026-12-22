@@ -102,6 +102,18 @@ BUNDLED = [
         ),
     },
     {
+        "name": "Capital context model",
+        "version": "arm_b_v2",
+        "license": "Envious Labs weights, trained on CC BY and CC BY-SA data",
+        "source": "https://universaldependencies.org/",
+        "note": "The file app/src/main/assets/casing/context.weights, unmodified from EnviousWispr for Windows.",
+        "evidence": (
+            "LICENSE.txt and README.md of each of the 14 treebanks at tag r2.15. Their list is in "
+            "docs/distribution/artifact-license-inventory.md in the EnviousWispr for Windows repository at commit "
+            "0b2021d."
+        ),
+    },
+    {
         "name": "llama.cpp",
         "version": "(read from the submodule at generation time)",
         "license": "MIT License",

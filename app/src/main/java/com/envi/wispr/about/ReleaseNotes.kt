@@ -50,7 +50,7 @@ internal object ReleaseNotes {
             version = "0.5.4",
             date = "December 2026",
             lines = listOf(
-                "We changed when the app asks for a Google Play rating. It only happens after regular use, and never during a dictation.",
+                "We changed when the app asks for a Google Play rating. It only asks after regular use, and waits until you have finished dictating.",
                 "You may also see one silent notification about rating. It appears only once, and you can ignore it.",
             ),
         ),

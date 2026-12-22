@@ -86,11 +86,19 @@ internal object SpokenSymbols {
     private val horizontal = charArrayOf(' ', '\t', '\u00A0')
     private val blanks = cleaningRegex("$HORIZONTAL+")
     private val command = cleaningRegex(
-        "(?<![\\p{L}\\p{M}\\p{N}_-])(?:" +
-            symbols.keys.sortedByDescending(String::length).joinToString("|") { it.replace(" ", "$HORIZONTAL+") } +
+        "(?<![\\p{L}\\p{M}\\p{N}_/@-])(?:" +
+            symbols.keys.sortedByDescending(String::length).joinToString("|") { it.replace(" ", "$HORIZONTAL+") + notIn(it) } +
             ")(?![\\p{L}\\p{M}\\p{N}_-])",
         RegexOption.IGNORE_CASE,
     )
+
+    /** What may not follow a name, because the two are something else together: "underscore.js", "plus sign up for it". */
+    private fun notIn(name: String): String = when {
+        name.endsWith(" sign") -> "(?!$HORIZONTAL+(?:up|in|on|off)\\b)"
+        name == "vertical bar" -> "(?!$HORIZONTAL+(?:chart|graph)s?\\b)"
+        ' ' !in name -> "(?![.@/][\\p{L}\\p{N}])"
+        else -> ""
+    }
 
     /** The engine glues a spoken hyphen to the word before it: "well-hyphen known", "well-hyphened known". */
     private val gluedHyphen = cleaningRegex("(\\p{L})-hyphen(?:ed)?\\b", RegexOption.IGNORE_CASE)
@@ -107,6 +115,13 @@ internal object SpokenSymbols {
     private const val OPENERS = "\"'([{\u201C\u2018\u00AB"
     private val slashAhead = cleaningRegex("\\A$SLASH(?![^\\s.,;:!?])(?![.,;:!?]\\S)", RegexOption.IGNORE_CASE)
     private val slashBehind = cleaningRegex("(?<![^\\s${OPENERS.replace("[", "\\[")}])$SLASH\\z", RegexOption.IGNORE_CASE)
+
+    private val sentenceEnd = cleaningRegex("[.!?\u2026][\"'\u201D\u2019)\\]]*\\s|\\R")
+    private val stoppedInsidePair = cleaningRegex("[.!?\u2026][\"')\\]}>]\\z")
+    private val justNamed = setOf("and", "or")
+
+    /** Longer than any spoken slash or mark, so a long dictation is not searched from its start for every symbol. */
+    private const val LONGEST_NAME = 64
 
     private const val NO_SPACE_AFTER = "([{<\u201C\u2018\u201E\u00AB"
     private const val NO_SPACE_BEFORE = ".,;:!?)]}>\u201D\u2019\u00BB\u2026"
@@ -130,7 +145,8 @@ internal object SpokenSymbols {
                 Spacing.OPENS -> out + symbol.mark
                 Spacing.CLOSES, Spacing.JOINS -> {
                     val before = withoutPauseCommaAtEnd(out)
-                    val hidesWord = slashBehind.containsMatchIn(before) || markBehind.containsMatchIn(before)
+                    val end = before.takeLast(LONGEST_NAME)
+                    val hidesWord = slashBehind.containsMatchIn(end) || markBehind.containsMatchIn(end)
                     before + (if (keepWordGap && hidesWord) "$WORD_GAP" else "") + symbol.mark
                 }
                 Spacing.SPACED -> {
@@ -148,12 +164,16 @@ internal object SpokenSymbols {
         return out + gapAfter(previous, source.substring(cursor), out, keepWordGap)
     }
 
-    private data class Command(val match: MatchResult, val symbol: Symbol, val talkedAbout: Boolean)
+    private data class Command(val match: MatchResult, val symbol: Symbol, val talkedAbout: Boolean) {
+        /** Everyday words as well ("12 open quotes", "the quote unquote expert"), so only half of a pair is a command. */
+        val everyday get() = match.value.endsWith("quotes", ignoreCase = true) || match.value.equals("unquote", ignoreCase = true)
+    }
 
     /**
      * Every symbol name in [source]. One after a determiner is talked about, unless it is half of a pair whose other
      * half is a command: "open quote I love that close quote" closes the quote, "the open quote and the close quote"
-     * are words. macOS leaves the first one half written.
+     * are words. macOS leaves the first one half written. A talked-about opener only counts when its closer is in the
+     * same sentence: "our open quotes are up. We close quotes on Friday" is about price quotes.
      */
     private fun commandsIn(source: String): List<Command> {
         val found = command.findAll(source).map { match ->
@@ -162,6 +182,7 @@ internal object SpokenSymbols {
             Command(match, symbol, wordBefore.lowercase(Locale.ROOT) in determiners)
         }.toMutableList()
         val open = mutableListOf<Int>()
+        val paired = mutableSetOf<Int>()
         for (index in found.indices) {
             val symbol = found[index].symbol
             if (symbol.spacing == Spacing.OPENS) open += index
@@ -169,16 +190,30 @@ internal object SpokenSymbols {
             val pair = open.indexOfLast { closerOf[found[it].symbol.mark] == symbol.mark }
             if (pair < 0) continue
             val ends = listOf(open[pair], index)
-            if (ends.any { !found[it].talkedAbout }) ends.forEach { found[it] = found[it].copy(talkedAbout = false) }
+            val (opener, closer) = ends.map { found[it] }
+            val between = source.substring(opener.match.range.last + 1, closer.match.range.first)
+            val words = opener.talkedAbout &&
+                (closer.talkedAbout || opener.everyday || between.trim().lowercase(Locale.ROOT) in justNamed ||
+                    sentenceEnd.containsMatchIn(between))
+            ends.forEach { found[it] = found[it].copy(talkedAbout = words) }
+            paired += ends
             open.subList(pair, open.size).clear()
         }
-        return found
+        return found.mapIndexed { index, it -> if (it.everyday && index !in paired) it.copy(talkedAbout = true) else it }
     }
 
-    /** The words after a written symbol: what joins it loses its space, and a pause comma that would land inside a pair. */
+    /** The words after a written symbol: what joins it loses its space, and the engine's mark for a pause beside it. */
     private fun gapAfter(previous: Spacing?, words: String, written: String, keepWordGap: Boolean): String {
-        if (previous == null || previous == Spacing.CLOSES) return words
-        val text = if (previous == Spacing.SPACED) words else withoutPauseCommaAtStart(words)
+        val text = when (previous) {
+            null -> return words
+            // The sentence already ended inside the pair: "(The new guy.). And" is "(The new guy.) And".
+            Spacing.CLOSES ->
+                return if (stoppedInsidePair.containsMatchIn(written.takeLast(2))) withoutPauseMarkAtStart(words, ".") else words
+            // No sentence ends on an opening bracket or quote. One can end on "#" or "~".
+            Spacing.OPENS -> withoutPauseMarkAtStart(words, if (written.takeLast(1) in closerOf) ".,;:!?" else ",")
+            Spacing.JOINS -> withoutPauseMarkAtStart(words, ",")
+            Spacing.SPACED -> words
+        }
         // A spoken mark is only read with a space before it: "open paren comma close paren" is "(,)".
         if (markAhead.containsMatchIn(text)) return text
         val rest = text.trimStart(*horizontal)
@@ -187,13 +222,16 @@ internal object SpokenSymbols {
         return if (keepWordGap && hidesSlash) "$WORD_GAP$rest" else rest
     }
 
-    /** One comma is a pause. Two in a row are not. */
-    private fun withoutPauseCommaAtStart(text: String): String {
+    /** One of the engine's [marks] is a pause. Two in a row are not, and neither is the dot of ".com" or ".5". */
+    private fun withoutPauseMarkAtStart(text: String, marks: String): String {
         val rest = text.trimStart(*horizontal)
-        val pause = rest.startsWith(',') && !rest.drop(1).trimStart(*horizontal).startsWith(',')
+        val mark = rest.firstOrNull() ?: return text
+        val pause = mark in marks && !rest.drop(1).trimStart(*horizontal).startsWith(mark) &&
+            (mark == ',' || rest.length > 1 && rest[1].isWhitespace())
         return if (pause) rest.drop(1) else text
     }
 
+    /** One comma is a pause. Two in a row are not. */
     private fun withoutPauseCommaAtEnd(text: String): String {
         val rest = text.trimEnd(*horizontal)
         val pause = rest.endsWith(',') && !rest.dropLast(1).trimEnd(*horizontal).endsWith(',')

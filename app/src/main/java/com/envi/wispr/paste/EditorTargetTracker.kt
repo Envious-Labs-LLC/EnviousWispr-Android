@@ -617,6 +617,9 @@ internal class EditorTargetTracker(
         return DictationTargetPin.PINNED
     }
 
+    /** The pinned editor's key, the same identity [rememberedFieldKey] uses; null when nothing is pinned. */
+    fun pinnedFieldKey(): Any? = pinnedTarget?.let { fieldKey(it.windowId, it.packageName, it.session?.host, it.node) }
+
     /**
      * The remembered editor's key for the bubble's hide-until-the-next-field, or null when nothing is
      * remembered.
@@ -1370,12 +1373,15 @@ internal class EditorTargetTracker(
      * the framework derives from its source node id. Never the window or the view id alone, so two
      * editors in one window are two keys.
      */
-    private fun fieldKey(target: TargetSnapshot): Any =
-        if (target.sessionHost != null) {
-            SessionFieldKey(target.windowId, target.packageName, target.sessionHost.hashCode())
+    private fun fieldKey(windowId: Int, packageName: String, sessionHost: Any?, node: AccessibilityNodeInfo): Any =
+        if (sessionHost != null) {
+            SessionFieldKey(windowId, packageName, sessionHost.hashCode())
         } else {
-            FieldKey(target.windowId, target.node.hashCode())
+            FieldKey(windowId, node.hashCode())
         }
+
+    private fun fieldKey(target: TargetSnapshot): Any =
+        fieldKey(target.windowId, target.packageName, target.sessionHost, target.node)
 
     private fun findPinnedWindowRoot(token: TargetToken): AccessibilityNodeInfo? {
         val activeRoot = service.rootInActiveWindow

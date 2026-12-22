@@ -140,7 +140,7 @@ class InsertionTextTest {
     fun aCapitalThatOpensASentenceALineOrAnItemIsNeverAskedAbout() {
         for (left in listOf(
             "", " ", "See you at five.", "See you at five. ", "Really? ", "Stop! ", "He said yes.) ", "Dear Sam,\n", "a line\n\n",
-            "a line\n  ", "- ", "\u2022 ", "* ", "1. ", "2) ", "Shopping:\n- ", "wait\u2026 ", "wait... ",
+            "a line\n  ", "- ", "\u2013 ", "To do:\n\u2014 ", "\u2022 ", "* ", "1. ", "2) ", "Shopping:\n- ", "wait\u2026 ", "wait... ",
             "he said \"", "he said \u201C", "see (", "and/", "mail@",
         )) {
             assertEquals("[$left]", null, seam(left, "Call me later."))

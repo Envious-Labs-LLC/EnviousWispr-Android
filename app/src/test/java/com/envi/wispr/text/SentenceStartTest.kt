@@ -13,7 +13,7 @@ class SentenceStartTest {
 
     @Test
     fun aSentenceOrAListItemStartsHere() {
-        for (left in listOf("", "  ", "Done. ", "Really? ", "Yes! ", "Dear Sam\n", "one\r\n", "He said. \"", "(", "- ", "\n- ", "a\n* ", "a\n  + ", "\n• ", "# ", "\n## ", "1) ", "a\n12) ", "1. ")) {
+        for (left in listOf("", "  ", "Done. ", "Really? ", "Yes! ", "Dear Sam\n", "one\r\n", "He said. \"", "(", "- ", "\n- ", "a\n* ", "a\n  + ", "\n• ", "# ", "\n## ", "1) ", "a\n12) ", "1. ", "– ", "a\n— ")) {
             assertEquals("[$left]", true, startsAtEnd(left))
         }
     }

@@ -304,9 +304,7 @@ internal class InsertionAttempt(
                     ?: target.selection
                 // The last Casual take still owes its full stop here, so this one opens a new sentence.
                 val owesFullStop = join != null || pendingFullStop != null && window == null
-                val seam = if (owesFullStop) null else seamAt(existing, selection)
-                if (askCasing(seam)) return Tick.Waiting
-                val plan = payloadFor(existing, selection, seam)
+                val plan = payloadFor(existing, selection, opensSentence = owesFullStop) ?: return Tick.Waiting
                 val atDocumentEnd = AccessibilityInsertionRules.isCompleteDocumentEndCommitWindow(
                     beforeText = baseline,
                     selection = target.selection,
@@ -322,9 +320,8 @@ internal class InsertionAttempt(
                 )
             }
             InsertionRoute.PASTE -> {
-                val seam = if (pendingFullStop != null) null else seamAt(baseline, target.selection)
-                if (askCasing(seam)) return Tick.Waiting
-                writePaste(target, baseline, payloadFor(baseline, target.selection, seam))
+                val plan = payloadFor(baseline, target.selection, opensSentence = pendingFullStop != null) ?: return Tick.Waiting
+                writePaste(target, baseline, plan)
             }
         }
     }
@@ -643,29 +640,29 @@ internal class InsertionAttempt(
         null
     }
 
+    /** What to write here; null when the question about its first capital just went out, which ends this turn. */
     private fun payloadFor(
         baseline: String?,
         selection: EditorSelection?,
-        seam: InsertionText.ContinuationSeam?,
-    ): InsertionText.SmartPayloadPlan {
+        opensSentence: Boolean,
+    ): InsertionText.SmartPayloadPlan? {
         if (!smartInsertion || baseline == null || selection == null) {
             return InsertionText.SmartPayloadPlan(text, false)
         }
-        val dictation = casingText?.takeIf { seam != null && seam == casingAsked } ?: text
+        val seam = if (opensSentence || !continuesSentences) null else {
+            InsertionText.continuationSeam(baseline, text, selection.start, selection.end)
+        }
+        if (seam != null && askCasing(seam)) return null
+        val dictation = casingText?.takeIf { seam == casingAsked } ?: text
         return InsertionText.smartPayloadPlan(baseline, dictation, selection.start, selection.end)
     }
 
-    private fun seamAt(baseline: String?, selection: EditorSelection?): InsertionText.ContinuationSeam? {
-        if (!continuesSentences || !smartInsertion || baseline == null || selection == null) return null
-        return InsertionText.continuationSeam(baseline, text, selection.start, selection.end)
-    }
-
     /**
-     * True when the question went out, which ends this turn. Asked once, and never so late that the turn after
-     * it could miss the deadline: the words matter more than their first letter.
+     * True when the question went out. Asked once, and never so late that the turn after it could miss the
+     * deadline: the words matter more than their first letter.
      */
-    private fun askCasing(seam: InsertionText.ContinuationSeam?): Boolean {
-        if (seam == null || casingAsked != null) return false
+    private fun askCasing(seam: InsertionText.ContinuationSeam): Boolean {
+        if (casingAsked != null) return false
         if (deadlineMs - editor.now() < 2 * AccessibilityInsertionRunner.RETRY_INTERVAL_MS) return false
         casingAsked = seam
         casingOpen = true

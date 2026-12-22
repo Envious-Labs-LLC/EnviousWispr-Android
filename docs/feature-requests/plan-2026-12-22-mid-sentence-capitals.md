@@ -352,5 +352,7 @@ Measured on the approved public sentences, split in two halves. Every choice bel
 ## 17. What changed while building PR 2 (2026-12-22)
 
 1. **No release note in this PR.** `ReleaseNotesTest` ties the newest note to the shipped version, so the note is written when the next version is prepared. Its text is in the PR description.
-2. **The log line says whether the answer was in time:** `Continuation casing: lowered|kept reason=<token> lang=<code> ms=<n> used=<true|false>`. Without `used`, a late answer reads like a change the user saw.
-3. **A Casual take whose field cannot be read is not asked about either.** The full stop it owes may still be missing, so the dictation may open a new sentence.
+2. **The log line says whether the answer was in time:** `Continuation casing: lowered|kept reason=<token> lang=<code> ms=<n> in_time=<true|false>`. Without `in_time`, a late answer reads like a change the user saw.
+3. **A line that starts with a long dash is a list item**, like one that starts with a hyphen. The shared rule did not know the two long dashes; British spelling follows it too.
+4. **German "Morgen früh" keeps its capital** on the emulator, where §11.1 expected it lowered. "Morgen" is also a noun, and the stricter cut-off of §16 leaves those alone. "Später nach Hause" takes its place in the check.
+5. **A Casual take whose field cannot be read is not asked about either.** The full stop it owes may still be missing, so the dictation may open a new sentence.

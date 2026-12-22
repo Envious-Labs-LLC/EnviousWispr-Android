@@ -415,17 +415,17 @@ internal class AccessibilityInsertionRunner(
             }
             val elapsedMs = SystemClock.elapsedRealtime() - startedAtMs
             mainHandler.post {
-                val used = pending === pendingInsertion && pending.attempt.casingAnswered(answer?.text)
+                val inTime = pending === pendingInsertion && pending.attempt.casingAnswered(answer?.text)
                 if (answer != null) {
                     val verdict = if (answer.outcome == ContinuationCasing.Outcome.LOWERED) "lowered" else "kept"
                     DebugLogger.log(
                         TAG,
                         "Continuation casing: $verdict reason=${answer.outcome.name.lowercase()} " +
-                            "lang=${answer.language ?: "none"} ms=$elapsedMs used=$used",
+                            "lang=${answer.language ?: "none"} ms=$elapsedMs in_time=$inTime",
                         pending.takeId,
                     )
                 }
-                if (used) {
+                if (inTime) {
                     mainHandler.removeCallbacks(retryRunnable)
                     retryScheduled = false
                     scheduleRetry(delayMs = 0L)

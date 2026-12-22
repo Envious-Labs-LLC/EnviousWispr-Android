@@ -71,6 +71,42 @@ class DeterministicCleanupTest {
         }
     }
 
+    /** Product Outcome. When this fails a dictated list of numbers is delivered as one invented total. */
+    @Test fun aListOfNumbersIsNeverAddedUp() {
+        val cases = listOf(
+            "this 40, 20, 10 percent" to "this 40, 20, 10%",
+            "this 40 20 10 percent" to "this 40 20 10 percent",
+            "it was 100 20 percent" to "it was 100 20 percent",
+            "it cost 100 and 5 dollars" to "it cost \$105",
+            "it cost 1,500 dollars" to "it cost \$1,500",
+        )
+        cases.forEach { (input, expected) -> assertEquals(input, expected, DeterministicCleanup.apply(input).text) }
+    }
+
+    /** Product Outcome. When this fails the user sees an hour rewritten that was already right. */
+    @Test fun anHourTheEngineWroteInDigitsStaysAsItIs() {
+        val cases = listOf(
+            "Meet me at 3 o'clock" to "Meet me at 3 o'clock",
+            "Meet me at 3 o\u2019clock" to "Meet me at 3 o\u2019clock",
+            "Meet me at three o'clock" to "Meet me at 3:00",
+        )
+        cases.forEach { (input, expected) -> assertEquals(input, expected, DeterministicCleanup.apply(input).text) }
+    }
+
+    /** Product Outcome. When this fails stray marks and spaces are left around what the user dictated. */
+    @Test fun theEnginesOwnMarksBesideSpokenCommandsAreDropped() {
+        val cases = listOf(
+            "We need three things. Colon eggs. Comma milk." to "We need three things: eggs, milk.",
+            "Hello there. New line. World" to "Hello there.\nWorld",
+            "alpha new line beta" to "alpha\nbeta",
+            "John Jr. comma please sit" to "John Jr., please sit",
+            "He said \"see you\"? Period." to "He said \"see you\".",
+        )
+        cases.forEach { (input, expected) ->
+            assertEquals(input, expected, DeterministicCleanup.apply(input, CleanupOptions(spokenPunctuation = true)).text)
+        }
+    }
+
     @Test fun spokenCommandPreparationPreservesEllipsesMixedMarksAndUnrelatedText() {
         val cases = listOf(
             "Hello... period" to "Hello....",
@@ -78,8 +114,8 @@ class DeterministicCleanupTest {
             "Hello… period" to "Hello….",
             "Hello?! question mark" to "Hello?!?",
             "Hello question mark?!" to "Hello??!",
-            "Hello. comma world" to "Hello., world",
-            "Hello, period" to "Hello,.",
+            "Hello. comma world" to "Hello, world",
+            "Hello, period" to "Hello.",
             "commander periodical" to "commander periodical",
             "Hello... world?!" to "Hello... World?!",
         )
@@ -90,13 +126,12 @@ class DeterministicCleanupTest {
 
     @Test fun recognizerMarkPreparationDoesNotCrossLineOrSuffixWordBoundaries() {
         val cases = listOf(
-            "Hello,\ncomma world" to "Hello,, world",
+            "Hello,\ncomma world" to "Hello, world",
             "Hello comma\n, world" to "Hello,, world",
             "Hello comma,world" to "Hello,,world",
             "Hello, commas" to "Hello, commas",
         )
         cases.forEach { (input, expected) ->
-            // These controls retain the existing conversion behavior; preparation is narrower.
             assertEquals(input, expected, DeterministicCleanup.apply(input, CleanupOptions(spokenPunctuation = true)).text)
         }
     }

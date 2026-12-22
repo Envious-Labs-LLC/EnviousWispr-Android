@@ -115,7 +115,7 @@ internal object SpokenIdentifiers {
         }
     }
 
-    private fun ports(text: String): String = cleaningRegex("\\b(?<host>localhost)\\s+colon\\s+(?<port>(?:$wordAlt)(?:\\s+(?:$wordAlt)|(?<=hundred|thousand)\\s+and)*|\\d[\\d,]*)(?![\\w])", RegexOption.IGNORE_CASE).replace(text) { m ->
+    private fun ports(text: String): String = cleaningRegex("\\b(?<host>localhost)\\s+colon\\s+(?<port>(?:$wordAlt)(?:\\s+(?:$wordAlt)|(?<=hundred|thousand)\\s+and)*|(?:${DeterministicCleanup.DIGIT_NUMBER})(?!,+\\d))(?![\\w])", RegexOption.IGNORE_CASE).replace(text) { m ->
         val raw = m.groups["port"]!!.value.replace(",", "")
         val port = raw.toLongOrNull() ?: DeterministicCleanup.spokenDigits(raw)?.toLongOrNull() ?: DeterministicCleanup.wordsToLong(raw)
         if (port == null || port !in 1..65535) m.value else "${m.groups["host"]!!.value}:$port"

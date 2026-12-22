@@ -83,7 +83,7 @@ Both routes pass through `payloadFor`, so a decision taken there sees every ordi
 
 - Casing at a seam: `InsertionText`. Extended.
 - "Does this position start a sentence or a list item": `BritishSpelling.sentenceStart` already handles openers, line breaks and list markers, and is private. It becomes shared.
-- Language of a text: `MlKitLanguageDetector` with `CleanupLanguagePolicy.resolve` and its 0.90 floor. Reused with the same floor.
+- Language of a text: `MlKitLanguageDetector` with `CleanupLanguagePolicy.resolve` and its 0.90 floor. Reused; the field text and the dictation read together use their own lower floor (§16).
 - Per-take values on the delivery policy: `snippetWordSpacing` and `casual` are the precedents.
 - Dictionary spellings frozen per take: `PreferenceStart.terms.userSpellings`.
 - "Is this an ordinary word": none. `grep -rniE "hunspell|spell.?check" app/src/main` returns nothing relevant. New authority proposed.
@@ -130,14 +130,14 @@ The seam decides, off the main thread, and only when there is something to decid
 1. **Is a decision needed?** `InsertionText` gains `continuationSeam` (proposed). It answers null unless all of these hold: the caret is not inside a word (today's rule); the dictation starts with a letter, that letter is a capital, and the rest of the word has none (an opening `IJ` is let through for step 5 to judge); the nearest character left of the caret, skipping spaces and tabs only, is a letter, a digit, a comma, a semicolon, a colon or a dash; and that position is not a sentence or list start by the shared `SentenceStart` (proposed) rule. A null answer costs nothing and changes nothing.
 2. **Ask once.** Before staging or writing, `InsertionAttempt` hands the seam (left text up to 64 characters, and the dictation) through its editor port to one background job owned by the runner. The turn ends with today's `Tick.Waiting`. The runner keeps its one queued retry, and the answer moves that retry earlier. An attempt never asks twice.
 3. **The next turn decides.** It re-reads the field and composes from scratch. If the answer is there and the seam is the same as the one asked about, it is used. In every other case (no answer yet, the field changed or went away, the job failed) the question is closed and today's text is delivered. There is no new timer: the wait is one existing retry turn. The ask is skipped when less than two retry turns are left before the insertion deadline, so a field that comes back late is written at once, as today. The 125 ms covers waiting for the answer. A busy main thread or a slow app can add to it, as they can on any turn today.
-4. **Language.** The job identifies two texts within the same wait: the field text plus the dictation, and the dictation alone. Both confident and different: keep the capital. The first one abstains: use the second. The result is not one of the 12: keep the capital.
-5. **Word.** `ContinuationCasing` (proposed) applies the reference order and stops at the first "keep": mixed case or digits (only Dutch may read an opening `IJ` as one letter); a Dictionary or built-in spelling starting here (whole words, several words allowed); "I" and its short forms, English days and months; German and Swedish polite forms; not in the language's word list as a lowercase word; the context model. A word the dictionary also lists with a capital must pass the stricter bar. German nouns are not in the lowercase list, so they keep their capital at the word step; a form that is both noun and verb is left to the model.
+4. **Language.** The job identifies two texts within the same wait: the field text plus the dictation, and the dictation alone. The first names the language, from a confidence of 0.50; below that, or when it is not one of the 12, keep the capital. The second can only object: when it is confident (the shared 0.90 floor) of another language, keep the capital. (§16 records why this changed during the build.)
+5. **Word.** `ContinuationCasing` (proposed) applies the reference order and stops at the first "keep": mixed case or digits (only Dutch may read an opening `IJ` as one letter); a Dictionary or built-in spelling starting here (whole words, several words allowed); "I" and its short forms, English days and months; German and Swedish polite forms; not in the language's word list as a lowercase word; the context model. A word the dictionary also lists with a capital must pass the stricter bar (0.02 against 0.10). German nouns are not in the lowercase list, so they keep their capital at the word step; a form that is both noun and verb is left to the model.
 6. **Lower.** Only the first letter, by the language's own rule (Turkish `I` to `ı` and `İ` to `i`, Dutch `IJ` to `ij`).
 7. **Compose.** The lowered first word is applied to the dictation before repeated-word removal, so "the" + "The Review is ready" gives "the Review is ready". Spacing rules are untouched.
 
 The Casual join is tried first, writes at once and never asks. If the earlier take was recognised but could not be joined, no question is asked either.
 
-**Data.** `scripts/build-casing-assets.py` (proposed) expands each open dictionary, keeps lowercase forms, marks words that also exist with a capital, and writes one compact exact word graph per language. The script runs by hand, its inputs are pinned by SHA-256, and the output is committed. The context model file is the Windows one, uncompressed, same SHA-256.
+**Data.** `scripts/build-casing-assets.py` (proposed) expands each open dictionary, keeps lowercase forms, marks words that also exist with a capital, and writes one compact exact word graph per language. The script runs by hand, its inputs are pinned by SHA-256, and the output is committed. The context model file is the Windows one, uncompressed, same SHA-256. Its own cut-offs (0.30 to 0.43) are not used (§16).
 
 **Rejected:**
 
@@ -195,7 +195,7 @@ The Casual join is tried first, writes at once and never asks. If the earlier ta
 
 | Failure mode | Origin | Caller | What the user sees | Persisted state | Retry |
 |---|---|---|---|---|---|
-| Word list or model missing, or fails its checksum | asset load | `ContinuationCasing` | today's capital | none | next take |
+| Word list or model missing, or damaged | asset load | `ContinuationCasing` | today's capital | none | next take |
 | Language unknown, unsupported or in conflict | detector | `ContinuationCasing` | today's capital | none | next take |
 | No answer by the next turn | slow phone, cold start | `InsertionAttempt` | today's capital, one turn later | none | next take |
 | The job throws | any | the runner | today's capital | none | next take |
@@ -220,19 +220,18 @@ No new message is shown to the user in any row.
 | Failure branch (§7) | Candidate expression | Source | Why authoritative here | Acceptance predicate | If none qualifies | Consumer (§6) |
 |---|---|---|---|---|---|---|
 | Any | the dictation as delivered today | the attempt's `text` | it is the text the take committed | nonblank, as today | not applicable | the composer |
-| Language of the pair below the floor | language of the dictation alone | the same detector and floor | the user's own words | at or above 0.90 and one of the 12 | keep the capital | `ContinuationCasing` |
 
 ## 10. File-by-file changes
 
 **PR 1: word data and the decision. No behaviour change.**
 
 - `scripts/build-casing-assets.py` (proposed): dictionaries in, word graphs out, with pinned input hashes.
-- `app/src/main/assets/casing/` (proposed): 12 word graphs, the context model, one licence file.
+- `app/src/main/assets/casing/` (proposed): 12 word graphs and the context model. The licence texts are in the app's own notices, where a user can read them.
 - `app/build.gradle.kts`: store the new file types uncompressed so they can be mapped.
 - `casing/WordGraph.kt` (proposed), `casing/ContextModel.kt` (proposed), `casing/ContinuationCasing.kt` (proposed), `casing/CasingResources.kt` (proposed).
 - `text/SentenceStart.kt` (proposed), `cleanup/BritishSpelling.kt`.
-- `scripts/generate-notices.py`, `app/src/main/assets/THIRD_PARTY_NOTICES.txt`, `THIRD-PARTY-NOTICES.txt`.
-- `scripts/eval/score-continuation-casing.py` (proposed), tests and small fixtures.
+- `scripts/generate-notices.py`, `app/src/main/assets/THIRD_PARTY_NOTICES.txt`, `THIRD-PARTY-NOTICES.txt`. These three files are their own small PR that merges first: the licence texts are about 1,450 lines.
+- `scripts/eval/casing/` (proposed): the scoring script, a second copy of the model and the vectors made from it; tests and small fixtures.
 
 **PR 2: the wiring, stacked on PR 1.**
 
@@ -271,9 +270,9 @@ Estimate: about 600 production lines in PR 1 and 200 in PR 2.
 | Test | Class | Proves | Revert that turns it red |
 |---|---|---|---|
 | Seam table: about 40 rows of left text and dictation | Product outcome | G1, G3 and the list, quote and dash cases | remove the `SentenceStart` check |
-| Guard table: the 24 Windows rows, two confident languages that disagree, and English names | Product outcome | G2, G6 | remove any one guard |
+| Guard table: rows modelled on the 24 Windows rows, two confident languages that disagree, and English names | Product outcome | G2, G6 | remove any one guard |
 | Hard name test, 34 rows | Product outcome | names kept at or above 26 | set the stricter bar equal to the normal one |
-| Model parity, 200 vectors from the reference | Drift guard | same score to 0.001 | change one hash constant |
+| Model parity, 164 vectors from the reference | Drift guard | same score to 0.00001 | change one hash constant |
 | Word graph against its source list, sampled per language | Drift guard | the lists are exact | drop the last arc flag |
 | Attempt: answer in time, late, never, for a changed field, after the attempt ended | Product outcome | G7, and one write only | wait again when there is no answer; remove the seam comparison |
 | Attempt: the first retry finds no field; an answer that arrives later changes nothing when the same field returns | Product outcome | G7 | keep the answer past that turn |
@@ -298,7 +297,7 @@ Estimate: about 600 production lines in PR 1 and 200 in PR 2.
 
 ## 13. Ship criteria specific to THIS change
 
-**Target:** on the public test sentences, each shipped language fixes at least 80% of stray capitals with at most 1.5% of its changes wrong, German nouns wrongly lowered at most 0.5%, and at least 26 of 34 names kept in the hard test | Verify: `python3 scripts/eval/score-continuation-casing.py` (proposed)
+**Target:** on the public test sentences, each shipped language fixes at least 80% of stray capitals with at most 1.5% of its changes wrong, German nouns wrongly lowered at most 0.5%, and at least 26 of 34 names kept in the hard test | Verify: `python3 scripts/eval/casing/score.py` (proposed), result in §16
 
 - [ ] "and maybe" + "call me later" reads "and maybe call me later" in Messages, Gmail and Chrome on the emulator.
 - [ ] A name, "I", a day, an acronym and a Dictionary word keep their capital there.
@@ -308,10 +307,10 @@ Estimate: about 600 production lines in PR 1 and 200 in PR 2.
 ## 13b. Known limits
 
 - Product names that are also ordinary words (Slack, Linear, Rust, Ruby, Notion) are lowered unless they are in the Dictionary. macOS has the same limit.
-- Some names that are also ordinary words (Hope, Lily) can be lowered. The hard test keeps 26 of 34.
+- Some names that are also ordinary words (Hope, Lily) can be lowered. The hard test keeps 27 of 34.
 - History "insert again" and rescued words keep their capital.
 - Apps that do not report the text before the caret keep the capital.
-- About 1 in 10 very short continuations stay as today because the language is not certain.
+- About 1 in 12 very short continuations (three words typed, three dictated) stay as today because the language is not certain. With them, about 74% of stray capitals are fixed in Portuguese and 77% in Danish; the other languages stay above 80%.
 - Norwegian is often recognised as Swedish (174 of 215 local phrases, which were machine-made). Both write ordinary words in lowercase, so most results are still right, but no Norwegian word list was used to get there.
 - After a Casual dictation whose join is refused because the user moved the caret or edited the text, the next dictation can now start in lowercase with no full stop before it.
 - S26 speed is not measured until the founder allows a phone run.
@@ -323,3 +322,29 @@ None for the design. At Gate 2 the founder is asked for: the plan, reuse of the 
 ## 15. Related
 
 PAR-079. [PR 676](https://github.com/Envious-Labs-LLC/EnviousWispr-Android/pull/676) (Casual join). `plan-2026-12-21-text-quality-bundle.md` (this was its first non-goal). macOS issue 1922 (European casing) and #5560 (dash list marker). Windows PR 429. Catalog feature `smart-insertion`.
+
+## 16. What changed while building PR 1 (2026-12-22)
+
+Measured on the approved public sentences, split in two halves. Every choice below was made on the tuning half; the other half was kept for the final score. (A 300-seam-per-language smoke run of the device test read the start of the final half before the language rule changed. No number was chosen on it.)
+
+1. **One stricter cut-off for the context model: 0.10 for every language**, instead of the 0.30 to 0.43 in the Windows file. With those, Italian, Portuguese, Dutch and German nouns missed the target (1.54% to 2.13% wrong; nouns 1.15%). The Italian and Russian files are noncommercial and were not used for this choice.
+2. **The field text and the dictation together name the language, from 0.50.** The planned rule lost 13% to 15% of Danish and Portuguese seams. The new one is right more often in every language and wrong less often overall. On very short phrases it fixes 84.7% instead of 78.8%, with the same share of wrong changes (0.67% against 0.66%).
+3. **Dutch "ij".** The dictionary stores it as one letter, so "mijn" and "zijn" were unknown. The builder now writes two letters, and ignores the capital copies it lists of nearly every "ij" word.
+4. **German "Arbeiten gehen" stays as today.** Windows lowers it. With the stricter cut-off a word that is also a noun needs more certainty.
+
+**Final score, held-out half, the app's own code on the Android 16 emulator, 47,573 seams. All 12 languages pass and ship. The hard name test keeps 27 of 34.**
+
+| Language | Stray capitals fixed | Changes that were wrong |
+|---|---|---|
+| Danish | 89.2% | 0.51% |
+| Dutch | 89.7% | 0.99% |
+| English | 87.9% | 0.75% |
+| Finnish | 85.7% | 0.34% |
+| French | 90.8% | 0.69% |
+| German | 86.2% | 0.29% (nouns 0.32%) |
+| Italian | 92.9% | 1.01% |
+| Portuguese | 82.9% | 1.22% |
+| Russian | 85.6% | 0.68% |
+| Spanish | 88.6% | 0.65% |
+| Swedish | 95.7% | 0.21% |
+| Turkish | 86.8% | 0.62% |

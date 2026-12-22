@@ -95,13 +95,13 @@
     },
     "marks-matrix": {
       "sha256": "98e594528d59e59cc7db3e8eaa988e07d06c01d58e22e659efc0c42af9d79084",
-      "english_rows": 112
+      "english_rows": 110
     }
   },
   "notes": "English answers come from running the compiled Mac source at the revision above over every literal in its suites. Other-language and emoji rows stay at their own older revision. No Android-generated expectations.",
   "fixture_sha256": {
     "current-mac-emoji.jsonl": "84e9ab005a20d8e8dd2eb65f489c1f0de803d591912510b2fce96b1791723889",
-    "current-mac-features.jsonl": "70ba4859cf1066faffa3df9800271f18e94423f9b199e78676e1b68bef0a4f19",
+    "current-mac-features.jsonl": "87943472b8971565d9b8a54c567aecb60fb3173fd3d25942b25b4a0342e43475",
     "current-mac-overlays.jsonl": "a9a54b6bba021322961a60ea2c1773d2810634b82b0d169ab0e777b7e790269b"
   },
   "neutral_and_emoji_revision": "214e550071e782f8407371599f4467f5f001e566",
@@ -231,6 +231,18 @@
       "punctuation": true,
       "mac": "Hello Insert_Insert,",
       "reason": "spoken symbols, not built on Android yet"
+    },
+    {
+      "input": "Hello team dictate, comma, dictate new line. Thanks for the update, dictate period, dictate new paragraph. The next step is review dictate period.",
+      "punctuation": true,
+      "mac": "Hello team dictate, dictate. Thanks for the update, dictate. Dictate. The next step is review dictate.",
+      "reason": "the Mac drops the spoken line break before the recogniser's full stop, Android keeps it"
+    },
+    {
+      "input": "Hello team. Dictate, comma. Dictate new line. Thanks for the update. Dictate period. Dictate new paragraph. The next step is review. Dictate period.",
+      "punctuation": true,
+      "mac": "Hello team. Dictate, Dictate. Thanks for the update. Dictate. Dictate. The next step is review. Dictate.",
+      "reason": "the Mac drops the spoken line break before the recogniser's full stop, Android keeps it"
     },
     {
       "input": "Hyphen separates words.",

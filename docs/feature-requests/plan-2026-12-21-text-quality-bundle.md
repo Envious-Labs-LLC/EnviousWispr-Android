@@ -298,7 +298,8 @@ The phone half of the target is checked with the §11.1 recipe.
 - In a dictation long enough to be split, a final part of three words or fewer, such as "Thanks, Diana", keeps its original layout. The existing short-part safeguard (`PolishParts.kt:117`) stays. A short ending normally joins the part before it, so this is rare.
 - The join does not work in web pages inside Chrome, or in apps that need the paste route.
 - Edits made to a joined dictation do not teach the dictionary.
-- 90 refreshed macOS inputs are left out of the corpus, each with its reason in `current-mac-reference.json`. 81 need Part D. Of the other nine, four are Swift format templates and two hold a lone combining accent, which speech cannot produce. A dictation of only "new line" or "new paragraph" keeps its words, where macOS writes nothing. After "period new line new paragraph." macOS leaves a second full stop that Android drops.
+- 92 refreshed macOS inputs are left out of the corpus, each with its reason in `current-mac-reference.json`. 81 need Part D. Of the other eleven, four are Swift format templates and two hold a lone combining accent, which speech cannot produce. A dictation of only "new line" or "new paragraph" keeps its words, where macOS writes nothing. After "period new line new paragraph." macOS leaves a second full stop that Android drops. In two, macOS loses the spoken line break before the recogniser's full stop, and Android keeps it.
+- Android is deliberately better than macOS in two more places the code review found: "Option 1 new line .5" keeps its line break (macOS writes "1.5"), and "20 45 100 percent" stays a list (macOS writes "204-5100 percent"). Both still need fixing on macOS.
 - "3 o'clock" now stays as the recogniser wrote it. It used to become "3:00". Spoken "three o'clock" still does.
 - The macOS row "Escribe a juan.perez arroba gmail.com" needs the other-language rules and stays out of Part A.
 

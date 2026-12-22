@@ -69,7 +69,7 @@ internal object DeterministicCleanup {
     )
     private val markCommandNames = punctuation.filterValues { '\n' !in it }.keys.sortedByDescending { it.length }
         .joinToString("|") { Regex.escape(it) }
-    private val breakCommandNames = "new paragraph|new line"
+    private val breakCommandNames = punctuation.filterValues { '\n' in it }.keys.joinToString("|") { Regex.escape(it) }
     private const val CLOSERS = "\u201D\u2019\"')]}»"
     private val closer = "[${CLOSERS.replace("]", "\\]")}]"
     private val closers = "$closer{0,3}"
@@ -105,14 +105,15 @@ internal object DeterministicCleanup {
 
     /**
      * How each command is written, in order. A break also takes the spaces beside it, so the next line never
-     * starts with one. After a sentence end it takes the engine's own mark too ("Hello. New line. World").
+     * starts with one, and the engine's own mark when more text follows ("Hello. New line. World"). A mark never
+     * takes a line break the user asked for: "Option 1 new line .5" must not become "1.5".
      */
     private val punctuationRows: List<Pair<Regex, String>> = run {
         val (breaks, marks) = punctuation.entries.partition { '\n' in it.value }
         val sentenceEnd = "(?<=[.!?…]$closers"
         breaks.map { (phrase, mark) -> "(?:$sentenceEnd)[ \\t]+|$sentenceEnd[\\r\\n]))$phrase\\b[.,]?[ \\t]*" to mark } +
-            breaks.map { (phrase, mark) -> "[ \\t]*\\b$phrase\\b[ \\t]*" to mark } +
-            marks.map { (phrase, mark) -> "\\s+$phrase\\b" to mark }
+            breaks.map { (phrase, mark) -> "[ \\t]*\\b$phrase\\b(?:([.,;:!?])\\1?(?=\\s+\\S))?[ \\t]*" to mark } +
+            marks.map { (phrase, mark) -> "(?:$horizontalSpace+|(?<!\\S))$phrase\\b" to mark }
     }.map { (pattern, mark) -> cleaningRegex(pattern, RegexOption.IGNORE_CASE) to mark }
 
     private fun mergeRepeatedCommands(input: String): String {
@@ -216,6 +217,7 @@ internal object DeterministicCleanup {
         "milliliters", "ml", "millimeter", "millimeters", "mm", "lb", "lbs", "oz", "metre",
         "metres", "litre", "litres", "tbsp", "tsp",
     )
+    private val quantityAhead = cleaningRegex("(?i)^\\s+(?:${unitNouns.joinToString("|")}|dollars?|cents?|per\\s+cent)\\b")
     private val agePeriods = setOf("year", "years", "month", "months", "week", "weeks", "day", "days")
 
     /**
@@ -552,7 +554,11 @@ internal object DeterministicCleanup {
     private fun digitRuns(input: String): String = cleaningRegex("(?i)\\b$digitRead(?:\\s+$digitRead)+\\b").replace(input) {
         val tokens = it.value.split(cleaningRegex("\\s+"))
         val digits = tokens.joinToString("") { token -> units[token.lowercase()]?.takeIf { n -> n < 10 }?.toString() ?: token }
+        // "20 45 100 percent" is a list of amounts, not a phone number.
+        val amounts = tokens.all { token -> token.all(Char::isDigit) } &&
+            quantityAhead.containsMatchIn(input.substring(it.range.last + 1))
         when {
+            amounts -> it.value
             digits.length == 10 -> "${digits.take(3)}-${digits.substring(3, 6)}-${digits.takeLast(4)}"
             digits.length == 7 -> "${digits.take(3)}-${digits.takeLast(4)}"
             tokens.any { token -> token.lowercase() in setOf("zero", "oh", "o") } && digits.length <= 6 -> digits
@@ -670,9 +676,11 @@ internal object DeterministicCleanup {
 
     private fun formatText(input: String): String {
         var value = input.replace(cleaningRegex("[ \\t]+"), " ")
-        value = value.replace(cleaningRegex("\\s+([,;:?!])"), "$1")
+        // With nothing but marks after it, a line break would only push the last mark onto a line of its own.
+        value = value.replace(cleaningRegex("\\s+(?=[,;:?!.]+\\s*$)"), "")
+        value = value.replace(cleaningRegex("$horizontalSpace+([,;:?!])"), "$1")
         // The space between a word and a leading-dot decimal stays ("is .567"). Every other one closes.
-        value = value.replace(cleaningRegex("(?<![\\p{L}\\s])\\s+(?=\\.)|\\s+(?=\\.(?!\\d))"), "")
+        value = value.replace(cleaningRegex("(?<![\\p{L}\\s])$horizontalSpace+(?=\\.)|$horizontalSpace+(?=\\.(?!\\d))"), "")
         value = value.replace(cleaningRegex("([.!?]\\s+)([\\p{Ll}])")) { "${it.groupValues[1]}${it.groupValues[2].uppercase()}" }
         return value.trim()
     }

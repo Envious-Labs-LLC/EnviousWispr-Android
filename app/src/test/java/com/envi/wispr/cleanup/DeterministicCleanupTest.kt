@@ -79,6 +79,9 @@ class DeterministicCleanupTest {
             "it was 100 20 percent" to "it was 100 20 percent",
             "it cost 100 and 5 dollars" to "it cost \$105",
             "it cost 1,500 dollars" to "it cost \$1,500",
+            "The survey showed 20 45 100 percent" to "The survey showed 20 45 100 percent",
+            "The options are 250 1000 dollars" to "The options are 250 1000 dollars",
+            "call 555 123 4567" to "call 555-123-4567",
         )
         cases.forEach { (input, expected) -> assertEquals(input, expected, DeterministicCleanup.apply(input).text) }
     }
@@ -99,6 +102,11 @@ class DeterministicCleanupTest {
             "We need three things. Colon eggs. Comma milk." to "We need three things: eggs, milk.",
             "Hello there. New line. World" to "Hello there.\nWorld",
             "alpha new line beta" to "alpha\nbeta",
+            "First item new line. Second item" to "First item\nSecond item",
+            "See you tomorrow new line." to "See you tomorrow.",
+            "Option 1 new line .5 is the threshold" to "Option 1\n.5 is the threshold",
+            "Option 1 new paragraph .5 is the threshold" to "Option 1\n\n.5 is the threshold",
+            "eggs new line period milk" to "eggs\n. Milk",
             "John Jr. comma please sit" to "John Jr., please sit",
             "He said \"see you\"? Period." to "He said \"see you\".",
         )
@@ -126,8 +134,8 @@ class DeterministicCleanupTest {
 
     @Test fun recognizerMarkPreparationDoesNotCrossLineOrSuffixWordBoundaries() {
         val cases = listOf(
-            "Hello,\ncomma world" to "Hello, world",
-            "Hello comma\n, world" to "Hello,, world",
+            "Hello,\ncomma world" to "Hello\n, world",
+            "Hello comma\n, world" to "Hello,\n, world",
             "Hello comma,world" to "Hello,,world",
             "Hello, commas" to "Hello, commas",
         )

@@ -34,7 +34,7 @@ The initial Android proof targets one offline speech engine, one offline polish 
 | PAR-013 | Choose push-to-talk or toggle behavior | Native setting applied consistently to the side button, overlay, notification, and tile |
 | PAR-014 | Lock a push-to-talk session hands-free | Explicit lock action with visual and haptic confirmation |
 | PAR-015 | Cancel immediately without transcribing | Cancel action on every active dictation surface |
-| PAR-016 | Optionally recover an accidental cancel | Escape Recovery equivalent with a short restore offer and 24-hour History hold |
+| PAR-016 | Optionally recover an accidental cancel | Decided against 2026-12-23 (#30), revisit if users ask |
 | PAR-017 | Add the currently selected word to vocabulary | Selection-aware Quick Add action with editable confirmation |
 | PAR-018 | Know the current phase | Recording, transcribing, polishing, complete, advisory, and error states on every active surface |
 | PAR-019 | Receive accessible non-color-only feedback | TalkBack labels, state announcements, large targets, and reduced-motion support |
@@ -146,7 +146,7 @@ The initial Android proof targets one offline speech engine, one offline polish 
 | PAR-085 | Distinguish polished, recovered, interrupted, and engine states | Text-plus-icon metadata chips |
 | PAR-086 | Recover audio after an app or process crash | Encrypted recovery spool, replay on next launch, delete on success |
 | PAR-087 | Salvage a take when the ASR process dies | Rebind, reload, and retry from the captured audio once |
-| PAR-088 | Keep Escape Recovery text temporarily or permanently | 24-hour expiry while the app runs, Keep action, and restore metrics |
+| PAR-088 | Keep Escape Recovery text temporarily or permanently | Decided against 2026-12-23 (#30), revisit if users ask |
 
 ## 11. Diagnostics, privacy, and reliability
 

@@ -161,6 +161,31 @@ class LiveGateTest {
     }
 
     @Test
+    fun theWaitPeakIsTheLoudestCountableSampleAndAbsentWithoutOne() {
+        fun peakAfter(peak: Int, windows: Int = 3, admissible: Boolean = true) =
+            LiveGate(gated = true).also { feed(it, peak, windows, admissible) }.waitPeak
+        assertEquals("nothing read", LiveGate.NO_PEAK, LiveGate(gated = true).waitPeak)
+        assertEquals("only the phone route was heard", LiveGate.NO_PEAK, peakAfter(500, admissible = false))
+        assertEquals(0, peakAfter(0))
+        assertEquals(9, peakAfter(9))
+        assertEquals("one click that never opened the gate", 155, peakAfter(155, windows = 1))
+        val gate = LiveGate(gated = true)
+        feed(gate, 6, 2)
+        feed(gate, 0, 2)
+        assertEquals("a later silence does not lower it", 6, gate.waitPeak)
+    }
+
+    @Test
+    fun theWaitPeakBucketsAreClosedAroundTheBar() {
+        assertEquals(null, WaitPeak.of(LiveGate.NO_PEAK))
+        assertEquals(WaitPeak.ZERO, WaitPeak.of(0))
+        assertEquals(WaitPeak.BELOW_BAR, WaitPeak.of(1))
+        assertEquals(WaitPeak.BELOW_BAR, WaitPeak.of(9))
+        assertEquals(WaitPeak.OVER_BAR, WaitPeak.of(10))
+        assertEquals(WaitPeak.OVER_BAR, WaitPeak.of(32_768))
+    }
+
+    @Test
     fun theConstantsAreTheMeasuredOnes() {
         assertEquals(1_600, LiveGate.WINDOW_SAMPLES)
         assertEquals(2, LiveGate.WINDOWS_REQUIRED)

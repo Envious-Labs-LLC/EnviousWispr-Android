@@ -166,4 +166,53 @@ class InputDeviceResolverTest {
         assertEquals(false, InputDeviceResolver.earbudsAreTheMicrophone(InputDevicePick.Auto, emptyList()))
         assertEquals(false, InputDeviceResolver.earbudsAreTheMicrophone(InputDevicePick.Auto, listOf(telephony, submix)))
     }
+
+    // ---- #656: Auto skips a watch ----
+    // Product outcome: when a row here fails, a take is refused because Auto chose a watch, or the phone
+    // records while earbuds are connected.
+
+    private val watch = device(AudioDeviceInfo.TYPE_BLUETOOTH_SCO, "Galaxy Watch7 (ABCD)")
+    private val watchLe = device(AudioDeviceInfo.TYPE_BLE_HEADSET, "Pixel Watch 3")
+
+    private fun autoTarget(vararg inputs: InputDeviceCandidate) =
+        InputDeviceResolver.resolve(InputDevicePick.Auto, inputs.toList()).target
+
+    @Test
+    fun aWatchAloneLeavesAutoOnThePhoneOnEitherTransport() {
+        assertSame(phone, autoTarget(phone, watch))
+        assertSame(phone, autoTarget(phone, watchLe))
+        assertEquals(false, InputDeviceResolver.earbudsAreTheMicrophone(InputDevicePick.Auto, listOf(phone, watch, watchLe)))
+    }
+
+    @Test
+    fun earbudsAndWiredStillWinBesideAWatchInEitherOrder() {
+        assertSame(airpods, autoTarget(phone, watch, airpods))
+        assertSame(airpods, autoTarget(airpods, watch, phone))
+        assertSame(airpods, autoTarget(phone, watchLe, airpods))
+        assertSame(wired, autoTarget(phone, watch, wired))
+    }
+
+    @Test
+    fun anExplicitWatchPickIsStillHonoured() {
+        val r = InputDeviceResolver.resolve(watch.pick, listOf(phone, watch))
+        assertSame(watch, r.target)
+        assertEquals(InputRouteReason.PICKED, r.reason)
+    }
+
+    @Test
+    fun aMissingPickDoesNotFallToAWatch() {
+        val r = InputDeviceResolver.resolve(airpods.pick, listOf(watch, phone))
+        assertSame(phone, r.target)
+        assertEquals(InputRouteReason.PICK_MISSING, r.reason)
+    }
+
+    @Test
+    fun onlyANameThatSaysWatchIsSkipped() {
+        val huaweiWatch = device(AudioDeviceInfo.TYPE_BLUETOOTH_SCO, "HUAWEI WATCH Buds-XXX")
+        assertSame(phone, autoTarget(phone, huaweiWatch))
+        listOf("HUAWEI W Buds", "", "SM-S948U1", "Storm").forEach { name ->
+            val earbuds = device(AudioDeviceInfo.TYPE_BLUETOOTH_SCO, name)
+            assertSame(name, earbuds, autoTarget(phone, earbuds))
+        }
+    }
 }

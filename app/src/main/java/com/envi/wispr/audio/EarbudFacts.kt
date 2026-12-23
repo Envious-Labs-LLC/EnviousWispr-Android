@@ -45,6 +45,9 @@ internal enum class EarbudFamily(private val pattern: String? = null) {
             if (name.isEmpty() || name == phoneModel.trim().lowercase()) return UNNAMED
             return entries.firstOrNull { it.regex?.containsMatchIn(name) == true } ?: OTHER
         }
+
+        /** The one test for "this input is a watch", by product name alone (#656). */
+        fun isWatch(productName: String): Boolean = of(productName, phoneModel = "") == WATCH
     }
 }
 

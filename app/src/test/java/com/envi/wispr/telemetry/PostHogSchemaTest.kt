@@ -62,7 +62,7 @@ class PostHogSchemaTest {
         assertEquals("the two lists are disjoint", emptySet<String>(), numberOrBooleanKeys intersect ruled)
         assertEquals("every rule is for an allowed key", emptySet<String>(), ruled - PayloadSanitizer.allowedKeys)
         assertEquals("every allowed key is one or the other", PayloadSanitizer.allowedKeys, numberOrBooleanKeys + ruled)
-        assertEquals(140, PayloadSanitizer.allowedKeys.size)
+        assertEquals(141, PayloadSanitizer.allowedKeys.size)
         assertEquals(53, numberOrBooleanKeys.size)
     }
 
@@ -174,6 +174,7 @@ class PostHogSchemaTest {
             "earbud_audio_mode" to lower(com.envi.wispr.audio.AudioModeKind.entries),
             "earbud_comm_device" to lower(com.envi.wispr.audio.CommDeviceKind.entries),
             "earbud_route" to lower(com.envi.wispr.audio.InputRouteKind.entries),
+            "earbud_wait_peak" to listOf("zero", "below_bar", "over_bar"),
         )
         for ((key, values) in produced) {
             values.forEach { assertKept(key, it) }

@@ -124,6 +124,7 @@ internal object PostHogSchema {
         "earbud_audio_mode" to ValueRule.Closed(lower(com.envi.wispr.audio.AudioModeKind.entries)),
         "earbud_comm_device" to ValueRule.Closed(lower(com.envi.wispr.audio.CommDeviceKind.entries)),
         "earbud_route" to ValueRule.Closed(lower(InputRouteKind.entries)),
+        "earbud_wait_peak" to ValueRule.Closed(lower(com.envi.wispr.audio.WaitPeak.entries)),
         "live_state" to ValueRule.Closed(setOf(TakeFacts.LIVE_READY, TakeFacts.LIVE_FORCED)),
         "silence_stop_status" to ValueRule.Closed(TakeFacts.SILENCE_STATUS_TOKENS),
         "capture_terminal" to ValueRule.Closed(TakeFacts.CAPTURE_ENDING_TOKENS),

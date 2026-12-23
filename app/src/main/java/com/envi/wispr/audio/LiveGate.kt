@@ -22,6 +22,10 @@ internal class LiveGate(private val gated: Boolean) {
     var resetsUsed: Int = 0
         private set
 
+    /** The largest sample among countable reads while waiting (#656); [NO_PEAK] until one is read. */
+    @Volatile var waitPeak: Int = NO_PEAK
+        private set
+
     private var samples = 0
     private var firstHit = -1
     private var lastHit = -1
@@ -33,10 +37,12 @@ internal class LiveGate(private val gated: Boolean) {
      */
     fun offer(buffer: ByteArray, bytesRead: Int, admissible: Boolean): Boolean {
         if (state != State.WAITING) return false
+        var peak = waitPeak
         var i = 0
         while (i + 1 < bytesRead) {
             val s = (buffer[i].toInt() and 0xFF) or (buffer[i + 1].toInt() shl 8)
             val a = if (s < 0) -s else s
+            if (admissible && a > peak) peak = a
             if (admissible && a >= LIVE_PEAK) {
                 if (firstHit < 0) firstHit = samples
                 lastHit = samples
@@ -55,6 +61,7 @@ internal class LiveGate(private val gated: Boolean) {
                 }
             }
         }
+        waitPeak = peak
         return false
     }
 
@@ -93,5 +100,7 @@ internal class LiveGate(private val gated: Boolean) {
         const val DEADLINE_MS = 3_500L
 
         const val MAX_RESETS = 1
+
+        const val NO_PEAK = -1
     }
 }

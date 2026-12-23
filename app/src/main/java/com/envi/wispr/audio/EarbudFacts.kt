@@ -84,6 +84,20 @@ internal enum class AudioModeKind {
 /** Where Android had the communication device when the live deadline passed without sound. */
 internal enum class CommDeviceKind { EARBUDS, PHONE, OTHER, NONE }
 
+/** The loudest sample a forced take's route gave while the app waited for it (#656). Never audio. */
+internal enum class WaitPeak {
+    ZERO, BELOW_BAR, OVER_BAR;
+
+    companion object {
+        fun of(peak: Int): WaitPeak? = when {
+            peak < 0 -> null
+            peak == 0 -> ZERO
+            peak < LiveGate.LIVE_PEAK -> BELOW_BAR
+            else -> OVER_BAR
+        }
+    }
+}
+
 /**
  * Everything one earbud take can say about why its link worked or did not (#656): closed values only. A null is
  * "not measured"; [commDevice] and [resetDone] exist only once the live deadline has passed. It crosses the
@@ -100,10 +114,13 @@ internal data class EarbudFacts(
     /** The route Android reported last, which a take that never went live has nowhere else to say. */
     val route: InputRouteKind? = null,
     val left: Boolean? = null,
+    /** Set only on a take that went ahead without sound. */
+    val waitPeak: WaitPeak? = null,
 ) {
     fun encode(): IntArray = intArrayOf(
         code(family), code(link), code(request), code(audioMode), code(otherRecorder),
         code(commDevice), code(resetDone), code(route), code(left),
+        code(waitPeak),
     )
 
     companion object {
@@ -126,6 +143,7 @@ internal data class EarbudFacts(
                 resetDone = flag(6),
                 route = InputRouteKind.entries.getOrNull(at(7)),
                 left = flag(8),
+                waitPeak = WaitPeak.entries.getOrNull(at(9)),
             )
         }
     }

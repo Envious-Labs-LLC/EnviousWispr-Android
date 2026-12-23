@@ -57,12 +57,12 @@ class EarbudFactsTest {
     fun everyFactSurvivesTheBinderAndAnUnknownCodeIsNotMeasured() {
         val full = EarbudFacts(
             EarbudFamily.OTHER, EarbudLink.HEARING_AID, EarbudRequest.THREW, AudioModeKind.IN_COMMUNICATION, true,
-            CommDeviceKind.NONE, false, InputRouteKind.PHONE, true,
+            CommDeviceKind.NONE, false, InputRouteKind.PHONE, true, WaitPeak.BELOW_BAR,
         )
         assertEquals(full, EarbudFacts.decode(full.encode()))
         assertEquals(EarbudFacts(), EarbudFacts.decode(EarbudFacts().encode()))
         assertEquals(EarbudFacts(), EarbudFacts.decode(IntArray(0)))
-        assertEquals(EarbudFacts(), EarbudFacts.decode(IntArray(9) { 99 }))
+        assertEquals(EarbudFacts(), EarbudFacts.decode(IntArray(10) { 99 }))
     }
 
     @Test

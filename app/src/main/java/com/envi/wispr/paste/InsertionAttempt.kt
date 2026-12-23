@@ -298,7 +298,7 @@ internal class InsertionAttempt(
                 if (join != null && !composing()) {
                     return writeCommit(target, baseline, join.payload, window, placeholder = null, join = join)
                 }
-                val placeholder = AccessibilityInsertionRules.placeholderOf(target.read, target.selection, window)
+                val placeholder = AccessibilityInsertionRules.placeholderOf(target.read, window)
                 val existing = window?.let { it.before + it.selected + it.after } ?: baseline
                 val selection = window?.let { EditorSelection(it.before.length, it.before.length + it.selected.length) }
                     ?: target.selection

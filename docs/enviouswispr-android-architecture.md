@@ -95,7 +95,7 @@ com.envi.wispr
     shell/             edge-to-edge adaptive app shell
     home/              readiness and primary record action
     history/           adaptive list/detail history
-    words/             Dictionary terms and packs
+    words/             Dictionary terms
     models/            ASR and polish setup
     settings/          focused settings destinations
     onboarding/        resumable setup and practice dictation
@@ -110,7 +110,7 @@ com.envi.wispr
   overlay/             floating recording overlay controller
   shortcuts/           side-button app shortcut, tile and notification entry
   history/             Room entities, DAO, repository, recovery spool
-  vocabulary/          Room entities, import/export, contacts, packs
+  vocabulary/          Room entities, import/export, contacts
   models/              manifest, downloads, checksums, storage, unload policy
   settings/            Proto DataStore schema and repository
   secrets/             Keystore-backed provider credentials
@@ -125,7 +125,7 @@ The current AIDL services remain usable during migration. Their contracts move b
 |---|---|
 | Settings and onboarding progress | Proto DataStore |
 | Transcript history and recovery metadata | Room |
-| Structured custom terms and vocabulary packs | Room |
+| Structured custom terms | Room |
 | Provider secrets | Android Keystore-backed encrypted storage |
 | Model catalog | Versioned manifest bundled with the app |
 | Model installation state | Verified app-private files plus Room metadata |
@@ -136,7 +136,6 @@ Room tables start with:
 
 - `transcript`: original, deterministic, polished and final text; timestamps; engine/provider/model; language; duration; insertion result; recovered/interrupted/kept flags.
 - `custom_term`: exact value, aliases, category, priority, force-replace, case sensitivity, source, source identity, enabled, use count.
-- `vocabulary_pack` and `vocabulary_pack_term`: versioned bundled or downloaded packs and enabled state.
 - `model_install`: manifest ID, version, checksum, bytes, state, last verified, failure.
 - `recovery_item`: spool identity, state, expiry and linked transcript. Audio bytes stay in an encrypted app-private file, not the database.
 
@@ -234,7 +233,7 @@ Each slice must leave the current spoken POC usable.
 2. Native entry: Samsung side-button app shortcut, coordinator, overlay migration, accessibility target tracking, guarded insertion, tile and notification.
 3. Audio: foreground service, routing, pre-roll, warm policy, VAD, interruptions and cues.
 4. ASR: adapter registry, second engine, language system, streaming, model lifecycle.
-5. Text: deterministic cleanup, structured Dictionary terms, contacts, import/export, Quick Add and packs.
+5. Text: deterministic cleanup, structured Dictionary terms, contacts, import/export and Quick Add.
 6. Polish: local model lifecycle, cloud/self-hosted providers, secrets, prompts and safety.
 7. Product: live preview, history, recovery, diagnostics, privacy, onboarding, What's New and updates.
 8. Critic: every parity ID, every target class, orientations/themes/accessibility, idle/repeat/long battery and memory.

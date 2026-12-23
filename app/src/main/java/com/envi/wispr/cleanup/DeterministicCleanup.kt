@@ -181,8 +181,8 @@ internal object DeterministicCleanup {
      * list ending in "10%" and never one run added up to "70%".
      */
     internal const val DIGIT_NUMBER = "\\d{1,3}(?:,\\d{3})+|\\d+"
-    private val numberRun = "(?:$numberAlt|$DIGIT_NUMBER)(?:[ -]+(?:$numberAlt|$DIGIT_NUMBER))*"
-    private val numberRunNoLeadingAnd =
+    /** A run starts with a number, never "and": in "a card and five dollars" the "and" is the speaker's word. */
+    private val numberRun =
         "(?:$numberNoAndAlt|$DIGIT_NUMBER)(?:[ -]+(?:$numberAlt|$DIGIT_NUMBER))*"
     private val numberWordRun = "(?:$numberNoAndAlt)(?:[ -]+(?:$numberAlt))*"
     private val digitAlt = units.filterValues { it < 10 }.keys.sortedByDescending(String::length).joinToString("|") { Regex.escape(it) }
@@ -445,10 +445,10 @@ internal object DeterministicCleanup {
     /** What a figure or word right behind belongs to already: "$100 and 50 cents", "1.5 dollars", "1,50,000 dollars". */
     private const val WRITTEN_AMOUNT = "[\\d.\\$€£]|\\d,"
     /** "$20 and 30 dollars": the second amount starts at the 30, so the "and" between them stays. */
-    private const val NOT_MID_AMOUNT = "(?!(?<=\\d\\s)(?:and|hundred|thousand|million|billion)\\b)"
+    private const val NOT_MID_AMOUNT = "(?!(?<=\\d\\s)(?:hundred|thousand|million|billion)\\b)"
 
     private fun moneyPercent(input: String): String {
-        var text = cleaningRegex("(?i)(?<!$WRITTEN_AMOUNT)$NOT_MID_AMOUNT\\b($numberRun)\\s+dollars?\\s+($numberRunNoLeadingAnd)\\s+cents?\\b").replace(input) {
+        var text = cleaningRegex("(?i)(?<!$WRITTEN_AMOUNT)$NOT_MID_AMOUNT\\b($numberRun)\\s+dollars?\\s+($numberRun)\\s+cents?\\b").replace(input) {
             val dollars = wordsToLong(it.groupValues[1]) ?: return@replace it.value
             val cents = wordsToLong(it.groupValues[2]) ?: return@replace it.value
             "$${comma(dollars)} $${"%.2f".format(Locale.US, cents / 100.0)}"
@@ -477,7 +477,7 @@ internal object DeterministicCleanup {
             val hour = units[it.groupValues[1].lowercase()] ?: return@replace it.value
             "${hour}00"
         }
-        text = cleaningRegex("(?i)(?<!\\S)($hourToken)(?:\\s+($numberRun))?\\s+([ap])\\s*m\\b").replace(text) {
+        text = cleaningRegex("(?i)(?<!\\S)($hourToken)(?:\\s+((?:and[ -]+)*$numberRun))?\\s+([ap])\\s*m\\b").replace(text) {
             val hour = wordsToLong(it.groupValues[1]) ?: return@replace it.value
             val minute = if (it.groupValues[2].isBlank()) 0 else wordsToLong(it.groupValues[2]) ?: spokenDigits(it.groupValues[2])?.toLongOrNull() ?: return@replace it.value
             if (hour !in 1..12 || minute !in 0..59) it.value else "$hour:${minute.toString().padStart(2, '0')} ${it.groupValues[3].uppercase()}M"

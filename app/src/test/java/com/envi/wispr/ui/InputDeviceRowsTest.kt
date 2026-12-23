@@ -59,6 +59,14 @@ class InputDeviceRowsTest {
     }
 
     @Test
+    fun aWatchIsOfferedButAutoSaysUsingPhone() {
+        val watch = device(AudioDeviceInfo.TYPE_BLUETOOTH_SCO, "Galaxy Watch7 (ABCD)")
+        val rows = InputDeviceRows.build(InputDevicePick.Auto, listOf(phone, watch))
+        assertEquals("Using Phone", rows[0].subtitle)
+        assertEquals(listOf("Auto", "Phone", "Galaxy Watch7 (ABCD)"), rows.map { it.title })
+    }
+
+    @Test
     fun aConnectedPickIsSelectedAndAutoShowsTheExplainer() {
         val rows = InputDeviceRows.build(airpods.pick, listOf(phone, airpods))
         assertEquals(listOf("AirPods Pro 3"), selectedTitles(rows))

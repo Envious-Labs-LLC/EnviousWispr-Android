@@ -1443,11 +1443,14 @@ def _run_all_tests():
     eyes._settled(("host-mic", "off"), "emulator-5554")
     eyes._owe(("host-mic", "on"), "emulator-5554")
     emu["mic"] = False
-    # restore() from a process pointed at the PHONE still puts the attached emulator's mic back, and
-    # leaves the selection and the restored-for marker on the phone.
+    # restore() from a process pointed at the PHONE leaves the emulator alone (#686); asked for every
+    # device, it puts the attached emulator's mic back and leaves the selection on the phone.
     eyes._STATE["serial"] = "100.94.206.47:5555"
     lines = eyes.restore()
-    check("a phone-selected restore puts an attached emulator's mic back",
+    check("a phone-selected restore keeps an attached emulator's debt",
+          emu["mic"] is False and eyes._owed("emulator-5554") == [("host-mic", "on")], lines)
+    lines = eyes.restore(every_device=True)
+    check("a phone-selected restore of every device puts an attached emulator's mic back",
           emu["mic"] is True and eyes._owed("emulator-5554") == [] and any("on emulator-5554" in l for l in lines), lines)
     check("and the selection stays on the phone afterwards",
           eyes._STATE["serial"] == "100.94.206.47:5555" and eyes._STATE["restored_for"] == "100.94.206.47:5555")
@@ -2884,6 +2887,7 @@ Group main:
     test_issue_525_emulator_gaps()
     test_issue_440_uat_reliability()
     test_issue_607_restore_since_keeps_caller_debts()
+    test_issue_686_restore_leaves_other_devices_alone()
 
     # ---- #384: a duplicate wireless connection has a space inside its serial --------------------------
     devices_original_run = eyes._run
@@ -2940,6 +2944,79 @@ def test_issue_607_restore_since_keeps_caller_debts():
             setattr(eyes, name, fn)
         eyes._STATE["serial"] = saved_serial
         eyes._STATE["identities"] = saved_ids
+
+
+def test_issue_686_restore_leaves_other_devices_alone():
+    """#686: restore() pays the host's and the selected device's debts; another device's are another session's."""
+    import contextlib
+    import io
+    import tempfile
+    names = ("_JOURNAL", "device", "devices", "_restore_one")
+    originals = {name: getattr(eyes, name) for name in names}
+    saved_serial, saved_ids = eyes._STATE["serial"], dict(eyes._STATE["identities"])
+    paid = []
+    try:
+        eyes._JOURNAL = Path(tempfile.mkdtemp()) / "restore.json"
+        eyes._STATE["serial"] = "emu-cable"
+        # One emulator this session selected, one phone another session holds.
+        eyes._STATE["identities"].update({"emu-cable": "EMU", "phone-cable": "PHONE"})
+        eyes.device = lambda: "emu-cable"
+        attached = [("emu-cable", "M"), ("phone-cable", "M")]
+        eyes.devices = lambda: attached
+        eyes._restore_one = lambda entry, serial=None: paid.append((tuple(entry), serial))
+        mine, theirs, mac = ("screen-timeout", "60000"), ("switch", "Sounds|Vibrate|on"), ("mac-input", "Mic")
+
+        def book(contents):
+            paid.clear()
+            eyes._JOURNAL.write_text(json.dumps(contents))
+
+        def owed():
+            return {key: [tuple(e) for e in entries] for key, entries in eyes._journal_read().items() if entries}
+
+        book({"EMU": [mine], "PHONE": [theirs], "host": [mac]})
+        said = eyes.restore()
+        check("restore() pays the host's and the selected device's debts (#686)",
+              paid == [(mac, None), (mine, None)], paid)
+        check("and keeps another attached device's debt (#686)", owed() == {"PHONE": [theirs]}, owed())
+        check("and says which device it kept it for (#686)",
+              any("kept" in line and "PHONE" in line and theirs[1] in line for line in said), said)
+
+        book({"EMU": [mine], "PHONE": [theirs]})
+        said = eyes.restore(every_device=True)
+        check("restore(every_device=True) pays both (#686)",
+              paid == [(mine, None), (theirs, "phone-cable")] and owed() == {}, (paid, owed()))
+
+        book({"emu-cable": [mine], "phone-cable": [theirs]})
+        eyes.restore()
+        check("a debt filed under a cable name still reaches its own hardware (#686)",
+              paid == [(mine, None)] and owed() == {"PHONE": [theirs]}, (paid, owed()))
+
+        attached = [("emu-cable", "M")]
+        for every in (False, True):
+            book({"PHONE": [theirs]})
+            said = eyes.restore(every_device=every)
+            check(f"an unattached device's debt is kept, every_device={every} (#686)",
+                  paid == [] and owed() == {"PHONE": [theirs]}
+                  and any("PHONE: not attached, debt kept" in line for line in said), (paid, said))
+
+        attached = [("emu-cable", "M"), ("phone-cable", "M")]
+        for argv, expected in ((["restore"], {"PHONE": [theirs]}), (["restore", "--all-devices"], {})):
+            book({"PHONE": [theirs]})
+            with contextlib.redirect_stdout(io.StringIO()):
+                code = eyes._main(argv)
+            check(f"the command line {argv} leaves {len(expected)} device(s) owed (#686)",
+                  code == 0 and owed() == expected, (code, owed()))
+        book({"PHONE": [theirs]})
+        with contextlib.redirect_stderr(io.StringIO()):
+            code = eyes._main(["restore", "--all"])
+        check("a mistyped restore option changes nothing (#686)",
+              code == 2 and owed() == {"PHONE": [theirs]}, (code, owed()))
+    finally:
+        for name, fn in originals.items():
+            setattr(eyes, name, fn)
+        eyes._STATE["serial"] = saved_serial
+        eyes._STATE["identities"].clear()
+        eyes._STATE["identities"].update(saved_ids)
 
 
 def test_issue_525_emulator_gaps():

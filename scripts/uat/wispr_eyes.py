@@ -2596,7 +2596,7 @@ def open_recorder(verify=True):
     # the one that matters most — this process being killed, or the laptop losing the phone's network
     # mid-take. Nothing in Python runs then.
     #
-    # A debt on disk does. `restore()` cancels any take this book still records, from ANY later session,
+    # A debt on disk does. `restore()` on that device cancels any take this book still records, from ANY later session,
     # so "a recording is running and nobody knows" stops being reachable rather than becoming rarer.
     # The named consequence for a fourth escape was to delete `check_recorder` and the speaker take suite (since deleted, #161);
     # that would not have fixed this, because the manual `with open_recorder()` block has the identical
@@ -4405,7 +4405,8 @@ def launch_emulator(avd=PLAY_AVD, restart=False, gpu=None):
         raise Blocked("gpu mode cannot be empty (expected e.g. 'host' or 'swiftshader_indirect')")
     if EMULATOR_SERIAL in attached:
         if _owed(EMULATOR_SERIAL):
-            raise Blocked(f"changes are still owed to {EMULATOR_SERIAL}; restore() before restarting it")
+            raise Blocked(f"changes are still owed to {EMULATOR_SERIAL}; run restore() with "
+                          f"WISPR_SERIAL={EMULATOR_SERIAL} before restarting it")
         _run([ADB, "-s", EMULATOR_SERIAL, "emu", "kill"], timeout=30)
         for _ in range(30):
             time.sleep(2)
@@ -5071,8 +5072,15 @@ def journal_mark():
         return {key: {tuple(entry) for entry in entries} for key, entries in book.items()}
 
 
-def restore(keep_frozen_threads=False, since=None):
-    """Put back everything this session changed, and say what.
+def restore(keep_frozen_threads=False, since=None, every_device=False):
+    """Put back what is owed to this Mac and to the selected device, and say what.
+
+    Another attached device's debts are KEPT and listed: another session may be using that device (#686).
+    `every_device=True` (command line `restore --all-devices`) pays every attached device, to clean up
+    after a session that died; use it only when no other session holds any of them.
+
+    A HOST debt (the Mac's volume or input) is paid whoever wrote it: `say()` and `say_into_emulator()`
+    hold the book's lock from the write to the settle, so one visible here outlived its own cleanup.
 
     `since` is a `journal_mark()` taken at the start of a run: debts already owed then belong to the caller
     (a switch it set before a batch of takes) and are kept, so a helper's cleanup cannot undo them (#607).
@@ -5089,7 +5097,7 @@ def restore(keep_frozen_threads=False, since=None):
     meantime. Deciding and settling have to be one indivisible act.
     """
     with _journal_locked():
-        return _restore_locked(keep_frozen_threads, since)
+        return _restore_locked(keep_frozen_threads, since, every_device)
 
 
 def _frozen_thread_debt(entry):
@@ -5102,8 +5110,8 @@ def _frozen_thread_debt(entry):
         return False
 
 
-def _restore_locked(keep_frozen_threads=False, since=None):
-    """Put back everything this session changed, and say what.
+def _restore_locked(keep_frozen_threads=False, since=None, every_device=False):
+    """The body of `restore()`; the caller holds the book's lock.
 
     An entry is removed ONLY after its restore was read back. A failure leaves it in the journal and
     raises, so the next call tries again rather than reporting a rollback that did not happen.
@@ -5115,10 +5123,10 @@ def _restore_locked(keep_frozen_threads=False, since=None):
     """
     _STATE["restored_for"] = None
     done = []
-    # The HOST book first, then this device's, then any OTHER device in the book that is attached right
-    # now. A debt owed to a device that is not attached cannot be verified, so it is reported and kept,
-    # never settled: an unverified restore is not a restore. The other attached devices are driven
-    # through `_as_serial`, so the selection this process made is untouched afterwards.
+    # The HOST book first, then this device's. Another device in the book is paid only with
+    # `every_device`. A debt owed to a device that is not attached cannot be verified, so it is reported
+    # and kept, never settled: an unverified restore is not a restore. The other attached devices are
+    # driven through `_as_serial`, so the selection this process made is untouched afterwards.
     selected = device()
     attached = [serial for serial, _ in devices()]
     # EVERY ATTACHED TRANSPORT IS RESOLVED TO ITS HARDWARE FIRST (#161 H7): debts filed under a cable's
@@ -5140,6 +5148,10 @@ def _restore_locked(keep_frozen_threads=False, since=None):
         scope = "host" if key == "host" else transport_for.get(key, selected)
         where = "" if key in ("host", selected_key) else f" on {scope} [{key}]"
         for entry in list(_owed(scope)):
+            if not every_device and key not in ("host", selected_key):
+                done.append(f"{entry[0]} kept, owed to another device (restore --all-devices pays it): "
+                            f"{entry[1]}{where}")
+                continue
             if since is not None and entry in since.get(key, ()):
                 done.append(f"{entry[0]} kept, owed before this run: {entry[1]}{where}")
                 continue
@@ -6096,7 +6108,7 @@ def _main(argv):
     if not argv or argv[0] in ("-h", "--help", "help"):
         print(__doc__)
         print("commands: devices look tree find tap tab nav open-app scan switches recorder "
-              "quiet logs take shot restore reconnect-reader downloads practice clipboard | "
+              "quiet logs take shot restore [--all-devices] reconnect-reader downloads practice clipboard | "
               "emulator: launch lock [pin] bouncer unlock mic on|off inject <pcm> "
               "dictate-emu <sentence> <expected_final> | insert <text> <expected_final>")
         return 0
@@ -6156,7 +6168,10 @@ def _main(argv):
         elif command == "shot":
             print(shot(rest[0] if rest else None))
         elif command == "restore":
-            lines = restore()
+            parsed = _parse_cli_args(rest, {"--all-devices"}, 0, 0, "restore [--all-devices]")
+            if parsed is None:
+                return 2
+            lines = restore(every_device="--all-devices" in parsed[0])
             print("\n".join(lines) if verbose or len(lines) > 3 else "; ".join(lines))
         elif command == "reconnect-reader":
             print(reconnect_reader())

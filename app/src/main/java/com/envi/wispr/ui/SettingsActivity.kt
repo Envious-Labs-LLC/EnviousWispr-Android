@@ -26,6 +26,7 @@ import com.envi.wispr.about.ReviewVisit
 import com.envi.wispr.about.isRatingVisit
 import com.envi.wispr.about.isUserOpen
 import com.envi.wispr.about.openedByHomeApp
+import com.envi.wispr.paste.AccessibilityPermission
 import com.envi.wispr.settings.AppPreferences
 import com.envi.wispr.telemetry.AnalyticsEvent
 import com.envi.wispr.telemetry.Telemetry
@@ -116,6 +117,12 @@ class SettingsActivity : ComponentActivity() {
         }.getOrElse { "Notices for the dictionary word reader are unavailable in this build." }
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) { polishViewModel.observeProcessingUpdates() }
+        }
+        // The accessibility shortcut can flip auto-paste with this screen still showing, so no resume follows (#622).
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                AccessibilityPermission.changes(applicationContext).collect { readinessViewModel.refreshPermissions() }
+            }
         }
         // A finished model work refreshes readiness while the activity is started (#255).
         lifecycleScope.launch {

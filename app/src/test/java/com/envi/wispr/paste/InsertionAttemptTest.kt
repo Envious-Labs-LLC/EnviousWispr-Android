@@ -60,8 +60,10 @@ class InsertionAttemptTest {
         /** The captured input session is still the pipe's live one; false models focus leaving the field. */
         var commitSessionLive: Boolean = true,
         var readCostMs: Long = 0L,
-        /** WhatsApp's empty compose box: the node reports this text, unflagged and with no caret, while the field is empty. */
+        /** WhatsApp's empty compose box: the node reports this text, unflagged, while the field is empty. */
         var emptyNodeText: String? = null,
+        /** The caret the node reports on [emptyNodeText]; null is a box never typed in. */
+        var emptyNodeCaret: EditorSelection? = null,
         /** The node, read after the write, shows this instead of the field (a node that disagrees with the connection). */
         var nodeAfterWrite: String? = null,
         /** The hint the node declares once it holds text (WhatsApp declares "Message" then). */
@@ -93,7 +95,7 @@ class InsertionAttemptTest {
                 return null
             }
             if (!present) return null
-            if (emptyNodeText != null && field.isNullOrEmpty()) return TargetState(EditorRead(emptyNodeText, false), null)
+            if (emptyNodeText != null && field.isNullOrEmpty()) return TargetState(EditorRead(emptyNodeText, false), emptyNodeCaret)
             return TargetState(EditorRead(field, hint), selection)
         }
 
@@ -216,7 +218,7 @@ class InsertionAttemptTest {
     private fun attempt(editor: FakeEditor, text: String = "and I will", deadline: Long = 2_500L) =
         InsertionAttempt(editor, text, smartInsertion = false, deadlineMs = deadline)
 
-    // ---- WhatsApp: an empty compose box whose node reports its placeholder as caret-less text ----------
+    // ---- WhatsApp: an empty compose box whose node reports its placeholder as plain text ----------
 
     private fun whatsApp(text: String, nodeAfterWrite: String? = null, declaredHint: String? = "Message"): Pair<FakeEditor, InsertionAttempt> {
         val editor = FakeEditor(field = "", commitEligible = true, emptyNodeText = "Message", nodeAfterWrite = nodeAfterWrite, declaredHint = declaredHint)
@@ -247,14 +249,59 @@ class InsertionAttemptTest {
         assertEquals("placeholder_not_declared_hint", attempt.observationRejection)
     }
 
-    @Test fun aCaretOnTheNodeKeepsItsTextAsTheBaseline() {
-        val editor = FakeEditor(field = "", commitEligible = true, emptyNodeText = "Message")
-        assertNull(AccessibilityInsertionRules.placeholderOf(EditorRead("Message", false), EditorSelection(7, 7), AccessibilityInsertionRules.SurroundingWindow("", "", "", 0)))
-        assertNull(AccessibilityInsertionRules.placeholderOf(EditorRead("Message", false), null, AccessibilityInsertionRules.SurroundingWindow("Hi", "", "", 0)))
-        assertNull(AccessibilityInsertionRules.placeholderOf(EditorRead("Message", false), null, AccessibilityInsertionRules.SurroundingWindow("", "", "", 5)))
-        assertNull(AccessibilityInsertionRules.placeholderOf(EditorRead("Message", true), null, AccessibilityInsertionRules.SurroundingWindow("", "", "", 0)))
-        assertEquals("Message", AccessibilityInsertionRules.placeholderOf(EditorRead("Message", false), null, AccessibilityInsertionRules.SurroundingWindow("", "", "", 0)))
-        assertEquals("", editor.field)
+    /** #589: a caret on the node does not make a prompt a draft; only the input connection says the box is empty. */
+    @Test fun onlyAnEmptyConnectionMakesTheNodeTextAPlaceholder() {
+        fun of(hintFlag: Boolean, window: AccessibilityInsertionRules.SurroundingWindow?) =
+            AccessibilityInsertionRules.placeholderOf(EditorRead("Message", hintFlag), window)
+        assertEquals("Message", of(false, AccessibilityInsertionRules.SurroundingWindow("", "", "", 0)))
+        assertNull(of(false, AccessibilityInsertionRules.SurroundingWindow("Hi", "", "", 0)))
+        assertNull(of(false, AccessibilityInsertionRules.SurroundingWindow("", "", "", 5)))
+        assertNull(of(true, AccessibilityInsertionRules.SurroundingWindow("", "", "", 0)))
+        assertNull(of(false, null))
+    }
+
+    /** A box just emptied: the node still reports a caret on [nodeText] while the connection is empty. */
+    private fun justEmptied(
+        text: String = "I spoke to Kairov today.",
+        nodeText: String = "Message",
+        nodeAfterWrite: String? = null,
+        smartInsertion: Boolean = false,
+    ): Pair<FakeEditor, InsertionAttempt> {
+        val editor = FakeEditor(field = "", commitEligible = true, emptyNodeText = nodeText,
+            emptyNodeCaret = EditorSelection(nodeText.length, nodeText.length),
+            nodeAfterWrite = nodeAfterWrite, declaredHint = "Message")
+        return editor to InsertionAttempt(editor, text, smartInsertion, deadlineMs = 2_500L, captureObservation = true)
+    }
+
+    /** #589: WhatsApp keeps a caret on its prompt for a few seconds after the box is emptied. */
+    @Test fun aBoxJustEmptiedIsStillObservedAsEmpty() {
+        val (_, attempt) = justEmptied()
+        assertTrue(attempt.tick() is InsertionAttempt.Tick.Verified)
+        val observation = checkNotNull(attempt.observation)
+        assertEquals("I spoke to Kairov today.", observation.text)
+        assertEquals(0, observation.start)
+    }
+
+    @Test fun aPromptWithACaretIsNotTreatedAsWordsBeforeTheSentence() {
+        val (editor, attempt) = justEmptied(text = "The blue kite is above the old bridge.", smartInsertion = true)
+        assertTrue(attempt.tick() is InsertionAttempt.Tick.Verified)
+        assertEquals("The blue kite is above the old bridge. ", editor.field)
+    }
+
+    @Test fun aDeletedDraftTheNodeStillShowsIsNotObserved() {
+        val (_, attempt) = justEmptied(nodeText = "See you at five")
+        assertTrue(attempt.tick() is InsertionAttempt.Tick.Verified)
+        assertNull(attempt.observation)
+        assertEquals("placeholder_not_declared_hint", attempt.observationRejection)
+    }
+
+    /** The connection says empty while the box holds real words: the node afterwards holds more than it read. */
+    @Test fun aConnectionWronglyEmptyOverRealTextIsNotObserved() {
+        val (_, attempt) = justEmptied(nodeText = "See you at five",
+            nodeAfterWrite = "See you at fiveI spoke to Kairov today.")
+        assertTrue(attempt.tick() is InsertionAttempt.Tick.Verified)
+        assertNull(attempt.observation)
+        assertEquals("node_disagrees_after_write", attempt.observationRejection)
     }
 
     // ---- #201: a sibling field in the same window holds input focus when the take stops ----------------

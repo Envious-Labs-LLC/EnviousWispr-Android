@@ -2,7 +2,14 @@ package com.envi.wispr.paste
 
 import android.content.ComponentName
 import android.content.Context
+import android.database.ContentObserver
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.conflate
 
 /**
  * The one reader of the Android permission fact for auto-paste.
@@ -25,6 +32,30 @@ internal object AccessibilityPermission {
             .map(String::trim)
             .any { it.equals(flattened, ignoreCase = true) || it.equals(flattenedShort, ignoreCase = true) }
     }
+
+    /**
+     * "Read [isGranted] again": emits on every write of the setting, and once on collection so a change made
+     * just before the observer registered is not missed (#622). Carries no value. A surface collects it only
+     * while it is visible; cancelling unregisters.
+     */
+    fun changes(context: Context): Flow<Unit> = callbackFlow {
+        val resolver = context.contentResolver
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                trySend(Unit)
+            }
+        }
+        // A refused registration leaves the screen as it was before #622: correct on the next resume.
+        runCatching {
+            resolver.registerContentObserver(
+                Settings.Secure.getUriFor(Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES),
+                false,
+                observer,
+            )
+        }
+        trySend(Unit)
+        awaitClose { runCatching { resolver.unregisterContentObserver(observer) } }
+    }.conflate()
 
     /**
      * Whether the user ENABLED any accessibility service other than ours (#611: such a user is never asked to rate).

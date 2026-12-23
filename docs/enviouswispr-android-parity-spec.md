@@ -8,7 +8,7 @@
 - Runtime rule: recording, transcription, text finalization, and insertion are the heart. Optional features must fail open to the last successful text.
 - Privacy rule: audio stays on the phone. Text reaches a cloud provider only when the user selects that provider and supplies their own key. Envious Labs receives metadata only.
 
-The initial Android proof targets one offline speech engine, one offline polish model, a small custom-word list, clipboard publication, and accessibility paste. This foundation is not implemented parity. Every requirement below is part of the parity target unless it is explicitly described as a platform mapping.
+The initial Android proof targets one offline speech engine, one offline polish model, a small custom-word list, clipboard publication, and accessibility paste. This foundation is not implemented parity. Every requirement below is part of the parity target unless it is explicitly described as a platform mapping or marked decided against.
 
 ## 1. Setup and app shell
 

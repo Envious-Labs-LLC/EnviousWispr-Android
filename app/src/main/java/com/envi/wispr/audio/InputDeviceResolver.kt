@@ -37,7 +37,7 @@ internal object InputDeviceResolver {
     /**
      * Never picked by Auto, always offered in the explicit list. A hearing aid's microphone is not what a
      * person dictating expects to speak into, and a broadcast source is not a microphone at all. A watch
-     * that exposes a SCO microphone cannot be told apart by type; the explicit list is the escape.
+     * cannot be told apart by type, so [isAutoWatch] reads its name.
      */
     private val EXCLUDED_FROM_AUTO = setOf(
         AudioDeviceInfo.TYPE_HEARING_AID,
@@ -95,12 +95,19 @@ internal object InputDeviceResolver {
         inputs.filter(::isMicrophone).distinctBy { it.type to it.name }
 
     private fun auto(sources: List<InputDeviceCandidate>, allowBluetooth: Boolean): InputDeviceCandidate? {
-        val eligible = sources.filter { it.type !in EXCLUDED_FROM_AUTO }
+        val eligible = sources.filter { it.type !in EXCLUDED_FROM_AUTO && !isAutoWatch(it) }
         firstOfTypes(eligible, WIRED_OR_USB)?.let { return it }
         if (allowBluetooth) firstOfTypes(eligible, BLUETOOTH)?.let { return it }
         eligible.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC }?.let { return it }
         return null
     }
+
+    /**
+     * A watch offers a Bluetooth microphone the phone does not route calls to, so choosing it ends in a
+     * refused start (#656). Only Bluetooth inputs are name-matched. An explicit pick is still honoured.
+     */
+    private fun isAutoWatch(candidate: InputDeviceCandidate): Boolean =
+        needsBluetoothRoute(candidate) && EarbudFamily.isWatch(candidate.name)
 
     private fun firstOfTypes(sources: List<InputDeviceCandidate>, types: IntArray): InputDeviceCandidate? {
         for (type in types) sources.firstOrNull { it.type == type }?.let { return it }

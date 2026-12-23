@@ -393,6 +393,32 @@ class DeterministicCleanupTest {
         assertEquals("uh ".repeat(30).trim(), lossy.text)
     }
 
+    /** Product Outcome: a spoken "and" goes missing before an amount when these rows fail (#674). */
+    @Test fun aSpokenAndBeforeANumberIsKept() {
+        listOf(
+            "I have a coupon and 20 percent off" to "I have a coupon and 20% off",
+            "He gave me a card and five dollars" to "He gave me a card and $5",
+            "and five dollars more" to "and $5 more",
+            "five dollars and ten dollars" to "$5 and $10",
+            "cats and fifteen percent" to "cats and 15%",
+            "and fifty thousand dollars" to "and $50,000",
+            "and three point five miles" to "and 3.5 miles",
+            "and twenty first" to "and 21st",
+            "March third and five people came" to "March third and five people came",
+            "and five to ten people" to "and 5-10 people",
+            "a photo and five by seven frame" to "a photo and 5 by 7 frame",
+        ).forEach { (spoken, delivered) -> assertEquals(spoken, delivered, clean(spoken)) }
+    }
+
+    /** Product Outcome: "and" inside a number or a spoken time stops counting when these rows fail (#674). */
+    @Test fun anAndInsideANumberOrATimeStillCounts() {
+        listOf(
+            "a hundred and five dollars" to "$105",
+            "two dollars and fifty cents" to "$2.50",
+            "Set the alarm for five and ten p m" to "Set the alarm for 5:10 PM",
+        ).forEach { (spoken, delivered) -> assertEquals(spoken, delivered, clean(spoken)) }
+    }
+
     private fun clean(input: String): String = DeterministicCleanup.apply(
         input,
         CleanupOptions(spokenPunctuation = true),

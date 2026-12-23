@@ -366,12 +366,6 @@ internal object VocabularyTransfer {
     }
 }
 
-internal object AliasSuggestions {
-    fun suggest(spelling: String): List<String> = spelling.trim().split(Regex("(?<=[a-z])(?=[A-Z])|\\s+|[-_]")).filter { it.length >= 2 }.distinct().take(5)
-}
-
-internal data class VocabularyPack(val id: String, val name: String, val terms: List<CustomTerm>, val enabled: Boolean = false)
-
 internal object QuickAddRanking {
     fun rank(query: String, terms: List<CustomTerm>): List<CustomTerm> = terms.sortedWith(compareByDescending<CustomTerm> { it.spelling.equals(query, true) }.thenByDescending { it.spelling.startsWith(query, true) }.thenByDescending { it.usageCount }.thenByDescending { it.priority })
 }

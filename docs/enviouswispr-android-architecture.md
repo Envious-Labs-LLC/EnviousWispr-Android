@@ -125,7 +125,7 @@ The current AIDL services remain usable during migration. Their contracts move b
 |---|---|
 | Settings and onboarding progress | Proto DataStore |
 | Transcript history and recovery metadata | Room |
-| Structured custom terms and vocabulary packs | Room |
+| Structured custom terms | Room |
 | Provider secrets | Android Keystore-backed encrypted storage |
 | Model catalog | Versioned manifest bundled with the app |
 | Model installation state | Verified app-private files plus Room metadata |

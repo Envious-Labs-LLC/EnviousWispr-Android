@@ -88,12 +88,12 @@ The initial Android proof targets one offline speech engine, one offline polish 
 | PAR-047 | Enable or disable custom-word correction | Master switch applied per recording |
 | PAR-048 | Add, edit, delete, search, and bulk-delete terms | Structured local vocabulary database and Compose editor |
 | PAR-049 | Store exact spelling, aliases, category, priority, force-replace, and case sensitivity | Full custom-term schema, not a string-only list |
-| PAR-050 | Suggest useful spoken aliases | Offline suggestion service with review before saving |
+| PAR-050 | Suggest useful spoken aliases | Decided against 2026-12-22 (#31), revisit if users ask |
 | PAR-051 | Show usage frequency | Per-term use count in the term list |
 | PAR-052 | Import names from Contacts with preview and confirmation | Android Contacts permission, add-only preview, re-scan, remove-imported, and optional launch sync |
 | PAR-053 | Import vocabulary from files, pasted text, and supported rival exports | One import flow with source detection, limits, collision review, and atomic commit |
 | PAR-054 | Export user-authored terms for backup and migration | Share-sheet export using the versioned transfer format |
-| PAR-055 | Install, inspect, search, enable, and disable vocabulary packs | Pack catalog and detail sheets with spoken variants |
+| PAR-055 | Install, inspect, search, enable, and disable vocabulary packs | Decided against 2026-12-22 (#31), revisit if users ask |
 | PAR-056 | Add a selected word from another app | Quick Add ranking, search, confirmation, clipboard fallback, and clipboard restoration |
 | PAR-057 | Keep concurrent vocabulary writes safe | Transactional database mutations and cross-process invalidation |
 

@@ -2353,6 +2353,44 @@ def _dictation(what):
     _STATE["tree"] = None
 
 
+_INPUT_COUNT = re.compile(r"\s*Inputs \((\d+)\):")
+_INPUT_PORT = re.compile(r"\s*\d+\. Port ID: \d+;.*I/O handle: \d+")
+_CLIENT_COUNT = re.compile(r"\s*AudioRecord Clients \((\d+)\):")
+_CLIENT = re.compile(r"\s*\d+\. Port ID: \d+; Session ID: \d+; uid (\d+); State: (Active|Inactive)")
+
+
+def _audio_server_has_us_recording():
+    """Whether the audio policy service lists this app as an active recorder; `Blocked` when unreadable.
+
+    `dumpsys media.audio_policy` has one `Inputs (N):` list: N open inputs, each with its recording
+    clients by uid and state. It ends at the `Total Effects CPU:` line. Every count must match what is
+    listed, because a list read half way looks like an empty one, and empty means the microphone is free.
+    `dumpsys audio` is not used: One UI prints no list of active recorders there (#589, read on the S26).
+    """
+    unknown = Blocked(
+        "the log holds neither the start nor the end of a take, and Android's list of active recorders "
+        "could not be read, so whether the microphone is open cannot be told."
+    )
+    uid = re.search(rf"^package:{re.escape(PACKAGE)} uid:(\d+)\s*$",
+                    _adb(f"cmd package list packages -U {PACKAGE}")[1], re.M)
+    lines = _adb("dumpsys media.audio_policy", timeout=90)[1].splitlines()
+    heads = [(i, m) for i, m in ((i, _INPUT_COUNT.fullmatch(line)) for i, line in enumerate(lines)) if m]
+    if not uid or len(heads) != 1:
+        raise unknown
+    start, inputs = heads[0][0] + 1, int(heads[0][1][1])
+    end = next((i for i in range(start, len(lines)) if "Total Effects CPU:" in lines[i]), None)
+    if end is None:
+        raise unknown
+    body = lines[start:end]
+    ports = sum(1 for line in body if _INPUT_PORT.fullmatch(line))
+    counts = [int(m[1]) for m in map(_CLIENT_COUNT.fullmatch, body) if m]
+    clients = [m for m in map(_CLIENT.fullmatch, body) if m]
+    if ports != inputs or len(counts) != inputs or len(clients) != sum(counts):
+        raise unknown
+    # The app id, not the whole uid: the same app under a second Android user is still this app.
+    return any(m[2] == "Active" and int(m[1]) % 100000 == int(uid[1]) % 100000 for m in clients)
+
+
 def recording():
     """Is a dictation live RIGHT NOW, read from the two lines the capture itself writes.
 
@@ -2365,8 +2403,8 @@ def recording():
     two seconds after the log had already recorded `recording_stop`. A plausible number about the wrong
     thing (`validation-discipline.md`, plausible-value traps).
 
-    Answers False when the log holds neither line, which is the honest reading of "nothing has started
-    a take since the log was last cleared".
+    When the log holds neither line (a fresh update, a cleared or rotated log), Android's audio policy
+    service is asked instead (`_audio_server_has_us_recording`). The log stays the first witness.
     """
     text = logs(lines=600)
     last_start = last_stop = -1
@@ -2377,12 +2415,8 @@ def recording():
             last_stop = index
     if last_start < 0 and last_stop < 0:
         # NEITHER LINE IS THERE, which is not "no take is running". It is what a cleared log looks like,
-        # and what a take whose start scrolled out of the window looks like, and answering False sends a
-        # caller away believing the microphone is closed.
-        raise Blocked(
-            "the log holds neither the start nor the end of a take, so whether the microphone is open "
-            "cannot be read. Clear the log before the take you mean to measure."
-        )
+        # and what a take whose start scrolled out of the window looks like (#589).
+        return _audio_server_has_us_recording()
     return last_start > last_stop
 
 

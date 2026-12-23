@@ -2888,6 +2888,7 @@ Group main:
     test_issue_440_uat_reliability()
     test_issue_607_restore_since_keeps_caller_debts()
     test_issue_686_restore_leaves_other_devices_alone()
+    test_issue_589_recording_asks_the_audio_server_when_the_log_is_silent()
 
     # ---- #384: a duplicate wireless connection has a space inside its serial --------------------------
     devices_original_run = eyes._run
@@ -3017,6 +3018,64 @@ def test_issue_686_restore_leaves_other_devices_alone():
         eyes._STATE["serial"] = saved_serial
         eyes._STATE["identities"].clear()
         eyes._STATE["identities"].update(saved_ids)
+
+
+def test_issue_589_recording_asks_the_audio_server_when_the_log_is_silent():
+    """#589: with no take line in the log, the audio policy's input list answers True, False or Blocked."""
+    def client(uid, state="Active", n=1):
+        return f"      {n}. Port ID: {15 + n}; Session ID: 73; uid {uid}; State: {state}"
+
+    def port(*clients, count=None, n=1):
+        return [f"  {n}. Port ID: {n + 14}; 0x0000 (AUDIO_INPUT_FLAG_NONE); I/O handle: {45 + n}",
+                "     AUDIO_FORMAT_PCM_16_BIT; 16000; Channel mask: 0x10",
+                "     Devices: AUDIO_DEVICE_IN_BUILTIN_MIC, @:bottom",
+                f"     AudioRecord Clients ({len(clients) if count is None else count}):", *clients]
+
+    def dump(*ports, inputs=None, end=" Total Effects CPU: 0.000000 MIPS"):
+        total = sum(1 for p in ports if "I/O handle" in p) if inputs is None else inputs
+        return "\n".join([" Outputs (1):", client(10214), f" Inputs ({total}):", *ports, "", end,
+                          " Audio Patches (3):"])
+
+    saved = eyes._adb, eyes.logs
+    audio, package = [""], ["package:com.envi.wispr.test uid:10217\npackage:com.envi.wispr uid:10214\n"]
+    try:
+        eyes._adb = lambda command, timeout=60, check=True, serial=None: (
+            0, package[0] if command.startswith("cmd package list") else audio[0])
+        eyes.logs = lambda pattern=None, lines=200: ""
+
+        def answer(text):
+            audio[0] = text
+            try:
+                return eyes.recording()
+            except eyes.Blocked:
+                return "blocked"
+
+        for name, text, expected in (
+            ("our app active", dump(*port(client(10214))), True),
+            ("our app active on a second input", dump(*port(client(10421)), *port(client(10214), n=2)), True),
+            ("our app under a second Android user", dump(*port(client(1010214))), True),
+            ("nothing recording", dump(), False),
+            ("only another app", dump(*port(client(10421))), False),
+            ("only our test package", dump(*port(client(10217))), False),
+            ("our app listed but inactive", dump(*port(client(10214, "Inactive"))), False),
+            ("no input list", " Outputs (0):\n Total Effects CPU: 0.000000 MIPS", "blocked"),
+            ("empty answer", "", "blocked"),
+            ("cut off before the end mark", dump(*port(client(10214)), end=""), "blocked"),
+            ("an input missing from the list", dump(inputs=1), "blocked"),
+            ("a client missing from its input", dump(*port(count=1)), "blocked"),
+            ("a state of another kind", dump(*port(client(10214, "Starting"))), "blocked"),
+        ):
+            got = answer(text)
+            check(f"recording() with a silent log, {name} (#589)", got == expected, got)
+
+        package[0] = ""
+        check("recording() is blocked when the app's uid cannot be read (#589)",
+              answer(dump(*port(client(10214)))) == "blocked")
+        eyes.logs = lambda pattern=None, lines=200: "I/AudioCapture: recording_stop [+2ms]"
+        check("a log that saw the take stays the first witness (#589)",
+              answer(dump(*port(client(10214)))) is False)
+    finally:
+        eyes._adb, eyes.logs = saved
 
 
 def test_issue_525_emulator_gaps():

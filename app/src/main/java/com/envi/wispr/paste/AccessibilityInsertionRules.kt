@@ -38,7 +38,7 @@ internal object AccessibilityInsertionRules {
     data class EditorRead(
         val text: String?,
         val isShowingHintText: Boolean,
-        /** The field's declared hint; read only to confirm a caret-less placeholder after a write ([placeholderOf]). */
+        /** The field's declared hint; read only to confirm a placeholder after a write ([placeholderOf]). */
         val hintText: String? = null,
     )
 
@@ -141,23 +141,24 @@ internal object AccessibilityInsertionRules {
     fun observableEditorText(text: CharSequence?, isShowingHintText: Boolean): String =
         if (isShowingHintText) "" else text?.toString().orEmpty()
 
-    /** The baseline a pre-write read establishes: `""` for a hint, the text otherwise, null when unread. */
     /**
      * The node text that is only the placeholder of an empty field, or null. WhatsApp's empty compose box puts
      * "Message" in the node's text with neither the hint flag nor a declared hint (build 339, read on the S26),
-     * so its baseline never matched and no edit there was ever watched. What marks it: the node reports no caret
-     * at all (real text in that box always reports one), and the input connection, read at the same write,
-     * reports an empty document from its start. Both must hold, and after the write the node must declare that
-     * same text as its hint (WhatsApp does, once the box holds text); real draft text is never its field's hint.
-     * It only lets [windowObservation] watch an edit there; delivery keeps judging against the node's text.
+     * so its baseline never matched and no edit there was ever watched. The mark is the input connection, read at
+     * the same write, reporting an empty document from its start. The node's caret says nothing either way: for a
+     * few seconds after the box is emptied WhatsApp reports one on the prompt (#589, build 399). After the write
+     * the node must hold what the connection read and declare that same text as its hint (WhatsApp does, once the
+     * box holds text); real draft text is never its field's hint. It only lets [windowObservation] watch an edit
+     * there; delivery keeps judging against the node's text.
      */
-    fun placeholderOf(read: EditorRead, selection: EditorSelection?, window: SurroundingWindow?): String? {
-        if (read.isShowingHintText || selection != null || window == null) return null
+    fun placeholderOf(read: EditorRead, window: SurroundingWindow?): String? {
+        if (read.isShowingHintText || window == null) return null
         val text = read.text?.takeIf { it.isNotEmpty() } ?: return null
         val empty = window.atDocumentStart && window.before.isEmpty() && window.selected.isEmpty() && window.after.isEmpty()
         return if (empty) text else null
     }
 
+    /** The baseline a pre-write read establishes: `""` for a hint, the text otherwise, null when unread. */
     fun baseline(read: EditorRead): String? = if (read.isShowingHintText) "" else read.text
 
     /**

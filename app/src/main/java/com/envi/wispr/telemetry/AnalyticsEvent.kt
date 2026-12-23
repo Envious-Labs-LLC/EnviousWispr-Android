@@ -176,6 +176,7 @@ internal sealed class AnalyticsEvent(val name: String) {
             "earbud_reset" to earbuds?.resetDone,
             "earbud_route" to earbuds?.route?.name?.lowercase(),
             "earbuds_left" to earbuds?.left,
+            "earbud_wait_peak" to earbuds?.waitPeak?.name?.lowercase(),
         ) + localPolishProperties(polishDiagnostics, polishWaitMs, deviceTier)
     }
 

@@ -311,6 +311,7 @@ internal class TakeRoute(
             resetDone = resetDone,
             route = effective.currentKind,
             left = sinkGone,
+            waitPeak = if (gate.state == LiveGate.State.FORCED) WaitPeak.of(gate.waitPeak) else null,
         )
     }
 

@@ -76,7 +76,7 @@ registration) and unregisters on close. `SettingsActivity` collects it under
 emulator, with a probe logging each callback beside the permission read:
 - The settings observer fired on every write of the setting, before any other signal, and the read inside it
   matched the new value.
-- `AccessibilityManager.addAccessibilityServicesStateChangeListener` (external, API 33) fired 0 to 45 ms
+- `addAccessibilityServicesStateChangeListener` (external) on `AccessibilityManager`, API 33, fired 0 to 45 ms
   later, and again on connect. Its documented subject is service info changes, not this setting.
 The observer is chosen: it watches the exact value `isGranted` reads. The listener's extra connect callback
 is already covered by the pushed bound state.

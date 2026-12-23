@@ -45,6 +45,7 @@ internal object PayloadSanitizer {
         // #656: which kind of earbuds a take asked for and how the link behaved; never their name.
         "earbud_family", "earbud_link", "earbud_request", "earbud_audio_mode", "earbud_other_recorder",
         "earbud_comm_device", "earbud_reset", "earbud_route", "earbuds_left",
+        "earbud_wait_peak",
         "settings_fallback",
         // #258: the pre-capture chain, ms since the owner accepted the start command.
         "settings_answer_ms", "matcher_ready_ms", "policy_loaded_ms", "admission_observed_ms", "bind_requested_ms",

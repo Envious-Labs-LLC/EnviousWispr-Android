@@ -7,6 +7,7 @@ import com.envi.wispr.audio.EarbudFacts
 import com.envi.wispr.audio.EarbudFamily
 import com.envi.wispr.audio.EarbudLink
 import com.envi.wispr.audio.EarbudRequest
+import com.envi.wispr.audio.WaitPeak
 import com.envi.wispr.audio.InputRouteKind
 import com.envi.wispr.audio.InputRouteReason
 import com.envi.wispr.models.ModelManifest
@@ -111,7 +112,7 @@ class TakeFactsTest {
         recorder.earbuds(
             EarbudFacts(
                 EarbudFamily.AIRPODS_PRO, EarbudLink.CLASSIC, EarbudRequest.ACCEPTED, AudioModeKind.IN_CALL, true,
-                CommDeviceKind.PHONE, true, InputRouteKind.PHONE, false,
+                CommDeviceKind.PHONE, true, InputRouteKind.PHONE, false, WaitPeak.ZERO,
             ),
         )
         assertEquals(
@@ -120,6 +121,7 @@ class TakeFactsTest {
                 "earbud_family" to "airpods_pro", "earbud_link" to "classic", "earbud_request" to "accepted",
                 "earbud_audio_mode" to "in_call", "earbud_other_recorder" to true, "earbud_comm_device" to "phone",
                 "earbud_reset" to true, "earbud_route" to "phone", "earbuds_left" to false,
+                "earbud_wait_peak" to "zero",
             ),
             facts.terminal(TerminalReason.CAPTURE_START_EARBUDS_REFUSED).properties().filterValues { it != null },
         )

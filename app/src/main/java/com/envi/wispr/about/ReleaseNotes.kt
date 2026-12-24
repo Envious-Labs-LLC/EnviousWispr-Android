@@ -50,10 +50,10 @@ internal object ReleaseNotes {
             version = "0.5.5",
             date = "December 2026",
             lines = listOf(
-                "Continuing a sentence starts in lowercase in 12 languages, keeping names and Dictionary words capitalized.",
-                "Longer English emails with a greeting or sign-off format automatically with S1-mini.",
-                "With Spoken punctuation on, spoken brackets, quotes and symbols work in English; number lists stay separate and \"and\" stays before prices.",
-                "Casual mode adds a period between back-to-back dictations, Auto mic skips watch mics, and WhatsApp learning works after clearing the box.",
+                "Smart insertion can lowercase sentence continuations in 12 languages and checks Dictionary spellings.",
+                "S1-mini can format English dictations of 20+ words with a greeting or sign-off in Automatic context.",
+                "Spoken punctuation adds English brackets, quotes and symbols. English cleanup better preserves number lists and \"and\" before prices.",
+                "Casual mode can add a period between takes in the same field. Auto mic skips recognized watches. Fixed edit learning after clearing WhatsApp drafts.",
             ),
         ),
         ReleaseNote(

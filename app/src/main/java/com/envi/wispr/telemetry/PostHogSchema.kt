@@ -153,6 +153,7 @@ internal object PostHogSchema {
         AutoPasteLaunchFacts.PREVIOUS_EXIT_AGE to ValueRule.Closed(AutoPasteLaunchFacts.AGES),
         AutoPasteLaunchFacts.STANDBY_BUCKET to ValueRule.Closed(AutoPasteLaunchFacts.BUCKETS),
         "referral_status" to ValueRule.Closed(InstallReferral.Status.entries.map { it.wire }.toSet()),
+        "referral_reason" to ValueRule.Closed(InstallReferral.Reason.entries.map { it.wire }.toSet()),
         "referral_source" to ValueRule.Shaped(InstallReferral.LABEL),
         "referral_medium" to ValueRule.Shaped(InstallReferral.LABEL),
         "referral_campaign" to ValueRule.Shaped(InstallReferral.LABEL),

@@ -40,6 +40,7 @@ The event is install_referrer.received, with the app/environment/version and ins
 | Field | Meaning |
 |---|---|
 | referral_status | tagged, unattributed, or invalid |
+| referral_reason | Closed reason code: `empty`, `no_utm_keys`, or `play_not_set` when unattributed; `optional_dropped` when valid source/medium survived an invalid optional campaign or content label; `raw_too_long`, `has_fragment`, `malformed_encoding`, `duplicate_key`, `value_empty`, `value_too_long`, `value_charset`, or `value_redacted` when invalid. Absent on clean tagged rows. |
 | referral_source | Publisher-supplied source label, such as reddit |
 | referral_medium | Publisher-supplied channel label, such as social |
 | referral_campaign | Campaign label |
@@ -47,9 +48,9 @@ The event is install_referrer.received, with the app/environment/version and ins
 | referral_click_s | Positive Play server click timestamp, seconds since epoch, when available |
 | referral_install_s | Positive Play server install-start timestamp, seconds since epoch, when available |
 
-Missing attribution stays unknown. The app does not invent direct/organic attribution. A returned google-play/organic label is preserved as supplied by Play, not inferred. The install-start timestamp is not a completed download or first-open timestamp.
+Missing attribution stays unknown. The app does not invent direct/organic attribution. A returned google-play/organic label is preserved as supplied by Play, not inferred. Exact decoded `(not set)` values are treated as absent (yielding `unattributed` with `referral_reason = play_not_set` when no other selected tag is present, or keeping valid sibling tags in mixed snapshots). Unencoded noise in ignored keys (such as `utm_term` or ad click IDs) no longer breaks valid selected tags. If `utm_source` or `utm_medium` is valid and an optional `utm_campaign` or `utm_content` fails validation, the invalid optional label is dropped and `referral_reason = optional_dropped` is recorded; invalid, duplicate, or redacted `utm_source`/`utm_medium`, hyphenated UUIDs, raw `#`, or raw strings over 4096 characters fail closed as `invalid`. The install-start timestamp is not a completed download or first-open timestamp.
 
-Existing installations receive one lookup after updating into this feature. Google retains referral information for up to 90 days. That backfill is **not a new installation**. Successful lookups, including unattributed/invalid responses, are remembered; unavailable services retry at a later process start, without polling. An unsupported service is remembered without a snapshot. Updates preserve the marker; uninstall/data clearing can create a new installation identity.
+Existing installations receive one lookup after updating into this feature. Google retains referral information for up to 90 days. That backfill is **not a new installation**. Previously handled installations (including older rows recorded as `invalid`) do not re-query Play after updating to a newer parser; compare `referral_reason` and `(not set)` impact on new-build cohorts filtered by `app_build`. Successful lookups, including unattributed/invalid responses, are remembered; unavailable services retry at a later process start, without polling. An unsupported service is remembered without a snapshot. Updates preserve the marker; uninstall/data clearing can create a new installation identity.
 
 Delivery uses existing best-effort analytics. A process killed around capture/marker persistence can lose or repeat a snapshot. Count distinct installation IDs, never raw event totals. Source labels do not certify external customers.
 

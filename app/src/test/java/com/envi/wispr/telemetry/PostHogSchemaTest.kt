@@ -62,7 +62,7 @@ class PostHogSchemaTest {
         assertEquals("the two lists are disjoint", emptySet<String>(), numberOrBooleanKeys intersect ruled)
         assertEquals("every rule is for an allowed key", emptySet<String>(), ruled - PayloadSanitizer.allowedKeys)
         assertEquals("every allowed key is one or the other", PayloadSanitizer.allowedKeys, numberOrBooleanKeys + ruled)
-        assertEquals(141, PayloadSanitizer.allowedKeys.size)
+        assertEquals(142, PayloadSanitizer.allowedKeys.size)
         assertEquals(53, numberOrBooleanKeys.size)
     }
 
@@ -106,11 +106,11 @@ class PostHogSchemaTest {
             PayloadSanitizer.sanitizeProperties(row.properties()),
         )
         assertEquals(
-            mapOf("referral_status" to "unattributed"),
+            mapOf("referral_status" to "unattributed", "referral_reason" to "empty"),
             PayloadSanitizer.sanitizeProperties(AnalyticsEvent.InstallReferrerReceived(InstallReferral.parse(""), 0L, -1L).properties()),
         )
         assertEquals(
-            mapOf("referral_status" to "unattributed"),
+            mapOf("referral_status" to "unattributed", "referral_reason" to "no_utm_keys"),
             PayloadSanitizer.sanitizeProperties(AnalyticsEvent.InstallReferrerReceived(InstallReferral.parse("gclid=secret&utm_term=private"), null, null).properties()),
         )
         assertEquals(emptyMap<String, Any>(), PayloadSanitizer.sanitizeProperties(mapOf("install_referrer" to "utm_source=reddit", "gclid" to "secret")))
@@ -120,18 +120,86 @@ class PostHogSchemaTest {
     @Test
     fun ambiguousMalformedOrUnsafePlayLabelsNeverBecomeAttribution() {
         val invalid = listOf(
-            "utm_source=reddit&utm_source=youtube", "utm_source=reddit&utm_%73ource=youtube",
-            "utm_source=%ZZ", "utm_source=hello+there", "utm_source=someone%40example.com",
-            "utm_source=https%3A%2F%2Fexample.com", "utm_source=reddit#private", "utm_source=",
-            "utm_source=sk-abcdefghijklmnop12345678", "utm_source=" + "a".repeat(65),
-            "utm_source=%E6%B5%8B%E8%AF%95", "unknown=" + "x".repeat(4096),
+            "utm_source=reddit&utm_source=youtube" to "duplicate_key",
+            "utm_source=reddit&utm_%73ource=youtube" to "duplicate_key",
+            "utm_source=%ZZ" to "malformed_encoding",
+            "utm_source=hello+there" to "value_charset",
+            "utm_source=someone%40example.com" to "value_charset",
+            "utm_source=https%3A%2F%2Fexample.com" to "value_charset",
+            "utm_source=reddit#private" to "has_fragment",
+            "utm_source=" to "value_empty",
+            "utm_source=sk-abcdefghijklmnop12345678" to "value_redacted",
+            "utm_source=" + "a".repeat(65) to "value_too_long",
+            "utm_source=%E6%B5%8B%E8%AF%95" to "value_charset",
+            "unknown=" + "x".repeat(4096) to "raw_too_long",
+            "utm_source=550e8400-e29b-41d4-a716-446655440000" to "value_redacted",
+            "utm_campaign=post/1" to "value_charset",
         )
-        for (raw in invalid) {
+        for ((raw, expectedReason) in invalid) {
             val event = AnalyticsEvent.InstallReferrerReceived(InstallReferral.parse(raw), null, null)
-            assertEquals("input must be rejected", mapOf("referral_status" to "invalid"), PayloadSanitizer.sanitizeProperties(event.properties()))
+            assertEquals(
+                "input must be rejected: $raw",
+                mapOf("referral_status" to "invalid", "referral_reason" to expectedReason),
+                PayloadSanitizer.sanitizeProperties(event.properties()),
+            )
         }
         assertEquals("z".repeat(64), InstallReferral.parse("utm_source=" + "z".repeat(64)).source)
         assertEquals("google-play", InstallReferral.parse("utm_source=google-play&utm_medium=organic").source)
+    }
+
+    @Test
+    fun playReferralHandlesPlayNotSetIgnoredNoiseAndPartialOptionalDrops() {
+        assertEquals(
+            mapOf("referral_status" to "unattributed", "referral_reason" to "play_not_set"),
+            PayloadSanitizer.sanitizeProperties(
+                AnalyticsEvent.InstallReferrerReceived(InstallReferral.parse("utm_source=(not%20set)&utm_medium=(not%20set)"), null, null).properties(),
+            ),
+        )
+        assertEquals(
+            mapOf("referral_status" to "unattributed", "referral_reason" to "play_not_set"),
+            PayloadSanitizer.sanitizeProperties(
+                AnalyticsEvent.InstallReferrerReceived(InstallReferral.parse("utm_source=(not set)&utm_medium=(not set)"), null, null).properties(),
+            ),
+        )
+        assertEquals(
+            mapOf("referral_status" to "tagged", "referral_source" to "google-play"),
+            PayloadSanitizer.sanitizeProperties(
+                AnalyticsEvent.InstallReferrerReceived(InstallReferral.parse("utm_source=google-play&utm_medium=(not%20set)"), null, null).properties(),
+            ),
+        )
+        assertEquals(
+            mapOf("referral_status" to "tagged", "referral_source" to "reddit", "referral_medium" to "social"),
+            PayloadSanitizer.sanitizeProperties(
+                AnalyticsEvent.InstallReferrerReceived(InstallReferral.parse("utm_source=reddit&utm_medium=social&utm_term=voice to text|free%ZZ"), null, null).properties(),
+            ),
+        )
+        assertEquals(
+            mapOf("referral_status" to "tagged", "referral_source" to "reddit", "referral_medium" to "social", "referral_reason" to "optional_dropped"),
+            PayloadSanitizer.sanitizeProperties(
+                AnalyticsEvent.InstallReferrerReceived(InstallReferral.parse("utm_source=reddit&utm_medium=social&utm_content=post/1"), null, null).properties(),
+            ),
+        )
+        assertEquals(
+            mapOf("referral_status" to "tagged", "referral_source" to "reddit", "referral_medium" to "social", "referral_reason" to "optional_dropped"),
+            PayloadSanitizer.sanitizeProperties(
+                AnalyticsEvent.InstallReferrerReceived(InstallReferral.parse("utm_source=reddit&utm_medium=social&utm_campaign=" + "a".repeat(65)), null, null).properties(),
+            ),
+        )
+        assertEquals(
+            mapOf("referral_status" to "tagged", "referral_source" to "reddit", "referral_reason" to "optional_dropped"),
+            PayloadSanitizer.sanitizeProperties(
+                AnalyticsEvent.InstallReferrerReceived(InstallReferral.parse("utm_source=reddit&utm_content=550e8400-e29b-41d4-a716-446655440000"), null, null).properties(),
+            ),
+        )
+        assertEquals(
+            mapOf("referral_status" to "invalid", "referral_reason" to "duplicate_key"),
+            PayloadSanitizer.sanitizeProperties(
+                AnalyticsEvent.InstallReferrerReceived(InstallReferral.parse("utm_source=(not%20set)&utm_%73ource=(not%20set)"), null, null).properties(),
+            ),
+        )
+        for (reason in InstallReferral.Reason.entries) {
+            assertKept("referral_reason", reason.wire)
+        }
     }
 
     @Test

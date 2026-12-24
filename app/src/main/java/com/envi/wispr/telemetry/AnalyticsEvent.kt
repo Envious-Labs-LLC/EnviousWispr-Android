@@ -81,6 +81,7 @@ internal sealed class AnalyticsEvent(val name: String) {
     ) : AnalyticsEvent("install_referrer.received") {
         override fun properties(): Map<String, Any?> = mapOf(
             "referral_status" to referral.status.wire,
+            "referral_reason" to referral.reason?.wire,
             "referral_source" to referral.source,
             "referral_medium" to referral.medium,
             "referral_campaign" to referral.campaign,

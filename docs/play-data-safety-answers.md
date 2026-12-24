@@ -19,6 +19,7 @@ Automatic reports exclude audio, dictated words, entered names, file contents an
 The referral-tracking candidate also reports bounded publisher campaign labels (source, medium,
 campaign and placement) and available Google Play server click/install-start times through the same
 PostHog analytics path. It does not send the raw referral string, search terms or advertising click IDs.
+Earbud connection diagnostics may include a three-level peak microphone loudness bucket from the wait. Play referral diagnostics may include a fixed reason code describing the parser result.
 This describes the candidate's behavior, not a new Console submission or confirmed public availability.
 Voluntary feedback separately sends the chosen message, optional reply email and previewed diagnostics
 to Envious Labs via Sentry. Do not describe all outbound data as content-free.

@@ -47,6 +47,16 @@ internal object ReleaseNotes {
 
     val entries: List<ReleaseNote> = listOf(
         ReleaseNote(
+            version = "0.5.5",
+            date = "December 2026",
+            lines = listOf(
+                "Continuing a sentence starts in lowercase in 12 languages, keeping names and Dictionary words capitalized.",
+                "Longer English emails with a greeting or sign-off format automatically with S1-mini.",
+                "With Spoken punctuation on, spoken brackets, quotes and symbols work in English; number lists stay separate and \"and\" stays before prices.",
+                "Casual mode adds a period between back-to-back dictations, Auto mic skips watch mics, and WhatsApp learning works after clearing the box.",
+            ),
+        ),
+        ReleaseNote(
             version = "0.5.4",
             date = "December 2026",
             lines = listOf(

@@ -1,61 +1,50 @@
 # EnviousWispr for Android
 
-[Install EnviousWispr on Google Play](https://play.google.com/store/apps/details?id=com.envi.wispr)
+**Free, open-source, offline voice-to-text for Android with on-device EG-1 Micro AI polish.** Keep your own keyboard, speak naturally, and put clean, finished text straight into any app you are typing in. No account, no ads, no subscription, and your voice never leaves your phone.
 
-Dictate into the app you’re using and keep your keyboard. EnviousWispr turns speech into text
-and tidies the wording on your phone. Both work offline after setup, with no account or subscription.
+[Install on Google Play](https://play.google.com/store/apps/details?id=com.envi.wispr) · [Android Overview](https://enviouswispr.com/android/) · [Cleanup Benchmarks](https://enviouswispr.com/benchmarks/) · [Privacy Policy](https://enviouswispr.com/privacy-policy/)
+
+## Why EnviousWispr
+
+- **Keep your own keyboard:** Floats cleanly beside Gboard, Samsung Keyboard, or whichever keyboard you already use.
+- **Our own EG-1 Micro AI polish (+ S1-mini):** Removes filler words, fixes punctuation and grammar, and formats your writing locally on your phone. In our 4,352-case paired head-to-head comparison, **EG-1 Micro** scored **91% on English** and **69% across 10 other languages** (ahead of S1-mini at 87% and 59%), and scored **92.4%** on the 1,462-case English public [cleanup benchmark](https://enviouswispr.com/benchmarks/). You can also pick **S1-mini** (with Tone, Structure, and Context) or connect your own OpenAI, Gemini, or Claude key.
+- **On-device speech recognition:** Ships with **Parakeet Ultra** (default, 25 European languages) and **Cohere Small** (14 languages, including Japanese, Chinese, Korean, and Arabic).
+- **Self-Learning Dictionary:** Learns spelling corrections you make after dictating, supports custom terms and aliases, and can import contact names on-device.
+- **Snippets and local History:** Say a spoken shortcut phrase to insert saved text, and search or re-insert past dictations from History.
+- **Fast triggers:** Start from the floating bubble (tap or hold), a Samsung side-button double-press, the Quick Settings tile, or inside the app.
 
 ## Try your first dictation
 
-1. Open EnviousWispr and download the two setup models. Allow about 1.2 GB of storage.
-2. Grant microphone access to record your voice. Enable Accessibility to show the floating
-   bubble and insert text at your cursor.
-3. Tap a text box, then tap the bubble. Speak and tap the check mark to finish.
-   You can also hold the bubble while you speak and release it to finish.
+1. Open EnviousWispr and download the initial setup models (about 1.2 GB of storage).
+2. Grant microphone access to record your voice. Enable Accessibility to show the floating bubble and insert text at your cursor.
+3. Tap a text box, then tap the bubble. Speak and tap the check mark to finish (or hold the bubble while speaking and release).
 
-If the words don’t appear, check the clipboard or open **History** to copy the text or
-try inserting it again.
-
-## What you can customize
-
-- **Transcription** uses Parakeet Ultra by default. You can also download Cohere Small.
-- **AI Polish** can tidy your text on the phone with S1-mini or EG-1 Micro.
-- **Dictionary** lets you add names and aliases and turn on learning from corrections.
-- **Snippets** lets you insert saved text with a spoken shortcut.
-- You can also start a recording from the Quick Settings tile, a notification, the app or a
-  configured Samsung side button.
+If the words do not appear in a field, check the clipboard or open **History** to copy or re-insert the text.
 
 ## Privacy
 
-**Your audio stays on your phone.** Transcription runs locally. If you enable cloud polish, selected text and saved custom
-words used as spelling hints go directly to your chosen provider under your own API key.
-Those hints can include names you import from Contacts.
+**Your voice stays on your phone.** Audio capture and on-device speech recognition never leave your device, and local AI polish with **EG-1 Micro** or **S1-mini** runs offline on your phone.
 
-Automatic usage and crash reports exclude dictated content. If you send feedback, Envious Labs
-receives your message, optional reply email and any diagnostics you choose to include through
-Sentry. [Read the privacy policy](https://enviouswispr.com/privacy-policy/).
+If you connect your own OpenAI, Gemini, or Claude API key for cloud polish, only the selected text and your top saved custom words (which can include names imported from Contacts) go directly to that provider under your key. Automatic usage and crash reports exclude audio, dictated words, entered names, file contents, and API keys. Voluntary feedback sends only your message, optional reply email, and any diagnostics you preview and choose to attach via Sentry.
+
+See the [Android Privacy Guide](https://enviouswispr.com/help/android-privacy/) and full [Privacy Policy](https://enviouswispr.com/privacy-policy/).
 
 ## Supported phones
 
-Use a 64-bit ARM phone with Android 13 or later and at least 6 GB of memory. Android Go and
-some older processors are excluded. Check [device support](docs/device-support-decision.md)
-for the Google Play filters and tested devices.
+EnviousWispr requires a 64-bit ARM phone running Android 13 or later with at least 6 GB of memory (Android Go and some older processors are excluded) and about 1.2 GB of free storage for initial models.
+
+See [Android Phone Requirements](https://enviouswispr.com/help/android-phone-requirements/) and [device support](docs/device-support-decision.md) for Google Play catalog filters and tested devices.
 
 ## Build from source
 
-Use JDK 21, the Android SDK and Rust through rustup on macOS or Linux. Make sure Cargo is
-on your path. From the repository root, fetch both native dependencies and install the
-Rust toolchain for the dictionary tokenizer.
+Use JDK 21, the Android SDK, and Rust through rustup on macOS or Linux. Make sure Cargo is on your path. From the repository root, fetch both native submodules and install the Rust toolchain for the dictionary tokenizer:
 
 ```bash
 git submodule update --init --depth 1 third_party/llama.cpp third_party/MNN
 rustup toolchain install 1.91.1 --target aarch64-linux-android
 ```
 
-For a fresh checkout with Android command-line tools installed, set `ANDROID_HOME` to your
-SDK directory. [The setup script](scripts/ci/setup-android-deps.sh) installs the pinned
-Android tools, accepts their licenses and writes `local.properties`. If you already have
-a local setup, check the script before replacing that file.
+For a fresh checkout with Android command-line tools installed, set `ANDROID_HOME` to your SDK directory. [The setup script](scripts/ci/setup-android-deps.sh) installs the pinned Android tools, accepts their licenses, and writes `local.properties`. If you already have a local setup, check the script before replacing that file.
 
 ```bash
 scripts/ci/setup-android-deps.sh
@@ -75,18 +64,13 @@ See the [development workflow](docs/development-workflow.md) and
 | `llama-android/` | Native integration for llama.cpp |
 | `mnn-android/` | Native integration for MNN |
 | `native/dictionary-tokenizer/` | Rust tokenizer for dictionary learning |
-| `accelerator-benchmark/` | Experimental CPU, GPU and NPU benchmarks |
-| `docs/` | Architecture, platform parity and benchmark results |
+| `accelerator-benchmark/` | Experimental CPU, GPU, and NPU benchmarks |
+| `docs/` | Architecture, platform parity, and benchmark results |
 
 ## License
 
-EnviousWispr for Android is open source under the [GNU General Public License v3](LICENSE) (GPLv3), an
-OSI-approved license. You can read, build, modify, and redistribute the code under the terms of the GPL,
-including for commercial purposes; distributed derivative works must also be licensed under the GPLv3 with
-their source available.
+EnviousWispr for Android's application code is open source under the [GNU General Public License v3](LICENSE) (GPLv3), an OSI-approved license. You can read, build, modify, and redistribute the code under the terms of the GPL, including for commercial purposes; distributed derivative works must also be licensed under the GPLv3 with their source available. Copyright (C) 2026 Envious Labs LLC.
 
-Copyright (C) 2026 Envious Labs LLC.
+**EG-1 Micro is not open source.** The GPLv3 covers the EnviousWispr application code only. EG-1 Micro and its learned-word adapter are Envious Labs' own free on-device models distributed separately under the EG-1 Community Model License (Envious Labs proprietary model weights fine-tuned from Alibaba Cloud's Qwen3.5-0.8B under Apache 2.0).
 
-The app depends on third-party components under their own licenses, including the Qualcomm GenieX runtime,
-NVIDIA Parakeet (CC-BY-4.0), S1-mini (Apache 2.0), ONNX Runtime, onnx-asr, and llama.cpp. The full list is in
-`THIRD-PARTY-NOTICES.txt`.
+The app also uses third-party models and runtime components under their own licenses, including **Parakeet Ultra** (CC-BY-4.0), **Cohere Small** (Cohere Transcribe 2 Nano, Apache 2.0), **S1-mini** by Superwhisper (Apache 2.0), **MNN** (Apache 2.0), **llama.cpp** (MIT), **ONNX Runtime** / **onnx-asr** (MIT), **Qualcomm GenieX**, and **mmBERT-small** (MIT). See [`THIRD-PARTY-NOTICES.txt`](THIRD-PARTY-NOTICES.txt) and [`app/src/main/assets/THIRD_PARTY_NOTICES.txt`](app/src/main/assets/THIRD_PARTY_NOTICES.txt) for complete notices.

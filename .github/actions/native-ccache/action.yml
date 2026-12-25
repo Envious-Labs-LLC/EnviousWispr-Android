@@ -1,0 +1,35 @@
+name: Reuse compiled C++
+description: >-
+  Keep the compiled MNN and llama.cpp code between runs with ccache, so a run whose C++ did not change
+  does not compile it again. A miss only costs time: ccache compiles the file as before.
+# A pull request can read a cache saved on main, never one saved by another pull request. native-cache.yml
+# fills the one on main. Both workflows use this action, so their keys and settings cannot drift apart.
+runs:
+  using: composite
+  steps:
+    - name: Install ccache
+      shell: bash
+      run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ccache
+    - name: Name the cache after the C++ inputs
+      id: inputs
+      shell: bash
+      run: |
+        # The submodule rows are pinned commits; the folder rows are git tree hashes; the last row pins the NDK and CMake.
+        HASH=$(git ls-tree HEAD third_party/MNN third_party/llama.cpp mnn-android llama-android scripts/ci/setup-android-deps.sh | sha256sum | cut -c1-16)
+        echo "hash=$HASH" >> "$GITHUB_OUTPUT"
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/ccache
+        key: native-ccache-v1-${{ runner.os }}-${{ steps.inputs.outputs.hash }}
+        restore-keys: native-ccache-v1-${{ runner.os }}-
+    - name: Route the C++ compiler through ccache
+      shell: bash
+      run: |
+        # The NDK is installed again in every run, so its file time says nothing: compare the compiler by content.
+        {
+          echo "CCACHE_DIR=$HOME/.cache/ccache"
+          echo "CCACHE_COMPILERCHECK=content"
+          echo "CCACHE_MAXSIZE=1G"
+          echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+          echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+        } >> "$GITHUB_ENV"

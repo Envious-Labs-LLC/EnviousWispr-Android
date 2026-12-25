@@ -8,7 +8,7 @@
 
 - **Keep your own keyboard:** Floats cleanly beside Gboard, Samsung Keyboard, or whichever keyboard you already use.
 - **Our own EG-1 Micro AI polish (+ S1-mini):** Removes filler words, fixes punctuation and grammar, and formats your writing locally on your phone. Download and select our **EG-1 Micro** model, or use **S1-mini** (with Tone, Structure, and Context) or your own OpenAI, Gemini, or Claude key. In our 4,352-case paired head-to-head comparison, **EG-1 Micro** scored **91% on English** and **69% across 10 other languages** (ahead of S1-mini at 87% and 59%), and scored **92.4%** on the 1,462-case English public [cleanup benchmark](https://enviouswispr.com/benchmarks/).
-- **On-device speech recognition:** Ships with **Parakeet Ultra** (default, 25 European languages) and **Cohere Small** (14 languages, including Japanese, Chinese, Korean, and Arabic).
+- **On-device speech recognition:** Start with **Parakeet Ultra** (25 European languages), or download **Cohere Small** (14 languages, including Japanese, Chinese, Korean, and Arabic).
 - **Self-Learning Dictionary:** Learns spelling corrections you make after dictating, supports custom terms and aliases, and can import contact names on-device.
 - **Snippets and local History:** Say a spoken shortcut phrase to insert saved text, and search or re-insert past dictations from History.
 - **Fast triggers:** Start from the floating bubble (tap or hold), a Samsung side-button double-press configured to open EnviousWispr, the Quick Settings tile, or inside the app.

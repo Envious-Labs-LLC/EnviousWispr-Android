@@ -33,3 +33,5 @@ runs:
           echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
           echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
         } >> "$GITHUB_ENV"
+        # The cache also restores the old counters: reset them, so the report covers this run only.
+        CCACHE_DIR="$HOME/.cache/ccache" ccache --zero-stats

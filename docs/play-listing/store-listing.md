@@ -1,12 +1,7 @@
-# Submitted Google Play listing
+# Google Play Store Listing Draft
 
-Exact text read from Console October12,2026 for the first public submission. October 20, 2026: the
-full description's WHAT YOU NEED paragraph changed (founder-approved, #449) and was sent for review with
-production build 283. November 3, 2026: short description, opening and a COMPLETELY FREE section moved
-up to second place (founder-approved; he accepted the review risk of "free" in the short description), sent for review in Console the same day; live only after Google approves.
-Pending next Console update (#496, 2026-11-19): short description updated to "Free, offline voice to text with AI polish. Finished text lands where you type.", ON YOUR DEVICE, ON YOUR TERMS updated to state that speech recognition and local AI polish run offline on your phone once the required models are downloaded, and HOW IT WORKS updated to drop "or notification" (only the floating bubble and Quick Settings tile start a dictation); apply to Console before publishing the next listing edit. Status and upgrade work:
-[maintenance](../maintenance.md). Updating this file does not edit the submitted listing. Reconcile
-changes with the application, privacy policy and Data Safety before the next Console update.
+**STATUS: PENDING CONSOLE SUBMISSION (NOT LIVE YET).**
+Founder-ready draft prepared 2026-12-25 to replace the older store listing copy. Do not edit Google Play Console live without founder review and approval. Current live production release (`405`, version `0.5.5`, confirmed 2026-12-24) and release status: [maintenance](../maintenance.md). Reconcile any future changes with `PrivacyDisclosure.kt`, `Provider.kt`, the privacy policy, and [Data Safety](../play-data-safety-answers.md) before submitting in Console.
 
 ## App name
 
@@ -17,33 +12,36 @@ EnviousWispr: Voice to Text
 ## Short description
 
 ```text
-Free, offline voice to text with AI polish. Finished text lands where you type.
+Free, offline voice to text with on-device AI polish. Keep your keyboard.
 ```
 
 ## Full description
 
 ```text
-Free voice to text that runs on your phone. Speak naturally and put finished text where you were typing, with built-in AI polish. No subscription, no ads, no account. Your voice never leaves your phone.
+Free, offline voice to text on your phone. Speak naturally and put clean, finished text at your cursor in compatible text fields while keeping the keyboard you already use. Powered by on-device speech recognition and AI polish, with our EG-1 Micro model available as a free download. No subscription, no ads, no account. Your voice never leaves your phone.
 
 COMPLETELY FREE
-EnviousWispr is free, with no subscription, trial, in-app purchases, account or ads. Dictation and AI polish on your phone cost nothing. Cloud polish is optional: connect your own OpenAI, Anthropic or Google Gemini API key. Any charges come directly from that provider under its pricing and terms. Envious Labs never charges you.
+EnviousWispr is free, with no subscription, trial, in-app purchases, account, or ads. Dictation and on-device AI polish cost nothing. Optional cloud polish lets you connect your own OpenAI, Anthropic, or Google Gemini API key. Any cloud charges come directly from that provider under its pricing and terms. Envious Labs never charges you.
 
 HOW IT WORKS
-Tap the floating bubble beside a compatible text box, speak, and tap Stop. Speech becomes text on your phone, then AI polish helps turn it into clear writing. Finished text lands at your cursor in apps such as Gmail, WhatsApp and Chrome. Keep the keyboard you already use. Start from the floating bubble or Quick Settings tile. Use the phone microphone or connected earbuds with automatic microphone selection.
+Keep Gboard, Samsung Keyboard, or whichever keyboard you already use. Start dictating from the floating bubble beside your text box (tap or hold), a Samsung side-button double-press configured to open EnviousWispr, the Quick Settings tile, or inside the app. Your speech becomes clean, punctuated text in apps such as Gmail, WhatsApp, Chrome, and Samsung Notes, using your phone microphone or connected earbuds with automatic microphone selection.
 
-CLEANER WRITING
-Remove filler words, tidy punctuation and choose a tone and format for your writing. Add names, product terms and aliases to your dictionary to help EnviousWispr recognize your words. Completed dictations are saved in History on your phone so you can copy them again.
+ON-DEVICE SPEECH & EG-1 AI POLISH
+Dictate offline with Parakeet Ultra (default, 25 European languages) or download Cohere Small (14 languages, including Japanese, Chinese, Korean, and Arabic). Tidy your writing right on your phone with S1-mini (with Tone, Structure, and Context) or download our own EG-1 Micro AI polish model to remove filler words, fix punctuation, and format text cleanly while keeping your voice.
+
+DICTIONARY, SNIPPETS & HISTORY
+Turn on Self-Learning Dictionary to learn spelling corrections you make after dictating, import names from Contacts on your phone, or add custom terms and aliases. Set up spoken Snippets to insert saved text such as signatures or links. Completed dictations are saved locally in History so you can search, copy, or insert them again.
 
 ON YOUR DEVICE, ON YOUR TERMS
-Speech recognition and local AI polish run offline on your phone once the required models are downloaded. Audio is never uploaded. You can connect your own OpenAI, Anthropic or Google Gemini key for cloud polish; selected text and your custom words then go directly to that provider. The provider's charges and terms apply.
+Audio never leaves your phone. Speech recognition and local AI polish run offline on your phone once the required models are downloaded. If you connect your own OpenAI, Anthropic, or Google Gemini API key for cloud polish, selected text and your top saved custom words (including any imported Contact names you saved) go directly to that provider under your key.
 
-EnviousWispr sends limited usage and crash reports to PostHog and Sentry to help find and fix problems. Automatic reports exclude audio, dictated words, names you enter, file contents and API keys. They use a random installation ID, and PostHog may derive an approximate city or region from the connection. If you send feedback, your chosen message, optional reply email and any diagnostics you choose to include are sent to Envious Labs through Sentry.
+EnviousWispr sends limited usage and crash reports to PostHog and Sentry (stored in the United States) using a random installation ID to help find and fix problems. PostHog may derive an approximate city or region from the connection; EnviousWispr never reads your phone's location. Automatic reports exclude audio, dictated words, names you enter, file contents, and API keys. If you send feedback, your chosen message, optional reply email, and any diagnostics you preview and choose to attach are sent to Envious Labs via Sentry.
 
 WHAT YOU NEED
-Android 13 or newer, a 64-bit ARM phone with at least 6 GB of memory, and about 1.2 GB of free storage for the two on-device models. Works best on recent flagship phones such as the Galaxy S26 Ultra and Pixel 8. Many mid-range phones work, with dictation and AI polish taking a few seconds longer. Entry-level phones with older processors are not supported. Wi-Fi is recommended for setup.
+Android 13 or newer, a 64-bit ARM phone with at least 6 GB of memory (Android Go and some older processors are excluded), and about 1.2 GB of free storage for the initial on-device models. Wi-Fi is recommended for setup.
 
 ACCESSIBILITY ACCESS
-EnviousWispr uses Android's Accessibility access to find the focused editable field, show the floating bubble and insert text after you start dictation. It does not operate your phone on its own or send field contents to Envious Labs. It is a general dictation app. You can turn this access off in Android Settings.
+EnviousWispr is a general dictation app. It uses Android's Accessibility access to find the focused editable field, show the floating bubble beside it, and insert your transcribed words after you start a dictation (and, if you turn on Self-Learning Dictionary, to check that same field briefly after dictation to save spelling corrections on your phone). Field text and cursor position are processed on your phone and are not sent to Envious Labs. Usage and crash reports can include which app you were typing in and details about insertion. EnviousWispr does not operate your phone on its own, and you can turn this access off in Android Settings at any time.
 ```
 
 ## Category, contact and assets
@@ -55,18 +53,19 @@ EnviousWispr uses Android's Accessibility access to find the focused editable fi
 | Website | https://enviouswispr.com |
 | Privacy policy | https://enviouswispr.com/privacy-policy/ |
 | Default language | English (United States) |
-| Icon | app-icon-512.png,512x512 |
-| Feature graphic | [Submitted graphic](graphics/feature-graphic-1024x500.png),1024x500 |
-| Phone screenshots | Eight v2 shots ([screenshots/v2](screenshots/v2/README.md)), 1080x1920, submitted for review October 19, 2026, review restarted October 20 with build 283; live only after Google approves. October 12 set: Dictionary and History |
-| Promotional video | https://www.youtube.com/watch?v=DdDj-2Bambw (EnviousLabs channel, public), submitted for review October 19, 2026, review restarted October 20 with build 283. AI asset declaration: not labeled (founder 2026-10-19: stylized cartoon and narration, not realistic synthetic content). Declaration video is separate |
-| Release notes | Welcome to EnviousWispr. |
+| Icon | app-icon-512.png, 512x512 |
+| Feature graphic | [Submitted graphic](graphics/feature-graphic-1024x500.png), 1024x500 |
+| Phone screenshots | Eight v2 shots ([screenshots/v2](screenshots/v2/README.md)), 1080x1920, live from October 2026 |
+| Promotional video | https://www.youtube.com/watch?v=DdDj-2Bambw (EnviousLabs channel, public). AI asset declaration: not labeled (founder 2026-10-19: stylized cartoon and narration, not realistic synthetic content). Declaration video is separate |
+| Release notes | Bundled per release in `app/src/main/java/com/envi/wispr/about/ReleaseNotes.kt` |
 
 ## Claim owners
 
-Audio/local processing and automatic reports: app/src/main/java/com/envi/wispr/privacy/PrivacyDisclosure.kt.
-Cloud text: app/src/main/java/com/envi/wispr/providers/Provider.kt and the provider adapters. Voluntary
+Audio/local processing and automatic reports: `app/src/main/java/com/envi/wispr/privacy/PrivacyDisclosure.kt`.
+Cloud text: `app/src/main/java/com/envi/wispr/providers/Provider.kt` and the provider adapters. Voluntary
 feedback is a separate content-bearing path; [Data Safety](../play-data-safety-answers.md) includes it.
-Compatibility/filter: [device support](../device-support-decision.md), app/build.gradle.kts.
-Local polish: app/src/main/java/com/envi/wispr/polish/S1Config.kt and qualified runtime routes.
+Compatibility/filter: [device support](../device-support-decision.md), `app/build.gradle.kts`.
+Local polish: `app/src/main/java/com/envi/wispr/polish/S1Config.kt`, `app/src/main/java/com/envi/wispr/models/ModelManifest.kt`, and qualified runtime routes.
+Accessibility disclosure: `app/src/main/java/com/envi/wispr/ui/AccessibilityGuideActivity.kt`.
 History excludes wordless/cancelled takes; do not promise every attempted dictation is retained.
-Do not restore the old any-text-box, only-cloud-text-leaves, CPU-only or names-always-right claims.
+Do not restore old any-text-box/password-refusal, only-cloud-text-leaves, CPU-only, NPU-offered, or notification-start claims.

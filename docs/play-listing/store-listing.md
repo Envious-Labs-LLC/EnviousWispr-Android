@@ -18,16 +18,16 @@ Free, offline voice to text with on-device AI polish. Keep your keyboard.
 ## Full description
 
 ```text
-Free, offline voice to text on your phone. Speak naturally and put clean, finished text straight into any app while keeping the keyboard you already use. Powered by on-device speech recognition and our own EG-1 Micro AI polish. No subscription, no ads, no account. Your voice never leaves your phone.
+Free, offline voice to text on your phone. Speak naturally and put clean, finished text at your cursor in compatible text fields while keeping the keyboard you already use. Powered by on-device speech recognition and AI polish, with our EG-1 Micro model available as a free download. No subscription, no ads, no account. Your voice never leaves your phone.
 
 COMPLETELY FREE
 EnviousWispr is free, with no subscription, trial, in-app purchases, account, or ads. Dictation and on-device AI polish cost nothing. Optional cloud polish lets you connect your own OpenAI, Anthropic, or Google Gemini API key. Any cloud charges come directly from that provider under its pricing and terms. Envious Labs never charges you.
 
 HOW IT WORKS
-Keep Gboard, Samsung Keyboard, or whichever keyboard you already use. Start dictating from the floating bubble beside your text box (tap or hold), the Samsung side-button double-press, the Quick Settings tile, or inside the app. Your speech becomes clean, punctuated text in apps such as Gmail, WhatsApp, Chrome, and Samsung Notes, using your phone microphone or connected earbuds with automatic microphone selection.
+Keep Gboard, Samsung Keyboard, or whichever keyboard you already use. Start dictating from the floating bubble beside your text box (tap or hold), a Samsung side-button double-press configured to open EnviousWispr, the Quick Settings tile, or inside the app. Your speech becomes clean, punctuated text in apps such as Gmail, WhatsApp, Chrome, and Samsung Notes, using your phone microphone or connected earbuds with automatic microphone selection.
 
 ON-DEVICE SPEECH & EG-1 AI POLISH
-Dictate offline with Parakeet Ultra (default, 25 European languages) or download Cohere Small (14 languages, including Japanese, Chinese, Korean, and Arabic). Tidy your writing right on your phone with our own EG-1 Micro AI polish model or S1-mini (with Tone, Structure, and Context) to remove filler words, fix punctuation, and format text cleanly while keeping your voice.
+Dictate offline with Parakeet Ultra (default, 25 European languages) or download Cohere Small (14 languages, including Japanese, Chinese, Korean, and Arabic). Tidy your writing right on your phone with S1-mini (with Tone, Structure, and Context) or download our own EG-1 Micro AI polish model to remove filler words, fix punctuation, and format text cleanly while keeping your voice.
 
 DICTIONARY, SNIPPETS & HISTORY
 Turn on Self-Learning Dictionary to learn spelling corrections you make after dictating, import names from Contacts on your phone, or add custom terms and aliases. Set up spoken Snippets to insert saved text such as signatures or links. Completed dictations are saved locally in History so you can search, copy, or insert them again.
@@ -41,7 +41,7 @@ WHAT YOU NEED
 Android 13 or newer, a 64-bit ARM phone with at least 6 GB of memory (Android Go and some older processors are excluded), and about 1.2 GB of free storage for the initial on-device models. Wi-Fi is recommended for setup.
 
 ACCESSIBILITY ACCESS
-EnviousWispr is a general dictation app. It uses Android's Accessibility access solely to find the focused editable field, show the floating bubble beside it, and insert your transcribed words after you start a dictation (and, if you turn on Self-Learning Dictionary, to check that same field briefly after dictation to save spelling corrections on your phone). Field text and cursor position are processed on your phone and are not sent to Envious Labs. EnviousWispr does not operate your phone on its own, and you can turn this access off in Android Settings at any time.
+EnviousWispr is a general dictation app. It uses Android's Accessibility access to find the focused editable field, show the floating bubble beside it, and insert your transcribed words after you start a dictation (and, if you turn on Self-Learning Dictionary, to check that same field briefly after dictation to save spelling corrections on your phone). Field text and cursor position are processed on your phone and are not sent to Envious Labs. Usage and crash reports can include which app you were typing in and details about insertion. EnviousWispr does not operate your phone on its own, and you can turn this access off in Android Settings at any time.
 ```
 
 ## Category, contact and assets

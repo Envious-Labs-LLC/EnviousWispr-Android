@@ -1,17 +1,17 @@
 # EnviousWispr for Android
 
-**Free, open-source, offline voice-to-text for Android with on-device EG-1 Micro AI polish.** Keep your own keyboard, speak naturally, and put clean, finished text straight into any app you are typing in. No account, no ads, no subscription, and your voice never leaves your phone.
+**Free, open-source, offline voice-to-text for Android with on-device EG-1 Micro AI polish.** Keep your own keyboard, speak naturally, and put clean, finished text at your cursor in compatible text fields. No account, no ads, no subscription, and your voice never leaves your phone.
 
 [Install on Google Play](https://play.google.com/store/apps/details?id=com.envi.wispr) · [Android Overview](https://enviouswispr.com/android/) · [Cleanup Benchmarks](https://enviouswispr.com/benchmarks/) · [Privacy Policy](https://enviouswispr.com/privacy-policy/)
 
 ## Why EnviousWispr
 
 - **Keep your own keyboard:** Floats cleanly beside Gboard, Samsung Keyboard, or whichever keyboard you already use.
-- **Our own EG-1 Micro AI polish (+ S1-mini):** Removes filler words, fixes punctuation and grammar, and formats your writing locally on your phone. In our 4,352-case paired head-to-head comparison, **EG-1 Micro** scored **91% on English** and **69% across 10 other languages** (ahead of S1-mini at 87% and 59%), and scored **92.4%** on the 1,462-case English public [cleanup benchmark](https://enviouswispr.com/benchmarks/). You can also pick **S1-mini** (with Tone, Structure, and Context) or connect your own OpenAI, Gemini, or Claude key.
+- **Our own EG-1 Micro AI polish (+ S1-mini):** Removes filler words, fixes punctuation and grammar, and formats your writing locally on your phone. Download and select our **EG-1 Micro** model, or use **S1-mini** (with Tone, Structure, and Context) or your own OpenAI, Gemini, or Claude key. In our 4,352-case paired head-to-head comparison, **EG-1 Micro** scored **91% on English** and **69% across 10 other languages** (ahead of S1-mini at 87% and 59%), and scored **92.4%** on the 1,462-case English public [cleanup benchmark](https://enviouswispr.com/benchmarks/).
 - **On-device speech recognition:** Ships with **Parakeet Ultra** (default, 25 European languages) and **Cohere Small** (14 languages, including Japanese, Chinese, Korean, and Arabic).
 - **Self-Learning Dictionary:** Learns spelling corrections you make after dictating, supports custom terms and aliases, and can import contact names on-device.
 - **Snippets and local History:** Say a spoken shortcut phrase to insert saved text, and search or re-insert past dictations from History.
-- **Fast triggers:** Start from the floating bubble (tap or hold), a Samsung side-button double-press, the Quick Settings tile, or inside the app.
+- **Fast triggers:** Start from the floating bubble (tap or hold), a Samsung side-button double-press configured to open EnviousWispr, the Quick Settings tile, or inside the app.
 
 ## Try your first dictation
 

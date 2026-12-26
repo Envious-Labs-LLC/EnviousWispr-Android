@@ -91,7 +91,24 @@ class PolishAccessibilityDeviceTest {
     }
 
     private fun assertAllWordsIntact(label: String, layout: TextLayoutResult) {
-        assertFalse("Expected zero visual overflow for '$label'", layout.hasVisualOverflow)
+        // Measure rendered line metrics directly rather than `layout.hasVisualOverflow`: Compose 1.10's
+        // `ParagraphLayoutCache.slowCreateTextLayoutResultOrNull` passes un-shrunk `prevConstraints.maxWidth`
+        // to `MultiParagraph` while keeping wrap-content `layoutSize.width`, triggering false `didOverflowWidth`.
+        assertFalse("Expected zero vertical overflow for '$label'", layout.didOverflowHeight)
+        val lineRights = (0 until layout.lineCount).map { layout.getLineRight(it) }
+        assertTrue(
+            "Expected rendered lines within Text width (${layout.size.width}) for '$label', lineRights=$lineRights",
+            lineRights.all { it <= layout.size.width + 1f },
+        )
+        assertFalse(
+            "Expected no ellipsized lines for '$label'",
+            (0 until layout.lineCount).any { layout.isLineEllipsized(it) },
+        )
+        assertEquals(
+            "Expected entire '$label' without truncation",
+            label.length,
+            layout.getLineEnd(layout.lineCount - 1),
+        )
         val renderedLines = (0 until layout.lineCount).map { line ->
             label.substring(layout.getLineStart(line), layout.getLineEnd(line)).trim()
         }
@@ -225,8 +242,11 @@ class PolishAccessibilityDeviceTest {
                 assertAllWordsIntact(label, layout)
                 val textBounds = textNode.fetchSemanticsNode().boundsInRoot
                 assertTrue(
-                    "Rung 1 '$label' text clipped vertically (${textBounds.top}..${textBounds.bottom} vs ${radioBounds.top}..${radioBounds.bottom})",
-                    textBounds.top >= radioBounds.top - 1f && textBounds.bottom <= radioBounds.bottom + 1f,
+                    "Rung 1 '$label' text clipped inside tile ($textBounds vs $radioBounds)",
+                    textBounds.left >= radioBounds.left - 1f &&
+                        textBounds.right <= radioBounds.right + 1f &&
+                        textBounds.top >= radioBounds.top - 1f &&
+                        textBounds.bottom <= radioBounds.bottom + 1f,
                 )
             }
 
@@ -263,8 +283,11 @@ class PolishAccessibilityDeviceTest {
                 assertEquals("Stacked provider '$name' should fit on one unbroken line", 1, layout.lineCount)
                 val textBounds = textNode.fetchSemanticsNode().boundsInRoot
                 assertTrue(
-                    "Provider '$name' text clipped inside tile (${textBounds.top}..${textBounds.bottom} vs ${tileBounds.top}..${tileBounds.bottom})",
-                    textBounds.top >= tileBounds.top - 1f && textBounds.bottom <= tileBounds.bottom + 1f,
+                    "Provider '$name' text clipped inside tile ($textBounds vs $tileBounds)",
+                    textBounds.left >= tileBounds.left - 1f &&
+                        textBounds.right <= tileBounds.right + 1f &&
+                        textBounds.top >= tileBounds.top - 1f &&
+                        textBounds.bottom <= tileBounds.bottom + 1f,
                 )
             }
         }

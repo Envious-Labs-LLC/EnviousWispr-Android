@@ -95,6 +95,7 @@ class SettingsActivity : ComponentActivity() {
     }
 
     private val pendingPermissionRationale = mutableMapOf<String, Boolean>()
+    private var permissionRecoveryDialog: android.app.AlertDialog? = null
 
     private val microphonePermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -367,6 +368,12 @@ class SettingsActivity : ComponentActivity() {
         super.onStop()
     }
 
+    override fun onDestroy() {
+        permissionRecoveryDialog?.dismiss()
+        permissionRecoveryDialog = null
+        super.onDestroy()
+    }
+
     /** Runs after [onStop], so the time just recorded is the one kept. */
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
@@ -410,15 +417,24 @@ class SettingsActivity : ComponentActivity() {
 
     private fun onPermissionResult(permission: String, granted: Boolean) {
         val rationaleBefore = pendingPermissionRationale.remove(permission) ?: false
+        val rationaleAfter = shouldShowRequestPermissionRationale(permission)
         val store = permissionRecoveryStore()
         val next = nextPermanentlyDenied(
             previouslyDenied = store.isPermanentlyDenied(permission),
             granted = granted,
             rationaleBefore = rationaleBefore,
-            rationaleAfter = shouldShowRequestPermissionRationale(permission),
+            rationaleAfter = rationaleAfter,
         )
         store.setPermanentlyDenied(permission, next)
         readinessViewModel.refreshPermissions()
+        if (shouldOfferAppInfoDialog(granted, rationaleBefore, rationaleAfter) && !isFinishing && !isDestroyed) {
+            permissionRecoveryDialog?.dismiss()
+            permissionRecoveryDialog = android.app.AlertDialog.Builder(this)
+                .setMessage("You can allow this permission in Android Settings.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Open App info") { _, _ -> openAppInfo() }
+                .show()
+        }
     }
 
     private fun clearGrantedPermissionRecovery() {

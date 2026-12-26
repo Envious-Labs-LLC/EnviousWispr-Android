@@ -45,6 +45,18 @@ internal fun nextPermanentlyDenied(
 }
 
 /**
+ * Whether an ambiguous denied result (`!granted && !rationaleBefore && !rationaleAfter`) should offer an
+ * optional "Open App info" dialog without locking future Grant taps out of Android's native prompt. Covers
+ * users who permanently denied a permission before upgrading (where the legacy flag is ignored) while
+ * leaving dismissed prompts free to open the native dialog again.
+ */
+internal fun shouldOfferAppInfoDialog(
+    granted: Boolean,
+    rationaleBefore: Boolean,
+    rationaleAfter: Boolean,
+): Boolean = !granted && !rationaleBefore && !rationaleAfter
+
+/**
  * Persists per-permission permanent-denial flags under a versioned key (`permanently_denied:<permission>`),
  * ignoring and clearing the legacy bare `<permission>` boolean that was previously written before prompts answered.
  */

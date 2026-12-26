@@ -89,7 +89,7 @@ class OnboardingWiringTest {
         assertTrue(screenCode.contains("if (stage == OnboardingStage.PRACTICE) model.enterPractice()"))
         assertTrue(screenCode.contains("onStopOrDispose { if (stage == OnboardingStage.PRACTICE) model.leavePractice() }"))
 
-        assertTrue(screenCode.contains("if (active?.offersMobileData == true)"))
+        assertTrue(screenCode.contains("if (activeDownload?.offersMobileData == true)"))
         assertTrue(screenCode.contains("onClick = model::useMobileData"))
         assertTrue(viewModelCode.contains("fun useMobileData()"))
         assertTrue(viewModelCode.contains("ModelDeliveryWorker.reapplyNetwork(context)"))

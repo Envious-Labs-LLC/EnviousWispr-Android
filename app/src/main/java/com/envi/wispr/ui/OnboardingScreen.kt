@@ -141,6 +141,9 @@ internal fun OnboardingScreen(
                 val pageScroll = rememberScrollState()
                 val bodyScroll = rememberScrollState()
                 val wholePageScroll = shortWindow && stage != OnboardingStage.DEMO
+                // Current-only card health (#108): a previous speech revision mid-update must not hide its card.
+                val activeDownloadIndex = if (downloads.firstOrNull()?.health == ModelHealth.READY) 1 else 0
+                val activeDownload = downloads.getOrNull(activeDownloadIndex)
                 Column(Modifier.fillMaxSize().then(if (wholePageScroll) Modifier.verticalScroll(pageScroll) else Modifier),
                     horizontalAlignment = Alignment.CenterHorizontally) {
                     if (!shortWindow) OnboardingLips(Modifier.size(if (stage == OnboardingStage.PRACTICE || stage == OnboardingStage.DEMO) 84.dp else 140.dp),
@@ -163,9 +166,8 @@ internal fun OnboardingScreen(
                                 if (model.downloadMessage.isNotBlank()) Text(model.downloadMessage, Modifier.padding(top = 12.dp), color = muted, textAlign = TextAlign.Center)
                             }
                             OnboardingStage.DOWNLOADS -> {
-                                // Current-only card health (#108): a previous speech revision mid-update must not hide its card.
-                                val index = if (downloads.firstOrNull()?.health == ModelHealth.READY) 1 else 0
-                                val state = downloads.getOrNull(index)
+                                val index = activeDownloadIndex
+                                val state = activeDownload
                                 val descriptor = if (index == 0) ModelManifest.parakeet else ModelManifest.s1
                                 SetupHeading(if (index == 0) "First, get your\nwords right." else "Less cleanup.\nMore ready to send.",
                                     if (index == 0) "${descriptor.displayName} recognizes your speech in 25 languages, even offline. The foundation for polished text."
@@ -245,12 +247,11 @@ internal fun OnboardingScreen(
                             OnboardingStage.DEMO -> Unit
                             OnboardingStage.WELCOME -> SetupButton("Get Started!", fill, action = model::startSetup)
                             OnboardingStage.DOWNLOADS -> {
-                                val active = downloads.getOrNull(if (downloads.firstOrNull()?.health == ModelHealth.READY) 1 else 0)
-                                val action = active?.action
-                                SetupButton(when (action) { ModelUiAction.PAUSE -> "Pause download"; ModelUiAction.RESUME -> "Resume download"; ModelUiAction.DOWNLOAD, ModelUiAction.RETRY, ModelUiAction.REPAIR, ModelUiAction.REMOVE, ModelUiAction.UPDATE, ModelUiAction.CANCEL, ModelUiAction.NONE, null -> "Retry download" }, fill, active != null) {
+                                val action = activeDownload?.action
+                                SetupButton(when (action) { ModelUiAction.PAUSE -> "Pause download"; ModelUiAction.RESUME -> "Resume download"; ModelUiAction.DOWNLOAD, ModelUiAction.RETRY, ModelUiAction.REPAIR, ModelUiAction.REMOVE, ModelUiAction.UPDATE, ModelUiAction.CANCEL, ModelUiAction.NONE, null -> "Retry download" }, fill, activeDownload != null) {
                                     if (action == ModelUiAction.PAUSE) model.pauseDownloads() else model.resumeDownloads()
                                 }
-                                if (active?.offersMobileData == true) {
+                                if (activeDownload?.offersMobileData == true) {
                                     TextButton(onClick = model::useMobileData, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("Use mobile data", color = accent, fontSize = 12.sp) }
                                 }
                             }

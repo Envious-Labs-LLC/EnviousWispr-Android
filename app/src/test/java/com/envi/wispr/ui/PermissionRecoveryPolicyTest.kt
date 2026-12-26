@@ -85,6 +85,22 @@ class PermissionRecoveryPolicyTest {
     }
 
     @Test
+    fun shouldOfferAppInfoDialogCoversFullMatrix() {
+        for (granted in listOf(false, true)) {
+            for (rationaleBefore in listOf(false, true)) {
+                for (rationaleAfter in listOf(false, true)) {
+                    val expected = !granted && !rationaleBefore && !rationaleAfter
+                    assertEquals(
+                        "granted=$granted before=$rationaleBefore after=$rationaleAfter",
+                        expected,
+                        shouldOfferAppInfoDialog(granted, rationaleBefore, rationaleAfter),
+                    )
+                }
+            }
+        }
+    }
+
+    @Test
     fun storeIgnoresAndCleansUpLegacyKeysAndIsolatesPermissions() {
         val prefs = InMemorySharedPreferences()
         val mic = "android.permission.RECORD_AUDIO"

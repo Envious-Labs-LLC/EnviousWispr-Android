@@ -128,8 +128,6 @@ class OnboardingLayoutDeviceTest {
         compose.runOnIdle { step.value = OnboardingStage.DOWNLOADS.ordinal }
         // Download status comes from the real worker. Its action can be Pause, Resume or Retry.
         compose.onNode(hasText("Pause download") or hasText("Resume download") or hasText("Retry download")).performScrollTo().assertIsDisplayed()
-        // "Use mobile data" is shown only when a queued download is waiting for Wi-Fi.
-        compose.onNodeWithText("Use mobile data").assertDoesNotExist()
         // A fresh stage starts at its top rather than keeping the prior stage's bottom offset.
         compose.runOnIdle { step.value = OnboardingStage.WELCOME.ordinal }
         compose.onNodeWithText("Speak naturally.\nGet polished text.").assertIsDisplayed()

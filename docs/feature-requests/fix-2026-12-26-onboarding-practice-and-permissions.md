@@ -129,6 +129,7 @@ All five findings are re-verified on `origin/main` (`1d96cc53`):
     - `rationaleAfter` -> `false` (1st explicit "Don't allow", or dismissal when rationale was already true: Android still shows the native dialog)
     - `rationaleBefore` -> `true` (observed `rationale == true -> false` with `granted == false`: Android 13+ 2nd explicit "Don't allow" permanent denial)
     - else -> `previouslyDenied` (any number of Back/swipe dismissals with `false -> false` keeps `false` and never locks out the native prompt)
+  - `shouldOfferAppInfoDialog(granted: Boolean, rationaleBefore: Boolean, rationaleAfter: Boolean): Boolean`: `!granted && !rationaleBefore && !rationaleAfter` (offers a non-destructive `"Open App info"` dialog on ambiguous silent denials such as pre-upgrade permanent denial while keeping `permanentlyDenied = false` so dismissed prompts still open Android's native dialog on subsequent Grant taps).
   - `PermissionRecoveryStore`: thin wrapper over `SharedPreferences("permission_requests", MODE_PRIVATE)` storing a boolean under `"permanently_denied:$permission"` and ignoring/removing the legacy bare `"$permission"` key on write/clear so upgraded installs whose legacy `true` came from a prior grant heal automatically.
 - In `SettingsActivity.kt` (zero overlap with PR #700 lines 20-31/346-352, PR #712 lines 112-117/291, or `SettingsPages.kt` PRs #699/#715):
   - Keep `pendingPermissionRationale` (`MutableMap<String, Boolean>`) saved/restored in `onSaveInstanceState` / `onCreate` (around lines 142 and 362) so rotation or process death while the system permission dialog is open preserves `rationaleBefore`.
@@ -146,7 +147,7 @@ All five findings are re-verified on `origin/main` (`1d96cc53`):
   - In `onCreate()`: call `if (applyAvailability(availability())) return`; inside `repeatOnLifecycle(Lifecycle.State.STARTED)`, collect `AutoPasteReadiness.observe(permission = AccessibilityPermission.changes(applicationContext).map { AccessibilityPermissionCheck.of(AccessibilityPermission.isGranted(applicationContext)) }, lifecycle = PasteAccessibilityService.lifecycle.current)` and call `applyAvailability(it)` on every emission (covers permission toggles, binding changes, and async `loadStopMarker()` completion even while floating in PiP).
   - In `onResume()`: keep immediate synchronous check `if (!applyAvailability(availability())) phase = GuidePhase.returned(phase)`.
   - Override `onNewIntent(intent: Intent)`: `super.onNewIntent(intent); setIntent(intent); applyAvailability(availability())` (keeps `intent` current and refreshes immediately even if `singleTask` re-enters while already `STARTED` with a refused `ContentObserver` registration).
-  - In `AccessibilityGuide`: key `step` on `entry` (`remember(entry) { mutableIntStateOf(0) }`) and `LaunchedEffect(owner, paused, entry)` and clamp `frames[step.coerceIn(0, frames.lastIndex)]`, so instructions and step index reset cleanly whenever `entry` changes between non-`LIVE` states.
+  - In `AccessibilityGuide`: key `step` on `entry` (`remember(entry) { mutableIntStateOf(0) }`) and `LaunchedEffect(owner, paused, entry)` so instructions and step index reset cleanly whenever `entry` changes between non-`LIVE` states.
 
 ## 3. Async Edge-Case Enumeration
 

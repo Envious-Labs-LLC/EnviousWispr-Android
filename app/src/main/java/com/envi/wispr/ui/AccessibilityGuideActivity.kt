@@ -258,7 +258,6 @@ private fun AccessibilityGuide(entry: AutoPasteAvailability, history: GuideHisto
         AutoPasteAvailability.NOT_PERMITTED, AutoPasteAvailability.LIVE -> "Turn on auto-paste"
     }
     val frames = guideFrames(samsung, appLabel, reconnect)
-    val currentFrame = frames[step.coerceIn(0, frames.lastIndex)]
     LaunchedEffect(owner, paused, entry) {
         if (!paused) owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) { delay(3400); step = (step + 1) % frames.size }
@@ -278,7 +277,7 @@ private fun AccessibilityGuide(entry: AutoPasteAvailability, history: GuideHisto
                 Text(heading, fontSize = 20.sp, modifier = Modifier.weight(1f))
                 Text("${step + 1} / ${frames.size}", fontSize = 11.sp)
             }
-            Crossfade(targetState = currentFrame, animationSpec = tween(if (reduced) 0 else 400), label = "Accessibility instructions") { frame ->
+            Crossfade(targetState = frames[step], animationSpec = tween(if (reduced) 0 else 400), label = "Accessibility instructions") { frame ->
                 Surface(color = Color(0xFFF3F3F6), contentColor = Color(0xFF17171B), shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(frame.screen, fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -287,7 +286,7 @@ private fun AccessibilityGuide(entry: AutoPasteAvailability, history: GuideHisto
                     }
                 }
             }
-            Text(currentFrame.step, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+            Text(frames[step].step, fontWeight = FontWeight.Bold, fontSize = 18.sp)
             Text(if (samsung) "Installed apps → $appLabel → On. Leave the $appLabel shortcut off." else "Find $appLabel in Accessibility. Your phone may group it under Downloaded apps or Installed services. Leave the $appLabel shortcut off.", Modifier.padding(top = 18.dp), fontSize = 14.sp)
             if (floating) Text(FLOATING_ALLOW_HELP, Modifier.padding(top = 12.dp), fontSize = 14.sp)
             Text("After you allow access, if $appLabel does not reopen, open it from Recents or its app icon.", Modifier.padding(vertical = 12.dp), fontSize = 14.sp)

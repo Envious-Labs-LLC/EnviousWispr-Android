@@ -195,17 +195,23 @@ class PolishAccessibilityDeviceTest {
             }
             compose.waitForIdle()
 
-            var prevRungOneBottom = Float.NEGATIVE_INFINITY
-            for (label in listOf("Off", "This phone", "Cloud")) {
+            val rungOneLabels = listOf("Off", "This phone", "Cloud")
+            val rungOneStackedSpans = rungOneLabels.map { label ->
+                val node = compose.onNode(hasText(label) and isRadio).fetchSemanticsNode()
+                node.positionInRoot.y to (node.positionInRoot.y + node.size.height)
+            }
+            for (i in 1 until rungOneStackedSpans.size) {
+                assertTrue(
+                    "Expected stacked vertical layout at ${w}dp/200% for '${rungOneLabels[i]}' " +
+                        "(prevBottom=${rungOneStackedSpans[i - 1].second}, top=${rungOneStackedSpans[i].first})",
+                    rungOneStackedSpans[i].first >= rungOneStackedSpans[i - 1].second,
+                )
+            }
+            for (label in rungOneLabels) {
                 val radio = compose.onNode(hasText(label) and isRadio).performScrollTo().assertIsDisplayed()
                 val radioBounds = radio.fetchSemanticsNode().boundsInRoot
                 val heightDp = with(compose.density) { radioBounds.height.toDp() }
                 assertTrue("Expected Rung 1 '$label' at ${w}dp/200% >= 72.dp, got $heightDp", heightDp >= 72.dp)
-                assertTrue(
-                    "Expected stacked vertical layout at ${w}dp/200% for '$label' (prevBottom=$prevRungOneBottom, top=${radioBounds.top})",
-                    radioBounds.top >= prevRungOneBottom,
-                )
-                prevRungOneBottom = radioBounds.bottom
 
                 val textNode = compose.onNodeWithText(label, useUnmergedTree = true).assertIsDisplayed()
                 val layout = textNode.textLayout()
@@ -224,18 +230,25 @@ class PolishAccessibilityDeviceTest {
                 )
             }
 
-            var prevProviderBottom = Float.NEGATIVE_INFINITY
+            val providerStackedSpans = CloudProviders.map { provider ->
+                val node = compose.onNode(hasContentDescription(provider.capabilities().displayName) and isRadio)
+                    .fetchSemanticsNode()
+                node.positionInRoot.y to (node.positionInRoot.y + node.size.height)
+            }
+            for (i in 1 until providerStackedSpans.size) {
+                val name = CloudProviders[i].capabilities().displayName
+                assertTrue(
+                    "Expected stacked vertical layout at ${w}dp/200% for '$name' " +
+                        "(prevBottom=${providerStackedSpans[i - 1].second}, top=${providerStackedSpans[i].first})",
+                    providerStackedSpans[i].first >= providerStackedSpans[i - 1].second,
+                )
+            }
             for (provider in CloudProviders) {
                 val name = provider.capabilities().displayName
                 val tile = compose.onNode(hasContentDescription(name) and isRadio).performScrollTo().assertIsDisplayed()
                 val tileBounds = tile.fetchSemanticsNode().boundsInRoot
                 val heightDp = with(compose.density) { tileBounds.height.toDp() }
                 assertTrue("Expected provider '$name' at ${w}dp/200% >= 76.dp, got $heightDp", heightDp >= 76.dp)
-                assertTrue(
-                    "Expected stacked vertical layout at ${w}dp/200% for '$name' (prevBottom=$prevProviderBottom, top=${tileBounds.top})",
-                    tileBounds.top >= prevProviderBottom,
-                )
-                prevProviderBottom = tileBounds.bottom
 
                 val textNode = compose.onNodeWithText(name, useUnmergedTree = true).assertIsDisplayed()
                 val layout = textNode.textLayout()

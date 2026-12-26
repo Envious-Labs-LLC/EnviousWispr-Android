@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -318,7 +319,12 @@ private fun ModelRung(
         placeholder = { Text("Search models") },
         singleLine = true,
         trailingIcon = if (query.isNotEmpty()) {
-            { TextButton(onClick = { query = "" }) { Text("Clear") } }
+            {
+                TextButton(
+                    onClick = { query = "" },
+                    modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
+                ) { Text("Clear") }
+            }
         } else null,
     )
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -333,13 +339,15 @@ private fun ModelRung(
         }
     }
     // About four and a half rows at standard scale (taller at large text), then the region scrolls on its
-    // own; the bounded height is what makes a vertical scroll legal inside the tab's own list.
+    // own; the bounded height is what makes a vertical scroll legal inside the tab's own list. Small result
+    // sets (<= 4 rows, e.g. a single typed long model ID at 200% scale) stay in the outer list so they never
+    // trap vertical scrolling inside a shorter nested viewport.
     val listMaxHeight = if (LocalDensity.current.fontScale >= 1.35f) 360.dp else 270.dp
+    val listScrollState = rememberScrollState()
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(max = listMaxHeight)
-            .verticalScroll(rememberScrollState())
+            .let { if (rows.size > 4) it.heightIn(max = listMaxHeight).verticalScroll(listScrollState) else it }
             .selectableGroup(),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {

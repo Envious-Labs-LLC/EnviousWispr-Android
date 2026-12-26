@@ -157,15 +157,22 @@ internal fun OnboardingWelcomeStoryContent(
     var index by rememberSaveable { mutableIntStateOf(0) }
     var manualPause by remember { mutableStateOf<Boolean?>(null) }
     val manualPauseRef = remember { AtomicReference<Boolean?>(null) }
-    val lastAutoPausedRef = remember { AtomicReference(reduced || touchExploration) }
+    val lastReducedRef = remember { AtomicBoolean(reduced) }
+    val lastTouchExplorationRef = remember { AtomicBoolean(touchExploration) }
     val pendingManualClearRef = remember { AtomicBoolean(false) }
     var host by remember { mutableStateOf<WelcomeVideoHost?>(null) }
     fun syncLiveReducedState(updateComposeState: Boolean): Pair<Boolean, Boolean> {
         val liveReduced = overrideReducedRef.get() ?: isReducedMotionEnabled(context)
         val liveTouchExploration = overrideTouchExplorationRef.get() ?: isTouchExplorationEnabled(context)
-        val liveAutoPaused = liveReduced || liveTouchExploration
-        val prevAutoPaused = lastAutoPausedRef.getAndSet(liveAutoPaused)
-        if (!prevAutoPaused && liveAutoPaused && manualPauseRef.get() != true) {
+        val prevReduced = lastReducedRef.getAndSet(liveReduced)
+        val prevTouchExploration = lastTouchExplorationRef.getAndSet(liveTouchExploration)
+        if (newlyEnabledAccessibilityPause(
+                wasReduced = prevReduced,
+                nowReduced = liveReduced,
+                wasTouchExploration = prevTouchExploration,
+                nowTouchExploration = liveTouchExploration,
+            ) && manualPauseRef.get() != true
+        ) {
             manualPauseRef.set(null)
             pendingManualClearRef.set(true)
         }
@@ -176,7 +183,7 @@ internal fun OnboardingWelcomeStoryContent(
             it.animate = !liveReduced
             it.explicitPause = manualPauseRef.get() == true
         }
-        return liveReduced to (manualPauseRef.get() ?: liveAutoPaused)
+        return liveReduced to (manualPauseRef.get() ?: (liveReduced || liveTouchExploration))
     }
     val paused = manualPause ?: (reduced || touchExploration)
     var foregrounded by remember { mutableStateOf(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }

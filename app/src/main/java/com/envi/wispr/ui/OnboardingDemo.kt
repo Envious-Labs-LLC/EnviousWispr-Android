@@ -111,6 +111,17 @@ internal fun onboardingTouchExplorationEnabled(): Boolean {
     return override ?: live
 }
 
+/**
+ * Returns true when either Reduce Motion or Touch Exploration (TalkBack) transitions off -> on,
+ * so a prior explicit Play override cancels when a second accessibility setting turns on.
+ */
+internal fun newlyEnabledAccessibilityPause(
+    wasReduced: Boolean,
+    nowReduced: Boolean,
+    wasTouchExploration: Boolean,
+    nowTouchExploration: Boolean,
+): Boolean = (!wasReduced && nowReduced) || (!wasTouchExploration && nowTouchExploration)
+
 /** The onboarding colours the demo paints with, as the screen resolved them for the theme. */
 internal data class DemoPalette(
     val background: Color,
@@ -154,12 +165,20 @@ internal fun OnboardingDemo(
     val touchExploration = onboardingTouchExplorationEnabled()
     val autoPaused = reduced || touchExploration
     var manualPause by rememberSaveable { mutableStateOf<Boolean?>(null) }
-    var lastAutoPaused by rememberSaveable { mutableStateOf(autoPaused) }
-    LaunchedEffect(autoPaused) {
-        if (!lastAutoPaused && autoPaused && manualPause != true) {
+    var lastReduced by rememberSaveable { mutableStateOf(reduced) }
+    var lastTouchExploration by rememberSaveable { mutableStateOf(touchExploration) }
+    LaunchedEffect(reduced, touchExploration) {
+        if (newlyEnabledAccessibilityPause(
+                wasReduced = lastReduced,
+                nowReduced = reduced,
+                wasTouchExploration = lastTouchExploration,
+                nowTouchExploration = touchExploration,
+            ) && manualPause != true
+        ) {
             manualPause = null
         }
-        lastAutoPaused = autoPaused
+        lastReduced = reduced
+        lastTouchExploration = touchExploration
     }
     val paused = manualPause ?: autoPaused
     var elapsed by rememberSaveable {

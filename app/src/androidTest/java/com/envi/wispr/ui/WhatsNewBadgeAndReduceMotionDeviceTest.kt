@@ -23,17 +23,15 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
-import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -300,7 +298,7 @@ class WhatsNewBadgeAndReduceMotionDeviceTest {
         }
 
         // Advance to TAP scene and assert fake Gmail & QWERTY nodes are hidden while TAP_EMAIL stays testable.
-        repeat(DemoScript.staticSteps.lastIndex - 1) {
+        repeat(DemoScript.staticStepIndex(DemoScript.settledElapsed(DemoScene.TAP))) {
             compose.onNodeWithText("Next").performClick()
             compose.waitForIdle()
         }
@@ -355,11 +353,83 @@ class WhatsNewBadgeAndReduceMotionDeviceTest {
         slide3.assert(SemanticsMatcher.expectValue(SemanticsProperties.Selected, true))
     }
 
+    @Test fun enablingSecondAccessibilitySettingCancelsPlayOverrideInDemoAndWelcomeStory() {
+        val reducedDemo = mutableStateOf(true)
+        val touchDemo = mutableStateOf(false)
+        compose.setContent {
+            MaterialTheme {
+                CompositionLocalProvider(
+                    LocalReducedMotionOverride provides reducedDemo.value,
+                    LocalTouchExplorationOverride provides touchDemo.value,
+                ) {
+                    val palette = DemoPalette(
+                        background = MaterialTheme.colorScheme.background,
+                        surface = MaterialTheme.colorScheme.surface,
+                        foreground = MaterialTheme.colorScheme.onBackground,
+                        muted = MaterialTheme.colorScheme.onSurfaceVariant,
+                        accent = MaterialTheme.colorScheme.primary,
+                        border = MaterialTheme.colorScheme.outlineVariant,
+                    )
+                    OnboardingDemo(
+                        icons = emptyList(),
+                        look = BubbleLook.DEFAULT,
+                        palette = palette,
+                        onFinished = {},
+                    )
+                }
+            }
+        }
+
+        compose.onNodeWithText("Play").performClick()
+        compose.onNodeWithText("Pause").assertIsDisplayed()
+        touchDemo.value = true
+        compose.waitForIdle()
+        compose.onNodeWithText("Play").assertIsDisplayed()
+
+        // Reverse order: TalkBack already active, user taps Play, then Reduce Motion enables.
+        reducedDemo.value = false
+        compose.waitForIdle()
+        compose.onNodeWithText("Play").performClick()
+        compose.onNodeWithText("Pause").assertIsDisplayed()
+        reducedDemo.value = true
+        compose.waitForIdle()
+        compose.onNodeWithText("Play").assertIsDisplayed()
+    }
+
+    @Test fun enablingSecondAccessibilitySettingCancelsPlayOverrideInWelcomeStory() {
+        val reducedStory = mutableStateOf(true)
+        val touchStory = mutableStateOf(false)
+        compose.setContent {
+            MaterialTheme {
+                CompositionLocalProvider(
+                    LocalReducedMotionOverride provides reducedStory.value,
+                    LocalTouchExplorationOverride provides touchStory.value,
+                ) {
+                    OnboardingWelcomeStory(
+                        surface = MaterialTheme.colorScheme.surface,
+                        foreground = MaterialTheme.colorScheme.onBackground,
+                        muted = MaterialTheme.colorScheme.onSurfaceVariant,
+                        accent = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+        }
+
+        compose.onNodeWithText("Play").performClick()
+        compose.onNodeWithText("Pause").assertIsDisplayed()
+        touchStory.value = true
+        compose.waitForIdle()
+        compose.onNodeWithText("Play").assertIsDisplayed()
+    }
+
     @Test fun navigationTabsReadOnceWrap2x2At200ScaleDrawerAndGroupsExposeHeadingsAnd48DpVersion() {
+        lateinit var openDrawer: () -> Unit
         compose.setContent {
             EnviousWisprTheme {
                 val baseDensity = LocalDensity.current
-                val drawerState = rememberDrawerState(DrawerValue.Open)
+                val drawerState = rememberDrawerState(DrawerValue.Closed)
+                val scope = rememberCoroutineScope()
+                openDrawer = { scope.launch { drawerState.open() } }
                 CompositionLocalProvider(LocalDensity provides Density(baseDensity.density, fontScale = 2.0f)) {
                     Box(Modifier.width(320.dp)) {
                         ModalNavigationDrawer(
@@ -415,16 +485,21 @@ class WhatsNewBadgeAndReduceMotionDeviceTest {
         val redundantMic = compose.onAllNodes(hasContentDescription("Microphone")).fetchSemanticsNodes()
         assertTrue("Start dictation icon must not emit redundant Microphone description", redundantMic.isEmpty())
 
-        // SettingsGroup heading + merged ReadinessChip + drawer heading + >= 48dp version row.
+        // SettingsGroup heading + merged ReadinessChip.
         compose.onNode(hasText("Capture") and SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading)).assertIsDisplayed()
-        compose.onNode(hasText("Input & language") and SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading)).assertIsDisplayed()
-
+        compose.onAllNodes(hasContentDescription("Ready")).assertCountEquals(1)
         val readinessNode = compose.onNode(hasText("Auto paste") and hasContentDescription("Ready"))
         readinessNode.assertIsDisplayed()
         assertEquals("ReadinessChip must merge StatusDot into a single focus stop", 0, readinessNode.fetchSemanticsNode().children.size)
 
-        val versionClickable = compose.onAllNodes(hasClickAction() and hasAnyDescendant(hasText("Version ", substring = true)))
-            .onFirst()
+        // Open drawer and check drawer group heading + >= 48dp version row target.
+        compose.runOnUiThread { openDrawer() }
+        compose.waitForIdle()
+        compose.onNode(
+            hasText(SettingsPageGroup.APP.heading) and SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading),
+        ).assertIsDisplayed()
+        val versionClickable = compose.onNode(hasClickAction() and hasText("Version ", substring = true))
+        versionClickable.performScrollTo()
         val versionBounds = versionClickable.getUnclippedBoundsInRoot()
         assertTrue("Drawer version tap target height must be >= 48dp", versionBounds.bottom - versionBounds.top >= 48.dp)
     }

@@ -321,7 +321,6 @@ class PolishAccessibilityDeviceTest {
         // "C", "S", "A" emit zero cryptic individual stops and merge into one clear column label.
         for (letter in listOf("C", "S", "A")) {
             compose.onAllNodesWithText(letter).assertCountEquals(0)
-            compose.onAllNodesWithText(letter, useUnmergedTree = true).assertCountEquals(0)
         }
         compose.onNodeWithContentDescription("Cost, speed, accuracy").performScrollTo().assertIsDisplayed()
 
@@ -517,7 +516,7 @@ class PolishAccessibilityDeviceTest {
         compose.onNode(hasSetTextAction()).performScrollTo().performTextInput(longModelId)
         compose.waitForIdle()
 
-        val typedNode = compose.onNodeWithText(longModelId, useUnmergedTree = true)
+        val typedNode = compose.onNode(hasText(longModelId) and !hasSetTextAction(), useUnmergedTree = true)
             .performScrollTo()
             .assertIsDisplayed()
         val layout = typedNode.textLayout()

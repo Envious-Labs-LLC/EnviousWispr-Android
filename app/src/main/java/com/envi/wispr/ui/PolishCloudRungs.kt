@@ -368,6 +368,7 @@ private fun ModelRung(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        val selectedFg = MaterialTheme.colorScheme.onSecondaryContainer
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             itemVerticalAlignment = Alignment.CenterVertically,
@@ -376,7 +377,7 @@ private fun ModelRung(
                                 row.id,
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = when {
-                                    selected -> MaterialTheme.colorScheme.onSecondaryContainer
+                                    selected -> selectedFg
                                     locked -> MaterialTheme.colorScheme.onSurfaceVariant
                                     else -> MaterialTheme.colorScheme.onSurface
                                 },
@@ -385,7 +386,7 @@ private fun ModelRung(
                                 Text(
                                     row.tag,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.primary,
+                                    color = if (selected) selectedFg else MaterialTheme.colorScheme.primary,
                                 )
                             }
                         }
@@ -394,7 +395,7 @@ private fun ModelRung(
                                 row.note,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = when {
-                                    selected -> MaterialTheme.colorScheme.onSecondaryContainer
+                                    selected -> selectedFg
                                     locked -> MaterialTheme.colorScheme.error
                                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                                 },

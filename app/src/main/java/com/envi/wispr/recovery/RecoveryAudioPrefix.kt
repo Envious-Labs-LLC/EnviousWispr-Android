@@ -26,8 +26,23 @@ internal object RecoveryAudioPrefix {
         identity: RecoveryRecordIdentity,
         key: SecretKey,
         checkpoint: () -> Unit,
+    ): RecoveryPcmPrefix = read(input, identity, key, null, checkpoint)
+
+    fun read(
+        input: InputStream,
+        identity: RecoveryRecordIdentity,
+        key: SecretKey,
+        fileBytesHint: Long?,
+        checkpoint: () -> Unit,
     ): RecoveryPcmPrefix {
-        val pcm = ByteArray(RecordingLimits.MAX_AUDIO_BYTES.toInt())
+        val maxAudio = RecordingLimits.MAX_AUDIO_BYTES.toInt()
+        val accumulator = if (fileBytesHint != null) {
+            val initialCap = if (fileBytesHint <= RecoveryFrameLimits.OVERHEAD_BYTES) 0
+            else minOf(fileBytesHint - RecoveryFrameLimits.OVERHEAD_BYTES, RecordingLimits.MAX_AUDIO_BYTES).toInt()
+            HintedAccumulator(initialCap, maxAudio)
+        } else {
+            ChunkedAccumulator(maxAudio)
+        }
         var bytes = 0
         var frames = 0L
         var firstSample = 0L
@@ -54,8 +69,8 @@ internal object RecoveryAudioPrefix {
                             if (header.sequence != frames) break
                             if (frames == 0L) firstSample = header.startSample
                             if (header.startSample != firstSample + bytes / PcmAudio.BYTES_PER_SAMPLE) break
-                            if (frame.payloadBytes > pcm.size - bytes) break
-                            frame.copyPayloadInto(pcm, bytes)
+                            if (frame.payloadBytes > maxAudio - bytes) break
+                            accumulator.append(frame, bytes)
                             bytes += frame.payloadBytes
                             frames++
                         }
@@ -71,10 +86,78 @@ internal object RecoveryAudioPrefix {
                 }
             }
             checkpoint()
-            return RecoveryPcmPrefix(pcm, bytes, firstSample, completed)
+            return RecoveryPcmPrefix(accumulator.finish(bytes), bytes, firstSample, completed)
         } catch (failure: Throwable) {
-            pcm.fill(0)
+            accumulator.clear()
             throw failure
+        }
+    }
+
+    private interface PcmAccumulator {
+        fun append(frame: RecoveryFrameCodec.AuthenticatedFrame, offset: Int)
+        fun finish(byteCount: Int): ByteArray
+        fun clear()
+    }
+
+    private class HintedAccumulator(initialCap: Int, private val maxAudio: Int) : PcmAccumulator {
+        private var pcm = ByteArray(initialCap)
+
+        override fun append(frame: RecoveryFrameCodec.AuthenticatedFrame, offset: Int) {
+            val needed = offset + frame.payloadBytes
+            if (needed > pcm.size) {
+                val grown = ByteArray(minOf(maxAudio, maxOf(pcm.size * 2, needed)))
+                pcm.copyInto(grown, 0, 0, offset)
+                pcm.fill(0)
+                pcm = grown
+            }
+            frame.copyPayloadInto(pcm, offset)
+        }
+
+        override fun finish(byteCount: Int): ByteArray {
+            if (byteCount == 0 && pcm.isNotEmpty()) {
+                pcm.fill(0)
+                pcm = ByteArray(0)
+            } else if (byteCount > 0 && pcm.size > RecoveryFrameLimits.PAYLOAD_BYTES && byteCount < pcm.size / 2) {
+                val trimmed = pcm.copyOf(byteCount)
+                pcm.fill(0)
+                pcm = trimmed
+            }
+            return pcm
+        }
+
+        override fun clear() { pcm.fill(0) }
+    }
+
+    private class ChunkedAccumulator(private val maxAudio: Int) : PcmAccumulator {
+        private val chunks = ArrayList<ByteArray?>()
+
+        override fun append(frame: RecoveryFrameCodec.AuthenticatedFrame, offset: Int) {
+            check(offset + frame.payloadBytes <= maxAudio)
+            chunks.add(frame.copyPayload())
+        }
+
+        override fun finish(byteCount: Int): ByteArray {
+            if (byteCount == 0 || chunks.isEmpty()) return ByteArray(0)
+            if (chunks.size == 1) {
+                val only = checkNotNull(chunks[0])
+                chunks[0] = null
+                return only
+            }
+            val pcm = ByteArray(byteCount)
+            var offset = 0
+            for (i in chunks.indices) {
+                val chunk = checkNotNull(chunks[i])
+                chunk.copyInto(pcm, offset)
+                offset += chunk.size
+                chunk.fill(0)
+                chunks[i] = null
+            }
+            return pcm
+        }
+
+        override fun clear() {
+            chunks.forEach { it?.fill(0) }
+            chunks.clear()
         }
     }
 }

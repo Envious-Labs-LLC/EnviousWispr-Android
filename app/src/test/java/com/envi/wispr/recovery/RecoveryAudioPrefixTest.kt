@@ -83,6 +83,59 @@ class RecoveryAudioPrefixTest {
         assertSame(cancelled, thrown)
     }
 
+    @Test fun emptyInputsAllocateZeroBytesWithAndWithoutHint() {
+        read(byteArrayOf()).use {
+            assertEquals(0, it.pcm.size)
+            assertEquals(0, it.byteCount)
+            assertEquals(0, it.sampleCount)
+            assertFalse(it.completedCapture)
+        }
+        RecoveryAudioPrefix.read(ByteArrayInputStream(byteArrayOf()), identity, key, 0L) {}.use {
+            assertEquals(0, it.pcm.size)
+            assertEquals(0, it.byteCount)
+        }
+        RecoveryAudioPrefix.read(ByteArrayInputStream(byteArrayOf()), identity, key, 20L) {}.use {
+            assertEquals(0, it.pcm.size)
+            assertEquals(0, it.byteCount)
+        }
+    }
+
+    @Test fun shortClipsAllocateBoundedExactOrHintedBuffersInsteadOfFullMaxCap() {
+        val single = audio(0, 0, first) + footer(1, 2, 2)
+        read(single).use {
+            assertEquals(first.size, it.pcm.size)
+            assertEquals(first.size, it.byteCount)
+            assertArrayEquals(first, it.pcm)
+        }
+        val multi = audio(0, 0, first) + audio(1, 2, second) + footer(2, 4, 4)
+        read(multi).use {
+            assertEquals(first.size + second.size, it.pcm.size)
+            assertEquals(first.size + second.size, it.byteCount)
+            assertArrayEquals(first + second, it.pcm)
+        }
+        RecoveryAudioPrefix.read(ByteArrayInputStream(multi), identity, key, multi.size.toLong()) {}.use {
+            assertTrue("Expected bounded buffer << 19.2 MB, got ${it.pcm.size}", it.pcm.size <= multi.size)
+            assertEquals(first.size + second.size, it.byteCount)
+            assertArrayEquals(first + second, it.pcm.copyOf(it.byteCount))
+        }
+    }
+
+    @Test fun understatedFileHintGrowsSafelyAndOversizedCorruptTailTrimsToRealSpeech() {
+        val multi = audio(0, 0, first) + audio(1, 2, second) + footer(2, 4, 4)
+        RecoveryAudioPrefix.read(ByteArrayInputStream(multi), identity, key, 50L) {}.use {
+            assertEquals(first.size + second.size, it.byteCount)
+            assertArrayEquals(first + second, it.pcm.copyOf(it.byteCount))
+            assertTrue(it.completedCapture)
+        }
+        val largeCorruptTail = audio(0, 0, first) + ByteArray(RecoveryFrameLimits.PAYLOAD_BYTES + 16_384) { 0x5A }
+        RecoveryAudioPrefix.read(ByteArrayInputStream(largeCorruptTail), identity, key, largeCorruptTail.size.toLong()) {}.use {
+            assertEquals(first.size, it.pcm.size)
+            assertEquals(first.size, it.byteCount)
+            assertArrayEquals(first, it.pcm)
+            assertTrue(it.partial)
+        }
+    }
+
     private fun read(bytes: ByteArray) = RecoveryAudioPrefix.read(ByteArrayInputStream(bytes), identity, key) {}
 
     private fun audio(sequence: Long, start: Long, pcm: ByteArray) = RecoveryFrameCodec.seal(

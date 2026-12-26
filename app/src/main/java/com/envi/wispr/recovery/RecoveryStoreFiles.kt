@@ -5,14 +5,14 @@ import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
 import java.io.File
-import java.nio.ByteBuffer
-import java.nio.channels.FileChannel
-import java.nio.channels.Channels
 import java.io.InputStream
-import java.nio.file.LinkOption
-import java.nio.file.Files
-import java.nio.file.NoSuchFileException
+import java.nio.ByteBuffer
+import java.nio.channels.Channels
+import java.nio.channels.FileChannel
 import java.nio.file.FileAlreadyExistsException
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.NoSuchFileException
 import java.nio.file.StandardOpenOption
 
 internal enum class RecoveryLockName(val fileName: String) {
@@ -21,6 +21,10 @@ internal enum class RecoveryLockName(val fileName: String) {
 }
 
 internal data class RecoveryInode(val device: Long, val number: Long)
+
+internal class RecoveryAudioInput(val stream: InputStream, val sizeBytes: Long) : AutoCloseable {
+    override fun close() = stream.close()
+}
 
 /** Fixed recovery-only paths. The store calls these blocking operations only on its IO worker. */
 internal class RecoveryStoreFiles(context: Context) {
@@ -121,27 +125,47 @@ internal class RecoveryStoreFiles(context: Context) {
     /** Caller holds this occupant's main or ASR claim. Context is immutable after ARMABLE publication. */
     fun readContext(slot: Int): ByteArray = io {
         verifyDataFiles(slot)
-        RecoveryIoClose.using(FileChannel.open(dataFile(slot, "context").toPath(), StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) { channel ->
-            val size = channel.size()
-            if (size !in RecoveryFrameLimits.OVERHEAD_BYTES.toLong()..RecoveryFrameLimits.MAX_FRAME_BYTES.toLong()) unavailable()
+        val file = dataFile(slot, "context")
+        val stat = statOrMissing(file) ?: malformed()
+        if (!OsConstants.S_ISREG(stat.st_mode)) unavailable()
+        val channel = try {
+            FileChannel.open(file.toPath(), StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)
+        } catch (_: NoSuchFileException) {
+            malformed()
+        }
+        RecoveryIoClose.using(channel) { openChannel ->
+            val size = openChannel.size()
+            if (size !in RecoveryFrameLimits.OVERHEAD_BYTES.toLong()..RecoveryFrameLimits.MAX_FRAME_BYTES.toLong()) malformed()
             val bytes = ByteArray(size.toInt())
             val buffer = ByteBuffer.wrap(bytes)
-            while (buffer.hasRemaining()) if (channel.read(buffer) <= 0) unavailable()
-            if (channel.read(ByteBuffer.allocate(1)) != -1) unavailable()
+            while (buffer.hasRemaining()) {
+                val read = openChannel.read(buffer)
+                if (read == -1) malformed()
+                if (read == 0) unavailable()
+            }
+            if (openChannel.read(ByteBuffer.allocate(1)) != -1) malformed()
             bytes
         }
     }
 
     /** No path travels over Binder, and no plaintext recording is reconstructed on disk. */
-    fun openAudioInput(slot: Int): InputStream = io {
+    fun openAudioInput(slot: Int): RecoveryAudioInput = io {
         verifyDataFiles(slot)
         val channel = FileChannel.open(dataFile(slot, "audio").toPath(), StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)
         try {
-            Channels.newInputStream(channel)
+            RecoveryAudioInput(Channels.newInputStream(channel), channel.size())
         } catch (failure: Throwable) {
             RecoveryIoClose.using(channel) { }
             throw failure
         }
+    }
+
+    /** True if any record or unknown file exists when a ledger has not been published yet. */
+    fun hasAnyDataFiles(): Boolean = io {
+        val allowedInitial = RecoveryLockName.entries.map { it.fileName }.toSet() +
+            listOf("ledger.v1.pending", "allocation-blocked.v1")
+        val names = root.list() ?: unavailable()
+        names.any { it !in allowedInitial }
     }
 
     fun hasRecordFiles(slot: Int): Boolean = io {
@@ -248,5 +272,6 @@ internal class RecoveryStoreFiles(context: Context) {
         unavailable()
     }
 
+    private fun malformed(): Nothing = throw RecoveryStoreException(RecoveryStoreFailure.MALFORMED)
     private fun unavailable(): Nothing = throw RecoveryStoreException(RecoveryStoreFailure.IO_UNAVAILABLE)
 }

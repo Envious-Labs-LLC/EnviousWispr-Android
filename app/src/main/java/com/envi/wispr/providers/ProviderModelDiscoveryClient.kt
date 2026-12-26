@@ -5,8 +5,6 @@ import com.envi.wispr.polish.PolishFailure
 
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
-import java.util.concurrent.ThreadFactory
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 
@@ -311,12 +309,7 @@ internal class ProviderModelDiscoveryClient(
 
     internal companion object {
         /** Three probes in flight, leaving one request worker free for non-probe provider work in this process (#84). */
-        val PROBE_EXECUTOR: ExecutorService = Executors.newFixedThreadPool(
-            3,
-            ThreadFactory { runnable ->
-                Thread(runnable, "provider-probe").apply { isDaemon = true }
-            },
-        )
+        val PROBE_EXECUTOR: ExecutorService = HttpProviderTransport.newIdleExpiringExecutor(3, "provider-probe")
 
         /** macOS's discovery timeout; one phone reading is never a calibration, so the reference value is kept. */
         const val KEY_CHECK_TIMEOUT_MS = 15_000

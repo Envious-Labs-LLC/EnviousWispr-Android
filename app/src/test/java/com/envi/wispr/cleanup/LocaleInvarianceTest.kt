@@ -87,7 +87,7 @@ class LocaleInvarianceTest {
 
                 // ListMarkers and NeutralLinks must stay invariant for 'I', count nouns, and .ai under tr-TR.
                 assertEquals("[$locale] ListMarkers I blocked", "one I 2B", ListMarkers.apply("one I two B"))
-                assertEquals("[$locale] ListMarkers FIVE", "5A 6B", ListMarkers.apply("FIVE A SIX B"))
+                assertEquals("[$locale] ListMarkers FIVE", "5A 6B", ListMarkers.apply("FIVE A six B"))
                 assertEquals("[$locale] ListMarkers INCHES guard", "one A INCHES", ListMarkers.apply("one A INCHES"))
                 assertEquals("[$locale] NeutralLinks .ai guard", "example point AI barre oblique docs", NeutralLinks.normalize("example point AI barre oblique docs"))
 

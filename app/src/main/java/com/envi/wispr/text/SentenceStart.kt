@@ -2,9 +2,10 @@ package com.envi.wispr.text
 
 /** The one answer to "does a sentence or a list item start here?". */
 internal object SentenceStart {
-    private const val OPENERS = "\"'([“‘\u00AB\u201E\u00BF\u00A1"
     private const val LINE_ENDS = "\n\r\u2028\u2029"
     private const val SENTENCE_ENDS = ".!?\u2026"
+
+    internal fun isOpeningMark(ch: Char): Boolean = ch in "\"'([{\u201C\u2018\u00AB\u201E\u00BF\u00A1"
 
     internal fun isHorizontalSpace(ch: Char): Boolean =
         ch !in LINE_ENDS && ch != '\u000B' && ch != '\u000C' && ch != '\u0085' &&
@@ -16,7 +17,7 @@ internal object SentenceStart {
      */
     fun isAt(text: CharSequence, index: Int): Boolean {
         var cursor = index - 1
-        while (cursor >= 0 && (isHorizontalSpace(text[cursor]) || text[cursor] in OPENERS)) cursor--
+        while (cursor >= 0 && (isHorizontalSpace(text[cursor]) || isOpeningMark(text[cursor]))) cursor--
         if (cursor < 0 || text[cursor] in SENTENCE_ENDS || text[cursor] in LINE_ENDS) return true
         var markerStart = cursor
         when (text[cursor]) {

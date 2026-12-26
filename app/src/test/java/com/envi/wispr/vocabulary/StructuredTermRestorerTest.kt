@@ -371,12 +371,6 @@ class StructuredTermRestorerTest {
         }
     }
 
-    @Test fun structuredTermRestorerKnownDomainSuffixesCoversAllCleanupCountryCodeTlds() {
-        val missing = com.envi.wispr.cleanup.CleanupReferenceTables.countryCodeTLDs -
-            StructuredTermRestorer.knownDomainSuffixes
-        assertEquals("ccTLDs missing from StructuredTermRestorer.knownDomainSuffixes", emptySet<String>(), missing)
-    }
-
     private fun restore(text: String, terms: List<CustomTerm>): String =
         StructuredTermRestorer.restore(text, terms)
 }

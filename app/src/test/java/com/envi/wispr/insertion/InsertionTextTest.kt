@@ -189,8 +189,14 @@ class InsertionTextTest {
         assertEquals(" ¿cómo? ", InsertionText.smartPayload("Hola", "¿cómo?", 4, 4))
         assertEquals("¿", InsertionText.smartPayload("", "¿", 0, 0))
 
-        // French guillemets with NBSP: no double space, sentence-start capital preserved.
+        // French guillemets with NBSP: no double space, sentence-start capital preserved, mixed-case brands untouched.
         assertEquals("Bonjour ", InsertionText.smartPayload("«\u00A0", "bonjour", 2, 2))
+        assertEquals("macOS works ", InsertionText.smartPayload("«\u00A0", "macOS works", 2, 2))
+        assertEquals("macOS works ", InsertionText.smartPayload("„", "macOS works", 1, 1))
+        assertEquals("iPhone works ", InsertionText.smartPayload("¿", "iPhone works", 1, 1))
+        assertEquals("macOS works ", InsertionText.smartPayload("¡", "macOS works", 1, 1))
+        assertEquals("macOS works ", InsertionText.smartPayload("Eso creo… ", "macOS works", 10, 10))
+        assertEquals("macOS works ", InsertionText.smartPayload("- ", "macOS works", 2, 2))
         assertEquals("Bonjour ", InsertionText.smartPayload("Il a dit. «\u00A0", "bonjour", 12, 12))
         assertEquals("bonjour ", InsertionText.smartPayload("Il a dit «\u00A0", "bonjour", 11, 11))
         assertEquals("\u00A0» ", InsertionText.smartPayload("bonjour", "\u00A0»", 7, 7))

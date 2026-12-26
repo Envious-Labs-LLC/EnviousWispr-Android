@@ -1,5 +1,6 @@
 package com.envi.wispr.vocabulary
 
+import com.envi.wispr.cleanup.CleanupReferenceTables
 import java.util.Locale
 import kotlin.math.abs
 
@@ -25,18 +26,16 @@ internal object StructuredTermRestorer {
         "a", "at", "on", "of", "we", "you", "it",
     )
     private val reservedTriggerWords = setOf("emoji", "emoticon")
-    internal val knownDomainSuffixes = setOf(
+    private val knownDomainSuffixes = CleanupReferenceTables.countryCodeTLDs + setOf(
         "com", "org", "net", "edu", "gov", "mil", "int", "info", "biz", "name",
         "pro", "coop", "museum", "aero", "jobs", "mobi", "travel", "tel", "asia", "cat", "xxx",
         "io", "co", "dev", "app", "xyz", "me", "tv", "cc", "ai", "tech",
         "online", "site", "store", "shop", "cloud", "live", "life", "world", "media", "news",
         "agency", "studio", "design", "digital", "email", "expert", "guide", "help",
         "network", "software", "systems", "tools", "works", "so", "academy",
-        "us", "uk", "ca", "au", "de", "fr", "jp", "cn", "in", "br", "ru", "es",
-        "it", "nl", "se", "no", "dk", "fi", "pl", "ch", "at", "be", "pt", "gr",
-        "ie", "nz", "sg", "hk", "tw", "kr", "mx", "ar", "za", "il", "ae", "sa",
-        "tr", "id", "my", "th", "ph", "vn", "eu", "uy", "cl", "pe", "ec", "ve", "cr",
-        "cz", "sk", "hu", "hr", "si", "bg", "ro", "ee", "lt", "lv", "ua",
+        "us", "ca", "au", "jp", "cn", "in", "br", "it", "no", "at", "be", "tr",
+        "nz", "sg", "hk", "tw", "kr", "mx", "ar", "za", "il", "ae", "sa",
+        "id", "my", "th", "ph", "vn", "uy", "cl", "pe", "ec", "ve", "cr",
     )
 
     private data class Surface(val value: String, val term: CustomTerm) {

@@ -120,7 +120,9 @@ internal object InsertionText {
     private fun capitalizeAtSentenceStart(value: String, left: String): String {
         if (!SentenceStart.isAt(left, left.length)) return value
         val index = value.indexOfFirst(Char::isLetter)
-        if (index < 0 || value[index].isUpperCase()) return value
+        if (index < 0) return value
+        val firstWord = value.substring(index).takeWhile { it.isLetterOrDigit() || it in "'’_-" }
+        if (firstWord.any(Char::isUpperCase)) return value
         return value.replaceRange(index, index + 1, value[index].uppercase(Locale.ROOT))
     }
 
@@ -143,5 +145,5 @@ internal object InsertionText {
     private fun String.trimEndIf(enabled: Boolean): String = if (enabled) trimEnd() else this
 
     private fun attachesToLeft(char: Char): Boolean = char in ".,!?;:%)]}'\"\u2019\u201D\u00BB\u2026-/"
-    private fun opensRight(char: Char): Boolean = char in "([{'\"\u2018\u201C\u00AB\u201E\u00BF\u00A1-/"
+    private fun opensRight(char: Char): Boolean = SentenceStart.isOpeningMark(char) || char in "-/"
 }

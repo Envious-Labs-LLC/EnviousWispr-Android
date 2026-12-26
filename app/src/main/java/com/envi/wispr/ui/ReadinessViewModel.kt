@@ -17,7 +17,11 @@ import com.envi.wispr.paste.AccessibilityShortcut
 import com.envi.wispr.paste.AccessibilityPermissionCheck
 import com.envi.wispr.paste.AutoPasteAvailability
 import com.envi.wispr.paste.AutoPasteReadiness
+import com.envi.wispr.paste.LastServiceStop
 import com.envi.wispr.paste.PasteAccessibilityService
+import com.envi.wispr.paste.PasteLifecycle
+import com.envi.wispr.paste.StopMarkerState
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -50,6 +54,13 @@ internal data class AppReadiness(
      * Null until read, or when the read failed; the battery help shows only on a read `false`.
      */
     val batteryUnrestricted: Boolean? = null,
+    /**
+     * Whether auto-paste is verified revoked, unbound, and recorded an orderly stop ([LastServiceStop.CLEAN])
+     * after previously connecting on this install (#622 Part 2). Derived live in [ReadinessViewModel.state]
+     * from [accessibility] and `PasteAccessibilityService.lifecycle.current` (never stored from resume alone);
+     * false on UNCHECKED, GRANTED, bound, Loading, Unavailable, NEVER, and UNCLEAN.
+     */
+    val autoPasteStoppedCleanly: Boolean = false,
 ) {
     val requiredModelsReady: Boolean
         get() = speechModelReady && polishModelReady
@@ -110,9 +121,11 @@ internal class ReadinessViewModel(
         lifecycle = PasteAccessibilityService.lifecycle.current,
     )
 
-    val state: StateFlow<ReadinessUiState> = combine(readiness, autoPaste) { currentReadiness, autoPasteStatus ->
-        ReadinessUiState(loaded = true, readiness = currentReadiness, autoPaste = autoPasteStatus)
-    }.stateIn(
+    val state: StateFlow<ReadinessUiState> = observeReadinessState(
+        readiness = readiness,
+        autoPaste = autoPaste,
+        lifecycle = PasteAccessibilityService.lifecycle.current,
+    ).stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = ReadinessUiState(),
@@ -143,6 +156,50 @@ internal class ReadinessViewModel(
             return ReadinessViewModel(appContext) as T
         }
     }
+}
+
+/**
+ * Pure UI-presentation predicate for #622 Part 2: true ONLY when accessibility is verified revoked,
+ * no paste service instance is bound, and the in-memory stop marker loaded as [LastServiceStop.CLEAN].
+ * Exhaustive so any new permission, marker, or stop state breaks compilation here.
+ */
+internal fun isCleanAutoPasteStop(
+    accessibility: AccessibilityPermissionCheck,
+    lifecycle: PasteLifecycle,
+): Boolean = when (accessibility) {
+    AccessibilityPermissionCheck.UNCHECKED,
+    AccessibilityPermissionCheck.GRANTED,
+    -> false
+    AccessibilityPermissionCheck.REVOKED ->
+        !lifecycle.bound && when (val marker = lifecycle.marker) {
+            StopMarkerState.Loading,
+            StopMarkerState.Unavailable,
+            -> false
+            is StopMarkerState.Available -> when (marker.stop) {
+                LastServiceStop.NEVER,
+                LastServiceStop.UNCLEAN,
+                -> false
+                LastServiceStop.CLEAN -> true
+            }
+        }
+}
+
+/**
+ * Joins [readiness], the observed [autoPaste] availability, and [lifecycle] into [ReadinessUiState],
+ * deriving [AppReadiness.autoPasteStoppedCleanly] live whenever any source updates (#622 Part 2).
+ */
+internal fun observeReadinessState(
+    readiness: Flow<AppReadiness>,
+    autoPaste: Flow<AutoPasteAvailability>,
+    lifecycle: Flow<PasteLifecycle>,
+): Flow<ReadinessUiState> = combine(readiness, autoPaste, lifecycle) { currentReadiness, autoPasteStatus, currentLifecycle ->
+    ReadinessUiState(
+        loaded = true,
+        readiness = currentReadiness.copy(
+            autoPasteStoppedCleanly = isCleanAutoPasteStop(currentReadiness.accessibility, currentLifecycle),
+        ),
+        autoPaste = autoPasteStatus,
+    )
 }
 
 /**

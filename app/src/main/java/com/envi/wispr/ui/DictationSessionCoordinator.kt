@@ -233,6 +233,8 @@ internal class DictationSessionCoordinator(
     @Volatile private var speechAudioPath: String? = null
     /** Set by [destroy]; the owner's surface is never touched from the application queue after it. */
     private val destroyed = AtomicBoolean(false)
+    /** Set once this one-take owner asks the Service to stop; late commands racing `onDestroy` re-issue `stopSelf()`. */
+    @Volatile private var stopRequested = false
     private var lastElapsedSecond = -1
     /**
      * The take's cancel, reserved under [publishLock] and committed when the capture process publishes
@@ -302,7 +304,7 @@ internal class DictationSessionCoordinator(
     fun handleCommand(action: String, request: BubbleRequestToken?, trigger: TriggerSource) {
         pendingTrigger = trigger
         if (request != null && !admitBubbleCommand(action, request)) {
-            stopIfIdle()
+            stopIfIdleOrStopping()
             return
         }
         when (action) {
@@ -310,23 +312,25 @@ internal class DictationSessionCoordinator(
                 SessionState.STARTING -> cancelStarting()
                 SessionState.RECORDING -> cancelRecording()
                 SessionState.PROCESSING -> cancelProcessing()
-                SessionState.IDLE, SessionState.CANCELLING, SessionState.FINISHING, SessionState.ERROR -> stopIfIdle()
+                SessionState.IDLE, SessionState.CANCELLING, SessionState.FINISHING, SessionState.ERROR -> stopIfIdleOrStopping()
             }
             DictationSessionService.ACTION_STOP -> when (state.get()) {
                 SessionState.STARTING -> cancelStarting()
                 SessionState.RECORDING -> stopAndTranscribe()
-                SessionState.IDLE, SessionState.PROCESSING, SessionState.CANCELLING, SessionState.FINISHING, SessionState.ERROR -> stopIfIdle()
+                SessionState.IDLE, SessionState.PROCESSING, SessionState.CANCELLING, SessionState.FINISHING, SessionState.ERROR -> stopIfIdleOrStopping()
             }
             DictationSessionService.ACTION_TOGGLE -> when (state.get()) {
                 SessionState.IDLE -> beginSession()
                 SessionState.STARTING -> cancelStarting()
                 SessionState.RECORDING -> stopAndTranscribe()
-                SessionState.PROCESSING, SessionState.CANCELLING, SessionState.FINISHING, SessionState.ERROR -> Unit
+                SessionState.PROCESSING, SessionState.CANCELLING -> Unit
+                SessionState.FINISHING, SessionState.ERROR -> stopIfIdleOrStopping()
             }
             DictationSessionService.ACTION_START -> if (state.get() == SessionState.IDLE) {
                 beginSession()
             } else {
                 Telemetry.capture(AnalyticsEvent.DictationRefused(AnalyticsEvent.DictationRefused.BUSY, pendingTrigger))
+                stopIfIdleOrStopping()
             }
         }
     }
@@ -1632,7 +1636,7 @@ internal class DictationSessionCoordinator(
                 admittedRequest = null
                 stopAfterRecording = false
                 surface.hide()
-                host.stopSelfNow()
+                requestStopSelf()
             }
         }
     }
@@ -1643,11 +1647,55 @@ internal class DictationSessionCoordinator(
         state.set(SessionState.ERROR)
         log.warn("Initial recording foreground start refused")
         runCatching { notices.sayFailure(requireNotNull(TakeNotices.line(TerminalReason.START_EXCEPTION))) }
+        requestStopSelf()
+    }
+
+    /**
+     * Android 15+ (`Service.onTimeout`) signalled that a foreground service type reached its time limit.
+     * The Service has already marked itself timed out and demoted out of foreground synchronously so the
+     * OS will not raise `ForegroundServiceDidNotStopInTimeException`. Preserves active words while
+     * letting non-word-bearing states stop promptly.
+     */
+    fun onForegroundTimeout(fgsType: Int) {
+        when (state.get()) {
+            SessionState.RECORDING -> {
+                take.log.warn("Foreground service timed out (fgsType=$fgsType); stopping recording to preserve words")
+                stopAndTranscribe()
+            }
+            SessionState.PROCESSING -> {
+                take.log.warn("Foreground service timed out (fgsType=$fgsType); continuing active take in background")
+            }
+            SessionState.CANCELLING, SessionState.FINISHING -> {
+                log.warn("Foreground service timed out (fgsType=$fgsType) during teardown; awaiting stop")
+            }
+            SessionState.STARTING -> {
+                take.log.warn("Foreground service timed out (fgsType=$fgsType) while starting; stopping service")
+                destroy()
+                requestStopSelf()
+            }
+            SessionState.IDLE -> {
+                log.warn("Foreground service timed out (fgsType=$fgsType) while idle; stopping service")
+                state.compareAndSet(SessionState.IDLE, SessionState.ERROR)
+                requestStopSelf()
+            }
+            SessionState.ERROR -> {
+                log.warn("Foreground service timed out (fgsType=$fgsType) after error; stopping service")
+                requestStopSelf()
+            }
+        }
+    }
+
+    private fun requestStopSelf() {
+        stopRequested = true
         host.stopSelfNow()
     }
 
+    private fun stopIfIdleOrStopping() {
+        if (state.get() == SessionState.IDLE || stopRequested) host.stopSelfNow()
+    }
+
     private fun stopIfIdle() {
-        if (state.get() == SessionState.IDLE) host.stopSelfNow()
+        if (state.get() == SessionState.IDLE) requestStopSelf()
     }
 
     /**

@@ -67,10 +67,8 @@ internal object LanguagePassCatalog {
         passes.phone?.let { pass ->
             val snapshot = LanguageTextSnapshot(output)
             val proposed = pass.propose(snapshot, homeRegion = homeRegion)
-            if (proposed is LanguagePhonePrefixPass.Outcome.Ran) {
-                val outcome = LanguageTextEditor.apply(proposed.run.edits, snapshot)
-                if (outcome is LanguageEditOutcome.Applied) output = outcome.text
-            }
+            val outcome = LanguageTextEditor.apply(proposed.edits, snapshot)
+            if (outcome is LanguageEditOutcome.Applied) output = outcome.text
         }
         passes.clock?.let { pass ->
             val snapshot = LanguageTextSnapshot(output)

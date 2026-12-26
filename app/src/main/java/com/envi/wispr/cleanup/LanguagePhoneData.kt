@@ -45,6 +45,11 @@ internal object LanguagePhoneData {
             "nebenstelle",
         )
         const val POSSESSIVE_SUFFIX = "s"
+        val phoneCues: List<String> = phoneWords + listOf(
+            "ruf", "rufe", "rufen", "ruft", "anruf", "anrufen", "anrufe", "anruft",
+            "tel", "fon", "fax", "mobil", "sms", "kontakt", "erreichen", "erreichbar",
+            "wählen", "wähle", "vorwahl", "zentrale",
+        )
         val refusals: List<RefusalData> = listOf(
             RefusalData("ref-phone-001", 2, "c207ff9bd6407413e3608f1e43ce62baacb1bfec74edba093c1f66ee21cc9309", "plus_between_operands"),
             RefusalData("ref-phone-002", 1, "26480031f77b0578882adb794153f03b644d17c74dfd5c7cfc1bc9ad1c15068c", "plus_joining_nouns"),
@@ -63,13 +68,38 @@ internal object LanguagePhoneData {
         "sv" to listOf("plus"),
         "uk" to listOf("плюс"),
     )
+
+    internal val signedOnlyPhoneCues: Map<String, List<String>> = mapOf(
+        "es" to listOf("llama", "llámame", "llamame", "llamar", "llame", "teléfono", "telefono", "tel", "móvil", "movil", "celular", "número", "numero", "whatsapp", "contacto", "marca", "marcar", "fax"),
+        "fr" to listOf("appelle", "appelez", "appelez-moi", "appeler", "téléphone", "telephone", "tél", "tel", "numéro", "numero", "portable", "mobile", "whatsapp", "contact", "joindre", "fax"),
+        "it" to listOf("chiama", "chiamami", "chiamare", "chiami", "telefono", "tel", "numero", "cellulare", "mobile", "whatsapp", "contatto", "fax"),
+        "pt" to listOf("ligue", "liga", "ligar", "chama", "chame", "telefone", "tel", "número", "numero", "celular", "telemóvel", "telemovel", "whatsapp", "contato", "contacto", "fax"),
+        "nl" to listOf("bel", "bellen", "telefoon", "telefoonnummer", "nummer", "mobiel", "tel", "whatsapp", "contact", "bereikbaar", "fax"),
+        "pl" to listOf("zadzwoń", "zadzwon", "dzwoń", "dzwon", "dzwonić", "dzwonic", "telefon", "tel", "numer", "komórka", "komorka", "komórkowy", "komorkowy", "whatsapp", "kontakt", "fax"),
+        "sv" to listOf("ring", "ringa", "telefon", "telefonnummer", "nummer", "mobil", "mobilnummer", "tel", "whatsapp", "kontakt", "nå", "fax"),
+        "uk" to listOf("подзвони", "подзвоніть", "дзвони", "дзвоніть", "зателефонуй", "зателефонуйте", "телефонуй", "телефон", "тел", "номер", "мобільний", "whatsapp", "контакт", "факс"),
+    )
+
+    // Spoken cardinal operands immediately preceding the trigger for signed-only languages without
+    // a full LanguageNumberGrammar (`de` and `nl` use LanguageNumberParser).
+    internal val signedOnlySpokenOperands: Map<String, List<String>> = mapOf(
+        "es" to listOf("cero", "uno", "una", "dos", "tres", "cuatro", "cinco", "seis", "siete", "ocho", "nueve", "diez", "once", "doce", "trece", "catorce", "quince", "dieciséis", "dieciseis", "diecisiete", "dieciocho", "diecinueve", "veinte", "veintiuno", "veintidós", "veintidos", "veintitrés", "veintitres", "veinticuatro", "veinticinco", "veintiséis", "veintiseis", "veintisiete", "veintiocho", "veintinueve", "treinta", "cuarenta", "cincuenta", "sesenta", "setenta", "ochenta", "noventa", "cien", "ciento", "doscientos", "trescientos", "cuatrocientos", "quinientos", "seiscientos", "setecientos", "ochocientos", "novecientos", "mil", "millón", "millon", "millones"),
+        "fr" to listOf("zéro", "zero", "un", "une", "deux", "trois", "quatre", "cinq", "six", "sept", "huit", "neuf", "dix", "onze", "douze", "treize", "quatorze", "quinze", "seize", "vingt", "vingts", "trente", "quarante", "cinquante", "soixante", "septante", "huitante", "nonante", "cent", "cents", "mille", "million", "millions", "milliard", "milliards"),
+        "it" to listOf("zero", "uno", "una", "due", "tre", "quattro", "cinque", "sei", "sette", "otto", "nove", "dieci", "undici", "dodici", "tredici", "quattordici", "quindici", "sedici", "diciassette", "diciotto", "diciannove", "venti", "trenta", "quaranta", "cinquanta", "sessanta", "settanta", "ottanta", "novanta", "cento", "mille", "mila", "milione", "milioni", "miliardo", "miliardi"),
+        "pl" to listOf("zero", "jeden", "jedna", "jedno", "dwa", "dwie", "trzy", "cztery", "pięć", "piec", "sześć", "szesc", "siedem", "osiem", "dziewięć", "dziewiec", "dziesięć", "dziesiec", "jedenaście", "jedenascie", "dwanaście", "dwanascie", "trzynaście", "trzynascie", "czternaście", "czternascie", "piętnaście", "pietnascie", "szesnaście", "szesnascie", "siedemnaście", "siedemnascie", "osiemnaście", "osiemnascie", "dziewiętnaście", "dziewietnascie", "dwadzieścia", "dwadziescia", "trzydzieści", "trzydziesci", "czterdzieści", "czterdziesci", "pięćdziesiąt", "piecdziesiat", "sześćdziesiąt", "szescdziesiat", "siedemdziesiąt", "siedemdziesiat", "osiemdziesiąt", "osiemdziesiat", "dziewięćdziesiąt", "dziewiecdziesiat", "sto", "dwieście", "dwiescie", "trzysta", "czterysta", "pięćset", "piecset", "sześćset", "szescset", "siedemset", "osiemset", "dziewięćset", "dziewiecset", "tysiąc", "tysiac", "tysiące", "tysiace", "tysięcy", "tysiecy", "milion", "miliony", "milionów", "milionow"),
+        "pt" to listOf("zero", "um", "uma", "dois", "duas", "três", "tres", "quatro", "cinco", "seis", "sete", "oito", "nove", "dez", "onze", "doze", "treze", "catorze", "quatorze", "quinze", "dezesseis", "dezasseis", "dezessete", "dezassete", "dezoito", "dezenove", "dezanove", "vinte", "trinta", "quarenta", "cinquenta", "sessenta", "setenta", "oitenta", "noventa", "cem", "cento", "duzentos", "trezentos", "quatrocentos", "quinhentos", "seiscentos", "setecentos", "oitocentos", "novecentos", "mil", "milhão", "milhao", "milhões", "milhoes", "bilhão", "bilhao", "bilhões", "bilhoes"),
+        "sv" to listOf("noll", "ett", "två", "tva", "tre", "fyra", "fem", "sex", "sju", "åtta", "atta", "nio", "tio", "elva", "tolv", "tretton", "fjorton", "femton", "sexton", "sjutton", "arton", "nitton", "tjugo", "trettio", "fyrtio", "femtio", "sextio", "sjuttio", "åttio", "attio", "nittio", "hundra", "tusen", "miljon", "miljoner", "miljard", "miljarder"),
+        "uk" to listOf("нуль", "один", "одна", "одне", "два", "дві", "три", "чотири", "п'ять", "пять", "шість", "сім", "вісім", "дев'ять", "девять", "десять", "одинадцять", "дванадцять", "тринадцять", "чотирнадцять", "п'ятнадцять", "пятнадцять", "шістнадцять", "сімнадцять", "вісімнадцять", "дев'ятнадцять", "девятнадцять", "двадцять", "тридцять", "сорок", "п'ятдесят", "пятдесят", "шістдесят", "сімдесят", "вісімдесят", "дев'яносто", "девяносто", "сто", "двісті", "триста", "чотириста", "п'ятсот", "пятсот", "шістсот", "сімсот", "вісімсот", "дев'ятсот", "девятсот", "тисяча", "тисячі", "тисяч", "мільйон", "мільйони", "мільйонів"),
+    )
 }
 
-internal data class LanguagePhonePrefixRules(
+internal class LanguagePhonePrefixRules private constructor(
     val triggers: List<String>,
     val replacement: String,
     val refusals: List<Refusal>,
     val unsigned: Unsigned?,
+    val phoneCueWords: Set<String>,
+    val spokenOperandWords: Set<String>,
 ) {
     internal enum class Shape(val rawValue: String) {
         PLUS_BETWEEN_OPERANDS("plus_between_operands"),
@@ -146,14 +176,13 @@ internal data class LanguagePhonePrefixRules(
         }
     }
 
-    fun refusal(shape: Shape): Refusal? = refusals.firstOrNull { it.shape == shape }
-
     companion object {
         fun german(): LanguagePhonePrefixRules = build(
             rows = LanguagePhoneData.German.refusals,
             triggerTokens = LanguagePhoneData.German.triggerTokens,
             replacement = LanguagePhoneData.German.REPLACEMENT,
             unsigned = Unsigned.german(),
+            phoneCueTokens = LanguagePhoneData.German.phoneCues,
         )
 
         fun signedOnly(baseCode: String): LanguagePhonePrefixRules? {
@@ -163,6 +192,8 @@ internal data class LanguagePhonePrefixRules(
                 triggerTokens = words,
                 replacement = "+",
                 unsigned = null,
+                phoneCueTokens = LanguagePhoneData.signedOnlyPhoneCues[baseCode].orEmpty(),
+                spokenOperandTokens = LanguagePhoneData.signedOnlySpokenOperands[baseCode].orEmpty(),
             )
         }
 
@@ -171,6 +202,8 @@ internal data class LanguagePhonePrefixRules(
             triggerTokens: List<String>,
             replacement: String,
             unsigned: Unsigned?,
+            phoneCueTokens: List<String> = emptyList(),
+            spokenOperandTokens: List<String> = emptyList(),
         ): LanguagePhonePrefixRules {
             check(replacement.isNotEmpty()) { "emptyReplacement" }
             val triggers = triggerTokens.map(LanguageNumberGrammar::fold)
@@ -184,7 +217,9 @@ internal data class LanguagePhonePrefixRules(
             for (shape in Shape.entries) {
                 check(refusals.any { it.shape == shape }) { "missingShape ${shape.rawValue}" }
             }
-            return LanguagePhonePrefixRules(triggers, replacement, refusals, unsigned)
+            val phoneCues = phoneCueTokens.map(LanguageNumberGrammar::fold).filter { it.isNotEmpty() }.toSet()
+            val spokenOperands = spokenOperandTokens.map(LanguageNumberGrammar::fold).filter { it.isNotEmpty() }.toSet()
+            return LanguagePhonePrefixRules(triggers, replacement, refusals, unsigned, phoneCues, spokenOperands)
         }
     }
 }

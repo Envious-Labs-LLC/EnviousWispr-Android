@@ -57,6 +57,7 @@ class LanguagePhoneMetadataTest {
             "81345678901" to "+81 3 4567 8901",
             "3226017744" to "+32 2 601 77 44",
             "442070313000" to "+44 20 7031 3000",
+            "687751234" to "+687 75 12 34",
         )
         for ((digits, expected) in cases) {
             val answer = metadata.international(digits)
@@ -98,6 +99,7 @@ class LanguagePhoneMetadataTest {
         assertEquals(LanguagePhoneMetadata.NationalAnswer.Valid("078 197 59 98"), metadata.national("0781975998", "CH"))
         assertEquals(LanguagePhoneMetadata.NationalAnswer.Valid("(02) 9374 4000"), metadata.national("0293744000", "AU"))
         assertEquals(LanguagePhoneMetadata.NationalAnswer.Valid("(212) 555-1234"), metadata.national("2125551234", "US"))
+        assertEquals(LanguagePhoneMetadata.NationalAnswer.Valid("75.12.34"), metadata.national("751234", "NC"))
         assertEquals(
             LanguagePhoneMetadata.NationalAnswer.Refused(LanguagePhoneMetadata.Invalid.NOT_A_NUMBER),
             metadata.national("05111234567", "AT"),

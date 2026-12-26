@@ -49,10 +49,7 @@ internal class LanguagePhonePrefixPass(
         }
     }
 
-    internal sealed interface Outcome {
-        data class Ran(val run: Run) : Outcome
-        data class Unavailable(val reason: String) : Outcome
-    }
+    private data class CandidateOutcome(val marker: Utf16Range, val decision: Decision, val end: Int)
 
     private enum class AnchorKind { SPOKEN, SPOKEN_GLUED, WRITTEN }
 
@@ -73,20 +70,16 @@ internal class LanguagePhonePrefixPass(
         data class Matched(
             val digits: String,
             val separators: List<Separator>,
-            val firstGroup: Int,
+            val groupLengths: List<Int>,
             val end: Int,
-        ) : RunScan
+        ) : RunScan {
+            val firstGroup: Int get() = groupLengths.first()
+        }
         data object Malformed : RunScan
         data object OverLimit : RunScan
     }
 
-    fun propose(snapshot: LanguageTextSnapshot, homeRegion: String? = null): Outcome {
-        for (shape in LanguagePhonePrefixRules.Shape.entries) {
-            if (rules.refusal(shape) == null) return Outcome.Unavailable("reviewed shape ${shape.rawValue} is missing")
-        }
-        if (rules.triggers.isEmpty() || rules.replacement.isEmpty()) {
-            return Outcome.Unavailable("no trigger or replacement")
-        }
+    fun propose(snapshot: LanguageTextSnapshot, homeRegion: String? = null): Run {
         val chunks = snapshot.chunks
         val parser = grammar?.let { LanguageNumberParser(it) }
         val words = wordsOf(chunks)
@@ -97,33 +90,21 @@ internal class LanguagePhonePrefixPass(
 
         for (index in chunks.indices) {
             if (chunks[index].range.start < consumedUpTo) continue
-            val foundAnchor = anchorIn(chunks[index], snapshot)
-            if (foundAnchor == null) {
-                val unsigned = decideUnsigned(index, chunks, words, snapshot, parser, homeRegion) ?: continue
-                val (marker, decision, end) = unsigned
-                if (decision is Decision.Proposed) {
-                    edits += decision.edit
-                    consumedUpTo = end
-                }
-                if (candidates.size < Run.DIAGNOSTIC_LIMIT) {
-                    candidates += Candidate(marker, decision)
-                } else {
-                    truncated = true
-                }
-                continue
-            }
-            val (decision, end) = decide(foundAnchor, index, chunks, snapshot, parser)
-            if (decision is Decision.Proposed) {
-                edits += decision.edit
-                consumedUpTo = end
+            val result = anchorIn(chunks[index], snapshot)
+                ?.let { decide(it, index, chunks, words, snapshot, parser) }
+                ?: decideUnsigned(index, chunks, words, snapshot, parser, homeRegion)
+                ?: continue
+            if (result.decision is Decision.Proposed) {
+                edits += result.decision.edit
+                consumedUpTo = result.end
             }
             if (candidates.size < Run.DIAGNOSTIC_LIMIT) {
-                candidates += Candidate(foundAnchor.marker, decision)
+                candidates += Candidate(result.marker, result.decision)
             } else {
                 truncated = true
             }
         }
-        return Outcome.Ran(Run(edits, candidates, truncated))
+        return Run(edits, candidates, truncated)
     }
 
     private fun anchorIn(chunk: LanguageProtectedSpans.Chunk, snapshot: LanguageTextSnapshot): Anchor? {
@@ -174,7 +155,7 @@ internal class LanguagePhonePrefixPass(
         snapshot: LanguageTextSnapshot,
         parser: LanguageNumberParser?,
         homeRegion: String?,
-    ): Triple<Utf16Range, Decision, Int>? {
+    ): CandidateOutcome? {
         val classes = rules.unsigned ?: return null
         val text = snapshot.text
         val chunk = chunks[chunkIndex]
@@ -198,22 +179,20 @@ internal class LanguagePhonePrefixPass(
         val scanned = scanRun(text, runStart, dotAfterFirstGroup = null) as? RunScan.Matched ?: return null
         if (scanned.digits.length !in 8..MAX_DIGITS || scanned.digits.startsWith("00")) return null
         if (Separator.DOT in scanned.separators) return null
-        val written = snapshot.substring(Utf16Range(runStart, scanned.end))
-        if (written != null) {
-            val groups = digitGroupLengths(written)
-            if (groups.size == 3 && groups[0] <= 2 && groups[1] <= 2 && (groups[2] == 2 || groups[2] == 4)) {
-                return null
-            }
+        val groups = scanned.groupLengths
+        if (groups.size == 3 && groups[0] <= 2 && groups[1] <= 2 && (groups[2] == 2 || groups[2] == 4)) {
+            return null
         }
         val marker = Utf16Range(runStart, runStart + 1)
         val domestic = scanned.digits.startsWith("0")
+        val written = snapshot.substring(Utf16Range(runStart, scanned.end))
         val formatted: String = if (domestic) {
             if (homeRegion == null) return null
             when (val ans = metadata.national(scanned.digits, homeRegion)) {
                 is LanguagePhoneMetadata.NationalAnswer.Valid -> ans.formatted
                 is LanguagePhoneMetadata.NationalAnswer.Refused -> return null
                 is LanguagePhoneMetadata.NationalAnswer.Unavailable -> {
-                    return Triple(marker, Decision.Refused(Refusal.MetadataUnavailable(ans.reason)), 0)
+                    return CandidateOutcome(marker, Decision.Refused(Refusal.MetadataUnavailable(ans.reason)), 0)
                 }
             }.also { if (written == it) return null }
         } else {
@@ -224,37 +203,42 @@ internal class LanguagePhonePrefixPass(
                     ans.number.formatted
                 }
                 is LanguagePhoneMetadata.Answer.Unavailable -> {
-                    return Triple(marker, Decision.Refused(Refusal.MetadataUnavailable(ans.reason)), 0)
+                    return CandidateOutcome(marker, Decision.Refused(Refusal.MetadataUnavailable(ans.reason)), 0)
                 }
                 is LanguagePhoneMetadata.Answer.Refused -> return null
             }
         }
 
-        if (numberPrecedes(chunkIndex, chunks, snapshot, parser)) {
-            return Triple(marker, Decision.Refused(Refusal.ArithmeticOperandBefore), 0)
+        val lastIndex = chunks.indexOfFirst { it.range.start < scanned.end && scanned.end <= it.range.end }
+        if (lastIndex < 0) return CandidateOutcome(marker, Decision.Refused(Refusal.MalformedContinuation), 0)
+        if (!domestic && isBlockedAsThousandsGroupedAmount(scanned, chunkIndex, lastIndex, words, requirePhoneCueOnMatch = true)) {
+            return CandidateOutcome(marker, Decision.Refused(Refusal.ThousandsGroupedAmount), 0)
         }
-        when (unitTail(scanned.end, chunks, text)) {
-            UnitTail.TEMPERATURE_OR_PERCENT -> return Triple(marker, Decision.Refused(Refusal.TemperatureOrPercentTail), 0)
-            UnitTail.OTHER_UNIT_OR_CURRENCY -> return Triple(marker, Decision.Refused(Refusal.MeasurementOrCurrencyTail), 0)
+        if (numberPrecedes(chunkIndex, chunks, words, snapshot, parser) ||
+            (chunkIndex > 0 && !words[chunkIndex - 1].endsSentence && words[chunkIndex - 1].folded == "minus")
+        ) {
+            return CandidateOutcome(marker, Decision.Refused(Refusal.ArithmeticOperandBefore), 0)
+        }
+        when (unitTail(scanned.end, chunks, words, text)) {
+            UnitTail.TEMPERATURE_OR_PERCENT -> return CandidateOutcome(marker, Decision.Refused(Refusal.TemperatureOrPercentTail), 0)
+            UnitTail.OTHER_UNIT_OR_CURRENCY -> return CandidateOutcome(marker, Decision.Refused(Refusal.MeasurementOrCurrencyTail), 0)
             UnitTail.NONE -> Unit
         }
-        val lastIndex = chunks.indexOfFirst { it.range.start < scanned.end && scanned.end <= it.range.end }
-        if (lastIndex < 0) return Triple(marker, Decision.Refused(Refusal.MalformedContinuation), 0)
         val (before, after, all) = sentenceWords(chunkIndex, lastIndex, words)
         if (attached(before, after, classes) || all.any { isNumberField(it, classes) }) {
-            return Triple(marker, Decision.Refused(Refusal.AttachedToAnotherField), 0)
+            return CandidateOutcome(marker, Decision.Refused(Refusal.AttachedToAnotherField), 0)
         }
         if (!domestic && all.any { it.folded in classes.localQualifiers }) {
-            return Triple(marker, Decision.Refused(Refusal.LocalOrNationalQualifier), 0)
+            return CandidateOutcome(marker, Decision.Refused(Refusal.LocalOrNationalQualifier), 0)
         }
         val leading = snapshot.substring(Utf16Range(chunk.range.start, runStart))
-            ?: return Triple(marker, Decision.Refused(Refusal.MalformedContinuation), 0)
+            ?: return CandidateOutcome(marker, Decision.Refused(Refusal.MalformedContinuation), 0)
         val trailing = snapshot.substring(Utf16Range(scanned.end, chunks[lastIndex].range.end))
-            ?: return Triple(marker, Decision.Refused(Refusal.MalformedContinuation), 0)
+            ?: return CandidateOutcome(marker, Decision.Refused(Refusal.MalformedContinuation), 0)
         val range = Utf16Range(chunk.range.start, chunks[lastIndex].range.end)
         return when (val minted = snapshot.editRegroupingDigits(range, leading + formatted + trailing)) {
-            is LanguageMintResult.Success -> Triple(marker, Decision.Proposed(minted.edit), range.end)
-            is LanguageMintResult.Failure -> Triple(marker, Decision.Refused(Refusal.EditRefused(minted.refusal)), 0)
+            is LanguageMintResult.Success -> CandidateOutcome(marker, Decision.Proposed(minted.edit), range.end)
+            is LanguageMintResult.Failure -> CandidateOutcome(marker, Decision.Refused(Refusal.EditRefused(minted.refusal)), 0)
         }
     }
 
@@ -319,9 +303,10 @@ internal class LanguagePhonePrefixPass(
         anchor: Anchor,
         chunkIndex: Int,
         chunks: List<LanguageProtectedSpans.Chunk>,
+        words: List<Word>,
         snapshot: LanguageTextSnapshot,
         parser: LanguageNumberParser?,
-    ): Pair<Decision, Int> {
+    ): CandidateOutcome {
         val text = snapshot.text
         var runStart = anchor.marker.end
         var wordFollows = false
@@ -342,8 +327,8 @@ internal class LanguagePhonePrefixPass(
             null
         }
         val scan = if (startsWithDigit) scanRun(text, runStart, dotAfterCallingCode) else null
-        val tail = if (scan is RunScan.Matched) unitTail(scan.end, chunks, text) else UnitTail.NONE
-        val operandBefore = numberPrecedes(chunkIndex, chunks, snapshot, parser)
+        val tail = if (scan is RunScan.Matched) unitTail(scan.end, chunks, words, text) else UnitTail.NONE
+        val operandBefore = numberPrecedes(chunkIndex, chunks, words, snapshot, parser)
 
         for (shape in LanguagePhonePrefixRules.Shape.entries) {
             val refusal: Refusal? = when (shape) {
@@ -356,53 +341,73 @@ internal class LanguagePhonePrefixPass(
                 LanguagePhonePrefixRules.Shape.PLUS_NOT_FOLLOWED_BY_DIGIT ->
                     if (!startsWithDigit) Refusal.NotFollowedByDigit else null
             }
-            if (refusal != null) return Decision.Refused(refusal) to 0
+            if (refusal != null) return CandidateOutcome(anchor.marker, Decision.Refused(refusal), 0)
         }
 
-        if (tail == UnitTail.OTHER_UNIT_OR_CURRENCY) return Decision.Refused(Refusal.MeasurementOrCurrencyTail) to 0
+        if (tail == UnitTail.OTHER_UNIT_OR_CURRENCY) {
+            return CandidateOutcome(anchor.marker, Decision.Refused(Refusal.MeasurementOrCurrencyTail), 0)
+        }
         val matched = when (scan) {
             is RunScan.Matched -> scan
-            RunScan.OverLimit -> return Decision.Refused(Refusal.OverLimit) to 0
-            RunScan.Malformed, null -> return Decision.Refused(Refusal.MalformedContinuation) to 0
+            RunScan.OverLimit -> return CandidateOutcome(anchor.marker, Decision.Refused(Refusal.OverLimit), 0)
+            RunScan.Malformed, null -> return CandidateOutcome(anchor.marker, Decision.Refused(Refusal.MalformedContinuation), 0)
         }
         if (anchor.kind == AnchorKind.WRITTEN && matched.separators.all { it == Separator.SPACE }) {
-            return Decision.Refused(Refusal.AlreadyWellFormed) to 0
+            return CandidateOutcome(anchor.marker, Decision.Refused(Refusal.AlreadyWellFormed), 0)
         }
+        val lastIndex = chunks.indexOfFirst { it.range.start < matched.end && matched.end <= it.range.end }
+        if (lastIndex < 0) return CandidateOutcome(anchor.marker, Decision.Refused(Refusal.MalformedContinuation), 0)
 
-        val runSlice = snapshot.substring(Utf16Range(runStart, matched.end))
         val formatted: String = when (val ans = metadata.international(matched.digits)) {
             is LanguagePhoneMetadata.Answer.Valid -> {
                 if (anchor.kind == AnchorKind.SPOKEN &&
-                    matched.separators.none { it == Separator.SLASH || it == Separator.HYPHEN } &&
-                    ans.number.countryCode != matched.digits.take(matched.firstGroup) &&
-                    isThousandsGrouped(runSlice)
+                    isBlockedAsThousandsGroupedAmount(
+                        matched = matched,
+                        chunkIndex = chunkIndex,
+                        lastIndex = lastIndex,
+                        words = words,
+                        requirePhoneCueOnMatch = ans.number.countryCode == matched.digits.take(matched.firstGroup),
+                    )
                 ) {
-                    return Decision.Refused(Refusal.ThousandsGroupedAmount) to 0
+                    return CandidateOutcome(anchor.marker, Decision.Refused(Refusal.ThousandsGroupedAmount), 0)
                 }
                 ans.number.formatted
             }
             is LanguagePhoneMetadata.Answer.Unavailable -> {
-                return Decision.Refused(Refusal.MetadataUnavailable(ans.reason)) to 0
+                return CandidateOutcome(anchor.marker, Decision.Refused(Refusal.MetadataUnavailable(ans.reason)), 0)
             }
             is LanguagePhoneMetadata.Answer.Refused -> {
-                if (isThousandsGrouped(runSlice)) {
-                    return Decision.Refused(Refusal.ThousandsGroupedAmount) to 0
+                if (isBlockedAsThousandsGroupedAmount(matched, chunkIndex, lastIndex, words, requirePhoneCueOnMatch = false)) {
+                    return CandidateOutcome(anchor.marker, Decision.Refused(Refusal.ThousandsGroupedAmount), 0)
                 }
                 return fallback(anchor, matched, ans.reason, snapshot)
             }
         }
 
-        val lastChunk = chunks.firstOrNull { it.range.start < matched.end && matched.end <= it.range.end }
-            ?: return Decision.Refused(Refusal.MalformedContinuation) to 0
+        val lastChunk = chunks[lastIndex]
         val leading = snapshot.substring(Utf16Range(anchor.chunkStart, anchor.marker.start))
-            ?: return Decision.Refused(Refusal.MalformedContinuation) to 0
+            ?: return CandidateOutcome(anchor.marker, Decision.Refused(Refusal.MalformedContinuation), 0)
         val trailing = snapshot.substring(Utf16Range(matched.end, lastChunk.range.end))
-            ?: return Decision.Refused(Refusal.MalformedContinuation) to 0
+            ?: return CandidateOutcome(anchor.marker, Decision.Refused(Refusal.MalformedContinuation), 0)
         val range = Utf16Range(anchor.chunkStart, lastChunk.range.end)
         return when (val minted = snapshot.editRegroupingDigits(range, leading + formatted + trailing)) {
-            is LanguageMintResult.Success -> Decision.Proposed(minted.edit) to range.end
-            is LanguageMintResult.Failure -> Decision.Refused(Refusal.EditRefused(minted.refusal)) to 0
+            is LanguageMintResult.Success -> CandidateOutcome(anchor.marker, Decision.Proposed(minted.edit), range.end)
+            is LanguageMintResult.Failure -> CandidateOutcome(anchor.marker, Decision.Refused(Refusal.EditRefused(minted.refusal)), 0)
         }
+    }
+
+    private fun isBlockedAsThousandsGroupedAmount(
+        matched: RunScan.Matched,
+        chunkIndex: Int,
+        lastIndex: Int,
+        words: List<Word>,
+        requirePhoneCueOnMatch: Boolean,
+    ): Boolean {
+        if (!isThousandsGrouped(matched.groupLengths)) return false
+        if (matched.separators.any { it == Separator.SLASH || it == Separator.HYPHEN }) return false
+        if (!requirePhoneCueOnMatch) return true
+        val (_, _, all) = sentenceWords(chunkIndex, lastIndex, words)
+        return all.none { it.folded in rules.phoneCueWords }
     }
 
     private fun fallback(
@@ -410,17 +415,17 @@ internal class LanguagePhonePrefixPass(
         matched: RunScan.Matched,
         reason: LanguagePhoneMetadata.Invalid,
         snapshot: LanguageTextSnapshot,
-    ): Pair<Decision, Int> {
+    ): CandidateOutcome {
         val digits = matched.digits
         val firstGroup = matched.firstGroup
         val refusal = Decision.Refused(Refusal.NotAValidNumber(reason))
         if (anchor.kind != AnchorKind.SPOKEN || digits.length !in MIN_FALLBACK_DIGITS..MAX_DIGITS) {
-            return refusal to 0
+            return CandidateOutcome(anchor.marker, refusal, 0)
         }
         when (metadata.isAssignedCallingCode(digits.take(firstGroup))) {
             true -> Unit
-            false -> return refusal to 0
-            null -> return Decision.Refused(Refusal.MetadataUnavailable("calling codes unavailable")) to 0
+            false -> return CandidateOutcome(anchor.marker, refusal, 0)
+            null -> return CandidateOutcome(anchor.marker, Decision.Refused(Refusal.MetadataUnavailable("calling codes unavailable")), 0)
         }
         val text = snapshot.text
         var sepEnd = anchor.marker.end
@@ -429,43 +434,56 @@ internal class LanguagePhonePrefixPass(
         }
         val range = Utf16Range(anchor.marker.start, sepEnd)
         return when (val minted = snapshot.edit(range, rules.replacement)) {
-            is LanguageMintResult.Success -> Decision.Proposed(minted.edit) to matched.end
-            is LanguageMintResult.Failure -> Decision.Refused(Refusal.EditRefused(minted.refusal)) to 0
+            is LanguageMintResult.Success -> CandidateOutcome(anchor.marker, Decision.Proposed(minted.edit), matched.end)
+            is LanguageMintResult.Failure -> CandidateOutcome(anchor.marker, Decision.Refused(Refusal.EditRefused(minted.refusal)), 0)
         }
     }
 
     private fun numberPrecedes(
         chunkIndex: Int,
         chunks: List<LanguageProtectedSpans.Chunk>,
+        words: List<Word>,
         snapshot: LanguageTextSnapshot,
         parser: LanguageNumberParser?,
     ): Boolean {
-        if (chunkIndex <= 0 || !chunks[chunkIndex - 1].gapAfterIsHorizontal) return false
+        if (chunkIndex <= 0 || words[chunkIndex - 1].endsSentence) return false
         if (chunks[chunkIndex - 1].hasDecimalDigit) return true
-        if (parser == null) return false
-        for (width in 1..3) {
-            val first = chunkIndex - width
-            if (first < 0) return false
-            if (width > 1 && !chunks[first].gapAfterIsHorizontal) return false
-            val span = Utf16Range(chunks[first].range.start, chunks[chunkIndex - 1].range.end)
-            if (parser.parse(LanguageNumberKind.CARDINAL, snapshot, span) is LanguageNumberResult.Parsed) {
-                return true
+        if (parser != null) {
+            for (width in 1..3) {
+                val first = chunkIndex - width
+                if (first < 0) return false
+                if (width > 1 && words[first].endsSentence) return false
+                val span = Utf16Range(chunks[first].range.start, chunks[chunkIndex - 1].range.end)
+                if (parser.parse(LanguageNumberKind.CARDINAL, snapshot, span) is LanguageNumberResult.Parsed) {
+                    return true
+                }
             }
+            return false
         }
-        return false
+        return isSpokenOperand(words[chunkIndex - 1].folded, rules.spokenOperandWords)
+    }
+
+    private fun isSpokenOperand(folded: String, operands: Set<String>): Boolean {
+        if (operands.isEmpty() || folded.isEmpty()) return false
+        if (folded in operands) return true
+        if ('-' !in folded) return false
+        val parts = folded.split('-')
+        return parts.any { it in operands } && parts.all { it in operands || it == "et" }
     }
 
     private fun unitTail(
         runEnd: Int,
         chunks: List<LanguageProtectedSpans.Chunk>,
+        words: List<Word>,
         text: String,
     ): UnitTail {
-        val numericChunk = chunks.firstOrNull { it.range.start < runEnd && runEnd <= it.range.end }
-            ?: return UnitTail.NONE
-        var cursor = numericChunk.range.end
+        val numericIndex = chunks.indexOfFirst { it.range.start < runEnd && runEnd <= it.range.end }
+        if (numericIndex < 0 || words[numericIndex].endsSentence) return UnitTail.NONE
+        var cursor = chunks[numericIndex].range.end
         while (cursor < text.length &&
             (isHorizontalWhitespaceAt(text, cursor) || isEndingPunctuationAt(text, cursor))
         ) {
+            if (text[cursor] in SENTENCE_ENDERS) return UnitTail.NONE
             cursor += Character.charCount(text.codePointAt(cursor))
         }
         if (cursor >= text.length) return UnitTail.NONE
@@ -496,11 +514,11 @@ internal class LanguagePhonePrefixPass(
         if (!isAsciiDigitAt(text, start)) return RunScan.Malformed
         val digits = StringBuilder()
         val separators = ArrayList<Separator>()
-        var firstGroup = 0
+        val groupLengths = ArrayList<Int>()
         var position = start
         var end = start
 
-        fun completed(): RunScan = RunScan.Matched(digits.toString(), separators, firstGroup, end)
+        fun completed(): RunScan = RunScan.Matched(digits.toString(), separators, groupLengths, end)
 
         fun finishAtBoundary(boundary: Int): RunScan {
             var cursor = boundary
@@ -522,7 +540,7 @@ internal class LanguagePhonePrefixPass(
                 groupEnd++
             }
             end = groupEnd
-            if (firstGroup == 0) firstGroup = groupEnd - position
+            groupLengths += groupEnd - position
             if (digits.length > MAX_DIGITS || groupEnd - start > MAX_RUN_UTF16) return RunScan.OverLimit
             if (groupEnd >= text.length) return completed()
 
@@ -633,21 +651,6 @@ internal class LanguagePhonePrefixPass(
         else -> null
     }
 
-    private fun digitGroupLengths(run: String): List<Int> {
-        val groups = ArrayList<Int>()
-        var len = 0
-        for (ch in run) {
-            if (ch in '0'..'9') {
-                len++
-            } else if (len > 0) {
-                groups += len
-                len = 0
-            }
-        }
-        if (len > 0) groups += len
-        return groups
-    }
-
     companion object {
         const val MAX_DIGITS = LanguagePhoneMetadata.MAX_DIGITS
         const val MIN_FALLBACK_DIGITS = 7
@@ -655,20 +658,7 @@ internal class LanguagePhonePrefixPass(
         private const val ENDING_PUNCTUATION = ".!?;:)]}\"'»”’“‘"
         private const val SENTENCE_ENDERS = ".!?;"
 
-        fun isThousandsGrouped(run: String?): Boolean {
-            if (run == null) return false
-            val groups = ArrayList<Int>()
-            var len = 0
-            for (ch in run) {
-                if (ch in '0'..'9') {
-                    len++
-                } else if (len > 0) {
-                    groups += len
-                    len = 0
-                }
-            }
-            if (len > 0) groups += len
-            return groups.size >= 3 && groups[0] in 1..3 && groups.drop(1).all { it == 3 }
-        }
+        fun isThousandsGrouped(groups: List<Int>): Boolean =
+            groups.size >= 3 && groups[0] in 1..3 && groups.drop(1).all { it == 3 }
     }
 }

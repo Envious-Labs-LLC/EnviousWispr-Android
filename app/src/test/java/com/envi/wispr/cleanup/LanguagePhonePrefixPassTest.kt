@@ -20,9 +20,7 @@ class LanguagePhonePrefixPassTest {
 
     private fun runGerman(text: String, home: String? = null): Pair<LanguageTextSnapshot, LanguagePhonePrefixPass.Run> {
         val snap = LanguageTextSnapshot(text)
-        val outcome = germanPass.propose(snap, homeRegion = home)
-        check(outcome is LanguagePhonePrefixPass.Outcome.Ran) { "German phone pass unavailable: $outcome" }
-        return snap to outcome.run
+        return snap to germanPass.propose(snap, homeRegion = home)
     }
 
     private fun german(text: String, home: String? = null): String {
@@ -157,6 +155,22 @@ class LanguagePhonePrefixPassTest {
             german("Ruf plus 49 176 9087654 - weitere Infos folgen"),
         )
         assertEquals("Ruf +49 176 9087654.\nDanke", german("Ruf plus 49 176 9087654.\nDanke"))
+        // Sentence-boundary isolation: previous sentence's number and next sentence's unit do not leak across `.`.
+        assertEquals(
+            "Die Kundennummer ist 42. +49 176 9087654 ist meine Telefonnummer.",
+            german("Die Kundennummer ist 42. Plus 49 176 9087654 ist meine Telefonnummer."),
+        )
+        assertEquals(
+            "Meine Nummer lautet +49 176 9087654. Jahre später war sie noch dieselbe.",
+            german("Meine Nummer lautet plus 49 176 9087654. Jahre später war sie noch dieselbe."),
+        )
+        // Unsigned thousands-grouped amounts without a phone cue (including after `minus`) refuse cleanly.
+        assertEquals(
+            listOf(LanguagePhonePrefixPass.Refusal.ThousandsGroupedAmount),
+            germanRefusals("Der Saldo ist minus 48 501 234 567."),
+        )
+        assertEquals("Der Saldo ist minus 48 501 234 567.", german("Der Saldo ist minus 48 501 234 567."))
+        assertEquals("Meine Telefonnummer ist +48 501 234 567.", german("Meine Telefonnummer ist 48 501 234 567."))
         // Fallback after calling-code dot consumes the entire fallback run so domestic unsigned pass does not rewrite its tail.
         assertEquals("Ruf +49. 030 86 0800 an", german("Ruf plus 49. 030 86 0800 an", home = "DE"))
         val unchangedDates = listOf(
@@ -180,6 +194,7 @@ class LanguagePhonePrefixPassTest {
         val cases = listOf(
             Triple("fr", "Vous pouvez me joindre au plus 33 612 34 56 78.", "Vous pouvez me joindre au +33 6 12 34 56 78."),
             Triple("fr", "Le numéro du bureau est le plus 331 42 68 15 23.", "Le numéro du bureau est le +33 1 42 68 15 23."),
+            Triple("fr", "Appelez-moi au plus687751234.", "Appelez-moi au +687 75 12 34."),
             Triple("es", "Llámame al más 34612 34 56 78, por favor.", "Llámame al +34 612 34 56 78, por favor."),
             Triple("es", "Mi número es mas 34 612 34 56 78.", "Mi número es +34 612 34 56 78."),
             Triple("it", "Chiamami al più 39 347 1234567.", "Chiamami al +39 347 123 4567."),
@@ -218,11 +233,21 @@ class LanguagePhonePrefixPassTest {
             "pl" to "To kosztuje plus 48 501 234 567 PLN.",
             "sv" to "Det kostar plus 46 700 000 000 kronor.",
             "uk" to "Разом плюс 380 671 234 567 гривень.",
-            // #3503 grouped counts after standalone spoken plus.
+            // #3503 grouped counts after standalone spoken plus (including matching calling-code prefix without phone cue).
+            "pl" to "Budżet podstawowy plus 48 501 234 567 na inwestycje.",
             "pl" to "Razem plus 79 161 234 567 głosów.",
             "pt" to "São mais 16 047 291 846 pessoas.",
             "fr" to "Il y a plus 16 047 291 846 d'habitants.",
             "nl" to "Dat zijn plus 79 161 234 567 stemmen.",
+            // Spoken cardinal arithmetic operands in signed-only languages without full number grammars.
+            "fr" to "Calcule deux plus 33142681523.",
+            "fr" to "Calcule vingt-deux plus 33142681523.",
+            "es" to "Suma tres más 34612345678.",
+            "it" to "Calcola due più 390687708990.",
+            "pt" to "Some dois mais 351912345678.",
+            "pl" to "Dodaj dwa plus 48501234567.",
+            "sv" to "Räkna två plus 46319876543.",
+            "uk" to "Додай два плюс 380671234567.",
         )
         for ((lang, text) in controls) {
             assertEquals("$lang control: $text", text, signed(text, lang))

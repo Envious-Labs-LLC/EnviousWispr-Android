@@ -232,7 +232,7 @@ internal class LanguagePhoneMetadata(
         if (matched != null) {
             val fmtTerritory = if (group.size > 1) main else matched
             val formattedNsn = formatNumber(fmtTerritory, rawNsn, international = true, loaded = loaded)
-            val spaced = "+$cc ${formattedNsn.replace('-', ' ')}"
+            val spaced = "+$cc ${formattedNsn.replace('-', ' ').replace('.', ' ')}"
             val validChars = spaced.all { it in '0'..'9' || it == ' ' || it == '+' }
             if (!validChars || spaced.filter { it in '0'..'9' } != digits) {
                 return Answer.Refused(Invalid.DIGITS_CHANGED)
@@ -260,7 +260,7 @@ internal class LanguagePhoneMetadata(
             else -> return NationalAnswer.Refused(Invalid.NOT_A_NUMBER)
         }
         val formatted = formatNumber(territory, nsn, international = false, loaded = loaded)
-        val validChars = formatted.all { it in '0'..'9' || it == ' ' || it == '-' || it == '(' || it == ')' }
+        val validChars = formatted.all { it in '0'..'9' || it == ' ' || it == '-' || it == '.' || it == '(' || it == ')' }
         if (!validChars || formatted.filter { it in '0'..'9' } != digits) {
             return NationalAnswer.Refused(Invalid.DIGITS_CHANGED)
         }

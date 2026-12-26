@@ -193,18 +193,19 @@ internal fun OnboardingScreen(
                                     }
                                 }
                                 Text(if (index == 0) "Both models will be ready before we continue." else "Speech recognition is ready. Finishing AI polish.", Modifier.padding(top = 16.dp), color = muted, fontSize = 12.sp, textAlign = TextAlign.Center)
-                                // The download is a foreground job, so it carries on behind other apps (#642).
-                                // PAUSE also covers waiting for Wi-Fi, when nothing is downloading yet.
-                                if (state?.action == ModelUiAction.PAUSE && !state.offersMobileData) {
+                                // The download is a foreground job once running, so it carries on behind other apps (#642).
+                                // Queued work (including waiting for Wi-Fi or low storage) has not started a foreground transfer yet.
+                                val transferRunning = state?.transferRunning == true
+                                if (transferRunning) {
                                     Text("You can use other apps while this downloads.", Modifier.padding(top = 6.dp), color = muted, fontSize = 12.sp, textAlign = TextAlign.Center)
                                 }
-                                when (downloadNotificationPrompt(state?.action, state?.offersMobileData == true, readiness.notificationsGranted)) {
+                                when (downloadNotificationPrompt(transferRunning, readiness.notificationsGranted)) {
                                     DownloadNotificationPrompt.HIDDEN -> Unit
                                     DownloadNotificationPrompt.OFFER_OPT_IN -> TextButton(onClick = onRequestNotifications) {
                                         Text("Show download progress in notifications", color = accent, fontSize = 12.sp)
                                     }
                                     DownloadNotificationPrompt.GRANTED_CONFIRMATION -> Text(
-                                        "Download progress is shown in your notifications.",
+                                        "EnviousWispr notifications are allowed.",
                                         Modifier.padding(top = 4.dp),
                                         color = muted,
                                         fontSize = 12.sp,

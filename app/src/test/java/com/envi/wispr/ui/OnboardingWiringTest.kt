@@ -108,7 +108,8 @@ class OnboardingWiringTest {
 
         assertTrue(screenCode.contains("permissionsRemainingHint(readiness, autoPaste)"))
         assertTrue(screenCode.contains("actionLabel = accessibilityRowActionLabel(autoPaste)"))
-        assertTrue(screenCode.contains("downloadNotificationPrompt("))
+        assertTrue(screenCode.contains("val transferRunning = state?.transferRunning == true"))
+        assertTrue(screenCode.contains("downloadNotificationPrompt(transferRunning, readiness.notificationsGranted)"))
         assertTrue(screenCode.contains("ACCESSIBILITY_REASSURANCE_COPY"))
         assertTrue(screenCode.contains("model.markAccessibilityAsked()"))
         assertTrue(screenCode.contains("model.onPermissionsResumed(autoPaste)"))

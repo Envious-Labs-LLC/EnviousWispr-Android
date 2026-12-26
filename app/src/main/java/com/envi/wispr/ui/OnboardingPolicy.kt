@@ -4,7 +4,6 @@ import com.envi.wispr.asr.SpeechEngine
 import com.envi.wispr.device.DeviceTier
 import com.envi.wispr.history.TranscriptEntity
 import com.envi.wispr.insertion.InsertionResults
-import com.envi.wispr.models.ModelUiAction
 import com.envi.wispr.paste.AutoPasteAvailability
 import com.envi.wispr.paste.DictationTargetPin
 import com.envi.wispr.settings.AppPreferences
@@ -403,11 +402,10 @@ internal enum class DownloadNotificationPrompt {
 }
 
 internal fun downloadNotificationPrompt(
-    action: ModelUiAction?,
-    offersMobileData: Boolean,
+    transferRunning: Boolean,
     notificationsGranted: Boolean,
 ): DownloadNotificationPrompt {
-    if (action != ModelUiAction.PAUSE || offersMobileData) return DownloadNotificationPrompt.HIDDEN
+    if (!transferRunning) return DownloadNotificationPrompt.HIDDEN
     return if (notificationsGranted) {
         DownloadNotificationPrompt.GRANTED_CONFIRMATION
     } else {
@@ -425,8 +423,6 @@ internal enum class SetupExit { CONTINUED, LATER, BACK, AWAY }
 internal class SetupPermissionReport(private val capture: (AnalyticsEvent) -> Unit) {
     private var asked: SetupPermission? = null
     private var lastAway: List<Any?>? = null
-
-    val lastAsked: SetupPermission? get() = asked
 
     fun ask(permission: SetupPermission) { asked = permission }
 

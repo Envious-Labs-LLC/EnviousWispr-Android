@@ -4,7 +4,7 @@ import com.envi.wispr.asr.SpeechEngine
 import com.envi.wispr.device.DeviceTier
 import com.envi.wispr.history.TranscriptEntity
 import com.envi.wispr.insertion.InsertionResults
-import com.envi.wispr.models.ModelUiAction
+import com.envi.wispr.models.modelUiState
 import com.envi.wispr.paste.AccessibilityPermissionCheck
 import com.envi.wispr.paste.AutoPasteAvailability
 import com.envi.wispr.paste.DictationTargetPin
@@ -129,25 +129,39 @@ class OnboardingPolicyTest {
         }
     }
 
-    /** #642 Track A: Downloads notification opt-in shows only during active non-Wi-Fi-waiting download. */
-    @Test fun downloadNotificationPromptCoversEveryDownloadActionAndNotificationState() {
-        val actions: List<ModelUiAction?> = listOf(null) + ModelUiAction.entries
-        for (action in actions) {
-            for (offersMobileData in listOf(false, true)) {
-                for (notificationsGranted in listOf(false, true)) {
-                    val expected = when {
-                        action != ModelUiAction.PAUSE || offersMobileData -> DownloadNotificationPrompt.HIDDEN
-                        notificationsGranted -> DownloadNotificationPrompt.GRANTED_CONFIRMATION
-                        else -> DownloadNotificationPrompt.OFFER_OPT_IN
-                    }
-                    assertEquals(
-                        "action=$action mobile=$offersMobileData notif=$notificationsGranted",
-                        expected,
-                        downloadNotificationPrompt(action, offersMobileData, notificationsGranted),
-                    )
+    /** #642 Track A: Downloads notification opt-in shows only while a foreground transfer is actually running. */
+    @Test fun downloadNotificationPromptCoversRunningQueuedAndNotificationStates() {
+        for (transferRunning in listOf(false, true)) {
+            for (notificationsGranted in listOf(false, true)) {
+                val expected = when {
+                    !transferRunning -> DownloadNotificationPrompt.HIDDEN
+                    notificationsGranted -> DownloadNotificationPrompt.GRANTED_CONFIRMATION
+                    else -> DownloadNotificationPrompt.OFFER_OPT_IN
                 }
+                assertEquals(
+                    "running=$transferRunning notif=$notificationsGranted",
+                    expected,
+                    downloadNotificationPrompt(transferRunning, notificationsGranted),
+                )
             }
         }
+        // Queued work with offersMobileData = false (e.g. held for storage) must NOT advertise foreground notification progress.
+        val queued = modelUiState(verifiedReady = false, workState = "ENQUEUED", waitingForWifi = false)
+        assertFalse(queued.offersMobileData)
+        assertFalse(queued.transferRunning)
+        assertEquals(DownloadNotificationPrompt.HIDDEN, downloadNotificationPrompt(queued.transferRunning, notificationsGranted = false))
+        assertEquals(DownloadNotificationPrompt.HIDDEN, downloadNotificationPrompt(queued.transferRunning, notificationsGranted = true))
+
+        val waitingForWifi = modelUiState(verifiedReady = false, workState = "ENQUEUED", waitingForWifi = true)
+        assertTrue(waitingForWifi.offersMobileData)
+        assertFalse(waitingForWifi.transferRunning)
+        assertEquals(DownloadNotificationPrompt.HIDDEN, downloadNotificationPrompt(waitingForWifi.transferRunning, notificationsGranted = false))
+        assertEquals(DownloadNotificationPrompt.HIDDEN, downloadNotificationPrompt(waitingForWifi.transferRunning, notificationsGranted = true))
+
+        val running = modelUiState(verifiedReady = false, workState = "RUNNING")
+        assertTrue(running.transferRunning)
+        assertEquals(DownloadNotificationPrompt.OFFER_OPT_IN, downloadNotificationPrompt(running.transferRunning, notificationsGranted = false))
+        assertEquals(DownloadNotificationPrompt.GRANTED_CONFIRMATION, downloadNotificationPrompt(running.transferRunning, notificationsGranted = true))
     }
 
     @Test fun notificationsAreOptionalButMicrophoneIsRequired() {

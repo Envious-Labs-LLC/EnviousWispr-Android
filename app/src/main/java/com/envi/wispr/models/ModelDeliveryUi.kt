@@ -17,6 +17,8 @@ internal data class ModelUiState(
     val action: ModelUiAction = ModelUiAction.NONE,
     /** A queued download waits for Wi-Fi while the phone is off it; the card offers mobile data beside Pause (#108). */
     val offersMobileData: Boolean = false,
+    /** The foreground download worker is actively running (not merely queued or waiting on constraints) (#642). */
+    val transferRunning: Boolean = false,
 )
 
 /** Maps persisted WorkManager and model-control values to honest lifecycle controls. */
@@ -56,6 +58,7 @@ internal fun modelUiState(
             total = safeTotal,
             reason = reason?.takeIf(String::isNotBlank),
             action = ModelUiAction.PAUSE,
+            transferRunning = normalizedWork == "RUNNING",
         )
         "FAILED", "CANCELLED" -> if (paused) {
             ModelUiState("Paused", ModelHealth.NOT_READY, safeBytes, safeTotal, reason?.takeIf(String::isNotBlank), ModelUiAction.RESUME)

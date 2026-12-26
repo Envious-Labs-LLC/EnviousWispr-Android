@@ -254,8 +254,7 @@ internal class OnboardingViewModel(application: Application, private val saved: 
 
     /** Updates the calm post-return Accessibility reassurance card when Permissions resumes (#642). */
     fun onPermissionsResumed(autoPaste: AutoPasteAvailability) {
-        val returningFromAccessibility = awaitingAccessibilityReturn &&
-            (permissionReport.lastAsked == SetupPermission.ACCESSIBILITY || permissionReport.lastAsked == null)
+        val returningFromAccessibility = awaitingAccessibilityReturn
         clearPendingAccessibilityReturn()
         updateAccessibilityReassurance(returningFromAccessibility, autoPaste)
     }

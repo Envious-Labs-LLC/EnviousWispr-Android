@@ -2,6 +2,7 @@ package com.envi.wispr.debug
 
 import android.content.ContentProvider
 import android.content.ContentValues
+import android.content.Context
 import android.content.pm.PackageManager
 import android.database.Cursor
 import android.net.Uri
@@ -9,6 +10,8 @@ import android.os.Binder
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.os.Process
+import com.envi.wispr.shortcuts.DictationSurfaceState
+import com.envi.wispr.ui.DictationSessionService
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.FileNotFoundException
@@ -58,6 +61,10 @@ internal class DeveloperLogProvider : ContentProvider() {
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
         requireShellAndDump()
         val app = context ?: throw IllegalStateException("no context")
+        when (method) {
+            STOP_DICTATION -> return dispatchDictationControl(app, DictationSessionService.ACTION_STOP)
+            CANCEL_DICTATION -> return dispatchDictationControl(app, DictationSessionService.ACTION_CANCEL)
+        }
         awaitReady(app)
         val switches = DeveloperSwitches.of(app)
         val result = when (method) {
@@ -74,7 +81,26 @@ internal class DeveloperLogProvider : ContentProvider() {
         return Bundle().apply {
             putString("detailedLog", state.detailedLog.toString())
             putString("keepRecordings", state.keepRecordings.toString())
+            putString("dictationControl", DICTATION_CONTROL_VALUE)
             if (result != null) putString("result", settled?.toString() ?: "Pending")
+        }
+    }
+
+    /**
+     * Stops or cancels a live take for `adb shell` UAT harnesses (debug and Play release builds)
+     * without ever starting or toggling recording.
+     */
+    private fun dispatchDictationControl(app: Context, action: String): Bundle {
+        val alreadyIdle = DictationSurfaceState.read(app) == DictationSurfaceState.Phase.IDLE
+        val dispatched = runCatching {
+            DictationSessionService.sendCommand(app, action)
+        }.onFailure { error ->
+            DebugLogger.error(TAG, "Unable to dispatch adb dictation control", error)
+        }.isSuccess
+        return Bundle().apply {
+            putString("action", action)
+            putString("dispatched", dispatched.toString())
+            putString("alreadyIdle", alreadyIdle.toString())
         }
     }
 
@@ -117,10 +143,14 @@ internal class DeveloperLogProvider : ContentProvider() {
         throw SecurityException("read only")
 
     companion object {
+        private const val TAG = "DeveloperLogProvider"
         const val LOG_ZIP = "log.zip"
         const val STATUS = "status"
         const val SET_DETAILED_LOG = "setDetailedLog"
         const val SET_KEEP_RECORDINGS = "setKeepRecordings"
+        const val STOP_DICTATION = "stopDictation"
+        const val CANCEL_DICTATION = "cancelDictation"
+        const val DICTATION_CONTROL_VALUE = "stop,cancel"
         private const val DOOR_TIMEOUT_MS = 30_000L
     }
 }

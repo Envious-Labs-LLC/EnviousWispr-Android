@@ -176,7 +176,7 @@ class SettingsActivity : ComponentActivity() {
                     AppActions(
                         shell = ShellActions(
                             onStartDictation = {
-                                startActivity(Intent(this, VoiceInputActivity::class.java).putExtra(VoiceInputActivity.EXTRA_TRIGGER_SOURCE, TriggerSource.APP.wire))
+                                startActivity(Intent(this, InternalVoiceLauncherActivity::class.java).putExtra(InternalVoiceLauncherActivity.EXTRA_TOGGLE, true).putExtra(InternalVoiceLauncherActivity.EXTRA_TRIGGER_SOURCE, TriggerSource.APP.wire))
                             },
                             onRefreshReadiness = ::refreshReadiness,
                             onShowModels = modelWorkViewModel::show,

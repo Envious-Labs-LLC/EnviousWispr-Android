@@ -15,7 +15,7 @@ import com.envi.wispr.shortcuts.BubbleRequestToken
 import com.envi.wispr.shortcuts.BubbleRequests
 import com.envi.wispr.shortcuts.RecordingOverlayState
 import com.envi.wispr.ui.DictationSessionService
-import com.envi.wispr.ui.VoiceInputActivity
+import com.envi.wispr.ui.InternalVoiceLauncherActivity
 
 /**
  * The one floating window, in two shapes. Its window never takes editor or IME focus.
@@ -418,10 +418,10 @@ internal class RecordingAccessibilityOverlay(
      */
     private fun launch(request: BubbleRequestToken) {
         if (!service.startDictationFromBubble(request.encode())) {
-            val intent = Intent(service, VoiceInputActivity::class.java)
+            val intent = Intent(service, InternalVoiceLauncherActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                .putExtra(VoiceInputActivity.EXTRA_START, true)
-                .putExtra(VoiceInputActivity.EXTRA_REQUEST, request.encode())
+                .putExtra(InternalVoiceLauncherActivity.EXTRA_START, true)
+                .putExtra(InternalVoiceLauncherActivity.EXTRA_REQUEST, request.encode())
             runCatching { service.startActivity(intent) }
                 .onFailure { error ->
                     DebugLogger.error(TAG, "Unable to start dictation from the bubble", error)

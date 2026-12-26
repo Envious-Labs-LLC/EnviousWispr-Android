@@ -80,15 +80,32 @@ internal object LanguagePhoneData {
         "uk" to listOf("подзвони", "подзвоніть", "дзвони", "дзвоніть", "зателефонуй", "зателефонуйте", "телефонуй", "телефон", "тел", "номер", "мобільний", "whatsapp", "контакт", "факс"),
     )
 
+    private val italianCompounds21To99: List<String> = listOf(
+        "venti", "trenta", "quaranta", "cinquanta", "sessanta", "settanta", "ottanta", "novanta",
+    ).flatMap { tens ->
+        listOf("uno", "due", "tre", "tré", "quattro", "cinque", "sei", "sette", "otto", "nove").map { unit ->
+            val stem = if (unit == "uno" || unit == "otto") tens.dropLast(1) else tens
+            stem + unit
+        }
+    }
+
+    private val swedishCompounds21To99: List<String> = listOf(
+        "tjugo", "trettio", "fyrtio", "femtio", "sextio", "sjuttio", "åttio", "attio", "nittio",
+    ).flatMap { tens ->
+        listOf("ett", "två", "tva", "tre", "fyra", "fem", "sex", "sju", "åtta", "atta", "nio").map { unit ->
+            tens + unit
+        }
+    }
+
     // Spoken cardinal operands immediately preceding the trigger for signed-only languages without
     // a full LanguageNumberGrammar (`de` and `nl` use LanguageNumberParser).
     internal val signedOnlySpokenOperands: Map<String, List<String>> = mapOf(
         "es" to listOf("cero", "uno", "una", "dos", "tres", "cuatro", "cinco", "seis", "siete", "ocho", "nueve", "diez", "once", "doce", "trece", "catorce", "quince", "dieciséis", "dieciseis", "diecisiete", "dieciocho", "diecinueve", "veinte", "veintiuno", "veintidós", "veintidos", "veintitrés", "veintitres", "veinticuatro", "veinticinco", "veintiséis", "veintiseis", "veintisiete", "veintiocho", "veintinueve", "treinta", "cuarenta", "cincuenta", "sesenta", "setenta", "ochenta", "noventa", "cien", "ciento", "doscientos", "trescientos", "cuatrocientos", "quinientos", "seiscientos", "setecientos", "ochocientos", "novecientos", "mil", "millón", "millon", "millones"),
         "fr" to listOf("zéro", "zero", "un", "une", "deux", "trois", "quatre", "cinq", "six", "sept", "huit", "neuf", "dix", "onze", "douze", "treize", "quatorze", "quinze", "seize", "vingt", "vingts", "trente", "quarante", "cinquante", "soixante", "septante", "huitante", "nonante", "cent", "cents", "mille", "million", "millions", "milliard", "milliards"),
-        "it" to listOf("zero", "uno", "una", "due", "tre", "quattro", "cinque", "sei", "sette", "otto", "nove", "dieci", "undici", "dodici", "tredici", "quattordici", "quindici", "sedici", "diciassette", "diciotto", "diciannove", "venti", "trenta", "quaranta", "cinquanta", "sessanta", "settanta", "ottanta", "novanta", "cento", "mille", "mila", "milione", "milioni", "miliardo", "miliardi"),
+        "it" to (listOf("zero", "uno", "una", "due", "tre", "quattro", "cinque", "sei", "sette", "otto", "nove", "dieci", "undici", "dodici", "tredici", "quattordici", "quindici", "sedici", "diciassette", "diciotto", "diciannove", "venti", "trenta", "quaranta", "cinquanta", "sessanta", "settanta", "ottanta", "novanta", "cento", "mille", "mila", "milione", "milioni", "miliardo", "miliardi") + italianCompounds21To99),
         "pl" to listOf("zero", "jeden", "jedna", "jedno", "dwa", "dwie", "trzy", "cztery", "pięć", "piec", "sześć", "szesc", "siedem", "osiem", "dziewięć", "dziewiec", "dziesięć", "dziesiec", "jedenaście", "jedenascie", "dwanaście", "dwanascie", "trzynaście", "trzynascie", "czternaście", "czternascie", "piętnaście", "pietnascie", "szesnaście", "szesnascie", "siedemnaście", "siedemnascie", "osiemnaście", "osiemnascie", "dziewiętnaście", "dziewietnascie", "dwadzieścia", "dwadziescia", "trzydzieści", "trzydziesci", "czterdzieści", "czterdziesci", "pięćdziesiąt", "piecdziesiat", "sześćdziesiąt", "szescdziesiat", "siedemdziesiąt", "siedemdziesiat", "osiemdziesiąt", "osiemdziesiat", "dziewięćdziesiąt", "dziewiecdziesiat", "sto", "dwieście", "dwiescie", "trzysta", "czterysta", "pięćset", "piecset", "sześćset", "szescset", "siedemset", "osiemset", "dziewięćset", "dziewiecset", "tysiąc", "tysiac", "tysiące", "tysiace", "tysięcy", "tysiecy", "milion", "miliony", "milionów", "milionow"),
         "pt" to listOf("zero", "um", "uma", "dois", "duas", "três", "tres", "quatro", "cinco", "seis", "sete", "oito", "nove", "dez", "onze", "doze", "treze", "catorze", "quatorze", "quinze", "dezesseis", "dezasseis", "dezessete", "dezassete", "dezoito", "dezenove", "dezanove", "vinte", "trinta", "quarenta", "cinquenta", "sessenta", "setenta", "oitenta", "noventa", "cem", "cento", "duzentos", "trezentos", "quatrocentos", "quinhentos", "seiscentos", "setecentos", "oitocentos", "novecentos", "mil", "milhão", "milhao", "milhões", "milhoes", "bilhão", "bilhao", "bilhões", "bilhoes"),
-        "sv" to listOf("noll", "ett", "två", "tva", "tre", "fyra", "fem", "sex", "sju", "åtta", "atta", "nio", "tio", "elva", "tolv", "tretton", "fjorton", "femton", "sexton", "sjutton", "arton", "nitton", "tjugo", "trettio", "fyrtio", "femtio", "sextio", "sjuttio", "åttio", "attio", "nittio", "hundra", "tusen", "miljon", "miljoner", "miljard", "miljarder"),
+        "sv" to (listOf("noll", "ett", "två", "tva", "tre", "fyra", "fem", "sex", "sju", "åtta", "atta", "nio", "tio", "elva", "tolv", "tretton", "fjorton", "femton", "sexton", "sjutton", "arton", "nitton", "tjugo", "trettio", "fyrtio", "femtio", "sextio", "sjuttio", "åttio", "attio", "nittio", "hundra", "tusen", "miljon", "miljoner", "miljard", "miljarder") + swedishCompounds21To99),
         "uk" to listOf("нуль", "один", "одна", "одне", "два", "дві", "три", "чотири", "п'ять", "пять", "шість", "сім", "вісім", "дев'ять", "девять", "десять", "одинадцять", "дванадцять", "тринадцять", "чотирнадцять", "п'ятнадцять", "пятнадцять", "шістнадцять", "сімнадцять", "вісімнадцять", "дев'ятнадцять", "девятнадцять", "двадцять", "тридцять", "сорок", "п'ятдесят", "пятдесят", "шістдесят", "сімдесят", "вісімдесят", "дев'яносто", "девяносто", "сто", "двісті", "триста", "чотириста", "п'ятсот", "пятсот", "шістсот", "сімсот", "вісімсот", "дев'ятсот", "девятсот", "тисяча", "тисячі", "тисяч", "мільйон", "мільйони", "мільйонів"),
     )
 }

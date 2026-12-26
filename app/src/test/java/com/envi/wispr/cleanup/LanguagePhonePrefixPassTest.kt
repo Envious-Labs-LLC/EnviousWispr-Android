@@ -244,9 +244,12 @@ class LanguagePhonePrefixPassTest {
             "fr" to "Calcule vingt-deux plus 33142681523.",
             "es" to "Suma tres más 34612345678.",
             "it" to "Calcola due più 390687708990.",
+            "it" to "Calcola ventuno più 390687708990.",
+            "it" to "Calcola novantanove più 390687708990.",
             "pt" to "Some dois mais 351912345678.",
             "pl" to "Dodaj dwa plus 48501234567.",
             "sv" to "Räkna två plus 46319876543.",
+            "sv" to "Räkna tjugoett plus 46319876543.",
             "uk" to "Додай два плюс 380671234567.",
         )
         for ((lang, text) in controls) {

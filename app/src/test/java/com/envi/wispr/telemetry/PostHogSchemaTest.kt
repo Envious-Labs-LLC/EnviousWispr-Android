@@ -443,9 +443,18 @@ class PostHogSchemaTest {
             val event = AnalyticsEvent.ReviewPromptRequested(result)
             assertEquals(mapOf("result" to result.wire), PayloadSanitizer.sanitizeProperties(event.properties()))
         }
+        val heldWireReasons = setOf(
+            "left_early", "never_quiet", "other_service", "failed_take",
+            "busy", "model_question", "play_request_open", "auto_paste_unavailable",
+        )
+        assertEquals(heldWireReasons, com.envi.wispr.about.ReviewHeldReason.entries.map { it.wire }.toSet())
         for (reason in com.envi.wispr.about.ReviewHeldReason.entries) {
             assertEquals(mapOf("reason" to reason.wire), PayloadSanitizer.sanitizeProperties(AnalyticsEvent.ReviewPromptHeld(reason).properties()))
         }
+        assertEquals(
+            mapOf("reason" to "auto_paste_unavailable"),
+            PayloadSanitizer.sanitizeProperties(AnalyticsEvent.ReviewPromptHeld(com.envi.wispr.about.ReviewHeldReason.AUTO_PASTE_UNAVAILABLE).properties()),
+        )
         for (opened in listOf(true, false)) {
             assertEquals(mapOf("opened" to opened), PayloadSanitizer.sanitizeProperties(AnalyticsEvent.ReviewLinkOpened(opened).properties()))
             assertEquals(mapOf("opened" to opened), PayloadSanitizer.sanitizeProperties(AnalyticsEvent.ReviewNoticeOpened(opened).properties()))

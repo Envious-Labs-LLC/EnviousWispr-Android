@@ -19,6 +19,16 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.app.ActivityCompat
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CornerBasedShape
+import androidx.compose.foundation.shape.CornerSize
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -338,8 +348,51 @@ private fun DictionaryTermRow(
     }
 }
 
+/**
+ * One word row's slice of the word-list card (audit P1-3). A lazy list cannot nest its rows in one `Card`, so each
+ * row fills its own slice and strokes the card's outline clipped to its bounds: rounded corners only on the first
+ * and last rows, straight sides between, one continuous border like the `Card` it replaces.
+ */
+private fun Modifier.wordCardSlice(
+    first: Boolean,
+    last: Boolean,
+    card: CornerBasedShape,
+    color: Color,
+    border: BorderStroke,
+): Modifier {
+    val square = CornerSize(0.dp)
+    val slice = card.copy(
+        topStart = if (first) card.topStart else square,
+        topEnd = if (first) card.topEnd else square,
+        bottomEnd = if (last) card.bottomEnd else square,
+        bottomStart = if (last) card.bottomStart else square,
+    )
+    return clip(slice).background(color, slice).drawWithCache {
+        val stroke = border.width.toPx()
+        // The outline runs past every edge another row continues, so its corners there fall outside this slice.
+        val overhang = maxOf(
+            card.topStart.toPx(size, this),
+            card.topEnd.toPx(size, this),
+            card.bottomEnd.toPx(size, this),
+            card.bottomStart.toPx(size, this),
+        ) + stroke
+        val top = if (first) 0f else -overhang
+        val bottom = if (last) size.height else size.height + overhang
+        val outlineWidth = size.width - stroke
+        val outlineHeight = bottom - top - stroke
+        if (outlineWidth <= 0f || outlineHeight <= 0f) {
+            return@drawWithCache onDrawWithContent { drawContent() }
+        }
+        val outline = card.createOutline(Size(outlineWidth, outlineHeight), layoutDirection, this)
+        onDrawWithContent {
+            drawContent()
+            translate(left = stroke / 2, top = top + stroke / 2) { drawOutline(outline, border.brush, style = Stroke(stroke)) }
+        }
+    }
+}
+
 @Composable
-private fun DictionaryLearningControls(
+internal fun DictionaryLearningControls(
     state: DictionaryConsent.State,
     useReady: Boolean,
     autoPasteReady: Boolean,
@@ -408,7 +461,7 @@ private fun DictionaryLearningControls(
                 if (onRetry != null) TextButton(onClick = onRetry) { Text(stringResource(R.string.dictionary_learning_retry)) }
                 TextButton(onClick = { setEnabled(false) }) { Text(stringResource(R.string.dictionary_learning_disable)) }
             }
-            else -> TextButton(onClick = { setEnabled(false) }) {
+            DictionaryConsent.State.PREPARING, DictionaryConsent.State.SAVE_OFF_FAILED -> TextButton(onClick = { setEnabled(false) }) {
                 Text(stringResource(R.string.dictionary_learning_disable))
             }
         }
@@ -750,142 +803,161 @@ internal fun DictionaryScreen(
         }
     }
     val selectionMode = selected.isNotEmpty()
-    ScreenContainer {
-        if (selectionMode) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    "${selected.size} selected",
-                    style = MaterialTheme.typography.labelLarge,
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(onClick = { selected = emptySet() }) { Text("Cancel") }
-                OutlinedButton(onClick = { confirmBulkDelete = true }) { Text("Delete") }
-            }
-        } else {
-            // The gear sits outside the scrolling row, so large text or a narrow screen cannot push the only way into
-            // Dictionary settings off screen (review r6 #3).
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+    val cardShape = MaterialTheme.shapes.medium
+    val cardColor = MaterialTheme.colorScheme.surfaceContainerLow
+    val cardBorder = brandCardBorder()
+    // Each header item's width and the 16 dp gap ScreenContainer's spacing gave it; the word rows touch, so the list
+    // itself carries no spacing.
+    val header = Modifier.fillMaxWidth().widthIn(max = 900.dp).padding(bottom = 16.dp)
+    // A lazy list, not ScreenContainer's one item (audit P1-3): only the rows on screen are composed, so thousands of
+    // words stay responsive to search and selection. Same padding and width as ScreenContainer.
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 28.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        item(key = "controls") {
+            if (selectionMode) {
                 Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .horizontalScroll(rememberScrollState()),
+                    modifier = header,
+                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    OutlinedButton(onClick = { showNewEditor = true }, contentPadding = pillPadding) {
-                        PlusGlyph()
-                        Spacer(Modifier.width(4.dp))
-                        Text("Add", style = MaterialTheme.typography.labelMedium)
-                    }
-                    OutlinedButton(onClick = { showImportPicker = true }, contentPadding = pillPadding) {
-                        UploadGlyph()
-                        Spacer(Modifier.width(4.dp))
-                        Text("Import", style = MaterialTheme.typography.labelMedium)
-                    }
-                    OutlinedButton(
-                        contentPadding = pillPadding,
-                        enabled = allTerms.isNotEmpty(),
-                        // Writes a FILE, and no longer the clipboard. A clipboard CAN be pasted into a
-                        // message and carried that way, so it was not useless; it is just not a backup.
-                        // It survives nothing, it is gone the next time anything is copied, and an hour of
-                        // word-building deserves better than that.
-                        //
-                        // It also closes a window rather than handling it. Overwriting the clipboard made
-                        // the insertion fallback's own instruction, "Copied. Press and hold, then tap
-                        // Paste.", false without retracting it. The previous version knew: it carried a
-                        // comment saying exactly that, above an empty `if (copied) { }` that did nothing
-                        // about it. Not touching the clipboard means there is nothing left to retract.
-                        onClick = { exportFile.launch(VocabularyExport.FILENAME) },
-                    ) {
-                        DownloadGlyph()
-                        Spacer(Modifier.width(4.dp))
-                        Text("Export", style = MaterialTheme.typography.labelMedium)
-                    }
+                    Text(
+                        "${selected.size} selected",
+                        style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = { selected = emptySet() }) { Text("Cancel") }
+                    OutlinedButton(onClick = { confirmBulkDelete = true }) { Text("Delete") }
                 }
-                if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) {
-                    val settingsLabel = stringResource(R.string.dictionary_settings)
-                    OutlinedButton(
-                        onClick = {
-                            onClearLearningMemoryResult()
-                            showSettings = true
-                        },
-                        contentPadding = pillPadding,
-                        modifier = Modifier.semantics { contentDescription = settingsLabel },
-                    ) { GearGlyph() }
+            } else {
+                // The gear sits outside the scrolling row, so large text or a narrow screen cannot push the only way into
+                // Dictionary settings off screen (review r6 #3).
+                Row(
+                    modifier = header,
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(onClick = { showNewEditor = true }, contentPadding = pillPadding) {
+                            PlusGlyph()
+                            Spacer(Modifier.width(4.dp))
+                            Text("Add", style = MaterialTheme.typography.labelMedium)
+                        }
+                        OutlinedButton(onClick = { showImportPicker = true }, contentPadding = pillPadding) {
+                            UploadGlyph()
+                            Spacer(Modifier.width(4.dp))
+                            Text("Import", style = MaterialTheme.typography.labelMedium)
+                        }
+                        OutlinedButton(
+                            contentPadding = pillPadding,
+                            enabled = allTerms.isNotEmpty(),
+                            // Writes a FILE, and no longer the clipboard. A clipboard CAN be pasted into a
+                            // message and carried that way, so it was not useless; it is just not a backup.
+                            // It survives nothing, it is gone the next time anything is copied, and an hour of
+                            // word-building deserves better than that.
+                            //
+                            // It also closes a window rather than handling it. Overwriting the clipboard made
+                            // the insertion fallback's own instruction, "Copied. Press and hold, then tap
+                            // Paste.", false without retracting it. The previous version knew: it carried a
+                            // comment saying exactly that, above an empty `if (copied) { }` that did nothing
+                            // about it. Not touching the clipboard means there is nothing left to retract.
+                            onClick = { exportFile.launch(VocabularyExport.FILENAME) },
+                        ) {
+                            DownloadGlyph()
+                            Spacer(Modifier.width(4.dp))
+                            Text("Export", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                    if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) {
+                        val settingsLabel = stringResource(R.string.dictionary_settings)
+                        OutlinedButton(
+                            onClick = {
+                                onClearLearningMemoryResult()
+                                showSettings = true
+                            },
+                            contentPadding = pillPadding,
+                            modifier = Modifier.semantics { contentDescription = settingsLabel },
+                        ) { GearGlyph() }
+                    }
                 }
             }
         }
-        OutlinedTextField(
-            value = search,
-            onValueChange = onSearchChange,
-            modifier = Modifier.fillMaxWidth(),
-            placeholder = { Text("Search your words") },
-            leadingIcon = { SearchGlyph() },
-            singleLine = true,
-            shape = MaterialTheme.shapes.medium,
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedContainerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.35f),
-                unfocusedContainerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.25f),
-                focusedBorderColor = MaterialTheme.colorScheme.primary,
-                unfocusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
-            ),
-        )
+        item(key = "search") {
+            OutlinedTextField(
+                value = search,
+                onValueChange = onSearchChange,
+                modifier = header,
+                placeholder = { Text("Search your words") },
+                leadingIcon = { SearchGlyph() },
+                singleLine = true,
+                shape = MaterialTheme.shapes.medium,
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.35f),
+                    unfocusedContainerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.25f),
+                    focusedBorderColor = MaterialTheme.colorScheme.primary,
+                    unfocusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                ),
+            )
+        }
         if (message.isNotBlank()) {
-            Text(message, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+            item(key = "message") { Text(message, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary, modifier = header) }
         }
         error?.let {
-            Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+            item(key = "error") { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error, modifier = header) }
         }
         if (entries.isEmpty()) {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-                border = brandCardBorder(),
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(28.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+            item(key = "empty") {
+                Card(
+                    modifier = Modifier.fillMaxWidth().widthIn(max = 900.dp),
+                    colors = CardDefaults.cardColors(containerColor = cardColor),
+                    border = cardBorder,
                 ) {
-                    Text(
-                        if (search.isBlank()) "No custom terms yet" else "No matching terms",
-                        style = MaterialTheme.typography.titleLarge,
-                    )
-                    Text(
-                        "Add a preferred spelling and optional aliases.",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(28.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            if (search.isBlank()) "No custom terms yet" else "No matching terms",
+                            style = MaterialTheme.typography.titleLarge,
+                        )
+                        Text(
+                            "Add a preferred spelling and optional aliases.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
         } else {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-                border = brandCardBorder(),
-            ) {
-                Column {
-                    // Keyed, so a word added above an open menu never moves the menu to another word.
-                    entries.forEachIndexed { index, entry -> key(entry.key) {
-                        DictionaryTermRow(
-                            entry = entry,
-                            selectionMode = selectionMode,
-                            selected = entry.key in selected,
-                            onToggleSelected = {
-                                selected = if (entry.key in selected) selected - entry.key else selected + entry.key
-                            },
-                            onLongPress = { selected = selected + entry.key },
-                            onEdit = { editTarget = entry },
-                            onDelete = { deleteTarget = entry },
-                        )
-                        if (index < entries.lastIndex) HorizontalDivider()
-                    } }
+            // Keyed, so a word added above an open menu never moves the menu to another word.
+            itemsIndexed(entries, key = { _, entry -> entry.key }, contentType = { _, _ -> "word" }) { index, entry ->
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 900.dp)
+                        .wordCardSlice(first = index == 0, last = index == entries.lastIndex, cardShape, cardColor, cardBorder),
+                ) {
+                    DictionaryTermRow(
+                        entry = entry,
+                        selectionMode = selectionMode,
+                        selected = entry.key in selected,
+                        onToggleSelected = {
+                            selected = if (entry.key in selected) selected - entry.key else selected + entry.key
+                        },
+                        onLongPress = { selected = selected + entry.key },
+                        onEdit = { editTarget = entry },
+                        onDelete = { deleteTarget = entry },
+                    )
+                    if (index < entries.lastIndex) HorizontalDivider()
                 }
             }
         }

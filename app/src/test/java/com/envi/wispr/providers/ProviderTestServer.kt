@@ -6,7 +6,11 @@ import java.io.OutputStreamWriter
 import java.io.PrintWriter
 import java.net.ServerSocket
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /*
@@ -20,13 +24,14 @@ internal fun withServer(
     status: Int = 200,
     headers: Map<String, String> = emptyMap(),
     basePath: String = "",
-    chunkDelayMs: Long = 0,
+    /** Runs on the server thread after flushing the first half of the body, before writing the rest. */
+    afterFirstChunk: (() -> Unit)? = null,
     /** Read the request, then close without a status line: the shape of a dead upstream (#61). */
     closeBeforeStatus: Boolean = false,
     inspect: (TestRequest) -> Unit = {},
     block: (String) -> Unit,
 ) {
-    val server = TestServer(status, response, headers, chunkDelayMs, inspect, closeBeforeStatus)
+    val server = TestServer(status, response, headers, afterFirstChunk, inspect, closeBeforeStatus)
     try {
         block("http://127.0.0.1:${server.port}$basePath")
     } finally {
@@ -37,7 +42,6 @@ internal fun withServer(
 internal class ScriptedServer(
     /** Answers one request: (status, body). Runs on the connection's own thread. */
     private val respond: (TestRequest) -> Pair<Int, String>,
-    private val holdMs: Long = 0,
     private val connections: Int = 64,
 ) : AutoCloseable {
     private val socket = ServerSocket(0, 50, java.net.InetAddress.getLoopbackAddress())
@@ -80,7 +84,6 @@ internal class ScriptedServer(
                                 }
                                 val request = TestRequest(parts[0], parts.getOrElse(1) { "" }, headers, String(body, 0, read))
                                 requests += request
-                                if (holdMs > 0) Thread.sleep(holdMs)
                                 respond(request)
                             } finally {
                                 // Once a response is visible, the client may already be starting its next probe.
@@ -138,7 +141,7 @@ internal class TestServer(
     private val status: Int,
     private val response: String,
     private val responseHeaders: Map<String, String>,
-    private val chunkDelayMs: Long,
+    private val afterFirstChunk: (() -> Unit)?,
     private val inspect: (TestRequest) -> Unit,
     private val closeBeforeStatus: Boolean = false,
 ) : AutoCloseable {
@@ -179,11 +182,11 @@ internal class TestServer(
                     responseHeaders.forEach { (name, value) -> writer.print("$name: $value\r\n") }
                     writer.print("Connection: close\r\n\r\n")
                     writer.flush()
-                    if (chunkDelayMs > 0 && bytes.size > 1) {
+                    if (afterFirstChunk != null && bytes.size > 1) {
                         val midpoint = bytes.size / 2
                         connection.getOutputStream().write(bytes, 0, midpoint)
                         connection.getOutputStream().flush()
-                        Thread.sleep(chunkDelayMs)
+                        afterFirstChunk.invoke()
                         connection.getOutputStream().write(bytes, midpoint, bytes.size - midpoint)
                     } else {
                         connection.getOutputStream().write(bytes)
@@ -199,5 +202,22 @@ internal class TestServer(
     override fun close() {
         socket.close()
         executor.shutdownNow()
+    }
+}
+
+/** Harness Contract: simultaneous markers on every worker prove all earlier FIFO tasks have finished. */
+internal fun drainWorkers(executor: ExecutorService) {
+    val pool = executor as ThreadPoolExecutor
+    val held = CountDownLatch(pool.corePoolSize)
+    val markers = List(pool.corePoolSize) {
+        pool.submit {
+            held.countDown()
+            check(held.await(10, TimeUnit.SECONDS)) { "fixture: workers did not drain: $pool" }
+        }
+    }
+    try {
+        markers.forEach { it.get(15, TimeUnit.SECONDS) }
+    } finally {
+        markers.forEach { it.cancel(true) }
     }
 }

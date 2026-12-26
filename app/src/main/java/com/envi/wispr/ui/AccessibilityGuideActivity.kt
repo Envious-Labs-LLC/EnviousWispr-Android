@@ -39,6 +39,7 @@ import com.envi.wispr.settings.AppPreferencesState
 import com.envi.wispr.ui.theme.EnviousWisprTheme
 import com.envi.wispr.ui.theme.applySystemBarTheme
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /** One shared disclosure route; after consent the guide shows BEFORE Android Settings opens (#476). */
@@ -54,11 +55,15 @@ class AccessibilityGuideActivity : ComponentActivity() {
         DebugLogger.log("AccessibilityGuide", "floating=${FloatingGuideEligibility.allows(this)}")
         phase = GuidePhase.decode(savedInstanceState?.getString(KEY_PHASE))?.let(GuidePhase::restored) ?: GuidePhase.Disclosure
         PasteAccessibilityService.loadStopMarker(this)
-        entry = availability()
-        if (entry == AutoPasteAvailability.LIVE) { complete(); return }
+        if (applyAvailability(availability())) return
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                PasteAccessibilityService.isBound.collect { if (availability() == AutoPasteAvailability.LIVE) complete() }
+                AutoPasteReadiness.observe(
+                    permission = AccessibilityPermission.changes(applicationContext).map {
+                        AccessibilityPermissionCheck.of(AccessibilityPermission.isGranted(applicationContext))
+                    },
+                    lifecycle = PasteAccessibilityService.lifecycle.current,
+                ).collect { applyAvailability(it) }
             }
         }
         setContent {
@@ -130,9 +135,24 @@ class AccessibilityGuideActivity : ComponentActivity() {
         finish()
     }
 
+    private fun applyAvailability(current: AutoPasteAvailability): Boolean {
+        entry = current
+        if (current == AutoPasteAvailability.LIVE) {
+            complete()
+            return true
+        }
+        return false
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        applyAvailability(availability())
+    }
+
     override fun onResume() {
         super.onResume()
-        if (availability() == AutoPasteAvailability.LIVE) complete() else phase = GuidePhase.returned(phase)
+        if (!applyAvailability(availability())) phase = GuidePhase.returned(phase)
     }
 
     override fun onSaveInstanceState(outState: Bundle) { outState.putString(KEY_PHASE, GuidePhase.encode(phase)); super.onSaveInstanceState(outState) }
@@ -218,7 +238,7 @@ private fun FloatingGuideBox(frames: List<GuideFrame>, step: Int, paused: Boolea
 private fun AccessibilityGuide(entry: AutoPasteAvailability, history: GuideHistory, compact: Boolean, launchFailed: Boolean, openSettings: () -> Unit, close: () -> Unit) {
     val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     val reduced = onboardingReducedMotion()
-    var step by remember { mutableIntStateOf(0) }
+    var step by remember(entry) { mutableIntStateOf(0) }
     var manualPause by remember { mutableStateOf<Boolean?>(null) }
     val paused = manualPause ?: reduced
     LaunchedEffect(reduced) {
@@ -238,7 +258,8 @@ private fun AccessibilityGuide(entry: AutoPasteAvailability, history: GuideHisto
         AutoPasteAvailability.NOT_PERMITTED, AutoPasteAvailability.LIVE -> "Turn on auto-paste"
     }
     val frames = guideFrames(samsung, appLabel, reconnect)
-    LaunchedEffect(owner, paused) {
+    val currentFrame = frames[step.coerceIn(0, frames.lastIndex)]
+    LaunchedEffect(owner, paused, entry) {
         if (!paused) owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) { delay(3400); step = (step + 1) % frames.size }
         }
@@ -257,7 +278,7 @@ private fun AccessibilityGuide(entry: AutoPasteAvailability, history: GuideHisto
                 Text(heading, fontSize = 20.sp, modifier = Modifier.weight(1f))
                 Text("${step + 1} / ${frames.size}", fontSize = 11.sp)
             }
-            Crossfade(targetState = frames[step], animationSpec = tween(if (reduced) 0 else 400), label = "Accessibility instructions") { frame ->
+            Crossfade(targetState = currentFrame, animationSpec = tween(if (reduced) 0 else 400), label = "Accessibility instructions") { frame ->
                 Surface(color = Color(0xFFF3F3F6), contentColor = Color(0xFF17171B), shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(frame.screen, fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -266,7 +287,7 @@ private fun AccessibilityGuide(entry: AutoPasteAvailability, history: GuideHisto
                     }
                 }
             }
-            Text(frames[step].step, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+            Text(currentFrame.step, fontWeight = FontWeight.Bold, fontSize = 18.sp)
             Text(if (samsung) "Installed apps → $appLabel → On. Leave the $appLabel shortcut off." else "Find $appLabel in Accessibility. Your phone may group it under Downloaded apps or Installed services. Leave the $appLabel shortcut off.", Modifier.padding(top = 18.dp), fontSize = 14.sp)
             if (floating) Text(FLOATING_ALLOW_HELP, Modifier.padding(top = 12.dp), fontSize = 14.sp)
             Text("After you allow access, if $appLabel does not reopen, open it from Recents or its app icon.", Modifier.padding(vertical = 12.dp), fontSize = 14.sp)

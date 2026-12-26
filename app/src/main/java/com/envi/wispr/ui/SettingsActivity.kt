@@ -94,16 +94,18 @@ class SettingsActivity : ComponentActivity() {
         BubbleVisibilityViewModel.Factory(appContext = applicationContext)
     }
 
+    private val pendingPermissionRationale = mutableMapOf<String, Boolean>()
+
     private val microphonePermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
-    ) {
-        readinessViewModel.refreshPermissions()
+    ) { granted ->
+        onPermissionResult(Manifest.permission.RECORD_AUDIO, granted)
     }
 
     private val notificationPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
-    ) {
-        readinessViewModel.refreshPermissions()
+    ) { granted ->
+        onPermissionResult(Manifest.permission.POST_NOTIFICATIONS, granted)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -141,6 +143,12 @@ class SettingsActivity : ComponentActivity() {
 
         // #611, #671: what makes a later start a visit that may show Google Play's rating card.
         restored = savedInstanceState != null
+        for (permission in RECOVERABLE_PERMISSIONS) {
+            val key = STATE_PENDING_RATIONALE_PREFIX + permission
+            if (savedInstanceState?.containsKey(key) == true) {
+                pendingPermissionRationale[permission] = savedInstanceState.getBoolean(key)
+            }
+        }
         // A screen saved by a version from before #671 carries no answer, so it is worked out again.
         val savedAnswer = savedInstanceState?.takeIf { it.containsKey(STATE_OPENED_BY_USER) }?.getBoolean(STATE_OPENED_BY_USER)
         openedByUser = savedAnswer ?: isUserOpen(
@@ -364,6 +372,9 @@ class SettingsActivity : ComponentActivity() {
         super.onSaveInstanceState(outState)
         outState.putBoolean(STATE_OPENED_BY_USER, openedByUser)
         stoppedAtMs?.let { outState.putLong(STATE_STOPPED_AT, it) }
+        pendingPermissionRationale.forEach { (permission, rationale) ->
+            outState.putBoolean(STATE_PENDING_RATIONALE_PREFIX + permission, rationale)
+        }
     }
 
     override fun onResume() {
@@ -376,24 +387,59 @@ class SettingsActivity : ComponentActivity() {
         startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:$packageName")))
     }
 
+    private fun permissionRecoveryStore(): PermissionRecoveryStore =
+        PermissionRecoveryStore(getSharedPreferences(PermissionRecoveryStore.PREFS_NAME, MODE_PRIVATE))
+
     private fun requestPermissionWithRecovery(permission: String, request: (String) -> Unit) {
-        val requested = getSharedPreferences("permission_requests", MODE_PRIVATE)
-        val denied = androidx.core.content.ContextCompat.checkSelfPermission(this, permission) != android.content.pm.PackageManager.PERMISSION_GRANTED
-        if (denied && requested.getBoolean(permission, false) && !shouldShowRequestPermissionRationale(permission)) {
-            openAppInfo()
-        } else {
-            requested.edit().putBoolean(permission, true).apply()
-            request(permission)
+        val granted = androidx.core.content.ContextCompat.checkSelfPermission(this, permission) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        val store = permissionRecoveryStore()
+        val rationale = shouldShowRequestPermissionRationale(permission)
+        when (decidePermissionRequest(granted, store.isPermanentlyDenied(permission), rationale)) {
+            PermissionRequestAction.ALREADY_GRANTED -> {
+                pendingPermissionRationale.remove(permission)
+                store.clear(permission)
+                readinessViewModel.refreshPermissions()
+            }
+            PermissionRequestAction.OPEN_APP_INFO -> openAppInfo()
+            PermissionRequestAction.REQUEST_SYSTEM_PROMPT -> {
+                pendingPermissionRationale[permission] = rationale
+                request(permission)
+            }
+        }
+    }
+
+    private fun onPermissionResult(permission: String, granted: Boolean) {
+        val rationaleBefore = pendingPermissionRationale.remove(permission) ?: false
+        val store = permissionRecoveryStore()
+        val next = nextPermanentlyDenied(
+            previouslyDenied = store.isPermanentlyDenied(permission),
+            granted = granted,
+            rationaleBefore = rationaleBefore,
+            rationaleAfter = shouldShowRequestPermissionRationale(permission),
+        )
+        store.setPermanentlyDenied(permission, next)
+        readinessViewModel.refreshPermissions()
+    }
+
+    private fun clearGrantedPermissionRecovery() {
+        val store = permissionRecoveryStore()
+        for (permission in RECOVERABLE_PERMISSIONS) {
+            if (androidx.core.content.ContextCompat.checkSelfPermission(this, permission) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                pendingPermissionRationale.remove(permission)
+                store.clear(permission)
+            }
         }
     }
 
     private fun refreshReadiness() {
         readinessViewModel.refreshPermissions()
+        clearGrantedPermissionRecovery()
         val generation = ++modelReadinessGeneration
         lifecycleScope.launch {
             val snapshot = withContext(Dispatchers.IO) {
                 val selectedModel = if (polishViewModel.settings.value.loading) {
-                    ProviderConfigurationRepository(this@SettingsActivity).loadLocalPolishModel()
+                    runCatching { ProviderConfigurationRepository(this@SettingsActivity).loadLocalPolishModel() }
+                        .getOrDefault(com.envi.wispr.polish.LocalPolishModel.S1_MINI)
                 } else {
                     polishViewModel.settings.value.localPolishModel
                 }
@@ -406,6 +452,11 @@ class SettingsActivity : ComponentActivity() {
     internal companion object {
         private const val STATE_OPENED_BY_USER = "review_opened_by_user"
         private const val STATE_STOPPED_AT = "review_stopped_at"
+        private const val STATE_PENDING_RATIONALE_PREFIX = "pending_permission_rationale:"
+        private val RECOVERABLE_PERMISSIONS = listOf(
+            Manifest.permission.RECORD_AUDIO,
+            Manifest.permission.POST_NOTIFICATIONS,
+        )
         private val started = AtomicInteger(0)
 
         /** The app's own screen is showing, so the rating notification waits (#671). */

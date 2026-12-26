@@ -15,7 +15,7 @@ Detected lanes: `Code` (`app/**`) and `Docs/dev-tooling` (this plan). Obligation
 
 **Google Flow / generated media:** Left out; this change fixes onboarding state, lifecycle, download controls, permission recovery, and accessibility-guide refresh with no new visual assets or animations.
 
-**Consolidation:** No new central coordinator or second state home. `AppUiState.screenLoaded` stays the single root loading gate; `OnboardingPolicy.kt` owns the pure onboarding back-step and model-restart rules; `ModelSetupProgress.kt` reuses its existing verification-preserving projection pipeline for connectivity reprojection; a tiny `PermissionRecoveryPolicy` (proposed) in `ui/` owns the 5-line permanent-denial transition used by `SettingsActivity`; `AccessibilityGuideActivity` reuses `AutoPasteReadiness.observe`.
+**Consolidation:** No new central coordinator or second state home. `AppUiState.screenLoaded` stays the single root loading gate; `OnboardingPolicy.kt` owns the pure onboarding back-step and model-restart rules; `ModelSetupProgress.kt` reuses its existing verification-preserving projection pipeline for connectivity reprojection; a tiny `PermissionRecoveryPolicy.kt` in `ui/` owns the 5-line permanent-denial transition used by `SettingsActivity`; `AccessibilityGuideActivity` reuses `AutoPasteReadiness.observe`.
 
 ## Preface: User Rubric
 
@@ -34,7 +34,7 @@ Detected lanes: `Code` (`app/**`) and `Docs/dev-tooling` (this plan). Obligation
 3. **What do they see after?**
    - F-04: Restored onboarding stages past `WELCOME` stay on "Preparing EnviousWispr" until `readiness.readiness.modelsChecked` is `true`, then open directly on the restored stage with no `DOWNLOADS` flash. When any readiness fallback is shown (`stage < saved step`), Back lets Android handle navigation without wiping saved `PRACTICE`/`DEMO` progress. Established users and `WELCOME` users see zero added cold-start wait.
    - F-05: `VoiceInputActivity` pauses `SettingsActivity` without stopping it, so `PRACTICE_FIELD_ID` stays admitted and practice tracking survives side-button, QS-tile, and fallback-bubble takes while split-screen and background takes remain excluded.
-   - F-08: `resumeDownloads()` restarts only unfinished, non-active, non-`READY` setup models; `useMobileData()` (proposed) saves the global mobile-data preference and calls `ModelDeliveryWorker.reapplyNetwork` once without touching active or `READY` transfers; per-model refresh counters keep already-`READY` Parakeet from flashing "Checking" or snapping back to Card 0; `"Use mobile data"` shows only when `active?.offersMobileData == true`; live default-network observation reprojects cards when Wi-Fi drops or returns without re-verifying files.
+   - F-08: `resumeDownloads()` restarts only unfinished, non-active, non-`READY` setup models; `useMobileData()` saves the global mobile-data preference and calls `ModelDeliveryWorker.reapplyNetwork` once without touching active or `READY` transfers; per-model refresh counters keep already-`READY` Parakeet from flashing "Checking" or snapping back to Card 0; `"Use mobile data"` shows only when `active?.offersMobileData == true`; live default-network observation reprojects cards when Wi-Fi drops or returns without re-verifying files.
    - F-10: Grant launches the native 1-tap prompt after one-time expiry, Settings revocation, and any number of Back/swipe dismissals; only an explicit second "Don't allow" (`rationaleBefore == true && !granted && !rationaleAfter`) records permanent denial for App Info recovery, and any grant clears it immediately (both in prompt callbacks and `refreshReadiness()`).
    - F-11: `AccessibilityGuideActivity` collects `AutoPasteReadiness.observe` while `STARTED` (from `AccessibilityPermission.changes` and `PasteAccessibilityService.lifecycle.current`), refreshes synchronously in `onResume()` and `onNewIntent()`, completes immediately on `LIVE`, and resets the instruction step counter cleanly whenever `entry` changes.
 
@@ -47,7 +47,7 @@ Detected lanes: `Code` (`app/**`) and `Docs/dev-tooling` (this plan). Obligation
 
 ## 0. TL;DR
 
-Fix all five verified onboarding/permission audit findings across `AppUiState.kt`, `ReadinessViewModel.kt`, `OnboardingScreen.kt`, `OnboardingViewModel.kt`, `OnboardingPolicy.kt`, `ModelSetupProgress.kt`, `PermissionRecoveryPolicy.kt` (proposed), `SettingsActivity.kt`, and `AccessibilityGuideActivity.kt`, without touching `ModelDeliveryWorker.kt`, `ModelDeliveryNotification.kt`, or `ModelDelivery.kt` (owned by PR #705 and `fix-delivery-alerts`) and without overlapping PR #699, PR #700, PR #712, or PR #715 hunks.
+Fix all five verified onboarding/permission audit findings across `AppUiState.kt`, `ReadinessViewModel.kt`, `OnboardingScreen.kt`, `OnboardingViewModel.kt`, `OnboardingPolicy.kt`, `ModelSetupProgress.kt`, `PermissionRecoveryPolicy.kt`, `SettingsActivity.kt`, and `AccessibilityGuideActivity.kt`, without touching `ModelDeliveryWorker.kt`, `ModelDeliveryNotification.kt`, or `ModelDelivery.kt` (owned by PR #705 and `fix-delivery-alerts`) and without overlapping PR #699, PR #700, PR #712, or PR #715 hunks.
 
 ## 1. Problem & Verified Root Causes
 
@@ -68,13 +68,13 @@ All five findings are re-verified on `origin/main` (`1d96cc53`):
 ### 2.1 F-04: Gate Restored Onboarding Steps on `modelsChecked`, Guarantee Emission, & Protect Fallback Back
 
 - In `AppUiState.kt`:
-  - Add helper `onboardingNeedsModelsChecked` (proposed) (private in `AppUiState.Companion`):
+  - Add helper `onboardingNeedsModelsChecked` (private in `AppUiState.Companion`):
     `shell.shouldShowOnboarding && OnboardingStage.entries.getOrElse(shell.preferences.onboardingStep) { OnboardingStage.WELCOME } != OnboardingStage.WELCOME`
   - Update `AppUiState.screenLoaded(shell, history, dictionary, readiness)`:
     `shell.loaded && history.loaded && dictionary.loaded && readiness.loaded && (!onboardingNeedsModelsChecked(shell) || readiness.readiness.modelsChecked)`
   - Preserves zero extra cold-start wait for established users (`!shell.shouldShowOnboarding`) and brand-new users at `WELCOME` (`step == 0` or out-of-range falling back to `WELCOME`).
 - In `OnboardingPolicy.kt` & `OnboardingScreen.kt`:
-  - Add pure `onboardingAllowsStepBack` (proposed)`(step: Int, stage: OnboardingStage): Boolean`:
+  - Add pure `onboardingAllowsStepBack(step: Int, stage: OnboardingStage): Boolean`:
     `stage != OnboardingStage.WELCOME && stage >= OnboardingStage.entries.getOrElse(step) { OnboardingStage.WELCOME }`
   - In `OnboardingScreen.kt:99`: change `BackHandler(enabled = stage != OnboardingStage.WELCOME)` to `BackHandler(enabled = onboardingAllowsStepBack(step, stage))`.
   - When `stage` is a readiness fallback behind saved `step` (for example saved `PRACTICE` or `DEMO` showing `PERMISSIONS` while auto-paste reconnects, or `DOWNLOADS` if a model went missing), `BackHandler` stays disabled so Android handles Back and preserves saved `onboardingStep`. Normal stages (`stage >= saved step`, including `DOWNLOADS` advancing to `PERMISSIONS` before `onAdvance` commits) still step back one screen as before.
@@ -98,20 +98,20 @@ All five findings are re-verified on `origin/main` (`1d96cc53`):
 ### 2.3 F-08: Split `useMobileData()`, Per-Model Restart & Refresh, Live Connectivity Reprojection, & Conditional Button
 
 - In `OnboardingPolicy.kt`:
-  - Add pure `shouldRestartOnboardingModel` (proposed)`(alreadyReady: Boolean, activeWorkState: WorkInfo.State?, controlState: ModelDeliveryControlState): Boolean`:
-    - `alreadyReady` (proposed) == `true` -> `false`
+  - Add pure `shouldRestartOnboardingModel(alreadyReady: Boolean, activeWorkState: WorkInfo.State?, controlState: ModelDeliveryControlState): Boolean`:
+    - `alreadyReady` == `true` -> `false`
     - `controlState == ModelDeliveryControlState.ACTIVE` -> exhaustive `when (activeWorkState)` returning `false` for `RUNNING`, `ENQUEUED`, `BLOCKED`, and `true` for `SUCCEEDED`, `FAILED`, `CANCELLED`, `null`
     - Otherwise (`PAUSED`, `CANCELLED`) -> `true`
 - In `ModelSetupProgress.kt`:
-  - Add optional `reproject` (proposed) (`Flow<Int> = flowOf(0)`) parameter to `observeSetupModelProgress(...)` and combine `(observations, verification, reproject)` ONLY in the final projection step, leaving `VerificationKey` untouched so connectivity changes reproject `workUiState` without re-hashing or invalidating `READY`.
+  - Add optional `reproject` (`Flow<Int> = flowOf(0)`) parameter to `observeSetupModelProgress(...)` and combine `(observations, verification, reproject)` ONLY in the final projection step, leaving `VerificationKey` untouched so connectivity changes reproject `workUiState` without re-hashing or invalidating `READY`.
 - In `OnboardingViewModel.kt`:
-  - Add a cold `networkChanges` (proposed) flow backed by `ConnectivityManager.registerDefaultNetworkCallback` (external) (`callbackFlow` emitting an incrementing counter on initial start, `onAvailable` (external), `onLost` (external), and `onCapabilitiesChanged` (external), unregistering in `awaitClose`, wrapped in `runCatching`, shared via `SharingStarted.WhileSubscribed(5_000)` so idle cost is zero). Pass `networkChanges` as `reproject` to `observeSetupModelProgress` for both onboarding models.
+  - Add a cold `networkChanges` flow backed by `ConnectivityManager.registerDefaultNetworkCallback` (`callbackFlow` emitting an incrementing counter on initial start, `onAvailable`, `onLost`, and `onCapabilitiesChanged`, unregistering in `awaitClose`, wrapped in `runCatching`, shared via `SharingStarted.WhileSubscribed(5_000)` so idle cost is zero). Pass `networkChanges` as `reproject` to `observeSetupModelProgress` for both onboarding models.
   - Replace shared `refresh = MutableStateFlow(0)` with per-model `refreshes = ModelManifest.ONBOARDING.associate { it.id to MutableStateFlow(0) }` so refreshing S1-mini never invalidates already-`READY` Parakeet's verification.
   - Update `downloadAction(block: suspend () -> Collection<ModelDescriptor>)` so only touched models have their `refreshes[model.id]` bumped.
   - Helper `isSetupModelReady(index, model)` checks `downloads.value.getOrNull(index)?.health == ModelHealth.READY || ModelStorage.installed(context, model) == model`.
   - Update `startSetup()`: enqueue (`restart = false`) and refresh only models where `!isSetupModelReady(index, model)`.
   - Update `resumeDownloads()` (no `mobileData` parameter): for each `(index, model)` in `ModelManifest.ONBOARDING`, inspect `WorkInfo` list (skipping `ModelDeliveryWorker.isRemoving`) and `ModelDeliveryControlStore`, and call `ModelDeliveryWorker.enqueueSetup(context, model, restart = true)` ONLY when `shouldRestartOnboardingModel(alreadyReady, activeWorkState, controlState)` is `true`; return only restarted models to bump their `refreshes`.
-  - Add `useMobileData()` (proposed): persists `preferences.setModelDownloadsOnMobileData(true)` and calls `ModelDeliveryWorker.reapplyNetwork(context)` once (updating queued WorkManager requests in-place via `updateWork` without touching `READY` or `RUNNING` transfers), returning non-`READY` models to bump their `refreshes` so UI updates immediately.
+  - Add `useMobileData()`: persists `preferences.setModelDownloadsOnMobileData(true)` and calls `ModelDeliveryWorker.reapplyNetwork(context)` once (updating queued WorkManager requests in-place via `updateWork` without touching `READY` or `RUNNING` transfers), returning non-`READY` models to bump their `refreshes` so UI updates immediately.
   - Update `pauseDownloads()`: pause and return only non-`READY` models so pausing S1-mini never invalidates already-`READY` Parakeet.
 - In `OnboardingScreen.kt:250`:
   - Render `"Use mobile data"` `TextButton` only when `active?.offersMobileData == true`, invoking `model.useMobileData()`, matching `OnboardingScreen.kt:188`, `ModelCards.kt:112`, and `SpeechEngineCard.kt:242`.
@@ -119,30 +119,30 @@ All five findings are re-verified on `origin/main` (`1d96cc53`):
 ### 2.4 F-10: Unambiguous Post-Answer Permanent-Denial Recovery
 
 - New internal file `app/src/main/java/com/envi/wispr/ui/PermissionRecoveryPolicy.kt`:
-  - `PermissionRequestAction` (proposed): `ALREADY_GRANTED` (proposed), `REQUEST_SYSTEM_PROMPT` (proposed), `OPEN_APP_INFO` (proposed).
-  - `decidePermissionRequest` (proposed)`(granted: Boolean, permanentlyDenied: Boolean, shouldShowRationale: Boolean): PermissionRequestAction`:
+  - `PermissionRequestAction`: `ALREADY_GRANTED`, `REQUEST_SYSTEM_PROMPT`, `OPEN_APP_INFO`.
+  - `decidePermissionRequest(granted: Boolean, permanentlyDenied: Boolean, shouldShowRationale: Boolean): PermissionRequestAction`:
     - `granted` -> `ALREADY_GRANTED`
     - `permanentlyDenied && !shouldShowRationale` -> `OPEN_APP_INFO`
     - else -> `REQUEST_SYSTEM_PROMPT`
-  - `nextPermanentlyDenied` (proposed)(`previouslyDenied` (proposed): Boolean, granted: Boolean, `rationaleBefore` (proposed): Boolean, `rationaleAfter` (proposed): Boolean): Boolean:
+  - `nextPermanentlyDenied(previouslyDenied: Boolean, granted: Boolean, rationaleBefore: Boolean, rationaleAfter: Boolean): Boolean`:
     - `granted` -> `false` (Allow / "Only this time" / Settings grant always clears)
     - `rationaleAfter` -> `false` (1st explicit "Don't allow", or dismissal when rationale was already true: Android still shows the native dialog)
     - `rationaleBefore` -> `true` (observed `rationale == true -> false` with `granted == false`: Android 13+ 2nd explicit "Don't allow" permanent denial)
     - else -> `previouslyDenied` (any number of Back/swipe dismissals with `false -> false` keeps `false` and never locks out the native prompt)
-  - `PermissionRecoveryStore` (proposed): thin wrapper over `SharedPreferences("permission_requests", MODE_PRIVATE)` storing a boolean under `"permanently_denied:$permission"` and ignoring/removing the legacy bare `"$permission"` key on write/clear so upgraded installs whose legacy `true` came from a prior grant heal automatically.
+  - `PermissionRecoveryStore`: thin wrapper over `SharedPreferences("permission_requests", MODE_PRIVATE)` storing a boolean under `"permanently_denied:$permission"` and ignoring/removing the legacy bare `"$permission"` key on write/clear so upgraded installs whose legacy `true` came from a prior grant heal automatically.
 - In `SettingsActivity.kt` (zero overlap with PR #700 lines 20-31/346-352, PR #712 lines 112-117/291, or `SettingsPages.kt` PRs #699/#715):
-  - Keep `pendingPermissionRationale` (proposed) (`MutableMap<String, Boolean>`) saved/restored in `onSaveInstanceState` / `onCreate` (around lines 142 and 362) so rotation or process death while the system permission dialog is open preserves `rationaleBefore` (proposed).
-  - Update `microphonePermission` and `notificationPermission` callbacks (lines 97-107) to route through `onPermissionResult(permission, granted)`: reads `rationaleBefore = pendingPermissionRationale.remove(permission) ?: false`, computes `nextPermanentlyDenied(...)` against `shouldShowRequestPermissionRationale(permission)` (`rationaleAfter` (proposed)), persists via `PermissionRecoveryStore`, and calls `readinessViewModel.refreshPermissions()`.
+  - Keep `pendingPermissionRationale` (`MutableMap<String, Boolean>`) saved/restored in `onSaveInstanceState` / `onCreate` (around lines 142 and 362) so rotation or process death while the system permission dialog is open preserves `rationaleBefore`.
+  - Update `microphonePermission` and `notificationPermission` callbacks (lines 97-107) to route through `onPermissionResult(permission, granted)`: reads `rationaleBefore = pendingPermissionRationale.remove(permission) ?: false`, computes `nextPermanentlyDenied(...)` against `shouldShowRequestPermissionRationale(permission)` (`rationaleAfter`), persists via `PermissionRecoveryStore`, and calls `readinessViewModel.refreshPermissions()`.
   - Update `requestPermissionWithRecovery(permission, request)` (lines 379-388) to dispatch exhaustively on `decidePermissionRequest(...)`:
     - `ALREADY_GRANTED`: clear store for `permission`, call `readinessViewModel.refreshPermissions()`.
     - `OPEN_APP_INFO`: `openAppInfo()`.
     - `REQUEST_SYSTEM_PROMPT`: record `pendingPermissionRationale[permission] = rationale`, launch `request(permission)` with zero premature persistence before the user answers.
-  - In `refreshReadiness()`: call `clearGrantedPermissionRecovery()` (proposed) to clear `RECORD_AUDIO` and `POST_NOTIFICATIONS` in `PermissionRecoveryStore` whenever currently `PERMISSION_GRANTED` (catches grants made in App Info / Android Settings so a later revocation or one-time expiry gets the native 1-tap dialog).
+  - In `refreshReadiness()`: call `clearGrantedPermissionRecovery()` to clear `RECORD_AUDIO` and `POST_NOTIFICATIONS` in `PermissionRecoveryStore` whenever currently `PERMISSION_GRANTED` (catches grants made in App Info / Android Settings so a later revocation or one-time expiry gets the native 1-tap dialog).
 
 ### 2.5 F-11: Consolidate `AccessibilityGuideActivity` Refresh on `AutoPasteReadiness.observe`
 
 - In `AccessibilityGuideActivity.kt`:
-  - Add private `applyAvailability` (proposed)`(current: AutoPasteAvailability): Boolean` that sets `entry = current`, calls `complete()` if `current == AutoPasteAvailability.LIVE`, and returns whether completed.
+  - Add private `applyAvailability(current: AutoPasteAvailability): Boolean` that sets `entry = current`, calls `complete()` if `current == AutoPasteAvailability.LIVE`, and returns whether completed.
   - In `onCreate()`: call `if (applyAvailability(availability())) return`; inside `repeatOnLifecycle(Lifecycle.State.STARTED)`, collect `AutoPasteReadiness.observe(permission = AccessibilityPermission.changes(applicationContext).map { AccessibilityPermissionCheck.of(AccessibilityPermission.isGranted(applicationContext)) }, lifecycle = PasteAccessibilityService.lifecycle.current)` and call `applyAvailability(it)` on every emission (covers permission toggles, binding changes, and async `loadStopMarker()` completion even while floating in PiP).
   - In `onResume()`: keep immediate synchronous check `if (!applyAvailability(availability())) phase = GuidePhase.returned(phase)`.
   - Override `onNewIntent(intent: Intent)`: `super.onNewIntent(intent); setIntent(intent); applyAvailability(availability())` (keeps `intent` current and refreshes immediately even if `singleTask` re-enters while already `STARTED` with a refused `ContentObserver` registration).
@@ -177,7 +177,7 @@ All five findings are re-verified on `origin/main` (`1d96cc53`):
 - `alreadyReady = false` x `control = ACTIVE` x `{null, SUCCEEDED, FAILED, CANCELLED}` -> `true`.
 - `alreadyReady = false` x `control in {PAUSED, CANCELLED}` x any `workState` -> `true`.
 
-### 4.3 F-10: `PermissionRecoveryPolicy` Matrix
+### 4.3 F-10: `PermissionRecoveryPolicy.kt` Matrix
 - `decidePermissionRequest(granted, permanentlyDenied, shouldShowRationale)`:
   - `granted = true` -> `ALREADY_GRANTED`.
   - `granted = false, permanentlyDenied = true, shouldShowRationale = false` -> `OPEN_APP_INFO`.
@@ -226,7 +226,7 @@ Explicitly untouched (owned by PR #705 / `fix-delivery-alerts` / PR #699 / PR #7
      - **F-04 Back fallback preservation:** With `PRACTICE` saved and `PERMISSIONS` shown as a readiness fallback (models verified, auto-paste not yet `LIVE`), press Android Back, restore auto-paste to `LIVE`, and reopen the app to confirm `PRACTICE` returns intact.
      - **F-05 Practice take via `VoiceInputActivity`:** Open the real onboarding `PRACTICE` screen, start and stop a take through `VoiceInputActivity`, and confirm text lands in `PRACTICE_FIELD_ID` and the lesson advances. Record the physical Samsung side-button (`ACTION_ASSIST`) validation separately for Rung 2 founder phone pass.
      - **F-08 Live Wi-Fi-to-cellular button & in-place `WorkManager` update:** With a Wi-Fi-only setup request held in `ENQUEUED`, switch from Wi-Fi to cellular and confirm `"Use mobile data"` appears while the request remains `ENQUEUED`; tap `"Use mobile data"` and verify the same WorkManager request ID becomes eligible on cellular without replacing already-`READY` models.
-     - **F-10 Real Android 13+ permission prompts:** On a disposable Android 13+ emulator install, dismiss the Notifications prompt twice and verify the third Grant still opens the native prompt; explicitly deny twice ("Don't allow" twice) and verify the next Grant opens App Info; grant Microphone "Only this time", let the one-time grant expire (or revoke), and verify the next Grant opens the native prompt.
+     - **F-10 Real Android 13+ permission prompts:** On a disposable Android 13+ emulator install, dismiss the Notifications prompt twice and verify the third Grant still opens the native prompt; explicitly deny twice ("Don't allow" twice) and verify the next Grant opens App Info; Grant Microphone "Only this time", let Android expire the one-time grant, then verify the next Grant opens the native prompt.
      - **F-11 Accessibility guide re-entry:** With `AccessibilityGuideActivity` alive, change auto-paste state across non-`LIVE` states and confirm instructions refresh on re-entry / live observation and auto-complete on `LIVE`.
 3. **Gates:**
    - `scripts/measure-tests.sh` (`0` failures, `0` errors, `0` skips).

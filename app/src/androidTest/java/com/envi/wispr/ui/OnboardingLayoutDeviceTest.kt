@@ -49,7 +49,13 @@ import org.junit.runner.RunWith
 class OnboardingLayoutDeviceTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     @Before fun matchProductionWindowInsets() { compose.runOnUiThread { compose.activity.enableEdgeToEdge(); compose.activity.window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE) } }
-    private val modelsReady = AppReadiness(speechModelReady = true, polishModelReady = true, onboardingPolishModelReady = true)
+    private val modelsReady = AppReadiness(
+        speechModelReady = true,
+        speechEnginesReady = setOf(com.envi.wispr.asr.SpeechEngine.PARAKEET),
+        polishModelReady = true,
+        onboardingPolishModelReady = true,
+        modelsChecked = true,
+    )
 
     @Test fun allThreeGrantActionsAndDismissWorkInAShortViewport() {
         val called = mutableListOf<String>()
@@ -122,7 +128,8 @@ class OnboardingLayoutDeviceTest {
         compose.runOnIdle { step.value = OnboardingStage.DOWNLOADS.ordinal }
         // Download status comes from the real worker. Its action can be Pause, Resume or Retry.
         compose.onNode(hasText("Pause download") or hasText("Resume download") or hasText("Retry download")).performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("Use mobile data").performScrollTo().assertIsDisplayed()
+        // "Use mobile data" is shown only when a queued download is waiting for Wi-Fi.
+        compose.onNodeWithText("Use mobile data").assertDoesNotExist()
         // A fresh stage starts at its top rather than keeping the prior stage's bottom offset.
         compose.runOnIdle { step.value = OnboardingStage.WELCOME.ordinal }
         compose.onNodeWithText("Speak naturally.\nGet polished text.").assertIsDisplayed()

@@ -288,4 +288,45 @@ class OnboardingPolicyTest {
             }
         }
     }
+
+    @Test fun backNeverWipesASavedStepDuringAReadinessFallback() {
+        // Readiness fallbacks (shown stage behind saved step) disable BackHandler so Android handles Back cleanly.
+        assertFalse(onboardingAllowsStepBack(OnboardingStage.PRACTICE.ordinal, OnboardingStage.PERMISSIONS))
+        assertFalse(onboardingAllowsStepBack(OnboardingStage.PRACTICE.ordinal, OnboardingStage.DOWNLOADS))
+        assertFalse(onboardingAllowsStepBack(OnboardingStage.DEMO.ordinal, OnboardingStage.PERMISSIONS))
+        assertFalse(onboardingAllowsStepBack(OnboardingStage.DEMO.ordinal, OnboardingStage.DOWNLOADS))
+        assertFalse(onboardingAllowsStepBack(OnboardingStage.PERMISSIONS.ordinal, OnboardingStage.DOWNLOADS))
+        // Welcome never intercepts Back.
+        for (step in -1..OnboardingStage.entries.size) {
+            assertFalse("step=$step at WELCOME", onboardingAllowsStepBack(step, OnboardingStage.WELCOME))
+        }
+        // Normal stages past Welcome (and auto-advancing DOWNLOADS -> PERMISSIONS before commit) still step back.
+        for (stage in listOf(OnboardingStage.DOWNLOADS, OnboardingStage.PERMISSIONS, OnboardingStage.DEMO, OnboardingStage.PRACTICE)) {
+            assertTrue("stage=$stage at own step", onboardingAllowsStepBack(stage.ordinal, stage))
+        }
+        assertTrue(onboardingAllowsStepBack(OnboardingStage.DOWNLOADS.ordinal, OnboardingStage.PERMISSIONS))
+    }
+
+    @Test fun resumeDownloadsOnlyRestartsModelsThatActuallyNeedARestart() {
+        val workStates: List<androidx.work.WorkInfo.State?> = listOf(null) + androidx.work.WorkInfo.State.entries
+        for (alreadyReady in listOf(false, true)) {
+            for (workState in workStates) {
+                for (control in com.envi.wispr.models.ModelDeliveryControlState.entries) {
+                    val expected = when {
+                        alreadyReady -> false
+                        control != com.envi.wispr.models.ModelDeliveryControlState.ACTIVE -> true
+                        workState == androidx.work.WorkInfo.State.RUNNING ||
+                            workState == androidx.work.WorkInfo.State.ENQUEUED ||
+                            workState == androidx.work.WorkInfo.State.BLOCKED -> false
+                        else -> true
+                    }
+                    assertEquals(
+                        "shouldRestartOnboardingModel(ready=$alreadyReady, work=$workState, control=$control)",
+                        expected,
+                        shouldRestartOnboardingModel(alreadyReady, workState, control),
+                    )
+                }
+            }
+        }
+    }
 }

@@ -64,4 +64,44 @@ class ModelSetupProgressTest {
         } finally { release.countDown(); scope.coroutineContext[Job]!!.cancelAndJoin() }
     }
 
+    @Test fun reprojectUpdatesConnectivityProjectionWithoutReverifyingOrDroppingReady() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val verifyCalls = java.util.concurrent.atomic.AtomicInteger(0)
+        val offersMobileData = java.util.concurrent.atomic.AtomicBoolean(false)
+        val firstReady = CountDownLatch(1)
+        val sawMobileDataOffer = CountDownLatch(1)
+        val reproject = MutableStateFlow(0)
+        val work = MutableStateFlow<WorkInfo?>(WorkInfo(UUID.randomUUID(), WorkInfo.State.SUCCEEDED, emptySet()))
+        try {
+            val observation = observeSetupModelProgress(
+                work = work,
+                refresh = MutableStateFlow(0),
+                scope = scope,
+                verify = { verifyCalls.incrementAndGet(); true },
+                project = { _, ready ->
+                    ModelUiState(
+                        label = if (offersMobileData.get()) "Waiting for Wi-Fi" else "Queued",
+                        health = if (ready) ModelHealth.READY else ModelHealth.NOT_READY,
+                        offersMobileData = offersMobileData.get(),
+                    )
+                },
+                reproject = reproject,
+            )
+            scope.launch {
+                observation.collect { state ->
+                    if (state.health == ModelHealth.READY && !state.offersMobileData) firstReady.countDown()
+                    if (state.health == ModelHealth.READY && state.offersMobileData) sawMobileDataOffer.countDown()
+                }
+            }
+            assertTrue("initial READY must emit", firstReady.await(5, TimeUnit.SECONDS))
+            assertEquals(1, verifyCalls.get())
+            offersMobileData.set(true)
+            reproject.value = 1
+            assertTrue("reproject must re-run project without dropping READY", sawMobileDataOffer.await(5, TimeUnit.SECONDS))
+            assertEquals("reproject must never re-invoke verify", 1, verifyCalls.get())
+        } finally {
+            scope.coroutineContext[Job]!!.cancelAndJoin()
+        }
+    }
+
 }

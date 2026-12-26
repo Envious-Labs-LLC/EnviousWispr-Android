@@ -6,6 +6,9 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
 import android.graphics.drawable.Drawable
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.graphics.drawable.toBitmap
@@ -21,7 +24,10 @@ import com.envi.wispr.history.EnviousWisprDatabase
 import com.envi.wispr.history.TranscriptEntity
 import com.envi.wispr.history.TranscriptRepository
 import com.envi.wispr.models.ModelBootstrapApplication
+import com.envi.wispr.models.ModelDeliveryControlStore
 import com.envi.wispr.models.ModelDeliveryWorker
+import com.envi.wispr.models.ModelDescriptor
+import com.envi.wispr.models.ModelDownloadPolicy
 import com.envi.wispr.models.ModelHealth
 import com.envi.wispr.models.ModelManifest
 import com.envi.wispr.models.ModelStorage
@@ -38,13 +44,20 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -64,8 +77,25 @@ import java.util.concurrent.atomic.AtomicReference
 internal class OnboardingViewModel(application: Application, private val saved: SavedStateHandle) : AndroidViewModel(application) {
     private val context = application.applicationContext
     private val preferences = AppPreferences(context)
-    private val refresh = MutableStateFlow(0)
+    private val refreshes = ModelManifest.ONBOARDING.associate { it.id to MutableStateFlow(0) }
     private val work = WorkManager.getInstance(context)
+    private val networkChanges: Flow<Int> = callbackFlow {
+        fun emitWifi() { trySend(ModelDownloadPolicy.onWifi(context)) }
+        val connectivity = context.getSystemService(ConnectivityManager::class.java)
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) = emitWifi()
+            override fun onLost(network: Network) = emitWifi()
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) = emitWifi()
+        }
+        val registered = connectivity != null && runCatching {
+            connectivity.registerDefaultNetworkCallback(callback)
+        }.isSuccess
+        emitWifi()
+        awaitClose {
+            if (registered) runCatching { connectivity?.unregisterNetworkCallback(callback) }
+        }
+    }.conflate().distinctUntilChanged().map { if (it) 1 else 0 }
+        .shareIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), replay = 1)
     private val transcripts by lazy { TranscriptRepository(EnviousWisprDatabase.get(context).transcriptDao()) }
     var practicePhase by mutableStateOf(RecordingOverlayState.Phase.IDLE)
         private set
@@ -114,12 +144,12 @@ internal class OnboardingViewModel(application: Application, private val saved: 
     ) { loadLauncherIcons(context) }
     val practicing: Boolean get() = practicePhase != RecordingOverlayState.Phase.IDLE || practiceOutcome == PracticeOutcome.WORKING
 
-    private fun modelFlow(model: com.envi.wispr.models.ModelDescriptor): kotlinx.coroutines.flow.Flow<ModelUiState> {
+    private fun modelFlow(model: ModelDescriptor): Flow<ModelUiState> {
         val observations = combine(
             work.getWorkInfosForUniqueWorkFlow(ModelDeliveryWorker.downloadWorkName(model)),
             work.getWorkInfosForUniqueWorkFlow(ModelDeliveryWorker.adoptionWorkName(model)),
         ) { download, adoption -> preferredModelWork(download, adoption) }
-        return observeSetupModelProgress(observations, refresh, viewModelScope,
+        return observeSetupModelProgress(observations, refreshes.getValue(model.id), viewModelScope,
             verify = { ModelStorage.isReady(context, model) },
             project = { info, ready ->
                 val state = workUiState(info, ready, model, context)
@@ -127,11 +157,16 @@ internal class OnboardingViewModel(application: Application, private val saved: 
                     bytes = com.envi.wispr.models.ModelDeliveryStore(ModelStorage.root(context)).stagedBytes(model),
                     total = model.files.sumOf { it.expectedBytes },
                 ) else state
-            })
+            },
+            reproject = networkChanges)
     }
 
     val downloads = combine(modelFlow(ModelManifest.parakeet), modelFlow(ModelManifest.s1)) { speech, polish -> listOf(speech, polish) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private fun isSetupModelReady(index: Int, model: ModelDescriptor): Boolean =
+        downloads.value.getOrNull(index)?.health == ModelHealth.READY ||
+            runCatching { ModelStorage.installed(context, model) }.getOrNull() == model
 
     fun startSetup() {
         viewModelScope.launch {
@@ -140,28 +175,56 @@ internal class OnboardingViewModel(application: Application, private val saved: 
                 Telemetry.capture(AnalyticsEvent.OnboardingStageReached(stage.name.lowercase(), Telemetry.secondsSinceProcessStart()))
             }
             downloadAction {
-                ModelManifest.ONBOARDING.forEach { ModelDeliveryWorker.enqueueSetup(context, it) }
+                ModelManifest.ONBOARDING.mapIndexedNotNull { index, model ->
+                    if (isSetupModelReady(index, model)) null
+                    else model.also { ModelDeliveryWorker.enqueueSetup(context, it) }
+                }
             }
         }
     }
 
-    fun resumeDownloads(mobileData: Boolean? = null) = downloadAction {
+    fun resumeDownloads() = downloadAction {
+        val controls = ModelDeliveryControlStore(ModelStorage.root(context))
+        ModelManifest.ONBOARDING.mapIndexedNotNull { index, model ->
+            val alreadyReady = isSetupModelReady(index, model)
+            val infos = work.getWorkInfosForUniqueWork(ModelDeliveryWorker.downloadWorkName(model)).get()
+            if (infos.any(ModelDeliveryWorker::isRemoving)) return@mapIndexedNotNull null
+            val activeWorkState = infos.firstOrNull { !it.state.isFinished }?.state
+            val controlState = controls.read(model)
+            if (!shouldRestartOnboardingModel(alreadyReady, activeWorkState, controlState)) {
+                return@mapIndexedNotNull null
+            }
+            ModelDeliveryWorker.enqueueSetup(context, model, restart = true)
+            model
+        }
+    }
+
+    fun useMobileData() = downloadAction {
         // "Use mobile data" is the "Download models" setting itself (#108), so later updates follow the same choice.
-        if (mobileData != null) preferences.setModelDownloadsOnMobileData(mobileData)
-        ModelManifest.ONBOARDING.forEach { ModelDeliveryWorker.enqueueSetup(context, it, restart = true) }
+        preferences.setModelDownloadsOnMobileData(true)
+        ModelDeliveryWorker.reapplyNetwork(context)
+        ModelManifest.ONBOARDING.filterIndexed { index, model -> !isSetupModelReady(index, model) }
     }
 
     fun pauseDownloads() = downloadAction {
-        ModelManifest.ONBOARDING.filterIndexed { index, _ -> downloads.value.getOrNull(index)?.health != ModelHealth.READY }.forEach { ModelDeliveryWorker.pause(context, it) }
+        ModelManifest.ONBOARDING.mapIndexedNotNull { index, model ->
+            if (isSetupModelReady(index, model)) null
+            else model.also { ModelDeliveryWorker.pause(context, it) }
+        }
     }
 
-    private fun downloadAction(block: suspend () -> Unit) {
+    private fun downloadAction(block: suspend () -> Collection<ModelDescriptor>) {
         viewModelScope.launch {
             downloadMessage = ""
-            try { withContext(Dispatchers.IO) { block() } }
-            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-            catch (_: Exception) { downloadMessage = "Couldn’t update the download. Please try again." }
-            refresh.value++
+            val touched = try {
+                withContext(Dispatchers.IO) { block() }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                downloadMessage = "Couldn’t update the download. Please try again."
+                emptyList()
+            }
+            touched.forEach { model -> refreshes[model.id]?.update { it + 1 } }
         }
     }
 
@@ -207,10 +270,11 @@ internal class OnboardingViewModel(application: Application, private val saved: 
     fun coolEngines() = engines.stop()
 
     /**
-     * The practice box is on screen AND in front: admit it to the accessibility service and follow the
-     * owner and History until [leavePractice]. Called on resume and undone on pause, so a take the user
-     * makes in another app while setup waits in the background is never adopted as practice (Codex
-     * review, 2026-09-14). Idempotent, so a recomposition costs nothing.
+     * The practice box is on screen while started: admit it to the accessibility service and follow the
+     * owner and History until [leavePractice]. Called on start and undone on stop so translucent
+     * `VoiceInputActivity` launches pause without withdrawing admission, while Home/app-switch still
+     * withdraws it and split-screen takes remain excluded by focused-window and `PRACTICE_FIELD_ID` checks.
+     * Idempotent, so a recomposition costs nothing.
      */
     fun enterPractice() {
         if (watching?.isActive == true) return

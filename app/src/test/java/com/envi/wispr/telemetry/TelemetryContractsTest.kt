@@ -231,7 +231,7 @@ class TelemetryContractsTest {
     fun everyEventNameIsOnTheClosedList() {
         val names = listOf(
             "app.launched", "install_referrer.received", "dictation.terminal", "insertion.terminal", "dictation.interrupted", "dictation.refused",
-            "onboarding.stage_reached", "onboarding.permissions_left", "onboarding.completed", "onboarding.practice", "model_delivery.terminal",
+            "onboarding.stage_reached", "onboarding.permissions_left", "onboarding.accessibility_guide", "onboarding.completed", "onboarding.practice", "model_delivery.terminal",
             "settings.changed", "api_key.changed", "api_key.validation_completed",
             "review_prompt.requested", "review_prompt.held", "review_link.opened",
             "review_notice.result", "review_notice.opened",
@@ -244,7 +244,13 @@ class TelemetryContractsTest {
             AnalyticsEvent.DictationInterrupted("t", TakeStage.RECORDING, "tile").name,
             AnalyticsEvent.DictationRefused("busy", TriggerSource.TILE).name,
             AnalyticsEvent.OnboardingStageReached("welcome", 1.0).name,
-            AnalyticsEvent.OnboardingPermissionsLeft("later", true, false, false, "accessibility").name,
+            AnalyticsEvent.OnboardingPermissionsLeft("later", true, false, false, "accessibility", false, AutoPasteLaunchFacts.STATE_OFF).name,
+            AnalyticsEvent.OnboardingAccessibilityGuide(
+                com.envi.wispr.ui.AccessibilityGuideSource.ONBOARDING,
+                com.envi.wispr.ui.AccessibilityGuideOutcome.DECLINED_DISCLOSURE,
+                floatingGuide = true,
+                shortcutOn = false,
+            ).name,
             AnalyticsEvent.OnboardingCompleted(9.0).name,
             AnalyticsEvent.OnboardingPractice("tap", "landed").name,
             AnalyticsEvent.ModelDeliveryTerminal("parakeet", "ready", "mirror", null, null, null, true).name,

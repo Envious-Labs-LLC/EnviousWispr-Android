@@ -1,6 +1,7 @@
 package com.envi.wispr.ui
 
 import android.app.PictureInPictureParams
+import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.os.Bundle
@@ -31,11 +32,13 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.envi.wispr.debug.DebugLogger
 import com.envi.wispr.paste.AccessibilityPermission
 import com.envi.wispr.paste.AccessibilityPermissionCheck
+import com.envi.wispr.paste.AccessibilityShortcut
 import com.envi.wispr.paste.AutoPasteAvailability
 import com.envi.wispr.paste.AutoPasteReadiness
 import com.envi.wispr.paste.PasteAccessibilityService
 import com.envi.wispr.settings.AppPreferences
 import com.envi.wispr.settings.AppPreferencesState
+import com.envi.wispr.telemetry.Telemetry
 import com.envi.wispr.ui.theme.EnviousWisprTheme
 import com.envi.wispr.ui.theme.applySystemBarTheme
 import kotlinx.coroutines.delay
@@ -48,11 +51,21 @@ class AccessibilityGuideActivity : ComponentActivity() {
     private var entry by mutableStateOf(AutoPasteAvailability.NOT_PERMITTED)
     /** Presentation only, never stored: true while Android shows the guide in picture-in-picture. */
     private var compact by mutableStateOf(false)
+    private var source = AccessibilityGuideSource.OTHER
+    private var floatingGuide = false
+    private lateinit var guideReporter: AccessibilityGuideReporter
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         compact = isInPictureInPictureMode
-        DebugLogger.log("AccessibilityGuide", "floating=${FloatingGuideEligibility.allows(this)}")
+        source = savedInstanceState?.getString(KEY_SOURCE)?.let(AccessibilityGuideSource::fromWire)
+            ?: AccessibilityGuideSource.fromWire(intent?.getStringExtra(AccessibilityGuideSource.EXTRA_SOURCE))
+        floatingGuide = FloatingGuideEligibility.allows(this)
+        guideReporter = AccessibilityGuideReporter(
+            capture = Telemetry::capture,
+            initiallyReported = savedInstanceState?.getBoolean(KEY_OUTCOME_REPORTED, false) ?: false,
+        )
+        DebugLogger.log("AccessibilityGuide", "floating=$floatingGuide")
         phase = GuidePhase.decode(savedInstanceState?.getString(KEY_PHASE))?.let(GuidePhase::restored) ?: GuidePhase.Disclosure
         PasteAccessibilityService.loadStopMarker(this)
         if (applyAvailability(availability())) return
@@ -108,9 +121,10 @@ class AccessibilityGuideActivity : ComponentActivity() {
             GuidePhase.Disclosure, is GuidePhase.Launching, GuidePhase.Complete -> return
         }
         phase = GuidePhase.Launching(history)
+        floatingGuide = FloatingGuideEligibility.allows(this)
         // Float the guide over Settings wherever picture-in-picture is available (#477). A refused or failed entry
         // leaves the full-screen guide behind Settings, which already told the user every step before the hand-off.
-        if (FloatingGuideEligibility.allows(this)) runCatching {
+        if (floatingGuide) runCatching {
             enterPictureInPictureMode(
                 PictureInPictureParams.Builder().setAspectRatio(Rational(230, 215))
                     .setAutoEnterEnabled(false).setSeamlessResizeEnabled(false).build(),
@@ -127,8 +141,16 @@ class AccessibilityGuideActivity : ComponentActivity() {
      */
     private fun complete() {
         if (phase == GuidePhase.Complete) return
-        val handedOff = phase != GuidePhase.Disclosure
+        val previousPhase = phase
+        val handedOff = previousPhase != GuidePhase.Disclosure
         phase = GuidePhase.Complete
+        guideReporter.reportIfNeeded(
+            source = source,
+            phase = previousPhase,
+            completed = true,
+            floatingGuide = floatingGuide,
+            shortcutOn = readShortcutAssignment(),
+        )
         if (handedOff) runCatching {
             startActivity(Intent(this, SettingsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
         }
@@ -147,6 +169,10 @@ class AccessibilityGuideActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (intent.hasExtra(AccessibilityGuideSource.EXTRA_SOURCE)) {
+            source = AccessibilityGuideSource.fromWire(intent.getStringExtra(AccessibilityGuideSource.EXTRA_SOURCE))
+        }
+        floatingGuide = FloatingGuideEligibility.allows(this)
         applyAvailability(availability())
     }
 
@@ -155,15 +181,54 @@ class AccessibilityGuideActivity : ComponentActivity() {
         if (!applyAvailability(availability())) phase = GuidePhase.returned(phase)
     }
 
-    override fun onSaveInstanceState(outState: Bundle) { outState.putString(KEY_PHASE, GuidePhase.encode(phase)); super.onSaveInstanceState(outState) }
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString(KEY_PHASE, GuidePhase.encode(phase))
+        outState.putString(KEY_SOURCE, source.wire)
+        outState.putBoolean(KEY_OUTCOME_REPORTED, ::guideReporter.isInitialized && guideReporter.reported)
+        super.onSaveInstanceState(outState)
+    }
 
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         compact = isInPictureInPictureMode
     }
+
+    override fun onStop() {
+        reportExitIfFinishing()
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        reportExitIfFinishing()
+        super.onDestroy()
+    }
+
+    private fun reportExitIfFinishing() {
+        if (!::guideReporter.isInitialized) return
+        guideReporter.onActivityStoppingOrDestroying(
+            isFinishing = isFinishing,
+            isChangingConfigurations = isChangingConfigurations,
+            source = source,
+            phase = phase,
+            floatingGuide = floatingGuide,
+            shortcutOn = ::readShortcutAssignment,
+        )
+    }
+
+    private fun readShortcutAssignment(): Boolean? =
+        runCatching { AccessibilityShortcut.assignment(this) }.getOrNull()
+
+    internal companion object {
+        internal fun intent(context: Context, source: AccessibilityGuideSource): Intent =
+            Intent(context, AccessibilityGuideActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                .putExtra(AccessibilityGuideSource.EXTRA_SOURCE, source.wire)
+    }
 }
 
 private const val KEY_PHASE = "guide_phase"
+private const val KEY_SOURCE = "guide_source"
+private const val KEY_OUTCOME_REPORTED = "guide_outcome_reported"
 
 /** Shown before the hand-off: Android parks the box over Allow (#477). */
 private const val FLOATING_ALLOW_HELP = "Your phone may keep these steps in a small box over Settings. If the box covers Allow, drag it away. If Allow still doesn’t respond, close the box, then tap Allow."

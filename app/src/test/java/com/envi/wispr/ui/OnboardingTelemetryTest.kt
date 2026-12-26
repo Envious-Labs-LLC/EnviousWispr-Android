@@ -77,7 +77,14 @@ class OnboardingTelemetryTest {
             ask(SetupPermission.ACCESSIBILITY)
             left(SetupExit.AWAY, mic, AutoPasteAvailability.NOT_PERMITTED)
         }
-        fun away(mic: Boolean) = mapOf("setup_exit" to "away", "mic_granted" to mic, "accessibility_granted" to false, "notifications_granted" to false)
+        fun away(mic: Boolean) = mapOf(
+            "setup_exit" to "away",
+            "mic_granted" to mic,
+            "accessibility_granted" to false,
+            "notifications_granted" to false,
+            "service_bound" to false,
+            "auto_paste_state" to "off",
+        )
         assertEquals(listOf(away(false), away(true) + ("setup_asked" to "accessibility")), rows)
     }
 
@@ -92,12 +99,57 @@ class OnboardingTelemetryTest {
         }
         assertEquals(listOf("away", "back", "back", "away", "continued"), rows.map { it["setup_exit"] })
         assertTrue(rows.all { it["accessibility_granted"] == true })
+        assertEquals(listOf(true, true, true, false, true), rows.map { it["service_bound"] })
+        assertTrue(rows.all { it["auto_paste_state"] == "on" })
+    }
+
+    /** #642 Track A: `service_bound` and `auto_paste_state` disambiguate every availability and survive AWAY dedup. */
+    @Test fun permissionsLeftDisambiguatesBindingAndStateAcrossAllAvailabilitiesAndAwayTransitions() {
+        val ready = AppReadiness(microphoneGranted = true, notificationsGranted = false)
+        val byState = AutoPasteAvailability.entries.associateWith { state ->
+            leftRows { left(SetupExit.LATER, ready, state) }.single()
+        }
+        assertEquals(
+            Triple(true, true, "on"),
+            byState.getValue(AutoPasteAvailability.LIVE).let { Triple(it["accessibility_granted"], it["service_bound"], it["auto_paste_state"]) },
+        )
+        assertEquals(
+            Triple(true, false, "on"),
+            byState.getValue(AutoPasteAvailability.PERMITTED_NOT_RUNNING).let { Triple(it["accessibility_granted"], it["service_bound"], it["auto_paste_state"]) },
+        )
+        assertEquals(
+            Triple(false, false, "off"),
+            byState.getValue(AutoPasteAvailability.NOT_PERMITTED).let { Triple(it["accessibility_granted"], it["service_bound"], it["auto_paste_state"]) },
+        )
+        assertEquals(
+            Triple(false, false, "switched_off"),
+            byState.getValue(AutoPasteAvailability.SWITCHED_OFF_UNEXPECTEDLY).let { Triple(it["accessibility_granted"], it["service_bound"], it["auto_paste_state"]) },
+        )
+
+        // Consecutive AWAY from PERMITTED_NOT_RUNNING -> LIVE must NOT be deduplicated away, while identical AWAYs are.
+        val transitions = leftRows {
+            repeat(2) { left(SetupExit.AWAY, ready, AutoPasteAvailability.PERMITTED_NOT_RUNNING) }
+            left(SetupExit.AWAY, ready, AutoPasteAvailability.LIVE)
+            left(SetupExit.AWAY, ready, AutoPasteAvailability.SWITCHED_OFF_UNEXPECTEDLY)
+            left(SetupExit.AWAY, ready, AutoPasteAvailability.NOT_PERMITTED)
+        }
+        assertEquals(
+            listOf(
+                Pair(false, "on"),
+                Pair(true, "on"),
+                Pair(false, "switched_off"),
+                Pair(false, "off"),
+            ),
+            transitions.map { Pair(it["service_bound"], it["auto_paste_state"]) },
+        )
     }
 
     /** Auto-paste that switched itself off is off: the service is not allowed any more. */
     @Test fun accessibilityThatSwitchedOffIsNotGranted() {
-        val rows = leftRows { left(SetupExit.LATER, AppReadiness(microphoneGranted = true), AutoPasteAvailability.SWITCHED_OFF_UNEXPECTEDLY) }
-        assertEquals(false, rows.single()["accessibility_granted"])
+        val row = leftRows { left(SetupExit.LATER, AppReadiness(microphoneGranted = true), AutoPasteAvailability.SWITCHED_OFF_UNEXPECTEDLY) }.single()
+        assertEquals(false, row["accessibility_granted"])
+        assertEquals(false, row["service_bound"])
+        assertEquals("switched_off", row["auto_paste_state"])
     }
 
     // ---- #560: app-owned PracticeTakeTracker + PracticeTakeFollower ----

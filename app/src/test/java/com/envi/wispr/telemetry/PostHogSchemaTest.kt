@@ -51,7 +51,7 @@ class PostHogSchemaTest {
         "asr_load_ms", "asr_decode_ms", "asr_repeat_stops", "asr_limit_hits",
         "earbud_other_recorder", "earbud_reset", "earbuds_left",
         "is_fresh_install", "models_ready", "accessibility_granted", "mic_granted", "notifications_granted", "onboarding_complete",
-        "custom_words_count", "test_lab", "service_bound", "a11y_shortcut_on", "battery_unrestricted", "background_restricted",
+        "custom_words_count", "test_lab", "service_bound", "a11y_shortcut_on", "floating_guide", "battery_unrestricted", "background_restricted",
         "elapsed_s", "duration_s", "first_run", "referral_click_s", "referral_install_s",
         "\$is_emulator", "\$process_person_profile", "\$sample_threshold",
     )
@@ -62,8 +62,8 @@ class PostHogSchemaTest {
         assertEquals("the two lists are disjoint", emptySet<String>(), numberOrBooleanKeys intersect ruled)
         assertEquals("every rule is for an allowed key", emptySet<String>(), ruled - PayloadSanitizer.allowedKeys)
         assertEquals("every allowed key is one or the other", PayloadSanitizer.allowedKeys, numberOrBooleanKeys + ruled)
-        assertEquals(142, PayloadSanitizer.allowedKeys.size)
-        assertEquals(53, numberOrBooleanKeys.size)
+        assertEquals(145, PayloadSanitizer.allowedKeys.size)
+        assertEquals(54, numberOrBooleanKeys.size)
     }
 
     @Test
@@ -452,6 +452,43 @@ class PostHogSchemaTest {
         }
         for (result in com.envi.wispr.about.RatingNoticeResult.entries) {
             assertEquals(mapOf("result" to result.wire), PayloadSanitizer.sanitizeProperties(AnalyticsEvent.ReviewNoticeResult(result).properties()))
+        }
+    }
+
+    /** #642 Track A: every onboarding permissions-left and accessibility-guide token passes; stray strings are dropped. */
+    @Test
+    fun onboardingPermissionsAndAccessibilityGuideEventsPassClosedSchema() {
+        for (source in com.envi.wispr.ui.AccessibilityGuideSource.entries) {
+            for (outcome in com.envi.wispr.ui.AccessibilityGuideOutcome.entries) {
+                val event = AnalyticsEvent.OnboardingAccessibilityGuide(source, outcome, floatingGuide = true, shortcutOn = false)
+                assertEquals(
+                    mapOf<String, Any>(
+                        "guide_source" to source.wire,
+                        "guide_outcome" to outcome.wire,
+                        "floating_guide" to true,
+                        "a11y_shortcut_on" to false,
+                    ),
+                    PayloadSanitizer.sanitizeProperties(event.properties()),
+                )
+            }
+        }
+        assertNull(PayloadSanitizer.sanitizeValue("guide_source", "user_supplied"))
+        assertNull(PayloadSanitizer.sanitizeValue("guide_outcome", "free_text"))
+        assertNull(PayloadSanitizer.sanitizeValue("floating_guide", "true"))
+
+        for (state in listOf(AutoPasteLaunchFacts.STATE_ON, AutoPasteLaunchFacts.STATE_OFF, AutoPasteLaunchFacts.STATE_SWITCHED_OFF)) {
+            val row = AnalyticsEvent.OnboardingPermissionsLeft(
+                exit = "later",
+                micGranted = true,
+                accessibilityGranted = state == AutoPasteLaunchFacts.STATE_ON,
+                notificationsGranted = false,
+                asked = "accessibility",
+                serviceBound = false,
+                autoPasteState = state,
+            )
+            val sanitized = PayloadSanitizer.sanitizeProperties(row.properties())
+            assertEquals(false, sanitized["service_bound"])
+            assertEquals(state, sanitized["auto_paste_state"])
         }
     }
 

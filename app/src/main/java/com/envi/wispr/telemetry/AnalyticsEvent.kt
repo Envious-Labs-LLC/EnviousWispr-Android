@@ -30,7 +30,7 @@ internal sealed class AnalyticsEvent(val name: String) {
          */
         val NAMES: Set<String> = setOf(
             "app.launched", "install_referrer.received", "dictation.terminal", "insertion.terminal", "dictation.interrupted", "dictation.refused",
-            "onboarding.stage_reached", "onboarding.permissions_left", "onboarding.completed", "onboarding.practice", "model_delivery.terminal",
+            "onboarding.stage_reached", "onboarding.permissions_left", "onboarding.accessibility_guide", "onboarding.completed", "onboarding.practice", "model_delivery.terminal",
             "settings.changed", "api_key.changed", "api_key.validation_completed",
             "review_prompt.requested", "review_prompt.held", "review_link.opened",
             "review_notice.result", "review_notice.opened",
@@ -240,6 +240,8 @@ internal sealed class AnalyticsEvent(val name: String) {
         val accessibilityGranted: Boolean,
         val notificationsGranted: Boolean,
         val asked: String?,
+        val serviceBound: Boolean,
+        val autoPasteState: String,
     ) : AnalyticsEvent("onboarding.permissions_left") {
         override fun properties(): Map<String, Any?> = mapOf(
             "setup_exit" to exit,
@@ -247,6 +249,23 @@ internal sealed class AnalyticsEvent(val name: String) {
             "accessibility_granted" to accessibilityGranted,
             "notifications_granted" to notificationsGranted,
             "setup_asked" to asked,
+            AutoPasteLaunchFacts.SERVICE_BOUND to serviceBound,
+            AutoPasteLaunchFacts.AUTO_PASTE_STATE to autoPasteState,
+        )
+    }
+
+    /** Closing or completing the accessibility disclosure/guide (#642): source, outcome, PiP eligibility, and shortcut state. */
+    class OnboardingAccessibilityGuide(
+        val source: com.envi.wispr.ui.AccessibilityGuideSource,
+        val outcome: com.envi.wispr.ui.AccessibilityGuideOutcome,
+        val floatingGuide: Boolean,
+        val shortcutOn: Boolean?,
+    ) : AnalyticsEvent("onboarding.accessibility_guide") {
+        override fun properties(): Map<String, Any?> = mapOf(
+            "guide_source" to source.wire,
+            "guide_outcome" to outcome.wire,
+            "floating_guide" to floatingGuide,
+            AutoPasteLaunchFacts.SHORTCUT_ON to shortcutOn,
         )
     }
 

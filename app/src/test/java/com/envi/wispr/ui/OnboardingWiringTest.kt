@@ -96,4 +96,25 @@ class OnboardingWiringTest {
         assertTrue(viewModelCode.contains("shouldRestartOnboardingModel("))
         assertTrue(viewModelCode.contains("registerDefaultNetworkCallback"))
     }
+
+    @Test
+    fun trackAFrictionFixesAndAccessibilitySourceAreWired() {
+        val shellFile = File("src/main/java/com/envi/wispr/ui/AppShell.kt")
+        val activityFile = File("src/main/java/com/envi/wispr/ui/SettingsActivity.kt")
+        val stripped = codeOnly(listOf(screenFile, shellFile, activityFile))
+        val screenCode = stripped.getValue(screenFile)
+        val shellCode = stripped.getValue(shellFile)
+        val activityCode = stripped.getValue(activityFile)
+
+        assertTrue(screenCode.contains("permissionsRemainingHint(readiness, autoPaste)"))
+        assertTrue(screenCode.contains("actionLabel = accessibilityRowActionLabel(autoPaste)"))
+        assertTrue(screenCode.contains("downloadNotificationPrompt("))
+        assertTrue(screenCode.contains("ACCESSIBILITY_REASSURANCE_COPY"))
+        assertTrue(screenCode.contains("model.markAccessibilityAsked()"))
+        assertTrue(screenCode.contains("model.onPermissionsResumed(autoPaste)"))
+        assertTrue(screenCode.contains("model.syncAccessibilityReassurance(autoPaste)"))
+        assertTrue(shellCode.contains("onOpenAccessibility = actions.permissions.onOpenOnboardingAccessibility"))
+        assertTrue(activityCode.contains("AccessibilityGuideActivity.intent(this, AccessibilityGuideSource.ONBOARDING)"))
+        assertTrue(activityCode.contains("AccessibilityGuideActivity.intent(this, AccessibilityGuideSource.PERMISSIONS)"))
+    }
 }

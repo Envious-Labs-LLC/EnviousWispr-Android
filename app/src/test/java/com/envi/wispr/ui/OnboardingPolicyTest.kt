@@ -4,6 +4,7 @@ import com.envi.wispr.asr.SpeechEngine
 import com.envi.wispr.device.DeviceTier
 import com.envi.wispr.history.TranscriptEntity
 import com.envi.wispr.insertion.InsertionResults
+import com.envi.wispr.models.ModelUiAction
 import com.envi.wispr.paste.AccessibilityPermissionCheck
 import com.envi.wispr.paste.AutoPasteAvailability
 import com.envi.wispr.paste.DictationTargetPin
@@ -64,6 +65,89 @@ class OnboardingPolicyTest {
         )
         assertEquals(AutoPasteAvailability.entries.toSet(), expected.keys)
         expected.forEach { (autoPaste, copy) -> assertEquals("$autoPaste", copy, accessibilityRowCopy(autoPaste)) }
+    }
+
+    /** #642 Track A: every (microphoneGranted x AutoPasteAvailability) cell gets a specific hint with zero em/en dashes. */
+    @Test fun permissionsRemainingHintCoversEveryReadinessCellWithoutEmOrEnDashes() {
+        val expected = mapOf(
+            (false to AutoPasteAvailability.NOT_PERMITTED) to "Allow Microphone and Accessibility to continue.",
+            (false to AutoPasteAvailability.PERMITTED_NOT_RUNNING) to "Allow Microphone and Accessibility to continue.",
+            (false to AutoPasteAvailability.SWITCHED_OFF_UNEXPECTEDLY) to "Allow Microphone and Accessibility to continue.",
+            (false to AutoPasteAvailability.LIVE) to "Allow Microphone to continue.",
+            (true to AutoPasteAvailability.NOT_PERMITTED) to "Allow Accessibility to continue.",
+            (true to AutoPasteAvailability.PERMITTED_NOT_RUNNING) to
+                "Waiting for auto-paste to connect. If this takes more than a few seconds, tap Reconnect.",
+            (true to AutoPasteAvailability.SWITCHED_OFF_UNEXPECTEDLY) to "Turn Accessibility back on to continue.",
+            (true to AutoPasteAvailability.LIVE) to null,
+        )
+        assertEquals(2 * AutoPasteAvailability.entries.size, expected.size)
+        for (mic in listOf(false, true)) {
+            for (autoPaste in AutoPasteAvailability.entries) {
+                val actual = permissionsRemainingHint(ready.copy(microphoneGranted = mic), autoPaste)
+                assertEquals("mic=$mic autoPaste=$autoPaste", expected[mic to autoPaste], actual)
+                if (actual != null) {
+                    assertFalse("no em-dash in '$actual'", actual.contains('\u2014'))
+                    assertFalse("no en-dash in '$actual'", actual.contains('\u2013'))
+                }
+            }
+        }
+    }
+
+    /** #642 Track A: Accessibility button says Reconnect only while permitted-not-running, Grant otherwise. */
+    @Test fun accessibilityRowActionLabelSaysReconnectOnlyWhenPermittedNotRunning() {
+        val expected = mapOf(
+            AutoPasteAvailability.PERMITTED_NOT_RUNNING to "Reconnect",
+            AutoPasteAvailability.NOT_PERMITTED to "Grant",
+            AutoPasteAvailability.SWITCHED_OFF_UNEXPECTEDLY to "Grant",
+            AutoPasteAvailability.LIVE to "Grant",
+        )
+        assertEquals(AutoPasteAvailability.entries.toSet(), expected.keys)
+        expected.forEach { (state, label) -> assertEquals("$state", label, accessibilityRowActionLabel(state)) }
+    }
+
+    /** #642 Track A: post-return Accessibility reassurance appears after returning ungranted and clears when live. */
+    @Test fun accessibilityReassuranceTransitionsAndCopyHonourPolicy() {
+        assertFalse(ACCESSIBILITY_REASSURANCE_COPY.contains('\u2014'))
+        assertFalse(ACCESSIBILITY_REASSURANCE_COPY.contains('\u2013'))
+        for (currentlyShown in listOf(false, true)) {
+            for (returning in listOf(false, true)) {
+                for (state in AutoPasteAvailability.entries) {
+                    val expected = when (state) {
+                        AutoPasteAvailability.LIVE -> false
+                        AutoPasteAvailability.NOT_PERMITTED -> currentlyShown || returning
+                        AutoPasteAvailability.PERMITTED_NOT_RUNNING,
+                        AutoPasteAvailability.SWITCHED_OFF_UNEXPECTEDLY,
+                        -> currentlyShown
+                    }
+                    assertEquals(
+                        "shown=$currentlyShown returning=$returning state=$state",
+                        expected,
+                        nextAccessibilityReassuranceShown(currentlyShown, returning, state),
+                    )
+                }
+            }
+        }
+    }
+
+    /** #642 Track A: Downloads notification opt-in shows only during active non-Wi-Fi-waiting download. */
+    @Test fun downloadNotificationPromptCoversEveryDownloadActionAndNotificationState() {
+        val actions: List<ModelUiAction?> = listOf(null) + ModelUiAction.entries
+        for (action in actions) {
+            for (offersMobileData in listOf(false, true)) {
+                for (notificationsGranted in listOf(false, true)) {
+                    val expected = when {
+                        action != ModelUiAction.PAUSE || offersMobileData -> DownloadNotificationPrompt.HIDDEN
+                        notificationsGranted -> DownloadNotificationPrompt.GRANTED_CONFIRMATION
+                        else -> DownloadNotificationPrompt.OFFER_OPT_IN
+                    }
+                    assertEquals(
+                        "action=$action mobile=$offersMobileData notif=$notificationsGranted",
+                        expected,
+                        downloadNotificationPrompt(action, offersMobileData, notificationsGranted),
+                    )
+                }
+            }
+        }
     }
 
     @Test fun notificationsAreOptionalButMicrophoneIsRequired() {

@@ -200,9 +200,12 @@ class SettingsActivity : ComponentActivity() {
                                 requestPermissionWithRecovery(Manifest.permission.POST_NOTIFICATIONS) { notificationPermission.launch(it) }
                             },
                             onOpenAccessibility = {
-                                startActivity(Intent(this, AccessibilityGuideActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                startActivity(AccessibilityGuideActivity.intent(this, AccessibilityGuideSource.PERMISSIONS))
                             },
                             onOpenAppInfo = ::openAppInfo,
+                            onOpenOnboardingAccessibility = {
+                                startActivity(AccessibilityGuideActivity.intent(this, AccessibilityGuideSource.ONBOARDING))
+                            },
                         ),
                         onboarding = OnboardingActions(
                             onStep = shellViewModel::setOnboardingStep,

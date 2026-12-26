@@ -104,6 +104,11 @@ class ModelSwapGateTest {
         assertTrue(worker.contains("guardedSwap(model) {\n                    store.remove(model) && EngineCache.removeAll(applicationContext, model)"))
         assertTrue(worker.contains("exclusive = { mutation -> guardedSwap(model, mutation) }"))
         assertEquals("download and adoption admit through the swap", 2, Regex("""admission = \{ mutation -> gatedAdmission\(model, controls, mutation\) \}""").findAll(worker).count())
+        assertTrue(
+            "runDeliveryPreflightAndTransfer routes both download and admitVerifiedStaging through admission",
+            worker.contains("store.download(descriptor, transport, downloadControl, onProgress = progress, onSource = source, admission = admit)") &&
+                worker.contains("store.admitVerifiedStaging(descriptor, downloadControl, admission = admit)"),
+        )
         assertTrue(worker.contains("else if (isStopped || controls.read(model) != ModelDeliveryControlState.ACTIVE) false else mutation()"))
         assertTrue("admission's consent recheck runs inside the swap", worker.substringAfter("private fun gatedAdmission").substringBefore("private fun <T> guardedSwap").contains("guardedSwap(model) {"))
         // #574 Play route G2: one path for every mutation: swap gate first, then the dictionary file lock for covered models.

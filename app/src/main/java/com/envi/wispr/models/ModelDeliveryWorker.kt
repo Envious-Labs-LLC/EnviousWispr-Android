@@ -100,6 +100,7 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
         }
         setProgressAsync(Data.Builder().putString(KEY_STATE, DownloadState.VERIFYING.name).build())
         if (store.isVerified(model)) {
+            store.reclaimQuarantines(model)
             if (!completePolishDownload(model, controls)) return@withContext Result.retry()
             controls.clear(model)
             ModelDeliveryNotification.clear(applicationContext, model)
@@ -125,6 +126,7 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
         if (inputData.getBoolean(KEY_ADOPT_ONLY, false)) {
             if (!legacy.isDirectory) return@withContext Result.success(Data.Builder().putBoolean(KEY_NO_LEGACY, true).build())
             enterForeground(model, 0, model.files.sumOf { it.expectedBytes }, adoptionWorkName(model))
+            store.reclaimQuarantines(model)
             val required = model.files.sumOf { it.expectedBytes } + EngineCache.remainingBytes(applicationContext, model, MNN_VERSION) + 128L * 1024L * 1024L
             if (StatFs(root.path).availableBytes < required) {
                 ModelDeliveryNotification.clear(applicationContext, model)
@@ -141,67 +143,90 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
         }
         val totalBytes = model.files.sumOf { it.expectedBytes }
         enterForeground(model, 0, totalBytes)
-        val partial = store.resumableBytes(model)
-        // A complete download waiting to be applied needs no more space: only renames remain (#108).
-        // #531: the engine cache is built on first load, so a download also needs room for what it still has to write
-        // (a repair keeps a matching cache, which is credited; another revision's never is).
-        val required = if (store.hasVerifiedDownload(model)) 0L else (model.files.sumOf { it.expectedBytes } - partial).coerceAtLeast(0L) + EngineCache.remainingBytes(applicationContext, model, MNN_VERSION) + 128L * 1024L * 1024L
         val firstRun = !store.finalDirectory(model).exists()
         val startedAtMs = System.currentTimeMillis()
-        if (StatFs(ModelStorage.root(applicationContext).path).availableBytes < required) {
-            reportDelivery(model, DownloadState.FAILED, DeliveryFailureReason.DISK_FULL, ModelSourceHost.UNKNOWN, partial, startedAtMs, firstRun)
-            return@withContext failure("not enough storage for ${model.displayName}")
-        }
         var lastProgress = 0L
         var lastProgressTime = 0L
         var lastHost: String? = null
-        val transferNetwork = if (inputData.getBoolean(KEY_WIFI_ONLY, false)) {
-            ModelDownloadPolicy.wifiNetwork(applicationContext, network) ?: run {
-                ModelDeliveryNotification.clear(applicationContext, model)
-                return@withContext Result.retry()
-            }
-        } else network
-        if (model in ModelManifest.DICTIONARY && !dictionaryDownloadAllowed()) return@withContext Result.success()
-        if (!settleInterruptedAdmission(model, store)) return@withContext Result.retry()
-        val transport = HttpsRangeTransport(transferNetwork)
-        // A finished download is applied with dictation paused and the engines stopped (#108). While a take runs it
-        // ends STAGED, the complete revision waits in staging, and the next idle moment applies it without a refetch.
-        val result = try { whenIdle { store.download(model, transport, object : DownloadControl {
+        val control = object : DownloadControl {
             override fun isStopped() = this@ModelDeliveryWorker.isStopped
             override fun isPaused() = controls.read(model) == ModelDeliveryControlState.PAUSED
             override fun isCancelled() = controls.read(model) == ModelDeliveryControlState.CANCELLED
-        }, onProgress = { status ->
-            val now = System.currentTimeMillis()
-            val progressBytes = status.bytes.coerceAtMost(totalBytes)
-            if (status.state != DownloadState.DOWNLOADING || progressBytes - lastProgress >= 1024L * 1024L || now - lastProgressTime >= 500L) {
-                lastProgress = progressBytes
-                lastProgressTime = now
-                setProgressAsync(
-                    Data.Builder()
-                        .putString(KEY_STATE, status.state.name)
-                        .putLong(KEY_BYTES, progressBytes)
-                        .putLong(KEY_TOTAL, totalBytes)
-                        .putString(KEY_REASON, status.message.orEmpty())
-                        .build(),
-                )
-                ModelDeliveryNotification.notify(applicationContext, model, progressBytes, totalBytes, status.state, status.message, workId = id)
-            }
-        }, onSource = { file, host ->
-            // Which roof served the bytes (#168). The log, never the screen: a user does not choose hosts.
-            DebugLogger.log(TAG, "Model source: ${model.id}/$file from ${ModelSourceHost.of(host).wire}")
-            lastHost = host
-        }, admission = { mutation -> gatedAdmission(model, controls, mutation) }).let { status ->
-            if (status.state != DownloadState.STAGED) return@let status
-            setProgressAsync(Data.Builder().putString(KEY_STATE, status.state.name).putLong(KEY_BYTES, totalBytes).putLong(KEY_TOTAL, totalBytes).build())
-            null
-        } } } catch (_: LearningOffAtAdmission) {
+        }
+        // A finished download is applied with dictation paused and the engines stopped (#108). While a take runs it
+        // ends STAGED, the complete revision waits in staging, and the next idle moment applies it without a refetch
+        // or re-hashing unchanged staged files.
+        val transferOutcome = try {
+            runDeliveryPreflightAndTransfer(
+                model = model,
+                store = store,
+                control = control,
+                remainingEngineCacheBytes = EngineCache.remainingBytes(applicationContext, model, MNN_VERSION),
+                availableBytes = { StatFs(ModelStorage.root(applicationContext).path).availableBytes },
+                beforeTransfer = {
+                    val transferNetwork = if (inputData.getBoolean(KEY_WIFI_ONLY, false)) {
+                        ModelDownloadPolicy.wifiNetwork(applicationContext, network) ?: run {
+                            ModelDeliveryNotification.clear(applicationContext, model)
+                            return@runDeliveryPreflightAndTransfer BeforeTransfer.RetryLater
+                        }
+                    } else network
+                    if (model in ModelManifest.DICTIONARY && !dictionaryDownloadAllowed()) {
+                        return@runDeliveryPreflightAndTransfer BeforeTransfer.CompleteSilently
+                    }
+                    if (!settleInterruptedAdmission(model, store)) {
+                        return@runDeliveryPreflightAndTransfer BeforeTransfer.RetryLater
+                    }
+                    BeforeTransfer.Proceed(HttpsRangeTransport(transferNetwork))
+                },
+                onProgress = { status ->
+                    val now = System.currentTimeMillis()
+                    val progressBytes = status.bytes.coerceAtMost(totalBytes)
+                    if (status.state != DownloadState.DOWNLOADING || progressBytes - lastProgress >= 1024L * 1024L || now - lastProgressTime >= 500L) {
+                        lastProgress = progressBytes
+                        lastProgressTime = now
+                        setProgressAsync(
+                            Data.Builder()
+                                .putString(KEY_STATE, status.state.name)
+                                .putLong(KEY_BYTES, progressBytes)
+                                .putLong(KEY_TOTAL, totalBytes)
+                                .putString(KEY_REASON, status.message.orEmpty())
+                                .build(),
+                        )
+                        ModelDeliveryNotification.notify(applicationContext, model, progressBytes, totalBytes, status.state, status.message, workId = id)
+                    }
+                },
+                onSource = { file, host ->
+                    // Which roof served the bytes (#168). The log, never the screen: a user does not choose hosts.
+                    DebugLogger.log(TAG, "Model source: ${model.id}/$file from ${ModelSourceHost.of(host).wire}")
+                    lastHost = host
+                },
+                onStaged = {
+                    setProgressAsync(Data.Builder().putString(KEY_STATE, DownloadState.STAGED.name).putLong(KEY_BYTES, totalBytes).putLong(KEY_TOTAL, totalBytes).build())
+                    ModelDeliveryNotification.notify(applicationContext, model, totalBytes, totalBytes, DownloadState.STAGED, workId = id)
+                },
+                admission = { mutation -> gatedAdmission(model, controls, mutation) },
+                waitUntilIdle = { attempt -> whenIdle(waitBeforeFirstAttempt = true, attempt = attempt) },
+            )
+        } catch (_: LearningOffAtAdmission) {
             ModelDeliveryNotification.clear(applicationContext, model)
             return@withContext Result.success()
-        } ?: run {
-            ModelDeliveryNotification.clear(applicationContext, model)
-            // Learning switched off before admission: finished, not contention, so nothing retries (review r3 #3).
-            if (dictionaryOffAtAdmission) return@withContext Result.success()
-            return@withContext Result.retry()
+        }
+        val result = when (transferOutcome) {
+            is DeliveryTransferOutcome.InsufficientStorage -> {
+                reportDelivery(model, DownloadState.FAILED, DeliveryFailureReason.DISK_FULL, ModelSourceHost.UNKNOWN, transferOutcome.partialBytes, startedAtMs, firstRun)
+                return@withContext failure("not enough storage for ${model.displayName}")
+            }
+            DeliveryTransferOutcome.CompleteSilently -> {
+                ModelDeliveryNotification.clear(applicationContext, model)
+                return@withContext Result.success()
+            }
+            DeliveryTransferOutcome.RetryLater -> {
+                ModelDeliveryNotification.clear(applicationContext, model)
+                // Learning switched off before admission: finished, not contention, so nothing retries (review r3 #3).
+                if (dictionaryOffAtAdmission) return@withContext Result.success()
+                return@withContext Result.retry()
+            }
+            is DeliveryTransferOutcome.Finished -> transferOutcome.status
         }
         val reportedBytes = result.bytes.coerceIn(0L, totalBytes)
         reportDelivery(model, result.state, result.reason, ModelSourceHost.of(lastHost), reportedBytes, startedAtMs, firstRun)
@@ -312,19 +337,21 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
 
     /**
      * Tries [attempt] until it answers, waiting for the swap gate to be idle between tries (#108): a take in progress
-     * finishes first. Gives up after [IDLE_WAIT_MS] or when WorkManager stops the work; WorkManager then retries.
+     * finishes first, and idle swap contention backs off exponentially (`1s` to `10s`). Gives up after [IDLE_WAIT_MS]
+     * or when WorkManager stops the work; WorkManager then retries.
      */
-    private suspend fun <T : Any> whenIdle(attempt: () -> T?): T? {
-        val until = android.os.SystemClock.elapsedRealtime() + IDLE_WAIT_MS
-        while (true) {
-            if (isStopped) return null
-            attempt()?.let { return it }
-            do {
-                if (isStopped || android.os.SystemClock.elapsedRealtime() >= until) return null
-                kotlinx.coroutines.delay(1_000)
-            } while (!ModelSwapGate.main.idle)
-        }
-    }
+    private suspend fun <T : Any> whenIdle(
+        waitBeforeFirstAttempt: Boolean = false,
+        attempt: () -> T?,
+    ): T? = awaitIdleSwap(
+        isStopped = { isStopped },
+        isIdle = { ModelSwapGate.main.idle },
+        nowMs = android.os.SystemClock::elapsedRealtime,
+        sleep = { kotlinx.coroutines.delay(it) },
+        timeoutMs = IDLE_WAIT_MS,
+        waitBeforeFirstAttempt = waitBeforeFirstAttempt,
+        attempt = attempt,
+    )
 
     private suspend fun enterForeground(
         model: ModelDescriptor,
@@ -613,11 +640,13 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
         }
 
         /** Off: cancels exactly the transfers it captured, never by the shared name, so a newer request survives (F1). */
-        internal fun cancelCaptured(context: Context, ids: Collection<java.util.UUID>) = synchronized(dictionarySubmissions) {
-            // Off: no paused self-learning card outlives learning.
-            ModelManifest.DICTIONARY.forEach { ModelDeliveryNotification.clearPaused(context, it) }
-            val manager = WorkManager.getInstance(context)
-            ids.forEach { id -> runCatching { manager.cancelWorkById(id).result.get() } }
+        internal suspend fun cancelCaptured(context: Context, ids: Collection<java.util.UUID>) = withContext(Dispatchers.IO) {
+            synchronized(dictionarySubmissions) {
+                // Off: no paused self-learning card outlives learning.
+                ModelManifest.DICTIONARY.forEach { ModelDeliveryNotification.clearPaused(context, it) }
+                val manager = WorkManager.getInstance(context)
+                ids.forEach { id -> runCatching { manager.cancelWorkById(id).result.get() } }
+            }
         }
 
         /** True when [workId] is the dictionary model's latest transfer and it was paused (cancelled by Pause, not Remove). */
@@ -687,43 +716,49 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
             WorkManager.getInstance(context).enqueueUniqueWork(adoptionWorkName(model), ExistingWorkPolicy.KEEP, request)
         }
 
-        internal fun enqueueRemove(context: Context, model: ModelDescriptor) = synchronized(dictionarySubmissions) {
-            ModelDeliveryNotification.clearPaused(context, model)
-            ModelDeliveryControlStore(ModelStorage.root(context)).write(model, ModelDeliveryControlState.CANCELLED)
-            val manager = WorkManager.getInstance(context)
-            // Explicit cancellation makes removal win over a queued or running transfer.
-            manager.cancelUniqueWork(downloadWorkName(model)).result.get()
-            manager.cancelUniqueWork(adoptionWorkName(model)).result.get()
-            val request = OneTimeWorkRequestBuilder<ModelDeliveryWorker>()
-                .setInputData(Data.Builder().putString(KEY_MODEL_ID, model.id).putBoolean(KEY_REMOVE, true).build())
-                .addTag(KIND_TAG_PREFIX + KIND_REMOVE)
-                .build()
-            manager.enqueueUniqueWork(downloadWorkName(model), ExistingWorkPolicy.REPLACE, request).result.get()
-            localPolishModel(model)?.let { ProviderConfigurationRepository(context).cancelLocalPolishDownload(it) }
+        internal suspend fun enqueueRemove(context: Context, model: ModelDescriptor) = withContext(Dispatchers.IO) {
+            synchronized(dictionarySubmissions) {
+                ModelDeliveryNotification.clearPaused(context, model)
+                ModelDeliveryControlStore(ModelStorage.root(context)).write(model, ModelDeliveryControlState.CANCELLED)
+                val manager = WorkManager.getInstance(context)
+                // Explicit cancellation makes removal win over a queued or running transfer.
+                manager.cancelUniqueWork(downloadWorkName(model)).result.get()
+                manager.cancelUniqueWork(adoptionWorkName(model)).result.get()
+                val request = OneTimeWorkRequestBuilder<ModelDeliveryWorker>()
+                    .setInputData(Data.Builder().putString(KEY_MODEL_ID, model.id).putBoolean(KEY_REMOVE, true).build())
+                    .addTag(KIND_TAG_PREFIX + KIND_REMOVE)
+                    .build()
+                manager.enqueueUniqueWork(downloadWorkName(model), ExistingWorkPolicy.REPLACE, request).result.get()
+                localPolishModel(model)?.let { ProviderConfigurationRepository(context).cancelLocalPolishDownload(it) }
+            }
         }
 
-        internal fun cancel(context: Context, model: ModelDescriptor, workId: java.util.UUID? = null) = synchronized(dictionarySubmissions) {
-            // A stale notification never cancels a queued Remove or a newer transfer (Play route H3); the paused card's
-            // Cancel acts on its own paused transfer (review r8 #3).
-            if (model in ModelManifest.DICTIONARY &&
-                !ownsActiveTransfer(WorkManager.getInstance(context), model, workId) && !isPausedTransfer(context, model, workId)
-            ) return@synchronized
-            if (model in ModelManifest.DICTIONARY) ModelDeliveryNotification.clearPaused(context, model)
-            ModelDeliveryControlStore(ModelStorage.root(context)).write(model, ModelDeliveryControlState.CANCELLED)
-            val manager = WorkManager.getInstance(context)
-            manager.cancelUniqueWork(downloadWorkName(model)).result.get()
-            manager.cancelUniqueWork(adoptionWorkName(model)).result.get()
-            localPolishModel(model)?.let { ProviderConfigurationRepository(context).cancelLocalPolishDownload(it) }
+        internal suspend fun cancel(context: Context, model: ModelDescriptor, workId: java.util.UUID? = null) = withContext(Dispatchers.IO) {
+            synchronized(dictionarySubmissions) {
+                // A stale notification never cancels a queued Remove or a newer transfer (Play route H3); the paused card's
+                // Cancel acts on its own paused transfer (review r8 #3).
+                if (model in ModelManifest.DICTIONARY &&
+                    !ownsActiveTransfer(WorkManager.getInstance(context), model, workId) && !isPausedTransfer(context, model, workId)
+                ) return@withContext
+                if (model in ModelManifest.DICTIONARY) ModelDeliveryNotification.clearPaused(context, model)
+                ModelDeliveryControlStore(ModelStorage.root(context)).write(model, ModelDeliveryControlState.CANCELLED)
+                val manager = WorkManager.getInstance(context)
+                manager.cancelUniqueWork(downloadWorkName(model)).result.get()
+                manager.cancelUniqueWork(adoptionWorkName(model)).result.get()
+                localPolishModel(model)?.let { ProviderConfigurationRepository(context).cancelLocalPolishDownload(it) }
+            }
         }
 
-        internal fun pause(context: Context, model: ModelDescriptor, workId: java.util.UUID? = null) = synchronized(dictionarySubmissions) {
-            if (model in ModelManifest.DICTIONARY && !ownsActiveTransfer(WorkManager.getInstance(context), model, workId)) return@synchronized
-            ModelDeliveryControlStore(ModelStorage.root(context)).write(model, ModelDeliveryControlState.PAUSED)
-            // The paused card with Resume, for this transfer, before the worker stops (review r6 #5).
-            if (model in ModelManifest.DICTIONARY) ModelDeliveryNotification.notifyPaused(context, model, workId)
-            val manager = WorkManager.getInstance(context)
-            manager.cancelUniqueWork(downloadWorkName(model))
-            manager.cancelUniqueWork(adoptionWorkName(model))
+        internal suspend fun pause(context: Context, model: ModelDescriptor, workId: java.util.UUID? = null) = withContext(Dispatchers.IO) {
+            synchronized(dictionarySubmissions) {
+                if (model in ModelManifest.DICTIONARY && !ownsActiveTransfer(WorkManager.getInstance(context), model, workId)) return@withContext
+                ModelDeliveryControlStore(ModelStorage.root(context)).write(model, ModelDeliveryControlState.PAUSED)
+                // The paused card with Resume, for this transfer, before the worker stops (review r6 #5).
+                if (model in ModelManifest.DICTIONARY) ModelDeliveryNotification.notifyPaused(context, model, workId)
+                val manager = WorkManager.getInstance(context)
+                manager.cancelUniqueWork(downloadWorkName(model))
+                manager.cancelUniqueWork(adoptionWorkName(model))
+            }
         }
 
         internal suspend fun resume(context: Context, model: ModelDescriptor, activateForPolish: Boolean = false, workId: java.util.UUID? = null) {
@@ -738,5 +773,133 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
 
         internal fun hasStaleInstallation(context: Context, model: ModelDescriptor): Boolean =
             ModelDeliveryStore(ModelStorage.root(context)).needsUpdate(model)
+    }
+}
+
+internal sealed interface BeforeTransfer {
+    data object RetryLater : BeforeTransfer
+    data object CompleteSilently : BeforeTransfer
+    data class Proceed(val transport: ModelTransport) : BeforeTransfer
+}
+
+internal sealed interface DeliveryTransferOutcome {
+    data class InsufficientStorage(val partialBytes: Long) : DeliveryTransferOutcome
+    data object CompleteSilently : DeliveryTransferOutcome
+    data object RetryLater : DeliveryTransferOutcome
+    data class Finished(val status: DownloadStatus) : DeliveryTransferOutcome
+}
+
+/**
+ * Production preflight-to-admission sequence for a download or update attempt:
+ * 1. Reclaim failed-download quarantines under the model lock BEFORE sampling available storage so a failed update
+ *    cannot block its own retry on tight storage while preserving installed and resumable staging files.
+ * 2. Compute required headroom (0 when staging already verifies, remembering its stamp on [store]).
+ * 3. Run [download] once; only when admission defers (`STAGED`), publish staged state and retry lightweight
+ *    [admitStaged] (`store.admitVerifiedStaging`) inside [waitUntilIdle].
+ */
+internal suspend fun runDeliveryPreflightAndTransfer(
+    model: ModelDescriptor,
+    store: ModelDeliveryStore,
+    control: DownloadControl,
+    remainingEngineCacheBytes: Long,
+    availableBytes: () -> Long,
+    beforeTransfer: suspend () -> BeforeTransfer,
+    onProgress: (DownloadStatus) -> Unit = {},
+    onSource: (file: String, host: String) -> Unit = { _, _ -> },
+    onStaged: () -> Unit = {},
+    admission: (mutation: () -> Boolean) -> Boolean?,
+    waitUntilIdle: suspend (attempt: () -> DownloadStatus?) -> DownloadStatus?,
+    download: (ModelDescriptor, ModelTransport, DownloadControl, (DownloadStatus) -> Unit, (String, String) -> Unit, (() -> Boolean) -> Boolean?) -> DownloadStatus =
+        { descriptor, transport, downloadControl, progress, source, admit ->
+            store.download(descriptor, transport, downloadControl, onProgress = progress, onSource = source, admission = admit)
+        },
+    admitStaged: (ModelDescriptor, DownloadControl, (() -> Boolean) -> Boolean?) -> DownloadStatus =
+        { descriptor, downloadControl, admit ->
+            store.admitVerifiedStaging(descriptor, downloadControl, admission = admit)
+        },
+): DeliveryTransferOutcome {
+    store.reclaimQuarantines(model)
+    val partial = store.resumableBytes(model)
+    // A complete download waiting to be applied needs no more space: only renames remain (#108).
+    // #531: the engine cache is built on first load, so a download also needs room for what it still has to write
+    // (a repair keeps a matching cache, which is credited; another revision's never is).
+    val required = if (store.hasVerifiedDownload(model)) {
+        0L
+    } else {
+        (model.files.sumOf { it.expectedBytes } - partial).coerceAtLeast(0L) + remainingEngineCacheBytes + 128L * 1024L * 1024L
+    }
+    if (availableBytes() < required) {
+        return DeliveryTransferOutcome.InsufficientStorage(partial)
+    }
+    val transport = when (val gate = beforeTransfer()) {
+        BeforeTransfer.RetryLater -> return DeliveryTransferOutcome.RetryLater
+        BeforeTransfer.CompleteSilently -> return DeliveryTransferOutcome.CompleteSilently
+        is BeforeTransfer.Proceed -> gate.transport
+    }
+    val initial = download(model, transport, control, onProgress, onSource, admission)
+    if (initial.state != DownloadState.STAGED) {
+        return DeliveryTransferOutcome.Finished(initial)
+    }
+    if (control.isCancelled()) {
+        return DeliveryTransferOutcome.Finished(DownloadStatus(DownloadState.CANCELLED, initial.bytes, initial.total, reason = DeliveryFailureReason.CANCELLED))
+    }
+    if (control.isPaused()) {
+        return DeliveryTransferOutcome.Finished(DownloadStatus(DownloadState.PAUSED, initial.bytes, initial.total, reason = DeliveryFailureReason.PAUSED))
+    }
+    if (control.isStopped()) {
+        return DeliveryTransferOutcome.RetryLater
+    }
+    onStaged()
+    val admitted = waitUntilIdle {
+        admitStaged(model, control, admission).takeUnless { it.state == DownloadState.STAGED }
+    } ?: return DeliveryTransferOutcome.RetryLater
+    return DeliveryTransferOutcome.Finished(admitted)
+}
+
+/**
+ * Retries [attempt] until it answers or [timeoutMs] / [isStopped] fires. While a take is active (`!isIdle()`),
+ * polls every [initialBackoffMs] and resets idle-contention backoff so admission runs promptly when the take ends.
+ * When `isIdle()` is already true yet [attempt] returned `null`, backs off exponentially from [initialBackoffMs]
+ * to [maxBackoffMs].
+ */
+internal suspend fun <T : Any> awaitIdleSwap(
+    isStopped: () -> Boolean,
+    isIdle: () -> Boolean,
+    nowMs: () -> Long,
+    sleep: suspend (Long) -> Unit,
+    timeoutMs: Long,
+    initialBackoffMs: Long = 1_000L,
+    maxBackoffMs: Long = 10_000L,
+    waitBeforeFirstAttempt: Boolean = false,
+    attempt: () -> T?,
+): T? {
+    val until = nowMs() + timeoutMs
+    var idleBackoffMs = initialBackoffMs
+    var first = true
+    while (true) {
+        if (isStopped()) return null
+        if (!first || !waitBeforeFirstAttempt) {
+            attempt()?.let { return it }
+        }
+        first = false
+        val remainingBeforeWait = until - nowMs()
+        if (isStopped() || remainingBeforeWait <= 0L) return null
+        if (isIdle()) {
+            sleep(minOf(idleBackoffMs, remainingBeforeWait))
+            idleBackoffMs = (idleBackoffMs * 2L).coerceAtMost(maxBackoffMs)
+            while (!isIdle()) {
+                val remaining = until - nowMs()
+                if (isStopped() || remaining <= 0L) return null
+                sleep(minOf(initialBackoffMs, remaining))
+                idleBackoffMs = initialBackoffMs
+            }
+        } else {
+            idleBackoffMs = initialBackoffMs
+            do {
+                val remaining = until - nowMs()
+                if (isStopped() || remaining <= 0L) return null
+                sleep(minOf(initialBackoffMs, remaining))
+            } while (!isIdle())
+        }
     }
 }

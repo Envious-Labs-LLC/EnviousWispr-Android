@@ -581,7 +581,13 @@ internal class AccessibilityInsertionRunner(
 
         override fun commitSessionLive(): Boolean = liveCommitSession() != null
 
-        override fun targetWindowFocused(): Boolean = tracker.pinnedWindowFocused()
+        override fun pasteTargetReady(
+            expectedBaseline: String?,
+            expectedSelection: AccessibilityInsertionRules.EditorSelection?,
+        ): Boolean =
+            tracker.withPinnedNode(requireWindowFocus = true) { node ->
+                snapshotMatches(node, expectedBaseline, expectedSelection)
+            } == true && tracker.pinnedWindowFocused()
 
         override fun stageClipboard(payload: String): Boolean {
             val clipboard = service.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -629,13 +635,11 @@ internal class AccessibilityInsertionRunner(
             var asked = false
             return try {
                 tracker.withPinnedNode(requireWindowFocus = true) { node ->
-                    // The SAME derivation as locateTarget, so a null text compares equal to itself.
-                    val now = snapshotOf(node)
                     when {
                         // The payload was composed against a snapshot; a moved caret or a changed
                         // draft since then means a smart seam repair may now be wrong, so nothing
                         // is written and the attempt prepares again.
-                        now.baseline != expectedBaseline || now.selection != expectedSelection ->
+                        !snapshotMatches(node, expectedBaseline, expectedSelection) ->
                             PasteOutcome.CONTEXT_CHANGED
                         // Read AFTER staging: a standard EditText advertises ACTION_PASTE only
                         // while the clipboard holds something.
@@ -676,6 +680,13 @@ internal class AccessibilityInsertionRunner(
             node.textSelectionStart,
             node.textSelectionEnd,
         )
+
+    /** One snapshot equality check shared by pre-stage validation and the paste write boundary. */
+    private fun snapshotMatches(
+        node: AccessibilityNodeInfo,
+        expectedBaseline: String?,
+        expectedSelection: AccessibilityInsertionRules.EditorSelection?,
+    ): Boolean = snapshotOf(node) == AccessibilityInsertionRules.Snapshot(expectedBaseline, expectedSelection)
 
     private fun restorePreviousClipboardIfSafe(pending: PendingInsertion) {
         if (!pending.clipboardOverwritten) return

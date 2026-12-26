@@ -42,6 +42,7 @@ internal class PipelineBindings(
     private val appContext: Context,
     private val mainHandler: Handler,
     private val log: SessionLog,
+    private val bindAudioService: (Context, ServiceConnection) -> Boolean = ::bindTakeAudioService,
 ) : PipelineController {
     @Volatile override var capture: CaptureLink? = null
         private set
@@ -67,6 +68,16 @@ internal class PipelineBindings(
             capture = null
             listener?.onCaptureDisconnected()
         }
+
+        override fun onBindingDied(name: ComponentName?) {
+            releaseAudioBinding()
+            listener?.onCaptureDisconnected()
+        }
+
+        override fun onNullBinding(name: ComponentName?) {
+            releaseAudioBinding()
+            listener?.onCaptureDisconnected()
+        }
     }
 
     private val asrConnection = object : ServiceConnection {
@@ -81,8 +92,15 @@ internal class PipelineBindings(
             listener?.onSpeechDisconnected()
         }
 
-        override fun onBindingDied(name: ComponentName?) { clearSpeech() }
-        override fun onNullBinding(name: ComponentName?) { clearSpeech() }
+        override fun onBindingDied(name: ComponentName?) {
+            clearSpeech()
+            listener?.onSpeechBindingDied()
+        }
+
+        override fun onNullBinding(name: ComponentName?) {
+            clearSpeech()
+            listener?.onSpeechBindingDied()
+        }
     }
 
     private val polishConnection = object : ServiceConnection {
@@ -95,15 +113,21 @@ internal class PipelineBindings(
             polish = null
             listener?.onPolishDisconnected()
         }
+
+        override fun onBindingDied(name: ComponentName?) {
+            polish = null
+            listener?.onPolishDisconnected()
+        }
+
+        override fun onNullBinding(name: ComponentName?) {
+            polish = null
+            listener?.onPolishDisconnected()
+        }
     }
 
     override fun bind(listener: PipelineController.Listener, engine: SpeechEngine): PipelineController.BindOutcome {
         this.listener = listener
-        // The take-sized interface with a fresh identity per bind (#220), so this binding is its own epoch.
-        val audioIntent = AudioCaptureService.takeBindIntent(appContext)
-        audioBound = runCatching {
-            appContext.bindService(audioIntent, audioConnection, Context.BIND_AUTO_CREATE)
-        }.getOrDefault(false)
+        audioBound = bindAudioService(appContext, audioConnection)
         if (!audioBound) return PipelineController.BindOutcome(PipelineController.BindResult.AUDIO_BIND_FAILED, polishBound = false)
 
         // Through the engine registry (#108): a take holds a swap permit, so these are never refused for a swap.
@@ -118,14 +142,20 @@ internal class PipelineBindings(
 
     override fun unbind() {
         clearSpeech()
-        if (audioBound) runCatching { appContext.unbindService(audioConnection) }
+        releaseAudioBinding()
         if (asrBound) EngineBindings.unbind(asrConnection)
         if (polishBound) EngineBindings.unbind(polishConnection)
-        audioBound = false
         asrBound = false
         polishBound = false
-        capture = null
         polish = null
+    }
+
+    private fun releaseAudioBinding() {
+        capture = null
+        if (audioBound) {
+            audioBound = false
+            runCatching { appContext.unbindService(audioConnection) }
+        }
     }
 
     override fun releaseSpeech() {
@@ -264,6 +294,14 @@ internal class PipelineBindings(
     }
 
     internal companion object {
+        private fun bindTakeAudioService(appContext: Context, conn: ServiceConnection): Boolean {
+            // The take-sized interface with a fresh identity per bind (#220), so this binding is its own epoch.
+            val audioIntent = AudioCaptureService.takeBindIntent(appContext)
+            return runCatching {
+                appContext.bindService(audioIntent, conn, Context.BIND_AUTO_CREATE)
+            }.getOrDefault(false)
+        }
+
         /** The production speech proxy; `androidTest` binds the real `:asr` through it (#253). */
         fun speechProxy(service: IAsrService, post: (Runnable) -> Unit): SpeechLink = SpeechProxy(service, post)
         /** Drain reports local RPC/control return only, never native retirement. */

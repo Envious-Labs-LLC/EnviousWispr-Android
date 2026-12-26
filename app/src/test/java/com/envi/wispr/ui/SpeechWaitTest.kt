@@ -504,4 +504,123 @@ class SpeechWaitTest {
         rig.host.awaitStopped()
         assertEquals("Parakeet", theOnlyRow().speechEngine)
     }
+
+    // ---- F-04: terminal :asr binding death fails fast instead of hanging 20-320 s ----
+
+    /** Product Outcome (F-04): onBindingDied while waiting for reconnect fails immediately with ASR_PROCESS_DIED. */
+    @Test fun speechBindingDiedWhileWaitingForReconnectFailsImmediately() {
+        stopWithTheRequestOpen()
+        val audio = rig.capture.audioFile!!
+        rig.pipeline.disconnect("speech")
+        assertTrue("still waiting on retry after transient disconnect", rig.endings.reasons.isEmpty())
+
+        rig.pipeline.bindingDied("speech")
+        assertEquals(TerminalReason.ASR_PROCESS_DIED, rig.endings.awaitOne())
+        rig.host.awaitStopped()
+        assertFalse("raw PCM deleted immediately", audio.exists())
+        assertTrue("speech deadline cancelled", rig.host.delayed.none { it.first == 20_500L })
+        assertEquals(TranscriptEntity.STATUS_ASR_ERROR, theOnlyRow().status)
+    }
+
+    /** Product Outcome (F-04): direct onBindingDied during Attempt 1 cancels submission and fails immediately. */
+    @Test fun speechBindingDiedDuringAttemptOneFailsImmediately() {
+        stopWithTheRequestOpen()
+        val audio = rig.capture.audioFile!!
+        rig.pipeline.bindingDied("speech")
+        assertEquals(TerminalReason.ASR_PROCESS_DIED, rig.endings.awaitOne())
+        rig.host.awaitStopped()
+        assertFalse(audio.exists())
+        assertTrue(rig.host.delayed.none { it.first == 20_500L })
+        assertEquals(TranscriptEntity.STATUS_ASR_ERROR, theOnlyRow().status)
+    }
+
+    /** Product Outcome (F-04): onBindingDied during STOP_GRACE_MS before arm() fails as soon as capture closes. */
+    @Test fun speechBindingDiedDuringStopGraceBeforeArmFailsWhenCaptureCloses() {
+        val gate = java.util.concurrent.CountDownLatch(1)
+        rig.capture.endingGate = gate
+        val coordinator = rig.coordinator()
+        coordinator.onCreated()
+        rig.command(coordinator, DictationSessionService.ACTION_START)
+        rig.surface.awaitShown()
+        val audio = rig.capture.audioFile!!
+        rig.command(coordinator, DictationSessionService.ACTION_STOP)
+        rig.capture.awaitStopRequested()
+
+        rig.pipeline.bindingDied("speech")
+        gate.countDown()
+        assertEquals(TerminalReason.ASR_PROCESS_DIED, rig.endings.awaitOne())
+        rig.host.awaitStopped()
+        assertFalse("PCM deleted after capture close", audio.exists())
+        assertTrue("no 20.5 s timer ever armed", rig.host.delayed.none { it.first == 20_500L })
+        assertEquals(TranscriptEntity.STATUS_ASR_ERROR, theOnlyRow().status)
+    }
+
+    /** Product Outcome (F-04): onBindingDied while RECORDING ends the take immediately instead of letting the user speak into a dead binding. */
+    @Test fun speechBindingDiedWhileRecordingEndsTakeImmediately() {
+        val coordinator = rig.coordinator()
+        coordinator.onCreated()
+        rig.command(coordinator, DictationSessionService.ACTION_START)
+        rig.surface.awaitShown()
+
+        rig.pipeline.bindingDied("speech")
+        assertEquals(TerminalReason.ASR_PROCESS_DIED, rig.endings.awaitOne())
+        rig.host.awaitStopped()
+        assertTrue(rig.dao.rows.isEmpty())
+    }
+
+    /** Product Outcome (F-04/#365): onBindingDied AFTER speech answered lets healthy polish finish and deliver words. */
+    @Test fun speechBindingDiedAfterTranscriptPreservesHealthyPolish() {
+        stopWithTheRequestOpen()
+        rig.onMain { rig.speech.listener!!.onResult("hello world") }
+        val polish = rig.polish.awaitRequest()
+        rig.pipeline.bindingDied("speech")
+        rig.onMain { polish.onOutcome(rig.polish.outcome("Hello world.")) }
+        assertEquals(TerminalReason.COMPLETED, rig.endings.awaitOne())
+        rig.host.awaitStopped()
+        assertEquals(listOf(1L to "Hello world."), rig.insertion.pastes.toList())
+    }
+
+    /** Harness Contract (F-04): SpeechWait.bindingDied covers New, Open(slot/null), Answered, Closed without cancelling under lock. */
+    @Test fun speechWaitBindingDiedCoversAllStatesAndCancelsOutsideLock() {
+        // State.New -> BindingDead -> refuses arm
+        val deadBeforeArm = SpeechWait(rig.host)
+        assertEquals(SpeechWait.Loss.WAITING, deadBeforeArm.bindingDied())
+        assertTrue(deadBeforeArm.isBindingDead)
+        assertFalse(deadBeforeArm.arm(1_000L) { error("must not arm") })
+        assertEquals(SpeechWait.Loss.FINISHED, deadBeforeArm.bindingDied())
+        assertEquals(SpeechWait.Loss.FINISHED, deadBeforeArm.disconnected())
+        assertFalse(deadBeforeArm.close())
+        assertFalse(deadBeforeArm.isBindingDead)
+
+        // State.Open(slot) -> cancels submission outside lock, removes expiry, returns EXHAUSTED
+        val openWait = SpeechWait(rig.host)
+        val monitor = SpeechWait::class.java.getDeclaredField("lock").also { it.isAccessible = true }.get(openWait)
+        val submission = Submission { assertFalse("cancel runs outside lock", Thread.holdsLock(monitor)) }
+        assertTrue(openWait.arm(1_000L) { error("stale expiry") })
+        val attempt = checkNotNull(openWait.claimAttempt { rig.speech })
+        assertTrue(openWait.attach(attempt, submission))
+        assertEquals(SpeechWait.Loss.EXHAUSTED, openWait.bindingDied())
+        assertEquals(1, submission.cancelled)
+        assertTrue(rig.host.delayed.none { it.first == 20_500L })
+        assertEquals(SpeechWait.Loss.FINISHED, openWait.bindingDied())
+
+        // State.Open(null) after disconnect -> EXHAUSTED
+        val retryWait = SpeechWait(rig.host)
+        assertTrue(retryWait.arm(1_000L) { error("stale expiry") })
+        val first = checkNotNull(retryWait.claimAttempt { rig.speech })
+        assertEquals(SpeechWait.Loss.RETRYING, retryWait.disconnected(first))
+        assertEquals(SpeechWait.Loss.EXHAUSTED, retryWait.bindingDied())
+
+        // State.Answered -> FINISHED, tail untouched
+        val answeredWait = SpeechWait(rig.host)
+        val tail = Submission()
+        assertTrue(answeredWait.arm(1_000L) { error("stale expiry") })
+        val a = checkNotNull(answeredWait.claimAttempt { rig.speech })
+        assertTrue(answeredWait.attach(a, tail))
+        assertTrue(answeredWait.answer(a))
+        assertEquals(SpeechWait.Loss.FINISHED, answeredWait.bindingDied())
+        assertEquals(0, tail.cancelled)
+        assertFalse(answeredWait.close())
+        assertEquals(1, tail.cancelled)
+    }
 }

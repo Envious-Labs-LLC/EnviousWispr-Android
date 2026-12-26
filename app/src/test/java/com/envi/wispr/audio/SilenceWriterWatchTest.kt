@@ -11,9 +11,9 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * The warm hold observes its silence writer's exit, bounded (#257). The watch runs with a fake clock, a fake
+ * Product Outcome & Drift Guard: the warm hold observes its silence writer's exit, bounded (#257). The watch runs with a fake clock, a fake
  * scheduler that only queues, and a counting reporter; the owner rows drive the REAL `WarmHoldOwner` and its
- * `eligible`, with tracks whose writer the test holds or releases. No row sleeps.
+ * `eligible`, with tracks whose writer the test holds or releases, plus a `WarmHoldOwner.PROCESS` source check. No row sleeps.
  */
 class SilenceWriterWatchTest {
 

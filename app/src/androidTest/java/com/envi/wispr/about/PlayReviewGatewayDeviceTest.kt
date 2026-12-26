@@ -15,8 +15,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * The production Play adapter over Play's own `FakeReviewManager` (#611): the card Play prepares is the one launched.
- * The fake refuses a launch with any other [ReviewInfo], so a successful launch Task proves the hand-over.
+ * Product Outcome (over Play's `FakeReviewManager`, #611): the production Play adapter ensures the card Play prepares is the one launched.
+ * The fake refuses a launch with any other [ReviewInfo], so a successful launch Task proves the hand-over (uses bare `Activity()` token).
  */
 @RunWith(AndroidJUnit4::class)
 class PlayReviewGatewayDeviceTest {

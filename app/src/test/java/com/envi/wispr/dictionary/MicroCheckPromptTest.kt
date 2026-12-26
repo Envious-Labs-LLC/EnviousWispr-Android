@@ -5,6 +5,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
+/**
+ * Product Outcome: verifies MicroCheckPrompt matches the 85 qualification reference prompts, trims words
+ * around the edit, and abstains when over budget or token counting fails.
+ */
 class MicroCheckPromptTest {
     /**
      * 85 rows from the qualification sets (every trim width, plus the rows that fit at no width), with the token counts and

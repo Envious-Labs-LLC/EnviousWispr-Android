@@ -4,7 +4,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** #589: an older judge's end never clears a newer judge's request. */
+/** Product Outcome (#589): an older judge's end never clears a newer judge's request (uses JVM SystemClock default stub). */
 class EditJudgeLivenessTest {
     private class DeadBinder : android.os.Binder() {
         override fun linkToDeath(recipient: android.os.IBinder.DeathRecipient, flags: Int) = Unit

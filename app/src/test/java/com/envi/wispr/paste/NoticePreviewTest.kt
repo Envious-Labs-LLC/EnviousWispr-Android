@@ -8,8 +8,9 @@ import org.junit.Test
 import java.io.File
 
 /**
- * The Developer page's preview of the self-learning notice. It must never replace a real notice (that would take
- * away a real Undo), must say how to turn the service on when it is off, and its Undo must change nothing.
+ * Product Outcome & Drift Guard: the Developer page's preview of the self-learning notice. It must never replace a real notice (that would take
+ * away a real Undo), must say how to turn the service on when it is off, and its Undo must change nothing; also pins
+ * source wiring across `DictionaryUndoNotice.kt`, `DeveloperPage.kt`, and `PasteAccessibilityService.kt`.
  */
 class NoticePreviewTest {
     private fun decide(

@@ -6,7 +6,10 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** The pick string, the effective-device record, the route hold and the silent-earbud rescue. */
+/**
+ * Product Outcome & Drift Guard: the pick string, effective-device record, route hold, silent-earbud
+ * rescue, and a live-report source check on AudioCaptureService.
+ */
 class InputDeviceRouteTest {
 
     // --- InputDevicePick: garbage reads as Auto, a good string round-trips ---

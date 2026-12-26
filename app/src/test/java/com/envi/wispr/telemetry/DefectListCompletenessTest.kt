@@ -5,7 +5,7 @@ import org.junit.Test
 import java.io.File
 
 /**
- * Row 6 of #257: `AppDefect.all()` names every member declared in `DefectIdentity.kt`, read off the source, so a
+ * Observability Contract & Drift Guard (Row 6 of #257): `AppDefect.all()` names every member declared in `DefectIdentity.kt`, read off the source, so a
  * new defect omitted from the list fails here (the snapshot in `TelemetryContractsTest` counts `all()` and cannot
  * see a member missing from both). MUTATION: drop `SilenceWriterExitWedged` from `AppDefect.all()`.
  */

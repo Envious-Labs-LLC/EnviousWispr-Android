@@ -7,6 +7,10 @@ import org.junit.Test
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
+/**
+ * Product Outcome & Drift Guard: proves lock-free BlockRing FIFO order, full-ring refusal, wraparound tags,
+ * concurrent producer/consumer tear-freedom, and source-level publication ordering.
+ */
 class BlockRingTest {
 
     private fun block(fill: Byte, size: Int = 16) = ByteArray(size) { fill }

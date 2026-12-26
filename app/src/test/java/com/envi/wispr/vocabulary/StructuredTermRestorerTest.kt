@@ -4,6 +4,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+/**
+ * Product Outcome: verifies exact and fuzzy custom-term restoration, domain-suffix peeling,
+ * anti-cascade protection, heard-case fitting, and the 2,000-term compile/restore budget.
+ */
 class StructuredTermRestorerTest {
     @Test fun exactMultiWordAliasUsesPreferredSpelling() {
         val words = listOf(CustomTerm("Visual Studio Code", aliases = listOf("vs code")))

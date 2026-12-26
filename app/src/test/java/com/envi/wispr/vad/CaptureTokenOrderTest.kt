@@ -5,7 +5,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * The detector's refusal of work from a take that is over.
+ * Product Outcome: the detector's refusal of work from a take that is over.
  *
  * Two feeders from different takes can be alive at once after an immediate restart, and AIDL orders calls
  * only within one client thread, so their calls can arrive in either order. Guarding each site an old

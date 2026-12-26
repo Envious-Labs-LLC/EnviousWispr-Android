@@ -5,6 +5,10 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+/**
+ * Product Outcome: guards cursor merge clamping, smart insertion spacing/capitalization/CJK rules,
+ * repeated-word seam stripping, and continuation-seam detection in target fields.
+ */
 class InsertionTextTest {
     @Test
     fun insertsAtCursorWithoutChangingExistingText() {

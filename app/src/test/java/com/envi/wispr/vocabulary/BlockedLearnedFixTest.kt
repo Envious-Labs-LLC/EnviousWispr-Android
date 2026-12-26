@@ -3,6 +3,10 @@ package com.envi.wispr.vocabulary
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
+/**
+ * Product Outcome: decodes and sorts user-visible blocked learned-dictionary entries while ignoring
+ * active pairs and malformed hex labels.
+ */
 class BlockedLearnedFixTest {
     private fun blocked(revision: String, label: String?) = LearnedDictionaryPair("h$revision", "r$revision", revision, null, label)
 

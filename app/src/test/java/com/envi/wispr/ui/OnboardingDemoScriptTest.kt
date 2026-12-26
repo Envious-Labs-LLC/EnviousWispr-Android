@@ -4,7 +4,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** The demo's clock: five scenes in the approved order, each read in its own seconds, and a clean end. */
+/**
+ * Product Outcome & Drift Guard: the demo's clock (five scenes in approved order, Reduce Motion framing)
+ * plus source/store-listing drift guards on scaling and shipped copy claims.
+ */
 class OnboardingDemoScriptTest {
     @Test fun everySecondFallsInOneSceneInOrder() {
         assertEquals(24f, DemoScript.total)

@@ -6,9 +6,9 @@ import org.junit.Test
 import java.io.File
 
 /**
- * S26 build 356: of seven watched dictations, five ended about a second after the words landed (`input_session_changed`,
- * WhatsApp, Chrome and Claude restarting the keyboard connection on the same field). The watch now carries on across a
- * reconnect on the same field and ends anywhere else, as before.
+ * Drift Guard & Product Outcome (S26 build 356): of seven watched dictations, five ended about a second after the words landed (`input_session_changed`,
+ * WhatsApp, Chrome and Claude restarting the keyboard connection on the same field). Tests pure reconnect/tie helpers
+ * alongside source-text wiring checks across `DictionaryEditWatch`, `EditorInputSession`, `EditorTargetTracker`, and `PasteAccessibilityService`.
  */
 class EditWatchKeepsWatchingTest {
     private val watch = File("src/main/java/com/envi/wispr/paste/DictionaryEditWatch.kt").readText()

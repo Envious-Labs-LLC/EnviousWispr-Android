@@ -4,6 +4,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
+/**
+ * Product Outcome: verifies EditorRule.rejection permits insertion only when editable, focused,
+ * visible, and admitted across all 16 state combinations.
+ */
 class EditorRuleTest {
     @Test
     fun `only an editable focused visible admitted editor passes`() {

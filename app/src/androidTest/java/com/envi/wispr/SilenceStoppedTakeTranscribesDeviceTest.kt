@@ -22,7 +22,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /**
- * The words survive a take that ended itself.
+ * Product Outcome: the words survive a take that ended itself.
  *
  * The read-block split is on the heart path, so "it stopped at the right moment" is not enough: the audio
  * it wrote has to still be audio. This records real speech, lets the silence end the take, and hands the

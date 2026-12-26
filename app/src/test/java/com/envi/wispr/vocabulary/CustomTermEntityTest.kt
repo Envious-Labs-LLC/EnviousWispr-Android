@@ -3,6 +3,10 @@ package com.envi.wispr.vocabulary
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
+/**
+ * Product Outcome: verifies Room CustomTermEntity round-trip normalization of spelling/category,
+ * priority/usage bounds, and escaped aliases.
+ */
 class CustomTermEntityTest {
     @Test fun entityRoundTripPreservesStructuredTerm() {
         val term = CustomTerm(

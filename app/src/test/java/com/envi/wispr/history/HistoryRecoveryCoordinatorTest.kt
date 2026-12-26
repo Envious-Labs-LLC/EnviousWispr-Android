@@ -23,7 +23,7 @@ import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * #346: the start-up History recovery's one owner, driven alone over the session rig's in-memory History. Runs are
+ * Product Outcome (in-memory FakeTranscriptDao, #346): the start-up History recovery's one owner, driven alone over the session rig's in-memory History. Runs are
  * counted by the telemetry sink, which each run calls once after its stale-row step. Each row names the mutation it
  * turns red on.
  */

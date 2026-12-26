@@ -5,7 +5,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
-/** Content-redacted acceptance check for the privately migrated phone library. */
+/** Product Outcome: content-redacted device acceptance check verifying every stored custom-term alias restores to its preferred spelling. */
 class StoredVocabularyRuntimeDeviceTest {
     @Test
     fun everyStoredAliasRestoresToItsPreferredSpelling() = runBlocking {

@@ -8,7 +8,7 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** The warm hold's start and every end path, against a fake track and a real RouteHold. */
+/** Product Outcome (fake track, real RouteHold): the warm hold's 30 s start, once-only end paths, and communication-route handover. */
 class WarmHoldTest {
 
     private class FakeTrack(private val failPlay: Boolean = false) : WarmHold.SilentTrack {

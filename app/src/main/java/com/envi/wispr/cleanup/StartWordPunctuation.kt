@@ -408,8 +408,9 @@ internal object StartWordPunctuation {
     // MARK: - Pattern construction
 
     private fun startWordPattern(start: String, breakForms: List<String>, markForms: List<String>): String {
+        val trailingBoundary = "(?=[\\s\\u00A0\\u202F\\u201D\\u201C\\u2019\"')\\]}\\u00BB]|$)"
         val trailingMark =
-            "(?:(?:\\.{1,2}|,{1,2}|$SEPARATOR_SPACE?(?:;{1,2}|:{1,2}|!{1,2}|\\?{1,2}))(?=\\s|$))?"
+            "(?:(?:\\.{1,2}|,{1,2}|$SEPARATOR_SPACE?(?:;{1,2}|:{1,2}|!{1,2}|\\?{1,2}))$trailingBoundary)?"
         val breaks = alternation(breakForms)
         val marks = alternation(markForms)
         val lead = if (start.isEmpty()) "" else "${literal(start)}[.,]?$HORIZONTAL_SPACE+"

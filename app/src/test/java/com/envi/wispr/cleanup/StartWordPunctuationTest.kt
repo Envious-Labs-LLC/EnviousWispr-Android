@@ -467,6 +467,23 @@ class StartWordPunctuationTest {
         assertEquals("alpha..com", text("alpha Diktiere Punkt.com", "de"))
         assertEquals("alpha..5", text("alpha Diktiere Punkt.5", "de"))
         assertEquals("alpha....", text("alpha Diktiere Punkt...", "de"))
+        // R2-P2-1: recognizer marks directly before a closing quote, guillemet, or bracket are absorbed without doubling.
+        assertEquals(
+            "Me preguntó: \u201C¿Vienes?\u201D",
+            text("Me preguntó: Añade abrir comillas ¿Vienes Añade signo de interrogación? Añade cerrar comillas", "es"),
+        )
+        assertEquals(
+            "Il dit \u00AB\u00A0oui?\u00A0\u00BB",
+            text("Il dit Place guillemet ouvrant oui Place point d'interrogation? Place guillemet fermant", "fr"),
+        )
+        assertEquals(
+            "Er sagte \u201Ekommst du?\u201C",
+            text("Er sagte Diktiere Anführungszeichen unten kommst du Diktiere Fragezeichen? Diktiere Anführungszeichen oben", "de"),
+        )
+        assertEquals(
+            "Wir treffen uns (hallo.)",
+            text("Wir treffen uns Diktiere linke Klammer hallo Diktiere Punkt. Diktiere rechte Klammer", "de"),
+        )
 
         // P2-3: Polish, Russian, and Portuguese abbreviation dots survive spoken commas and colons.
         assertEquals(

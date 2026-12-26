@@ -577,7 +577,7 @@ internal fun PermissionsPage(
             HorizontalDivider()
             SettingsActionRow(
                 title = "Auto-paste access",
-                subtitle = autoPasteRowSubtitle(autoPaste),
+                subtitle = autoPasteRowSubtitle(autoPaste, readiness.autoPasteStoppedCleanly),
                 ready = autoPaste == AutoPasteAvailability.LIVE,
                 statusDescription = autoPaste.statusDescription(),
                 onClick = onOpenAccessibility,
@@ -620,13 +620,23 @@ internal fun PermissionsPage(
 }
 
 /**
+ * Whether auto-paste still needs first-time setup rather than calm recovery (#622 Part 2).
+ * Already-connected installs returning after a clean stop ([AppReadiness.autoPasteStoppedCleanly])
+ * get the calm recovery card instead of the red first-time setup alarm.
+ */
+private fun autoPasteNeedsFirstTimeSetup(
+    readiness: AppReadiness,
+    autoPaste: AutoPasteAvailability,
+): Boolean = autoPaste == AutoPasteAvailability.NOT_PERMITTED && !readiness.autoPasteStoppedCleanly
+
+/**
  * The red "Setup needs attention" card: core setup unfinished, or auto-paste never set up. A model the file
  * check has not answered for yet is not a missing model, so it never raises the card (#403).
  */
 internal fun setupCardShows(readiness: AppReadiness, autoPaste: AutoPasteAvailability): Boolean =
     !readiness.microphoneGranted ||
         (readiness.modelsChecked && !readiness.requiredModelsReady) ||
-        autoPaste == AutoPasteAvailability.NOT_PERMITTED
+        autoPasteNeedsFirstTimeSetup(readiness, autoPaste)
 
 /**
  * Mode-aware setup card check (#35): only flags a missing local polish model when on-device polish
@@ -646,7 +656,7 @@ internal fun setupCardShows(
     return !readiness.microphoneGranted ||
         (readiness.modelsChecked && !readiness.speechModelReady) ||
         polishNeeded ||
-        autoPaste == AutoPasteAvailability.NOT_PERMITTED
+        autoPasteNeedsFirstTimeSetup(readiness, autoPaste)
 }
 
 /** Where the setup card's Continue takes the user (#406). */
@@ -687,7 +697,16 @@ internal fun setupContinue(
 
 /** The calm card, only once core setup is done, so the page never carries two alarm cards. */
 internal fun calmAutoPasteNotice(readiness: AppReadiness, autoPaste: AutoPasteAvailability): AutoPasteNotice? =
-    if (readiness.coreReady) autoPasteNotice(autoPaste, readiness.accessibilityShortcutOn, readiness.batteryUnrestricted) else null
+    if (readiness.coreReady) {
+        autoPasteNotice(
+            autoPaste = autoPaste,
+            shortcutOn = readiness.accessibilityShortcutOn,
+            batteryUnrestricted = readiness.batteryUnrestricted,
+            stoppedCleanly = readiness.autoPasteStoppedCleanly,
+        )
+    } else {
+        null
+    }
 
 /**
  * Mode-aware calm auto-paste card (#35): uses the same mode-aware core readiness as
@@ -702,7 +721,12 @@ internal fun calmAutoPasteNotice(
     if (ReadinessDiagnostics.coreReadyForMode(readiness, providerSettings) &&
         !setupCardShows(readiness, autoPaste, providerSettings)
     ) {
-        autoPasteNotice(autoPaste, readiness.accessibilityShortcutOn, readiness.batteryUnrestricted)
+        autoPasteNotice(
+            autoPaste = autoPaste,
+            shortcutOn = readiness.accessibilityShortcutOn,
+            batteryUnrestricted = readiness.batteryUnrestricted,
+            stoppedCleanly = readiness.autoPasteStoppedCleanly,
+        )
     } else {
         null
     }
@@ -732,12 +756,16 @@ internal const val AUTO_PASTE_BATTERY_HELP =
  * is the setup a new user still has to do, so routing either back to the guided checks would be wrong.
  * [shortcutOn] is the measured `AccessibilityShortcut` fact (#475). [batteryUnrestricted] is the read battery fact;
  * only a read `false` adds the battery help, so an unread or failed read never tells the user to do something.
+ * [stoppedCleanly] is true only for verified revoked, unbound installs whose stop marker recorded
+ * `LastServiceStop.CLEAN` (#622 Part 2), giving returning users calm non-accusatory recovery guidance
+ * while leaving first-time setup (`NEVER`) untouched.
  */
 internal fun autoPasteNotice(
     autoPaste: AutoPasteAvailability,
     shortcutOn: Boolean,
     batteryUnrestricted: Boolean? = null,
-): AutoPasteNotice? = baseAutoPasteNotice(autoPaste, shortcutOn)?.let { notice ->
+    stoppedCleanly: Boolean = false,
+): AutoPasteNotice? = baseAutoPasteNotice(autoPaste, shortcutOn, stoppedCleanly)?.let { notice ->
     if (batteryUnrestricted == false) {
         notice.copy(steps = notice.steps + AUTO_PASTE_BATTERY_HELP, batteryHelp = true)
     } else {
@@ -745,7 +773,11 @@ internal fun autoPasteNotice(
     }
 }
 
-private fun baseAutoPasteNotice(autoPaste: AutoPasteAvailability, shortcutOn: Boolean): AutoPasteNotice? = when (autoPaste) {
+private fun baseAutoPasteNotice(
+    autoPaste: AutoPasteAvailability,
+    shortcutOn: Boolean,
+    stoppedCleanly: Boolean,
+): AutoPasteNotice? = when (autoPaste) {
     AutoPasteAvailability.PERMITTED_NOT_RUNNING -> AutoPasteNotice(
         title = "Auto-paste is not connected",
         // No destination named here. `autoCopyToClipboard` decides whether that is the clipboard or
@@ -777,9 +809,36 @@ private fun baseAutoPasteNotice(autoPaste: AutoPasteAvailability, shortcutOn: Bo
             )
         },
     )
-    AutoPasteAvailability.NOT_PERMITTED,
-    AutoPasteAvailability.LIVE,
-    -> null
+    // #622 Part 2: two-week telemetry recorded 6/9 launch-only (6/10 insertion-assisted) losses as
+    // NOT_PERMITTED after an orderly stop (LastServiceStop.CLEAN). Offer calm, non-accusatory recovery
+    // guidance without claiming a force-stop or blaming the phone or user; first-time setup stays null.
+    AutoPasteAvailability.NOT_PERMITTED -> if (stoppedCleanly) {
+        AutoPasteNotice(
+            title = "Auto-paste is off",
+            // No destination named here, for the same autoCopyToClipboard reason as PERMITTED_NOT_RUNNING.
+            lead = if (shortcutOn) {
+                "The EnviousWispr accessibility shortcut is on, and using it can turn auto-paste off."
+            } else {
+                "Your words will not go into the field until auto-paste is back on."
+            },
+            steps = if (shortcutOn) {
+                listOf(
+                    "Turn the EnviousWispr shortcut off.",
+                    "Turn EnviousWispr back on in Accessibility settings.",
+                    AUTO_PASTE_ANDROID_NOTICE,
+                )
+            } else {
+                listOf(
+                    "Turn EnviousWispr back on in Accessibility settings.",
+                    "Leave the EnviousWispr shortcut off.",
+                    AUTO_PASTE_ANDROID_NOTICE,
+                )
+            },
+        )
+    } else {
+        null
+    }
+    AutoPasteAvailability.LIVE -> null
 }
 
 /** The Permissions page's auto-paste row, per state. */
@@ -787,12 +846,19 @@ private fun baseAutoPasteNotice(autoPaste: AutoPasteAvailability, shortcutOn: Bo
 internal const val AUTO_PASTE_READY_NOTICE =
     ". A “full device access” notice from Android is normal for accessibility apps."
 
-internal fun autoPasteRowSubtitle(autoPaste: AutoPasteAvailability): String = when (autoPaste) {
+/** The Permissions page's auto-paste row when an already-connected install stopped cleanly (#622 Part 2). */
+internal const val AUTO_PASTE_CLEAN_STOP_ROW = "Off. Turn it back on in Accessibility settings."
+
+internal fun autoPasteRowSubtitle(
+    autoPaste: AutoPasteAvailability,
+    stoppedCleanly: Boolean = false,
+): String = when (autoPaste) {
     // Android's notice can arrive hours after auto-paste is back on, when no card shows (#622 code review r5).
     AutoPasteAvailability.LIVE -> "Ready for side-button dictation" + AUTO_PASTE_READY_NOTICE
     AutoPasteAvailability.PERMITTED_NOT_RUNNING ->
         "Turned on but not connected. Words will not go into the field until it reconnects."
-    AutoPasteAvailability.NOT_PERMITTED -> "Needs accessibility permission"
+    AutoPasteAvailability.NOT_PERMITTED ->
+        if (stoppedCleanly) AUTO_PASTE_CLEAN_STOP_ROW else "Needs accessibility permission"
     AutoPasteAvailability.SWITCHED_OFF_UNEXPECTEDLY -> AUTO_PASTE_SWITCHED_OFF_ROW
 }
 

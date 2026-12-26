@@ -197,6 +197,28 @@ class ReadinessDiagnosticsTest {
         )
         assertTrue(setupCardShows(noLocalPolish, AutoPasteAvailability.LIVE, localMissing))
         assertEquals(SetupContinue.POLISH_MODEL, setupContinue(true, noLocalPolish, localMissing))
+
+        // #622 Part 2: clean-stop recovery follows the same mode-aware polish readiness as SWITCHED_OFF_UNEXPECTEDLY,
+        // while never-connected (autoPasteStoppedCleanly = false) keeps the red setup banner in every mode.
+        val cleanNoLocalPolish = noLocalPolish.copy(autoPasteStoppedCleanly = true)
+        listOf(polishOff, cloudReady, cloudMissingKey).forEach { mode ->
+            assertFalse("clean stop suppresses setup banner in ${mode.mode}", setupCardShows(cleanNoLocalPolish, AutoPasteAvailability.NOT_PERMITTED, mode))
+            assertEquals(
+                "Auto-paste is off",
+                calmAutoPasteNotice(cleanNoLocalPolish, AutoPasteAvailability.NOT_PERMITTED, mode)?.title,
+            )
+            assertTrue("first-time setup keeps banner in ${mode.mode}", setupCardShows(noLocalPolish, AutoPasteAvailability.NOT_PERMITTED, mode))
+            assertNull(calmAutoPasteNotice(noLocalPolish, AutoPasteAvailability.NOT_PERMITTED, mode))
+        }
+        assertTrue(setupCardShows(cleanNoLocalPolish, AutoPasteAvailability.NOT_PERMITTED, localMissing))
+        assertNull(calmAutoPasteNotice(cleanNoLocalPolish, AutoPasteAvailability.NOT_PERMITTED, localMissing))
+
+        val cleanAllModelsReady = allModelsReady().copy(autoPasteStoppedCleanly = true)
+        assertFalse(setupCardShows(cleanAllModelsReady, AutoPasteAvailability.NOT_PERMITTED, localMissing))
+        assertEquals(
+            "Auto-paste is off",
+            calmAutoPasteNotice(cleanAllModelsReady, AutoPasteAvailability.NOT_PERMITTED, localMissing)?.title,
+        )
     }
 
     @Test

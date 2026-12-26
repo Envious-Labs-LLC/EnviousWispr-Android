@@ -7,6 +7,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -22,6 +23,7 @@ import java.util.concurrent.TimeUnit
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -244,5 +246,232 @@ class TranscriptRepositoryTest {
             listOf("$take.recovery-words-v1", "$take.recovery-words-v1.tmp").forEach { File(dir, it).delete() }
             dir.delete()
         }
+    }
+
+    /**
+     * Product Outcome (P1-2, #288): forces the non-transactional stale-read interleaving against real Room
+     * via a test-only `TranscriptDao` delegate, then checks an already-committed row and concurrent IO races.
+     * Reverting `TranscriptRepository.keepRescuedWords` to `dao.findByTakeId` + `dao.finalize` turns this red.
+     */
+    @Test fun rescuedWordsNeverClobberAConcurrentlyCommittedDictation() = runBlocking {
+        val realDao = database.transcriptDao()
+        val takeId = "rescued-race-commit"
+        val createdAtMs = 1_000L
+        val id = repository.insert(
+            row(TranscriptEntity.STATUS_DRAFT, createdAtMs = createdAtMs).copy(
+                takeId = takeId,
+                captureDevice = "AirPods Pro 3",
+                liveAfterMs = 22L,
+            ),
+        )
+
+        suspend fun commitAuthoritative(targetId: Long) {
+            assertEquals(
+                1,
+                realDao.finalize(
+                    id = targetId,
+                    originalText = "raw dictated words",
+                    finalText = "Polished words.",
+                    speechEngine = "Parakeet",
+                    polishEngine = "EG-1 Micro",
+                    polishLatencyMs = 88L,
+                    insertionResult = "pending",
+                    durationMs = 1_500L,
+                    stateChangedAtMs = 4_000L,
+                    polishReason = "polished",
+                    polishStatus = 200,
+                    polishContext = "default",
+                    captureDevice = "AirPods Pro 3",
+                    status = TranscriptEntity.STATUS_SAVED_UNROUTED,
+                    liveAfterMs = 22L,
+                    asrMs = 310L,
+                    snippetWordSpacing = true,
+                ),
+            )
+            assertEquals(
+                1,
+                realDao.finalizeInsertionOutcome(
+                    id = targetId,
+                    status = TranscriptEntity.STATUS_COMPLETED,
+                    result = InsertionResults.COMMITTED,
+                    stateChangedAtMs = 5_000L,
+                    interrupted = false,
+                    insertionMs = 95L,
+                    endToEndMs = 2_100L,
+                ),
+            )
+        }
+
+        fun assertCommittedRow(saved: TranscriptEntity, expectedId: Long) {
+            assertEquals(expectedId, saved.id)
+            assertEquals("raw dictated words", saved.originalText)
+            assertEquals("Polished words.", saved.finalText)
+            assertEquals("Parakeet", saved.speechEngine)
+            assertEquals("EG-1 Micro", saved.polishEngine)
+            assertEquals(88L, saved.polishLatencyMs)
+            assertEquals(1_500L, saved.durationMs)
+            assertEquals("polished", saved.polishReason)
+            assertEquals(200, saved.polishStatus)
+            assertEquals("default", saved.polishContext)
+            assertEquals("AirPods Pro 3", saved.captureDevice)
+            assertEquals(22L, saved.liveAfterMs)
+            assertEquals(310L, saved.asrMs)
+            assertEquals(95L, saved.insertionMs)
+            assertEquals(2_100L, saved.endToEndMs)
+            assertEquals(true, saved.snippetWordSpacing)
+            assertEquals(TranscriptEntity.STATUS_COMPLETED, saved.status)
+            assertEquals(InsertionResults.COMMITTED, saved.insertionResult)
+            assertFalse(saved.interrupted)
+        }
+
+        val staleReadCaptured = CompletableDeferred<Unit>()
+        val releaseStaleRead = CompletableDeferred<Unit>()
+        val interceptingDao = object : TranscriptDao by realDao {
+            override suspend fun findByTakeId(takeId: String): TranscriptEntity? {
+                val found = realDao.findByTakeId(takeId)
+                if (found != null && found.finalText.isBlank()) {
+                    staleReadCaptured.complete(Unit)
+                    withTimeout(5_000L) { releaseStaleRead.await() }
+                }
+                return found
+            }
+        }
+        val rescueRepo = TranscriptRepository(interceptingDao, clock = { 9_000L })
+
+        val rescue = async(Dispatchers.IO) {
+            rescueRepo.keepRescuedWords(takeId, "Polished words.", createdAtMs = createdAtMs, snippetWordSpacing = null, speechEngine = "Parakeet")
+        }
+        val trappedStaleRead = withTimeout(10_000L) {
+            select<Boolean> {
+                staleReadCaptured.onAwait { true }
+                rescue.onAwait { false }
+            }
+        }
+        if (trappedStaleRead) {
+            commitAuthoritative(id)
+            releaseStaleRead.complete(Unit)
+            assertTrue(withTimeout(10_000L) { rescue.await() })
+        } else {
+            assertTrue(withTimeout(10_000L) { rescue.await() })
+            commitAuthoritative(id)
+        }
+
+        assertCommittedRow(requireNotNull(realDao.findByTakeId(takeId)), id)
+        assertEquals(listOf(createdAtMs), realDao.deliveredCreatedAtMs(nowMs = 10_000L))
+
+        // Already-committed row stays untouched if rescue runs afterwards.
+        assertTrue(repository.keepRescuedWords(takeId, "Stale rescue text.", createdAtMs = createdAtMs, snippetWordSpacing = false, speechEngine = "Cohere Small"))
+        assertCommittedRow(requireNotNull(realDao.findByTakeId(takeId)), id)
+        assertEquals(listOf(createdAtMs), realDao.deliveredCreatedAtMs(nowMs = 10_000L))
+
+        // Real multi-threaded Room contention across 20 rounds.
+        repeat(20) { round ->
+            val raceTake = "rescued-race-$round"
+            val raceCreated = 2_000L + round
+            val raceId = repository.insert(
+                row(TranscriptEntity.STATUS_DRAFT, createdAtMs = raceCreated).copy(
+                    takeId = raceTake,
+                    captureDevice = "AirPods Pro 3",
+                    liveAfterMs = 22L,
+                ),
+            )
+            val entered = CountDownLatch(2)
+            val start = CompletableDeferred<Unit>()
+            val rescueJob = async(Dispatchers.IO) {
+                entered.countDown(); start.await()
+                repository.keepRescuedWords(raceTake, "Polished words.", createdAtMs = raceCreated, snippetWordSpacing = null, speechEngine = "Parakeet")
+            }
+            val liveJob = async(Dispatchers.IO) {
+                entered.countDown(); start.await()
+                commitAuthoritative(raceId)
+            }
+            assertTrue("Both real Room operations must be ready", entered.await(10, TimeUnit.SECONDS))
+            start.complete(Unit)
+            withTimeout(10_000L) {
+                assertTrue(rescueJob.await())
+                liveJob.await()
+            }
+            assertCommittedRow(requireNotNull(realDao.findByTakeId(raceTake)), raceId)
+            assertTrue(raceCreated in realDao.deliveredCreatedAtMs(nowMs = 10_000L))
+        }
+    }
+
+    /** Product Outcome (P1-2, #288): tombstone blocks blank-draft rescue and concurrent discard leaves zero rows. */
+    @Test fun tombstoneBlocksRescuedWordsOnExistingBlankDraftAndConcurrentDiscard() = runBlocking {
+        val realDao = database.transcriptDao()
+        val takeId = "tombstoned-blank-draft"
+        val id = repository.insert(row(TranscriptEntity.STATUS_DRAFT).copy(takeId = takeId))
+        realDao.insertDeletedTakes(listOf(DeletedTake(takeId)))
+
+        assertTrue(repository.keepRescuedWords(takeId, "Must never be written.", createdAtMs = 1_000L, speechEngine = "Parakeet"))
+        val untouched = requireNotNull(realDao.findByTakeId(takeId))
+        assertEquals(id, untouched.id)
+        assertEquals("", untouched.finalText)
+        assertEquals("", untouched.originalText)
+        assertEquals(TranscriptEntity.STATUS_DRAFT, untouched.status)
+
+        repeat(20) { round ->
+            val raceTake = "rescued-discard-$round"
+            if (round % 2 == 0) repository.insert(row(TranscriptEntity.STATUS_DRAFT).copy(takeId = raceTake))
+            val entered = CountDownLatch(2)
+            val start = CompletableDeferred<Unit>()
+            val rescueJob = async(Dispatchers.IO) {
+                entered.countDown(); start.await()
+                repository.keepRescuedWords(raceTake, "Rescued words.", createdAtMs = 1_000L, speechEngine = "Parakeet")
+            }
+            val discardJob = async(Dispatchers.IO) {
+                entered.countDown(); start.await()
+                repository.discardTakeForGood(raceTake)
+            }
+            assertTrue("Both real Room operations must be ready", entered.await(10, TimeUnit.SECONDS))
+            start.complete(Unit)
+            withTimeout(10_000L) {
+                assertTrue(rescueJob.await())
+                discardJob.await()
+            }
+            assertTrue(repository.isTakeDeleted(raceTake))
+            assertNull(realDao.findByTakeId(raceTake))
+        }
+    }
+
+    /** Product Outcome (P1-2, #288, #644): blank-draft rescue preserves existing draft facts and handles engine fallback. */
+    @Test fun blankDraftRescuePreservesExistingRowFactsAndEngineFallback() = runBlocking {
+        val realDao = database.transcriptDao()
+        val fallbackTake = "rescue-fallback-engine"
+        val fallbackId = repository.insert(
+            row(TranscriptEntity.STATUS_DRAFT, createdAtMs = 777L).copy(
+                takeId = fallbackTake,
+                kept = true,
+                speechEngine = "Cohere Small",
+                durationMs = 450L,
+                polishEngine = PolishEngineLabels.OFF,
+                captureDevice = "AirPods Pro 3",
+                liveAfterMs = 22L,
+                asrMs = 205L,
+            ),
+        )
+        assertTrue(repository.keepRescuedWords(fallbackTake, "Rescued words.", createdAtMs = 999L, snippetWordSpacing = true, speechEngine = null))
+        val filled = requireNotNull(realDao.findByTakeId(fallbackTake))
+        assertEquals(fallbackId, filled.id)
+        assertEquals("Rescued words.", filled.originalText)
+        assertEquals("Rescued words.", filled.finalText)
+        assertEquals("Cohere Small", filled.speechEngine)
+        assertEquals(InsertionResults.INSERTION_FAILED, filled.insertionResult)
+        assertEquals(TranscriptEntity.STATUS_INSERTION_INTERRUPTED, filled.status)
+        assertTrue(filled.interrupted)
+        assertEquals(4_242L, filled.stateChangedAtMs)
+        assertEquals(true, filled.snippetWordSpacing)
+        assertEquals(777L, filled.createdAtMs)
+        assertTrue(filled.kept)
+        assertEquals(450L, filled.durationMs)
+        assertEquals(PolishEngineLabels.OFF, filled.polishEngine)
+        assertEquals("AirPods Pro 3", filled.captureDevice)
+        assertEquals(22L, filled.liveAfterMs)
+        assertEquals(205L, filled.asrMs)
+
+        val overrideTake = "rescue-override-engine"
+        repository.insert(row(TranscriptEntity.STATUS_DRAFT).copy(takeId = overrideTake, speechEngine = "Cohere Small"))
+        assertTrue(repository.keepRescuedWords(overrideTake, "Overridden engine.", createdAtMs = 999L, speechEngine = "Parakeet"))
+        assertEquals("Parakeet", requireNotNull(realDao.findByTakeId(overrideTake)).speechEngine)
     }
 }

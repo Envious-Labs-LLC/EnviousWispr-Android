@@ -5,12 +5,14 @@ import com.envi.wispr.providers.ui.ProviderDiscoveryUiState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -41,16 +43,22 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.error
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import com.envi.wispr.providers.ModelAccess
@@ -80,7 +88,7 @@ internal fun CloudRungs(
     onLoadCachedModels: (Provider) -> Unit,
 ) {
     RungHeader("2 · PROVIDER")
-    Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+    ChoiceTileGroup(labels = CloudProviders.map { it.capabilities().displayName }) {
         CloudProviders.forEach { option ->
             ProviderTileButton(
                 option,
@@ -177,10 +185,18 @@ internal fun CloudRungs(
             OutlinedTextField(
                 value = apiKey,
                 onValueChange = { apiKey = it; checkSequence = null; onClearKeyError(); onKeyDraftChanged(displayed) },
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .let { if (failed) it.semantics { error(hint) } else it },
                 placeholder = { Text(keyPlaceholder(displayed)) },
                 isError = failed,
-                supportingText = { Text(hint, color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant) },
+                supportingText = {
+                    Text(
+                        hint,
+                        color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                },
                 trailingIcon = {
                     TextButton(
                         onClick = { checkSequence = onCheckKey(displayed, apiKey) },
@@ -243,8 +259,7 @@ internal fun CloudRungs(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 CheckGlyph()
-                RungHeader("3 · KEY CONNECTED")
-                Spacer(Modifier.weight(1f))
+                RungHeader("3 · KEY CONNECTED", modifier = Modifier.weight(1f))
                 // Removes the key of the tile this row is about, which after #103 need not be the active
                 // provider: a connected row is drawn for every stored key.
                 TextButton(onClick = { onStart(WriteKind.REMOVE) { onClearProvider(displayed) } }, enabled = !saving) { Text("Remove") }
@@ -265,6 +280,7 @@ internal fun CloudRungs(
 }
 
 /** Rung 4: the live list (#84) for the connected provider; a row tap saves that model. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ModelRung(
     provider: Provider,
@@ -285,11 +301,14 @@ private fun ModelRung(
     val countLine = if (models.isEmpty()) null else ModelListPresentation.countLine(allRows, rows.count { !it.typed }, query) +
         (if (discovery?.fromCache == true && discovery.fetchedAt != null) " · from ${relativeAge(discovery.fetchedAt)}" else "")
 
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Bottom) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Bottom) {
         RungHeader("4 · MODEL")
         Text(
             countLine ?: if (refreshing) "Loading the models this key can use" else "Tap Refresh to load the models this key can use.",
-            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
+            textAlign = TextAlign.End,
         )
     }
     OutlinedTextField(
@@ -299,27 +318,43 @@ private fun ModelRung(
         placeholder = { Text("Search models") },
         singleLine = true,
         trailingIcon = if (query.isNotEmpty()) {
-            { Text("Clear", color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(end = 12.dp).clickable { query = "" }) }
+            { TextButton(onClick = { query = "" }) { Text("Clear") } }
         } else null,
     )
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
         Text("Newest first", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(end = 4.dp)) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier
+                .padding(end = 4.dp)
+                .clearAndSetSemantics { contentDescription = "Cost, speed, accuracy" },
+        ) {
             listOf("C", "S", "A").forEach { Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
     }
-    // About four and a half rows, then the region scrolls on its own; the bounded height is what makes a
-    // vertical scroll legal inside the tab's own list.
+    // About four and a half rows at standard scale (taller at large text), then the region scrolls on its
+    // own; the bounded height is what makes a vertical scroll legal inside the tab's own list.
+    val listMaxHeight = if (LocalDensity.current.fontScale >= 1.35f) 360.dp else 270.dp
     Column(
-        modifier = Modifier.fillMaxWidth().heightIn(max = 270.dp).verticalScroll(rememberScrollState()),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(max = listMaxHeight)
+            .verticalScroll(rememberScrollState())
+            .selectableGroup(),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         rows.forEach { row ->
             val selected = row.id == settings.model && row.id == savedModel
             val locked = row.access == ModelAccess.UNAVAILABLE
             Card(
-                onClick = { onPick(row.id) },
-                enabled = !saving && row.selectable && !selected,
+                onClick = { if (!selected) onPick(row.id) },
+                enabled = !saving && row.selectable,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics {
+                        this.selected = selected
+                        role = Role.RadioButton
+                    },
                 colors = CardDefaults.cardColors(
                     containerColor = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant,
                     disabledContainerColor = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
@@ -327,21 +362,43 @@ private fun ModelRung(
                 ),
                 border = brandCardBorder(selected = selected),
             ) {
-                Row(modifier = Modifier.padding(12.dp).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Column(Modifier.weight(1f)) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    modifier = Modifier.padding(12.dp).fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            itemVerticalAlignment = Alignment.CenterVertically,
+                        ) {
                             Text(
                                 row.id,
                                 style = MaterialTheme.typography.bodyLarge,
-                                color = if (locked) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                color = when {
+                                    selected -> MaterialTheme.colorScheme.onSecondaryContainer
+                                    locked -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    else -> MaterialTheme.colorScheme.onSurface
+                                },
                             )
                             if (row.tag != null) {
-                                Text(row.tag, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                Text(
+                                    row.tag,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.primary,
+                                )
                             }
                         }
                         if (row.note != null) {
-                            Text(row.note, style = MaterialTheme.typography.bodySmall, color = if (locked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                row.note,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = when {
+                                    selected -> MaterialTheme.colorScheme.onSecondaryContainer
+                                    locked -> MaterialTheme.colorScheme.error
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
                         }
                     }
                     if (row.cost != null && row.speed != null && row.accuracy != null) {
@@ -429,11 +486,13 @@ private fun ProviderTileButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val stacked = LocalChoiceTilesStacked.current
     val fg = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
     val name = provider.capabilities().displayName
     Surface(
         modifier = modifier
-            .height(76.dp)
+            .heightIn(min = 76.dp)
+            .let { if (stacked) it else it.fillMaxHeight() }
             .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
             // The dot is decoration to a screen reader; the tile says the same thing in words instead, so
             // the state is announced once rather than as an unlabelled mark beside a name.
@@ -442,21 +501,38 @@ private fun ProviderTileButton(
         color = if (selected) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surfaceVariant,
         border = brandCardBorder(selected = selected),
     ) {
-        Box(Modifier.fillMaxSize()) {
-            Column(
-                Modifier.fillMaxSize().padding(8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
+        if (stacked) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 ProviderTile(provider, tint = fg, size = 26.dp)
-                Spacer(Modifier.height(6.dp))
-                Text(name, style = MaterialTheme.typography.labelLarge, color = fg, maxLines = 1)
+                Text(name, style = MaterialTheme.typography.labelLarge, color = fg, modifier = Modifier.weight(1f))
+                if (hasKey) {
+                    Box(
+                        Modifier.size(7.dp)
+                            .background(MaterialTheme.colorScheme.primary, CircleShape),
+                    )
+                }
             }
-            if (hasKey) {
-                Box(
-                    Modifier.align(Alignment.TopEnd).padding(6.dp).size(7.dp)
-                        .background(MaterialTheme.colorScheme.primary, CircleShape),
-                )
+        } else {
+            Box(Modifier.fillMaxSize()) {
+                Column(
+                    Modifier.fillMaxSize().padding(8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    ProviderTile(provider, tint = fg, size = 26.dp)
+                    Spacer(Modifier.height(6.dp))
+                    Text(name, style = MaterialTheme.typography.labelLarge, color = fg)
+                }
+                if (hasKey) {
+                    Box(
+                        Modifier.align(Alignment.TopEnd).padding(6.dp).size(7.dp)
+                            .background(MaterialTheme.colorScheme.primary, CircleShape),
+                    )
+                }
             }
         }
     }

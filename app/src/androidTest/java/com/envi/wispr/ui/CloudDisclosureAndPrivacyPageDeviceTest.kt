@@ -9,6 +9,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
@@ -166,7 +167,8 @@ class CloudDisclosureAndPrivacyPageDeviceTest {
         compose.waitForIdle()
         assertEquals(1, checkCalls)
 
-        // Rejected check: both disclosure and activation note stay visible above Retry, and nothing saves.
+        // Rejected check: both disclosure and activation note stay visible above Retry, nothing saves,
+        // supporting text acts as a polite live region, and the key field exposes the rejection reason.
         discoveryState.value = ProviderDiscoveryUiState(
             provider = Provider.OPENAI,
             phase = ProviderDiscoveryUiState.Phase.FAILED,
@@ -175,6 +177,14 @@ class CloudDisclosureAndPrivacyPageDeviceTest {
         )
         compose.waitForIdle()
         assertEquals(0, saveCalls)
+        compose.onNode(
+            hasSetTextAction() and SemanticsMatcher.expectValue(SemanticsProperties.Error, "OpenAI rejected this key."),
+        ).assertIsDisplayed()
+        compose.onNode(
+            hasText("OpenAI rejected this key.") and
+                SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite),
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
         val retryNode = compose.onNodeWithText("Retry").performScrollTo().assertIsDisplayed().assertIsEnabled()
         val retryDisclosure = compose.onNodeWithText(Provider.OPENAI.disclosure().summary).assertIsDisplayed()
         val retryNote = compose.onNodeWithText(activationNote).assertIsDisplayed()

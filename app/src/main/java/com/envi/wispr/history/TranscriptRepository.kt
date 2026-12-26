@@ -116,56 +116,27 @@ internal class TranscriptRepository(private val dao: TranscriptDao, private val 
     suspend fun rowIdForTake(takeId: String): Long = dao.findByTakeId(takeId)?.id ?: 0L
 
     /**
-     * Writes a take's rescued words into History (#288), once per take: a row the take already wrote keeps its words
-     * when it has any and receives the rescued ones when it has none (a draft that never saved); with no row, one is
-     * inserted, marked as an interrupted insertion so it reads as the words' last known place. True when the rescue is
-     * no longer needed: History holds the words, or the user deleted the take. The rescue holds the final text only, so
-     * it is also the row's original text.
+     * Writes a take's rescued words into History (#288), once per take, in one database transaction: a deleted
+     * take writes nothing, a row the take already wrote keeps its words when it has any and receives the rescued
+     * ones when it has none (a draft that never saved), and with no row one is inserted marked as an interrupted
+     * insertion so it reads as the words' last known place. True when the rescue is no longer needed: History
+     * holds the words, or the user deleted the take. The rescue holds the final text only, so it is also the
+     * row's original text.
      */
-    suspend fun keepRescuedWords(takeId: String, text: String, createdAtMs: Long, snippetWordSpacing: Boolean? = null, speechEngine: String? = null): Boolean {
-        val existing = dao.findByTakeId(takeId)
-        if (existing != null) {
-            if (existing.finalText.isNotBlank()) return true
-            return dao.finalize(
-                id = existing.id,
-                originalText = text,
-                finalText = text,
-                // The draft names the engine asked for; the rescue names the one that ran (#644).
-                speechEngine = speechEngine ?: existing.speechEngine,
-                polishEngine = existing.polishEngine,
-                polishLatencyMs = existing.polishLatencyMs,
-                insertionResult = com.envi.wispr.insertion.InsertionResults.INSERTION_FAILED,
-                durationMs = existing.durationMs,
-                stateChangedAtMs = clock(),
-                polishReason = existing.polishReason,
-                polishStatus = existing.polishStatus,
-                polishContext = existing.polishContext,
-                captureDevice = existing.captureDevice,
-                snippetWordSpacing = snippetWordSpacing,
-                status = TranscriptEntity.STATUS_INSERTION_INTERRUPTED,
-                interrupted = true,
-            ) > 0
-        }
-        // Never for a take the user deleted: nothing is inserted then, and the rescue is done all the same.
-        insert(
-            TranscriptEntity(
-                originalText = text,
-                finalText = text,
-                snippetWordSpacing = snippetWordSpacing,
-                createdAtMs = createdAtMs,
-                durationMs = 0L,
-                // A rescue written before it named its engine leaves that unknown (#644).
-                speechEngine = speechEngine ?: com.envi.wispr.polish.PolishEngineLabels.NOT_RECORDED,
-                polishEngine = com.envi.wispr.polish.PolishEngineLabels.NOT_RECORDED,
-                polishLatencyMs = 0L,
-                insertionResult = com.envi.wispr.insertion.InsertionResults.INSERTION_FAILED,
-                interrupted = true,
-                status = TranscriptEntity.STATUS_INSERTION_INTERRUPTED,
-                takeId = takeId,
-            ),
-        )
-        return true
-    }
+    suspend fun keepRescuedWords(
+        takeId: String,
+        text: String,
+        createdAtMs: Long,
+        snippetWordSpacing: Boolean? = null,
+        speechEngine: String? = null,
+    ): Boolean = dao.keepRescuedWords(
+        takeId = takeId,
+        text = text,
+        createdAtMs = createdAtMs,
+        stateChangedAtMs = clock(),
+        snippetWordSpacing = snippetWordSpacing,
+        speechEngine = speechEngine,
+    )
 
     /** After a scheduled handoff, never awaited by the owner (#235). */
     suspend fun promoteUnroutedToReady(id: Long) = dao.promoteUnroutedToReady(id, clock())

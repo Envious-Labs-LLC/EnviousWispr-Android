@@ -78,7 +78,12 @@ class DeterministicMacParityTest {
                     val row = Json.parseToJsonElement(line).jsonObject
                     val input = row.getValue("input").jsonPrimitive.content
                     val expected = row.getValue("expected").jsonPrimitive.content
-                    val language = if (row.getValue("language").jsonPrimitive.content == "neutral") CleanupLanguage.Known("de") else CleanupLanguage.Unknown
+                    val langCode = row.getValue("language").jsonPrimitive.content
+                    val language = when (langCode) {
+                        "neutral" -> CleanupLanguage.Known("fi")
+                        "en" -> CleanupLanguage.Unknown
+                        else -> CleanupLanguage.Known(langCode)
+                    }
                     val punctuation = row["punctuation"]?.jsonPrimitive?.content == "true"
                     val actual = DeterministicCleanup.apply(input, CleanupOptions(false, false, punctuation), language).text
                     if (actual != expected) failures += "${row["source"]}: [$input] expected [$expected], got [$actual]"

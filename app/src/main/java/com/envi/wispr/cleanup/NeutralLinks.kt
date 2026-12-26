@@ -14,6 +14,7 @@ internal object NeutralLinks {
         Words(listOf("punto"), listOf("barra obliqua", "barra"), listOf("due punti"), query = listOf("punto interrogativo")),
     )
     private fun phrases(values: Collection<String>) = SpokenIdentifiers.alt(values)
+    val allSlashWords: List<String> = rows.flatMap { it.slash }
     private val queryWords = listOf("point d'interrogation", "signo de interrogación", "signo de interrogacion", "znak zapytania", "vraagteken", "question mark") + rows.flatMap { it.query }
     private val label = "[\\p{L}\\p{N}][\\p{L}\\p{M}\\p{N}_-]*(?<![_-])"
     private val www = "(?:www|w\\s+w\\s+w|wu\\s+wu\\s+wu|uve\\s+doble\\s+uve\\s+doble\\s+uve\\s+doble|triple\\s+w|we\\s+we\\s+we|вэ\\s+вэ\\s+вэ|dáblio\\s+dáblio\\s+dáblio|vu\\s+vu\\s+vu)"
@@ -70,9 +71,10 @@ internal object NeutralLinks {
         if (!cleaningRegex("\\s+(?:${phrases(row.dot)})\\s+", RegexOption.IGNORE_CASE).containsMatchIn(raw) || cleaningRegex("^$www", RegexOption.IGNORE_CASE).containsMatchIn(raw) || cleaningRegex("^localhost(?:\\s+(?:${phrases(row.colon)})\\s+\\d{1,5})?$", RegexOption.IGNORE_CASE).matches(raw)) return true
         return raw.split(cleaningRegex(separator(row), RegexOption.IGNORE_CASE)).last().lowercase() !in setOf("ai", "app", "xyz")
     }
-    fun normalize(input: String): String {
+
+    /** Schemes run before lost-at-sign so spoken URLs keep their hosts intact. */
+    fun normalizeSchemes(input: String): String {
         var text = input
-        // Schemes precede paths/WWW/ports, so a refused prefix cannot license a tail conversion.
         for (row in rows) {
             val re = cleaningRegex("(?<![\\p{L}\\p{N}])(?<protocol>https?)(?:\\s+(?:${phrases(row.colon)})\\s+${slash(row)}\\s+${slash(row)}\\s+|://\\s*)(?<host>${host(row, false)})(?<path>${path(row)}*)(?![\\p{L}\\p{M}\\p{N}_@-])", RegexOption.IGNORE_CASE)
             text = re.replace(text) { m ->
@@ -84,6 +86,12 @@ internal object NeutralLinks {
                 else m.groups["protocol"]!!.value + "://" + written + pathWords(rawPath, row).joinToString("") { "/$it" }
             }
         }
+        return text
+    }
+
+    /** Paths, spoken `www`, and `localhost` ports run after lost-at-sign. */
+    fun normalizeRest(input: String): String {
+        var text = input
         for (row in rows) {
             val re = cleaningRegex("(?<![\\p{L}\\p{M}\\p{N}_.@/:-])(?<host>${host(row, true)})(?<path>${path(row)}+)(?![\\p{L}\\p{M}\\p{N}_@-])", RegexOption.IGNORE_CASE)
             text = re.replace(text) { m ->
@@ -108,4 +116,6 @@ internal object NeutralLinks {
             if (continues(text, m.range.last + 1) || startsEarlier(text, m.range.first) || value == null || value !in 1..65535) m.value else "${m.groups["host"]!!.value}:${m.groups["port"]!!.value}"
         }
     }
+
+    fun normalize(input: String): String = normalizeRest(normalizeSchemes(input))
 }

@@ -237,10 +237,15 @@ internal object DeterministicCleanup {
      * a diagnostic observer only: it never changes the result, and a throw from it is the caller's problem,
      * caught below like any other family failure.
      */
+    private fun defaultHomeRegion(): String? =
+        Locale.getDefault().country.uppercase(Locale.ROOT)
+            .takeIf { it.length == 2 && it.all { ch -> ch in 'A'..'Z' } }
+
     fun apply(
         raw: String,
         options: CleanupOptions = CleanupOptions(),
         language: CleanupLanguage = CleanupLanguage.Unknown,
+        homeRegion: String? = defaultHomeRegion(),
         trace: (family: String, text: String) -> Unit = NO_TRACE,
     ): CleanupResult {
         if (raw.isBlank()) return CleanupResult("", raw.isNotEmpty(), false)
@@ -329,7 +334,7 @@ internal object DeterministicCleanup {
                     }
                 }
                 if (language is CleanupLanguage.Known) {
-                    value = LanguagePassCatalog.apply(value, language.code)
+                    value = LanguagePassCatalog.apply(value, language.code, homeRegion = homeRegion)
                 }
             }
             if (!TextSafety.isDeterministicSafe(lastGood, value, true)) return CleanupResult(lastGood, lastGood != original, true)

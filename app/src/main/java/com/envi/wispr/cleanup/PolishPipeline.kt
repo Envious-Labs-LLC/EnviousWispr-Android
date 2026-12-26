@@ -38,7 +38,7 @@ internal object PolishPipeline {
         restoreLocalEmoji: Boolean = false,
         model: ((cleanedText: String) -> String?)? = null,
     ): PolishPipelineResult {
-        val cleanup = DeterministicCleanup.apply(rawText, options, language, trace)
+        val cleanup = DeterministicCleanup.apply(rawText, options, language, trace = trace)
         val cleaned = cleanup.text
         val languageCode = (language as? CleanupLanguage.Known)?.code
         val spokenFinal = cleanup.spokenFinalFullStop

@@ -2326,13 +2326,13 @@ def open_settings(dismiss_onboarding=False):
 
 
 def _dictation(what):
-    """Send start / stop / cancel through the ONE door adb can reach.
+    """Send stop / cancel through the ONE shell-authenticated door adb can reach.
 
-    `DictationSessionService` is NOT exported, so `am start-service` at it is refused
-    ("Permission Denial: ... not exported"). `VoiceInputActivity` IS exported and is the Samsung
-    side-button trampoline: it reads `stop`, `cancel` and `toggle` boolean extras and forwards the
-    matching command to the service. So this is not a back door, it is the same door the side button
-    uses. Measured 2026-09-06 against `VoiceInputActivity.kt` and the manifest.
+    `VoiceInputActivity` is exported strictly for `ACTION_ASSIST` and ignores all extras (F-02), while
+    `InternalVoiceLauncherActivity` and `DictationSessionService` are non-exported. `DeveloperLogProvider`
+    (`content://com.envi.wispr.devlog`) ships in both debug and Play release builds and enforces both
+    `android.permission.DUMP` and `Binder.getCallingUid() == Process.SHELL_UID` on every call (#378 D10),
+    exposing only `stopDictation` and `cancelDictation` (never start/toggle).
     """
     # STARTING A TAKE IS NOT AVAILABLE HERE, and that is a deletion rather than a guard.
     #
@@ -2344,9 +2344,9 @@ def _dictation(what):
     # thing that can begin one.
     if what not in ("stop", "cancel"):
         raise Blocked("a take is started only by `open_recorder()`, which owns ending it")
-    flag = {"stop": "--ez stop true", "cancel": "--ez cancel true"}[what]
-    remote, out = _adb(f"am start -n {shlex.quote(RECORDER_ACTIVITY)} {flag}".strip(), check=False)
-    if remote != 0 or "Error" in out:
+    method = {"stop": "stopDictation", "cancel": "cancelDictation"}[what]
+    remote, out = _adb(f"content call --uri {shlex.quote(DEVLOG_URI)} --method {method}", check=False)
+    if remote != 0 or "Error" in out or "Exception" in out:
         detail = out.strip().splitlines()[-1] if out.strip() else "no message"
         raise Blocked(f"the recorder would not accept {what!r}: {detail}")
     time.sleep(1.5)
@@ -2441,7 +2441,7 @@ def toggle_dictation():
     would make the toggle START one; `_press_launcher` compares the identity of the newest capture
     `recording_start` line before and after, and cancels a take identified as new before raising.
     """
-    _press_launcher("toggle", "")
+    _press_launcher("toggle", "-a android.intent.action.ASSIST")
 
 
 def _newest_recording_start():
@@ -2473,7 +2473,8 @@ def _press_launcher(what, flag, deadline_s=3.0):
     if newest_before is None:
         raise Blocked("the log holds no recording_start line for the live take, so a new take could not be "
                       "told from it; not pressing")
-    remote, out = _adb(f"am start -n {shlex.quote(RECORDER_ACTIVITY)} {flag}".strip(), check=False)
+    cmd = f"am start {flag} -n {shlex.quote(RECORDER_ACTIVITY)}" if flag else f"am start -n {shlex.quote(RECORDER_ACTIVITY)}"
+    remote, out = _adb(cmd.strip(), check=False)
     if remote != 0 or "Error" in out:
         detail = out.strip().splitlines()[-1] if out.strip() else "no message"
         raise Blocked(f"the recorder would not accept the {what}: {detail}")
@@ -2670,7 +2671,7 @@ def open_recorder(verify=True):
         # for: the take runs and the book forgets it. An uncertain start keeps its debt.
         if _recording_is_off():
             raise Blocked(RECORDING_IS_OFF)
-        remote, out = _adb(f"am start -n {shlex.quote(RECORDER_ACTIVITY)}", check=False)
+        remote, out = _adb(f"am start -a android.intent.action.ASSIST -n {shlex.quote(RECORDER_ACTIVITY)}", check=False)
         if remote != 0 or "Error" in out:
             detail = out.strip().splitlines()[-1] if out.strip() else "no message"
             raise Blocked(f"the recorder would not start: {detail}")

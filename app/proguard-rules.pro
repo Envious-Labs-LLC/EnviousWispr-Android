@@ -259,6 +259,8 @@
 -keep class com.envi.wispr.ui.DemoPalette { *; }
 -keep class com.envi.wispr.ui.ForegroundPlatform { *; }
 -keep class com.envi.wispr.ui.ForegroundPromotion { *; }
+-keep class com.envi.wispr.ui.InternalVoiceLauncherActivity { *; }
+-keep class com.envi.wispr.ui.InternalVoiceLauncherActivity$Companion { *; }
 -keep class com.envi.wispr.ui.OnboardingDemoKt { *; }
 -keep class com.envi.wispr.ui.OnboardingLipsKt { *; }
 -keep class com.envi.wispr.ui.OnboardingScreenKt { *; }
@@ -283,6 +285,7 @@
 -keep class com.envi.wispr.ui.SettingsSearchSheetKt { *; }
 -keep class com.envi.wispr.ui.SettingsSearchTarget { *; }
 -keep class com.envi.wispr.ui.SettingsSearchTarget$* { *; }
+-keep class com.envi.wispr.ui.VoiceInputActivity { *; }
 -keep class com.envi.wispr.ui.theme.EnviousWisprThemeKt { *; }
 -keep class com.envi.wispr.vocabulary.BlockedLearnedFix { *; }
 -keep class com.envi.wispr.vocabulary.BuiltinVocabulary { *; }

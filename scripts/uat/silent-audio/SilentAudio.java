@@ -11,8 +11,8 @@ public final class SilentAudio {
     static void cancelTake() {
         if (!takeOwed.getAndSet(false)) return;
         try {
-            new ProcessBuilder("am", "start", "-n", "com.envi.wispr/.ui.VoiceInputActivity",
-                "--ez", "cancel", "true").start().waitFor();
+            new ProcessBuilder("content", "call", "--uri", "content://com.envi.wispr.devlog",
+                "--method", "cancelDictation").start().waitFor();
         } catch (Exception e) { System.err.println("CANCEL_FAILED " + e); }
     }
     static Object call(Object o, String name, Class<?>[] types, Object... args) throws Exception {

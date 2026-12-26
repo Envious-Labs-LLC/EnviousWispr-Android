@@ -1636,7 +1636,7 @@ def _run_all_tests():
     starts = []
 
     def take_adb(command, timeout=60, check=True, serial=None):
-        if command.startswith("am start -n") and "VoiceInputActivity" in command and "--ez" not in command:
+        if command.startswith("am start -a android.intent.action.ASSIST -n") and "VoiceInputActivity" in command and "--ez" not in command:
             starts.append(command)
             return 0, "Starting: Intent\n"
         if "isKeyguardShowing" in command:
@@ -1982,9 +1982,9 @@ def _run_all_tests():
         got = re.match(r"settings get system (\w+)", command)
         if got:
             return 0, store.get(got.group(1), "null") + "\n"
-        if "VoiceInputActivity" in command and "cancel" in command:
+        if "content call" in command and "devlog" in command and "cancelDictation" in command:
             store["take"] = "stopped"
-            return 0, ""
+            return 0, "Result: Bundle[{dispatched=true}]\n"
         if command.startswith("am force-stop"):
             store["take"] = "stopped"
             return 0, ""
@@ -2288,10 +2288,11 @@ def _run_all_tests():
     eyes._adb = lambda command, timeout=60, check=True, serial=None: (world["presses"].append(command), (0, ""))[1]
     eyes._dictation = lambda what: world["cancels"].append(what)
     eyes._STATE["serial"] = "fixture"
-    # 1. no new start: the newest line is unchanged through the deadline
-    eyes._press_launcher("toggle", "", deadline_s=1.0)
-    check("a press that began no take returns quietly and cancels nothing",
-          len(world["presses"]) == 1 and world["cancels"] == [], (world["presses"], world["cancels"]))
+    # 1. no new start: the newest line is unchanged through the deadline (and toggle_dictation sends ACTION_ASSIST)
+    eyes.toggle_dictation()
+    check("a press that began no take returns quietly, sends ACTION_ASSIST, and cancels nothing",
+          len(world["presses"]) == 1 and "-a android.intent.action.ASSIST" in world["presses"][0] and world["cancels"] == [],
+          (world["presses"], world["cancels"]))
     # 2. a new start after the press: a different newest line, cancelled and refused
     world["presses"].clear()
     def press_and_start(command, timeout=60, check=True, serial=None):

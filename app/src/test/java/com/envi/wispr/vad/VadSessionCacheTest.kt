@@ -228,7 +228,9 @@ class VadSessionCacheTest {
         assertTrue("service holds process-wide VadSessionCache", source.contains("private val sessionCache = VadSessionCache<SileroVadSession>()"))
         assertTrue("startTake acquires through sessionCache", source.contains("sessionCache.acquire("))
         assertTrue("finish parks healthy session instead of closing OrtSession", source.contains("guarded(Unit, \"finish\") { parkSessionLocked() }"))
-        assertTrue("processBlock evicts session on failure", source.contains("discardSessionLocked()"))
-        assertTrue("critical memory trim clears idle cached session", source.contains("sessionCache.clear()"))
+        assertTrue("processBlock evicts session on failure or bad block", source.contains("discardSessionLocked()"))
+        assertTrue("service exposes process-wide idle cache clear", source.contains("internal fun clearIdleCache() = sessionCache.clear()"))
+        val app = File("src/main/java/com/envi/wispr/models/ModelBootstrapApplication.kt").readText()
+        assertTrue("Application.onTrimMemory clears idle :vad cache on critical trim", app.contains("SilenceVadService.clearIdleCache()"))
     }
 }

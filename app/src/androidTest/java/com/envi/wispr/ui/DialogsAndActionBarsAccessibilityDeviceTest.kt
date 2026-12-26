@@ -28,6 +28,7 @@ import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.StateRestorationTester
@@ -38,6 +39,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.envi.wispr.asr.SpeechEngine
@@ -82,8 +84,39 @@ class DialogsAndActionBarsAccessibilityDeviceTest {
         return results.first()
     }
 
-    private fun assertAllWordsIntact(label: String, layout: TextLayoutResult) {
-        assertFalse("Expected zero visual overflow for '$label'", layout.hasVisualOverflow)
+    private fun displayedNode(
+        matcher: SemanticsMatcher,
+        useUnmergedTree: Boolean = false,
+    ): SemanticsNodeInteraction {
+        val all = compose.onAllNodes(matcher, useUnmergedTree = useUnmergedTree)
+        val count = all.fetchSemanticsNodes().size
+        val visible = (0 until count).map { all[it] }.filter { it.isDisplayed() }
+        assertEquals(
+            "Expected 1 displayed node for ${matcher.description}, found ${visible.size} of $count",
+            1,
+            visible.size,
+        )
+        return visible.single()
+    }
+
+    private fun assertButtonTextIntact(
+        label: String,
+        buttonNode: SemanticsNodeInteraction,
+        textNode: SemanticsNodeInteraction,
+        minHeightDp: Dp = 48.dp,
+    ) {
+        val layout = textNode.textLayout()
+        assertFalse("Expected zero vertical overflow for '$label'", layout.didOverflowHeight)
+        val lineRights = (0 until layout.lineCount).map { layout.getLineRight(it) }
+        assertTrue(
+            "Expected rendered lines within Text width (${layout.size.width}) for '$label', lineRights=$lineRights",
+            lineRights.all { it <= layout.size.width + 1f },
+        )
+        assertEquals(
+            "Expected entire '$label' without ellipsis or truncation",
+            label.length,
+            layout.getLineEnd(layout.lineCount - 1),
+        )
         val renderedLines = (0 until layout.lineCount).map { line ->
             label.substring(layout.getLineStart(line), layout.getLineEnd(line)).trim()
         }
@@ -91,6 +124,17 @@ class DialogsAndActionBarsAccessibilityDeviceTest {
             "Expected '$label' without mid-word split, lines=$renderedLines",
             label.split(' ').filter { it.isNotEmpty() },
             renderedLines.flatMap { it.split(' ') }.filter { it.isNotEmpty() },
+        )
+        val buttonBounds = buttonNode.fetchSemanticsNode().boundsInRoot
+        val textBounds = textNode.fetchSemanticsNode().boundsInRoot
+        val heightDp = with(compose.density) { buttonBounds.height.toDp() }
+        assertTrue("Expected button '$label' >= $minHeightDp, got $heightDp", heightDp >= minHeightDp)
+        assertTrue(
+            "Expected '$label' text bounds $textBounds inside button bounds $buttonBounds",
+            textBounds.left >= buttonBounds.left - 1f &&
+                textBounds.right <= buttonBounds.right + 1f &&
+                textBounds.top >= buttonBounds.top - 1f &&
+                textBounds.bottom <= buttonBounds.bottom + 1f,
         )
     }
 
@@ -162,12 +206,24 @@ class DialogsAndActionBarsAccessibilityDeviceTest {
             }
         }
 
+        for (label in listOf("Import", "Export")) {
+            val buttonNode = compose.onNode(hasText(label) and hasClickAction() and !hasAnyAncestor(isDialog()))
+                .performScrollTo()
+                .assertIsDisplayed()
+            val textNode = compose.onNode(hasText(label) and !hasAnyAncestor(isDialog()), useUnmergedTree = true)
+                .assertIsDisplayed()
+            assertButtonTextIntact(label, buttonNode, textNode)
+        }
+
         compose.onNode(hasScrollAction() and hasAnyAncestor(isDialog())).assertExists()
         for (label in listOf("Auto", "List", "CSV")) {
             val chip = compose.onNode(hasText(label) and isSelectable() and hasAnyAncestor(isDialog()))
                 .performScrollTo()
                 .assertIsDisplayed()
             if (label == "CSV") chip.assertIsSelected()
+            val chipText = compose.onNode(hasText(label) and hasAnyAncestor(isDialog()), useUnmergedTree = true)
+                .assertIsDisplayed()
+            assertButtonTextIntact(label, chip, chipText, minHeightDp = 32.dp)
         }
 
         compose.runOnIdle {
@@ -242,10 +298,8 @@ class DialogsAndActionBarsAccessibilityDeviceTest {
             val buttonNode = compose.onNode(hasText(label) and hasClickAction())
                 .performScrollTo()
                 .assertIsDisplayed()
-            val heightDp = with(compose.density) { buttonNode.fetchSemanticsNode().boundsInRoot.height.toDp() }
-            assertTrue("Expected History action '$label' >= 48.dp, got $heightDp", heightDp >= 48.dp)
             val textNode = compose.onNodeWithText(label, useUnmergedTree = true).assertIsDisplayed()
-            assertAllWordsIntact(label, textNode.textLayout())
+            assertButtonTextIntact(label, buttonNode, textNode)
         }
 
         compose.onNode(hasText("Delete") and hasClickAction()).performScrollTo().performClick()
@@ -270,24 +324,30 @@ class DialogsAndActionBarsAccessibilityDeviceTest {
     fun howItWorksAndSnippetsPageWrapActionAndTemplateBarsAt200PercentScale() {
         compose.setContent {
             val base = LocalDensity.current
-            CompositionLocalProvider(LocalDensity provides Density(base.density, 2.0f)) {
+            CompositionLocalProvider(
+                LocalDensity provides Density(base.density, 2.0f),
+                LocalReducedMotionOverride provides true,
+            ) {
                 EnviousWisprTheme {
                     HowItWorksCards(engine = SpeechEngine.COHERE_SMALL, onDismiss = {})
                 }
             }
         }
 
-        compose.onNodeWithText("Next").performScrollTo().performClick()
+        displayedNode(hasText("Next") and hasClickAction() and hasAnyAncestor(isDialog())).performClick()
+        compose.waitUntil(5_000) {
+            val allBack = compose.onAllNodes(hasText("Back") and hasClickAction() and hasAnyAncestor(isDialog()))
+            val count = allBack.fetchSemanticsNodes().size
+            (0 until count).count { allBack[it].isDisplayed() } == 1
+        }
         compose.waitForIdle()
         for (label in listOf("Got it", "Back", "Next")) {
-            val buttonNode = compose.onNode(hasText(label) and hasClickAction() and hasAnyAncestor(isDialog()))
-                .performScrollTo()
-                .assertIsDisplayed()
-            val heightDp = with(compose.density) { buttonNode.fetchSemanticsNode().boundsInRoot.height.toDp() }
-            assertTrue("Expected HowItWorks action '$label' >= 48.dp, got $heightDp", heightDp >= 48.dp)
-            val textNode = compose.onNode(hasText(label) and hasAnyAncestor(isDialog()), useUnmergedTree = true)
-                .assertIsDisplayed()
-            assertAllWordsIntact(label, textNode.textLayout())
+            val buttonNode = displayedNode(hasText(label) and hasClickAction() and hasAnyAncestor(isDialog()))
+            val textNode = displayedNode(
+                hasText(label) and hasAnyAncestor(isDialog()),
+                useUnmergedTree = true,
+            )
+            assertButtonTextIntact(label, buttonNode, textNode)
         }
     }
 
@@ -318,10 +378,12 @@ class DialogsAndActionBarsAccessibilityDeviceTest {
         addButton.performClick()
         compose.waitForIdle()
         for (label in listOf("Today's date", "Time now")) {
-            val node = compose.onNode(hasText(label) and hasAnyAncestor(isDialog()), useUnmergedTree = true)
+            val buttonNode = compose.onNode(hasText(label) and hasClickAction() and hasAnyAncestor(isDialog()))
                 .performScrollTo()
                 .assertIsDisplayed()
-            assertAllWordsIntact(label, node.textLayout())
+            val textNode = compose.onNode(hasText(label) and hasAnyAncestor(isDialog()), useUnmergedTree = true)
+                .assertIsDisplayed()
+            assertButtonTextIntact(label, buttonNode, textNode)
         }
     }
 

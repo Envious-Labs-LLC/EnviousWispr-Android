@@ -177,6 +177,7 @@ internal class DictationSessionCoordinator(
     private var learnedWarmupJob: kotlinx.coroutines.Job? = null
     private var learnedUseRoute: LearnedUseRoute? = null
     @Volatile private var captureClosedSafely = true
+    @Volatile private var captureClosedReported = false
     private var endingFailureLine: String? = null
 
     /** The take's peak loudness, read ONCE at stop like the device label; null when it could not be read. */
@@ -703,13 +704,7 @@ internal class DictationSessionCoordinator(
             SessionState.PROCESSING -> when (speechWait.bindingDied()) {
                 SpeechWait.Loss.WAITING -> log.log("Speech service binding died before speech request was armed")
                 SpeechWait.Loss.RETRYING -> Unit
-                SpeechWait.Loss.EXHAUSTED -> {
-                    capturedAudio.delete(speechAudioPath)
-                    if (take.arbiter.commitNow(TerminalReason.ASR_PROCESS_DIED)) {
-                        take.history.markStatus(TranscriptEntity.STATUS_ASR_ERROR, insertionResult = "asr_error")
-                        endAsFailure(TerminalReason.ASR_PROCESS_DIED)
-                    }
-                }
+                SpeechWait.Loss.EXHAUSTED -> failSpeechExhausted()
                 SpeechWait.Loss.FINISHED -> log.log("Speech service binding died after transcript received; polish continues")
             }
             SessionState.IDLE, SessionState.CANCELLING, SessionState.FINISHING, SessionState.ERROR -> Unit
@@ -721,13 +716,7 @@ internal class DictationSessionCoordinator(
         when (speechWait.disconnected(attempt)) {
             SpeechWait.Loss.WAITING -> Unit
             SpeechWait.Loss.RETRYING -> log.log("Speech request interrupted; waiting for one reconnect attempt")
-            SpeechWait.Loss.EXHAUSTED -> {
-                capturedAudio.delete(speechAudioPath)
-                if (take.arbiter.commitNow(TerminalReason.ASR_PROCESS_DIED)) {
-                    take.history.markStatus(TranscriptEntity.STATUS_ASR_ERROR, insertionResult = "asr_error")
-                    endAsFailure(TerminalReason.ASR_PROCESS_DIED)
-                }
-            }
+            SpeechWait.Loss.EXHAUSTED -> failSpeechExhausted()
             SpeechWait.Loss.FINISHED -> {
                 if (attempt != null) {
                     log.log("Late speech Binder loss ignored")
@@ -737,6 +726,14 @@ internal class DictationSessionCoordinator(
                     log.log("Speech service disconnected after transcript received; polish continues")
                 }
             }
+        }
+    }
+
+    private fun failSpeechExhausted() {
+        capturedAudio.delete(speechAudioPath)
+        if (take.arbiter.commitNow(TerminalReason.ASR_PROCESS_DIED)) {
+            take.history.markStatus(TranscriptEntity.STATUS_ASR_ERROR, insertionResult = "asr_error")
+            endAsFailure(TerminalReason.ASR_PROCESS_DIED)
         }
     }
 
@@ -770,6 +767,7 @@ internal class DictationSessionCoordinator(
             // the take's answer belongs to the next take (#193).
             val preferences = sessionPreferences
             captureClosedSafely = false
+            captureClosedReported = false
             captureStarted = capture.start(preferences)
             if (!captureStarted) captureClosedSafely = true
         } catch (error: Exception) {
@@ -793,6 +791,7 @@ internal class DictationSessionCoordinator(
             is CaptureEvent.Tick -> onTakeTick(event.elapsedMs)
             is CaptureEvent.SilenceStatus -> publishSilenceNoticeIfNeeded(event.status)
             is CaptureEvent.Closed -> {
+                captureClosedReported = true
                 captureClosedSafely = event.resourcesClosed
                 take.log.log("Sound capture closure confirmed=${event.resourcesClosed}")
                 soundCue.captureClosed(event.resourcesClosed)
@@ -835,7 +834,6 @@ internal class DictationSessionCoordinator(
         pendingCancel?.let { cancel ->
             pendingCancel = null
             if (take.arbiter.commit(cancel, TerminalReason.CAPTURE_CLOSE_UNSAFE_ON_CANCEL)) {
-                pipeline.stopAudioService()
                 take.history.discard()
                 endAsFailure(TerminalReason.CAPTURE_CLOSE_UNSAFE_ON_CANCEL)
             }
@@ -933,6 +931,13 @@ internal class DictationSessionCoordinator(
             SessionState.PROCESSING -> continueAfterEnding(ending)
             SessionState.CANCELLING -> pendingCancel?.let { cancel ->
                 pendingCancel = null
+                // A refused start (`publishStartRefused`) sends no-file `TERMINAL_REASON_NONE` without a prior
+                // `Closed` event because no capture loop started; if `:audio` DID report `Closed(false)`, keep it.
+                if (!captureClosedReported && ending.terminalReason == AudioCaptureService.TERMINAL_REASON_NONE &&
+                    ending.audioFilePath == null
+                ) {
+                    captureClosedSafely = true
+                }
                 commitCancelledTake(cancel, pendingCancelReason, ending.audioFilePath) {
                     capture.finishTakeOrStop()
                 }

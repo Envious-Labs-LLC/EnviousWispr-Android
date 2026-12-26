@@ -719,6 +719,16 @@ internal class DictationSessionRig {
             push { it.onSilenceStatus(takeId, status) }
         }
 
+        /** Emits a refused-start ending matching `AudioCaptureService.publishStartRefused` (optionally preceded by `Closed`). */
+        fun emitStartRefused(failure: Int, closed: Boolean? = null) {
+            if (!ended.compareAndSet(false, true)) return
+            val takeId = currentTakeId
+            push {
+                if (closed != null) it.onCaptureClosed(takeId, closed)
+                it.onEnded(TakeEnding(takeId, AudioCaptureService.TERMINAL_REASON_NONE, failure, null, AudioCaptureService.SILENCE_STATUS_DISABLED, 0f, ""))
+            }
+        }
+
         private fun publishEnding(reason: Int) {
             if (!ended.compareAndSet(false, true)) return
             val takeId = currentTakeId

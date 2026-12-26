@@ -1788,6 +1788,74 @@ class DictationSessionCoordinatorTest {
         }
     }
 
+    /** Product Outcome (F-03 / Codex R1 P2): cancelling while capture listener registration is in flight settles cleanly without waiting for the 3 s silence bound or showing a capture-close error. */
+    @Test
+    fun cancelDuringStartupWhileListenerIsRegisteringCompletesCleanlyWithoutCaptureCloseError() {
+        val gate = CountDownLatch(1)
+        rig.capture.registrationGate = gate
+        val coordinator = rig.coordinator()
+        coordinator.onCreated()
+        rig.command(coordinator, DictationSessionService.ACTION_START)
+        rig.capture.awaitRegistering()
+
+        rig.command(coordinator, DictationSessionService.ACTION_CANCEL)
+        gate.countDown()
+
+        assertEquals(TerminalReason.CANCELLED_STARTING, rig.endings.awaitOne())
+        rig.host.awaitStopped()
+        assertTrue("startCaptureForTake never ran: ${rig.capture.events}", rig.capture.events.none { it == "start" })
+        assertTrue("no false capture close toast: ${rig.host.events}", rig.host.events.none { it.startsWith("toast:") })
+        assertTrue(rig.host.events.contains("vibrate:SESSION_CANCELED"))
+        assertEquals("phase:IDLE", rig.host.events.last { it.startsWith("phase:") })
+        assertTrue(rig.dao.rows.isEmpty())
+    }
+
+    /** Product Outcome (F-03 / Codex R1 P2): cancelling during startup when `:audio` emits a no-file refused-start ending without `Closed` commits CANCELLED_STARTING without a false capture-close error. */
+    @Test
+    fun cancelDuringStartupWithRefusedStartWithoutClosedEventCompletesCleanlyWithoutCaptureCloseError() {
+        val startReturn = CountDownLatch(1)
+        rig.capture.liveStateAfterStart = AudioCaptureService.LIVE_WAITING
+        rig.capture.startReturnGate = startReturn
+        val coordinator = rig.coordinator()
+        coordinator.onCreated()
+        rig.command(coordinator, DictationSessionService.ACTION_START)
+        rig.capture.awaitStarted()
+
+        // Cancel transitions to CANCELLING while startReturnGate keeps capture.stop queued behind start.
+        rig.command(coordinator, DictationSessionService.ACTION_CANCEL)
+        rig.capture.emitStartRefused(AudioCaptureService.START_FAILURE_NO_INPUT_DEVICE, closed = null)
+        startReturn.countDown()
+
+        assertEquals(TerminalReason.CANCELLED_STARTING, rig.endings.awaitOne())
+        rig.host.awaitStopped()
+        assertTrue("no false capture close toast: ${rig.host.events}", rig.host.events.none { it.startsWith("toast:") })
+        assertTrue(rig.host.events.contains("vibrate:SESSION_CANCELED"))
+        assertEquals("phase:IDLE", rig.host.events.last { it.startsWith("phase:") })
+        assertTrue(rig.dao.rows.isEmpty())
+    }
+
+    /** Product Outcome (F-03 / Codex R1 P2): cancelling during startup when `:audio` reports `Closed(false)` before a refused-start ending still reports CAPTURE_CLOSE_UNSAFE_ON_CANCEL. */
+    @Test
+    fun cancelDuringStartupWithRefusedStartAndUnsafeClosedReportsCaptureCloseFailure() {
+        val startReturn = CountDownLatch(1)
+        rig.capture.liveStateAfterStart = AudioCaptureService.LIVE_WAITING
+        rig.capture.startReturnGate = startReturn
+        val coordinator = rig.coordinator()
+        coordinator.onCreated()
+        rig.command(coordinator, DictationSessionService.ACTION_START)
+        rig.capture.awaitStarted()
+
+        rig.command(coordinator, DictationSessionService.ACTION_CANCEL)
+        rig.capture.emitStartRefused(AudioCaptureService.START_FAILURE_OTHER, closed = false)
+        startReturn.countDown()
+
+        assertEquals(TerminalReason.CAPTURE_CLOSE_UNSAFE_ON_CANCEL, rig.endings.awaitOne())
+        rig.host.awaitStopped()
+        assertTrue(rig.host.events.contains("toast:Audio capture did not finish safely. Try again."))
+        assertTrue("no false cancel haptic on unsafe close", rig.host.events.none { it == "vibrate:SESSION_CANCELED" })
+        assertTrue(rig.dao.rows.isEmpty())
+    }
+
     // ---- F-04 (audio): terminal audio loss fails Stop/Cancel immediately, preserves post-Ended delivery ----
 
     /** Product Outcome (F-04): terminal audio loss while waiting for Ended after Stop fails immediately before silence timer. */

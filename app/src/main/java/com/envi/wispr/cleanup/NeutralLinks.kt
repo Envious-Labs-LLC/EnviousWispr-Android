@@ -20,9 +20,9 @@ internal object NeutralLinks {
     private val www = "(?:www|w\\s+w\\s+w|wu\\s+wu\\s+wu|uve\\s+doble\\s+uve\\s+doble\\s+uve\\s+doble|triple\\s+w|we\\s+we\\s+we|вэ\\s+вэ\\s+вэ|dáblio\\s+dáblio\\s+dáblio|vu\\s+vu\\s+vu)"
     private val endings = setOf("com", "org", "io", "co", "dev", "me", "net", "edu", "gov", "ai", "app", "xyz", "br", "it", "ру") + CleanupReferenceTables.countryCodeTLDs
     private val writtenUrlTlds = phrases(endings + CleanupReferenceTables.joinedAddressEndings)
-    private val urlTokenTail = "[^\\s<>()\\[\\]{}\"'\\u00AB\\u00BB\\u201E\\u201C\\u201D\\u2019]"
+    private val urlTokenTail = "[^\\s<>\"\\u00AB\\u00BB\\u201E\\u201C\\u201D\\u2019]"
     private val writtenUrlPattern = cleaningRegex(
-        "(?:https?://|mailto:)$urlTokenTail+|(?<![\\p{L}\\p{M}\\p{N}_.@/:-])www\\.(?:[\\p{L}\\p{N}-]+\\.)+[\\p{L}]{2,}(?:[/?#]$urlTokenTail*)?|(?<![\\p{L}\\p{M}\\p{N}_.@/:-])(?:[\\p{L}\\p{N}](?:[\\p{L}\\p{M}\\p{N}-]*[\\p{L}\\p{N}])?\\.)+(?:$writtenUrlTlds)[/?#]$urlTokenTail*",
+        "(?:https?://|mailto:)$urlTokenTail+|(?<![\\p{L}\\p{M}\\p{N}_.@/:-])www\\.(?:[\\p{L}\\p{N}-]+\\.)+[\\p{L}]{2,}(?::\\d{1,5})?(?:[/?#]$urlTokenTail*)?|(?<![\\p{L}\\p{M}\\p{N}_.@/:-])(?:[\\p{L}\\p{N}](?:[\\p{L}\\p{M}\\p{N}-]*[\\p{L}\\p{N}])?\\.)+(?:$writtenUrlTlds)(?::\\d{1,5})?[/?#]$urlTokenTail*",
         RegexOption.IGNORE_CASE,
     )
     private val dashWords = CleanupReferenceTables.neutralDashWords
@@ -35,10 +35,20 @@ internal object NeutralLinks {
     fun continues(text: String, end: Int): Boolean = continuation.containsMatchIn(text.substring(end, minOf(text.length, end + 96)))
     fun startsEarlier(text: String, start: Int): Boolean = earlier.containsMatchIn(text.substring(maxOf(0, start - 48), start))
 
-    /** Full written URL spans (schemes, `www.`, or scheme-less hosts with path/query/fragment). */
+    /** Full written URL spans (schemes, IPv6, `www.`, or scheme-less hosts with optional port and path/query/fragment). */
     fun writtenUrlSpans(text: String): List<IntRange> = writtenUrlPattern.findAll(text).mapNotNull { match ->
         var end = match.range.last
-        while (end >= match.range.first && text[end] in ".,;:!?") end--
+        while (end >= match.range.first) {
+            val ch = text[end]
+            val slice = text.substring(match.range.first, end + 1)
+            when {
+                ch in ".,;:!?'\"" -> end--
+                ch == ')' && slice.count { it == ')' } > slice.count { it == '(' } -> end--
+                ch == ']' && slice.count { it == ']' } > slice.count { it == '[' } -> end--
+                ch == '}' && slice.count { it == '}' } > slice.count { it == '{' } -> end--
+                else -> break
+            }
+        }
         if (end >= match.range.first) match.range.first..end else null
     }.toList()
     internal fun guardedDotAlt(words: Collection<String>): String {

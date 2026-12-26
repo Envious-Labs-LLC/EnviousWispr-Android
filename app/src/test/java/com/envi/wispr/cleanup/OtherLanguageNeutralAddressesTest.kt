@@ -334,6 +334,12 @@ class OtherLanguageNeutralAddressesTest {
         val urls = listOf(
             "Abre https://example.com?redirect=alice.gmail.com",
             "Abre https://example.com?redirect=alice.gmail.com.",
+            "Abre https://example.com/wiki/(alice.gmail.com)",
+            "Abre (https://example.com/wiki/(alice.gmail.com))",
+            "Abre https://example.com/it's/alice.gmail.com",
+            "Abre https://[2001:db8::1]/?redirect=alice.gmail.com",
+            "Abre www.example.com:8443/?redirect=alice.gmail.com",
+            "Abre example.com:8443/?redirect=alice.gmail.com",
             "Abre https://example.com/u/infochiocciolaazienda.it",
             "Abre https://example.com?u=janzavináčseznam.cz",
             "Abre https://example.com?x=info.собака.yandex.ru",

@@ -41,8 +41,9 @@ Detected lanes: `Code` (`app/src/main/java/com/envi/wispr/cleanup/**`, `app/src/
 
 ## 0. TL;DR
 
-Port macOS's other-language deterministic text cleanup (b60e49a3be1d, 2026-12-25) into Android's `cleanup/` package across **three cleanly stacked PRs** (each under 1,200 production lines and 11 prod files, respecting the 20-file / 1,500-prod-line PR guardrail):
-- **PR 1 (`feat/other-language-cleanup-p1`)**: Neutral and other-language email/address parity (ready-dotted "arroba"/"arobase"/"chiocciola"/"apenstaartje"/"собака"/"zavináč", full-name addresses, joined "at"/"ät", lost "@" repair, glued "małpa"/"sobaka"/"zavináč"/"chiocciola") + start-word spoken punctuation for 7 languages (de, fr, es, it, pl, ru, pt, including localized symbols, recognizer-mark absorption, repeated-command merging, Portuguese "escreva-" join, and Casual-mode `spokenFinalFullStop` provenance) + byte-preserving whitespace on non-English takes.
+Port macOS's other-language deterministic text cleanup (b60e49a3be1d, 2026-12-25) into Android's `cleanup/` package across **four cleanly stacked PRs** (each under 1,500 production lines and 14 files, respecting the 20-file / 1,500-prod-line PR guardrail):
+- **PR 1a (`feat/other-language-cleanup-p1`)**: Neutral and other-language email/address parity (ready-dotted "arroba"/"arobase"/"chiocciola"/"apenstaartje"/"собака"/"zavináč", full-name addresses, joined "at"/"ät", lost "@" repair, glued "małpa"/"sobaka"/"zavináč"/"chiocciola") + byte-preserving whitespace on non-English takes.
+- **PR 1b (`feat/other-language-cleanup-p1b`)**: Start-word spoken punctuation for 7 languages (de, fr, es, it, pl, ru, pt, including localized symbols, recognizer-mark absorption, repeated-command merging, Portuguese "escreva-" join, and Casual-mode `spokenFinalFullStop` provenance).
 - **PR 2 (`feat/other-language-cleanup-p2`)**: Shared immutable snapshot/editor/protected-spans foundation (`LanguagePassCatalog` (proposed), `LanguageTextSnapshot` (proposed), `LanguageProtectedSpans` (proposed), `LanguageNumberGrammar` (proposed), `LanguageNumberParser` (proposed)) + `LanguageNumberStylePass` (proposed) (de percent & postcodes) + `LanguageClockIdiomPass` (proposed) (de, nl) + `LanguageHourFirstClockPass` (proposed) (fr, es, it, pt). Unwired `LanguageOrdinalPass` (external) is omitted; ordinal forms stay in `LanguageNumberGrammar` (proposed) only where `LanguageClockIdiomPass` (proposed) checks number continuations.
 - **PR 3 (`feat/other-language-cleanup-p3`)**: Pure-Kotlin `LanguagePhoneMetadata` (proposed) over macOS's exact pinned `phone-number-metadata.json` (proposed) (including domestic trunk-prefix parsing and national `$NP`/`$FG` formatting) + `LanguagePhonePrefixPass` (proposed) (de signed + unsigned + domestic; fr, es, it, pt, nl, pl, sv, uk signed-only).
 
@@ -349,14 +350,14 @@ All production Kotlin paths are under `app/src/main/java/com/envi/wispr/cleanup/
 
 - **Touched:** `app/src/main/java/com/envi/wispr/cleanup/**`, `app/src/main/assets/cleanup/**`, `app/src/test/java/com/envi/wispr/cleanup/**`, `app/src/test/resources/cleanup/**`, and this plan file.
 - **Deliberately NOT touched:** `paste/`, `insertion/`, `vocabulary/`, `ui/`, `settings/`, `polish/`, `audio/`, `asr/`, `recovery/`, `build.gradle.kts`, AIDL interfaces, Room schema.
-- **Rollback:** Revert PR 3, PR 2, and/or PR 1 cleanly in reverse order; no persisted user data, database schema, or preference keys are altered.
+- **Rollback:** Revert PR 3, PR 2, PR 1b, and/or PR 1a cleanly in reverse order; no persisted user data, database schema, or preference keys are altered.
 
 ## 13. Ship criteria specific to THIS change
 
 **Target:** Pass if 0 failures across the refreshed macOS other-language parity suite and full unit-test suite (0 failures, 0 errors, 0 skips) | Verify: `scripts/measure-tests.sh`
 
-- [ ] Spanish/French/Italian/Dutch/Polish/Russian/Czech/German spoken and ready-dotted emails format cleanly while ordinary sentences, websites, and leading/French whitespace stay untouched (PR 1).
-- [ ] Spoken punctuation with default start words works in German, French, Spanish, Italian, Polish, Russian, and Portuguese without touching ordinary prose or stripping Casual-mode spoken final full stops (PR 1).
+- [ ] Spanish/French/Italian/Dutch/Polish/Russian/Czech/German spoken and ready-dotted emails format cleanly while ordinary sentences, websites, and leading/French whitespace stay untouched (PR 1a).
+- [ ] Spoken punctuation with default start words works in German, French, Spanish, Italian, Polish, Russian, and Portuguese without touching ordinary prose or stripping Casual-mode spoken final full stops (PR 1b).
 - [ ] German percent/postcodes, German/Dutch minute-first clock times, and French/Spanish/Italian/Portuguese hour-first clock times format cleanly while durations, counts, and idioms stay untouched (PR 2).
 - [ ] International plus phone numbers in 9 languages and German unsigned/domestic phone numbers (`030 86 0800` → `030 860800` for DE) format cleanly with zero digits added or lost (PR 3).
 

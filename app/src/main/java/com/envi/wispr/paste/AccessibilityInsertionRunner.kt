@@ -55,7 +55,7 @@ internal class AccessibilityInsertionRunner(
      * Android attaches the context, and the recorder reads it only when an ending is recorded (review round 1).
      */
     private val outcomes: InsertionOutcomeRecorder = InsertionOutcomeRecorder.forProcess(service),
-    private val onObservedInsertion: ((String, ObservedInsertion, EditorInputSession.Captured) -> Unit)? = null,
+    private val onObservedInsertion: ((String, ObservedInsertion, EditorInputSession.Captured?, Long) -> Unit)? = null,
 ) {
     internal companion object {
         const val TAG = "PasteService"
@@ -93,6 +93,8 @@ internal class AccessibilityInsertionRunner(
         val recoveryTranscriptId: Long? = null,
         /** True when [recoveryTranscriptId] already carried an uncertain-delivery warning before this retry. */
         val recoveryHadPriorUncertain: Boolean = false,
+        /** Input session generation when this insertion was queued (#602), for opt-out checks on PASTE watches. */
+        val startGeneration: Long = 0L,
         val clipboardOwnershipToken: String = UUID.randomUUID().toString(),
     ) {
         lateinit var attempt: InsertionAttempt
@@ -176,6 +178,7 @@ internal class AccessibilityInsertionRunner(
             takeAcceptedAtMs = acceptedAtMs,
             recoveryTranscriptId = recoveryTranscriptId,
             recoveryHadPriorUncertain = recoveryHadPriorUncertain,
+            startGeneration = inputSession()?.generation ?: 0L,
         )
         // A caller-supplied snapshot is honoured; otherwise the paste route takes its own immediately
         // before the first staging (#141, review round 3).
@@ -284,18 +287,13 @@ internal class AccessibilityInsertionRunner(
                 val observed = attempt.observation
                 val owner = pending.takeId
                 val verifiedSession = pending.commitSession?.takeIf { tick.route == InsertionRoute.COMMIT }
-                if (observed != null && owner != null && verifiedSession != null) {
-                    runCatching { onObservedInsertion?.invoke(owner, observed, verifiedSession) }
+                val skipReason = observationArmSkipReason(tick.route, attempt.evidence, verifiedSession != null, observed != null, attempt.observationRejection)
+                if (skipReason == null && observed != null && owner != null) {
+                    runCatching { onObservedInsertion?.invoke(owner, observed, verifiedSession, pending.startGeneration) }
                         .onFailure { DebugLogger.log("DictionaryEdit", "Arming threw: check=arm_threw type=${it.javaClass.simpleName}", owner) }
                 } else if (onObservedInsertion != null && attempt.captureObservation) {
                     // Content-free: the check that withheld the watch, by the condition the code tested.
-                    val missing = when {
-                        tick.route != InsertionRoute.COMMIT -> "route_not_commit route=${tick.route}"
-                        verifiedSession == null -> "no_verified_commit_session"
-                        observed == null -> "no_observation reason=${attempt.observationRejection ?: "not_attempted"} evidence=${attempt.evidence}"
-                        else -> "no_take_owner"
-                    }
-                    DebugLogger.log("DictionaryEdit", "Not watching: check=$missing", owner)
+                    DebugLogger.log("DictionaryEdit", "Not watching: check=${skipReason ?: "no_take_owner"}", owner)
                 }
                 if (attempt.verification?.join != null) DebugLogger.log(TAG, "Casual mode joined this take to the last one", owner)
                 rememberFullStop(pending)
@@ -869,4 +867,15 @@ internal class AccessibilityInsertionRunner(
             vibrator.vibrate(VibrationEffect.createPredefined(effect))
         }.onFailure { error -> DebugLogger.warn(TAG, "Result haptic unavailable: ${error.javaClass.simpleName}") }
     }
+}
+
+/** Pure observation-arming gate at `Tick.Verified` (#602): COMMIT with session or NODE-verified PASTE. */
+internal fun observationArmSkipReason(
+    route: InsertionRoute, evidence: InsertionAttempt.Evidence,
+    hasCommitSession: Boolean, hasObservation: Boolean, observationRejection: String?,
+): String? = when {
+    route == InsertionRoute.COMMIT && !hasCommitSession -> "no_verified_commit_session"
+    route == InsertionRoute.PASTE && evidence != InsertionAttempt.Evidence.NODE -> "paste_not_node_verified evidence=$evidence"
+    !hasObservation -> "no_observation reason=${observationRejection ?: "not_attempted"} evidence=$evidence"
+    else -> null
 }

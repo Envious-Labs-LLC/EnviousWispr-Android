@@ -105,11 +105,11 @@ class AudioLimbCloseTest {
         val hold = RouteHold({ cleared++ }, { listenerRemoved++ }).also { it.markCommunicationSet(); it.markListenerSet() }
         val route = bluetoothRoute(hold, scheduler) { unregistered++ }
         route.watchSink(stub<AudioManager>(), Handler())
-        route.armDeadline(stub<AudioManager>(), locked = { it() }, stillWaiting = { true }, onRefused = {})
-        assertEquals("the deadline was armed", 1, scheduler.posted.size)
+        route.armDeadline(stub<AudioManager>(), locked = { it() }, stillWaiting = { true }, onWaitingTick = {}, onRefused = {})
+        assertEquals("the deadline and waiting heartbeat were armed", 2, scheduler.posted.size)
         route.close(keepRoute = false)
         route.close(keepRoute = false)
-        assertEquals("the deadline is removed once", 1, scheduler.removed)
+        assertEquals("the deadline and waiting heartbeat are each removed once", 2, scheduler.removed)
         assertEquals("the sink watch is unregistered once", 1, unregistered)
         assertEquals("the communication device is cleared once", 1, cleared)
         assertEquals("the routing listener is removed once", 1, listenerRemoved)

@@ -25,7 +25,7 @@ If the words do not appear in a field, check the clipboard or open **History** t
 
 **Your voice stays on your phone.** Audio capture and on-device speech recognition never leave your device, and local AI polish with **EG-1 Micro** or **S1-mini** runs offline on your phone.
 
-If you connect your own OpenAI, Gemini, or Claude API key for cloud polish, only the selected text and your top saved custom words (which can include names imported from Contacts) go directly to that provider under your key. Automatic usage and crash reports exclude audio, dictated words, entered names, file contents, and API keys. Voluntary feedback sends only your message, optional reply email, and any diagnostics you preview and choose to attach via Sentry.
+If you connect your own OpenAI, Gemini, or Claude API key for cloud polish, only your dictated text and up to 50 saved custom words, along with their aliases (which can include names imported from Contacts), go directly to that provider under your key. Automatic usage and crash reports exclude audio, dictated words, entered names, file contents, and API keys. Voluntary feedback sends only your message, optional reply email, and any diagnostics you preview and choose to attach via Sentry.
 
 See the [Android Privacy Guide](https://enviouswispr.com/help/android-privacy/) and full [Privacy Policy](https://enviouswispr.com/privacy-policy/).
 

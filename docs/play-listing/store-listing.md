@@ -33,7 +33,7 @@ DICTIONARY, SNIPPETS & HISTORY
 Turn on Self-Learning Dictionary to learn spelling corrections you make after dictating, import names from Contacts on your phone, or add custom terms and aliases. Set up spoken Snippets to insert saved text such as signatures or links. Completed dictations are saved locally in History so you can search, copy, or insert them again.
 
 ON YOUR DEVICE, ON YOUR TERMS
-Audio never leaves your phone. Speech recognition and local AI polish run offline on your phone once the required models are downloaded. If you connect your own OpenAI, Anthropic, or Google Gemini API key for cloud polish, selected text and your top saved custom words (including any imported Contact names you saved) go directly to that provider under your key.
+Audio never leaves your phone. Speech recognition and local AI polish run offline on your phone once the required models are downloaded. If you connect your own OpenAI, Anthropic, or Google Gemini API key for cloud polish, your dictated text and up to 50 saved custom words, along with their aliases (including any imported Contact names you saved), go directly to that provider under your key.
 
 EnviousWispr sends limited usage and crash reports to PostHog and Sentry (stored in the United States) using a random installation ID to help find and fix problems. PostHog may derive an approximate city or region from the connection; EnviousWispr never reads your phone's location. Automatic reports exclude audio, dictated words, names you enter, file contents, and API keys. If you send feedback, your chosen message, optional reply email, and any diagnostics you preview and choose to attach are sent to Envious Labs via Sentry.
 

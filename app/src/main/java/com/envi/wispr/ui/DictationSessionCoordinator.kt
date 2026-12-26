@@ -232,6 +232,8 @@ internal class DictationSessionCoordinator(
     @Volatile private var speechAudioPath: String? = null
     /** Set by [destroy]; the owner's surface is never touched from the application queue after it. */
     private val destroyed = AtomicBoolean(false)
+    /** Set by [onForegroundTimeout]; once Android times out an FGS type, never re-promote or re-post its notification. */
+    @Volatile private var foregroundTimedOut = false
     private var lastElapsedSecond = -1
     /**
      * The take's cancel, reserved under [publishLock] and committed when the capture process publishes
@@ -966,7 +968,7 @@ internal class DictationSessionCoordinator(
             surface.showProcessing()
         }
         host.updateSurfacePhase(DictationSurfaceState.Phase.PROCESSING)
-        host.updateProcessingNotification()
+        if (!foregroundTimedOut) host.updateProcessingNotification()
         recordingVibrate(HapticCue.SESSION_TRANSITION)
         take.log.log("Stopping recording and starting transcription")
         return true
@@ -979,7 +981,7 @@ internal class DictationSessionCoordinator(
     private fun continueAfterEnding(ending: TakeEnding) {
         // The closed-file ending arrived: capture no longer needs the microphone foreground type.
         // A named platform refusal returns an explicit degraded outcome and still delivers this take.
-        host.promoteToForeground(processing = true)
+        if (!foregroundTimedOut) host.promoteToForeground(processing = true)
         // Queued behind the draft insert, on main (#356 review round 2): a cancel, disconnect or destroy also runs on
         // main, so its own History write always queues after this one. The id is resolved on the worker (#115).
         take.history.markStatus(TranscriptEntity.STATUS_PROCESSING)
@@ -1571,6 +1573,42 @@ internal class DictationSessionCoordinator(
         log.warn("Initial recording foreground start refused")
         runCatching { notices.sayFailure(requireNotNull(TakeNotices.line(TerminalReason.START_EXCEPTION))) }
         host.stopSelfNow()
+    }
+
+    /**
+     * Android 15+ (`Service.onTimeout`) signalled that a foreground service type reached its time limit.
+     * The Service has already demoted itself out of foreground synchronously before calling here so the
+     * OS will not raise `ForegroundServiceDidNotStopInTimeException`. Preserves active words while
+     * letting non-word-bearing states stop promptly.
+     */
+    fun onForegroundTimeout(fgsType: Int) {
+        foregroundTimedOut = true
+        when (state.get()) {
+            SessionState.RECORDING -> {
+                take.log.warn("Foreground service timed out (fgsType=$fgsType); stopping recording to preserve words")
+                stopAndTranscribe()
+            }
+            SessionState.PROCESSING -> {
+                take.log.warn("Foreground service timed out (fgsType=$fgsType); continuing active take in background")
+            }
+            SessionState.CANCELLING, SessionState.FINISHING -> {
+                log.warn("Foreground service timed out (fgsType=$fgsType) during teardown; awaiting stop")
+            }
+            SessionState.STARTING -> {
+                take.log.warn("Foreground service timed out (fgsType=$fgsType) while starting; stopping service")
+                destroy()
+                host.stopSelfNow()
+            }
+            SessionState.IDLE -> {
+                log.warn("Foreground service timed out (fgsType=$fgsType) while idle; stopping service")
+                state.compareAndSet(SessionState.IDLE, SessionState.ERROR)
+                host.stopSelfNow()
+            }
+            SessionState.ERROR -> {
+                log.warn("Foreground service timed out (fgsType=$fgsType) after error; stopping service")
+                host.stopSelfNow()
+            }
+        }
     }
 
     private fun stopIfIdle() {

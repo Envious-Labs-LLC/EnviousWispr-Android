@@ -69,3 +69,31 @@ private fun retainedForeground(platform: ForegroundPlatform): ForegroundPromotio
     } else {
         ForegroundPromotion.BACKGROUND_CONTINUATION
     }
+
+/**
+ * Handles Android 15+ (`Service.onTimeout(startId, fgsType)`) at the Android service boundary.
+ * Demotes out of foreground synchronously first so the OS will not throw
+ * `ForegroundServiceDidNotStopInTimeException`, then delegates take-level preservation or teardown
+ * to the coordinator (or stops the Service directly if demotion failed or no coordinator exists).
+ */
+internal fun handleSessionForegroundTimeout(
+    startId: Int,
+    fgsType: Int,
+    demoteForeground: () -> Unit,
+    onCoordinatorTimeout: (() -> Unit)?,
+    stopService: () -> Unit,
+) {
+    DebugSessionLog.warn("Session foreground service timed out (startId=$startId, fgsType=$fgsType)")
+    val demoted = try {
+        demoteForeground()
+        true
+    } catch (error: Exception) {
+        DebugSessionLog.warn("Foreground demotion on timeout failed: ${error.javaClass.simpleName}")
+        false
+    }
+    if (!demoted || onCoordinatorTimeout == null) {
+        stopService()
+        return
+    }
+    onCoordinatorTimeout()
+}

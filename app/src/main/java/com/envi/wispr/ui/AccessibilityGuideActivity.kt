@@ -7,8 +7,8 @@ import android.os.Bundle
 import android.provider.Settings
 import android.util.Rational
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -50,6 +50,7 @@ class AccessibilityGuideActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         compact = isInPictureInPictureMode
         DebugLogger.log("AccessibilityGuide", "floating=${FloatingGuideEligibility.allows(this)}")
         phase = GuidePhase.decode(savedInstanceState?.getString(KEY_PHASE))?.let(GuidePhase::restored) ?: GuidePhase.Disclosure
@@ -243,7 +244,6 @@ private fun AccessibilityGuide(entry: AutoPasteAvailability, history: GuideHisto
             while (true) { delay(3400); step = (step + 1) % frames.size }
         }
     }
-    BackHandler(onBack = close)
     if (compact) {
         // The floating copy over Settings (#477). PiP content takes no input: the user drags the box, or taps it for
         // Android's own expand and close controls. Android parks it over Allow, so every frame says how to get past it.

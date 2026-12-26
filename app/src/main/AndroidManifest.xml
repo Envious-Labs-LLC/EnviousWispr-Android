@@ -48,7 +48,7 @@
             android:excludeFromRecents="true"
             android:supportsPictureInPicture="true"
             android:resizeableActivity="true"
-            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|density|fontScale|uiMode"
             android:theme="@style/Theme.EnviousWispr" />
 
         <!-- Main app shell -->

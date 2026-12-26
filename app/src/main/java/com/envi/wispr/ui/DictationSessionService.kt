@@ -351,6 +351,23 @@ class DictationSessionService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        handleSessionForegroundTimeout(
+            startId = startId,
+            fgsType = fgsType,
+            demoteForeground = {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                runCatching { DictationNotificationController.dismiss(this) }
+            },
+            onCoordinatorTimeout = if (::coordinator.isInitialized) {
+                { coordinator.onForegroundTimeout(fgsType) }
+            } else {
+                null
+            },
+            stopService = { stopSelf() },
+        )
+    }
+
     override fun onDestroy() {
         // The session is invalidated FIRST, then the detector's vendor close goes to a background worker, never main
         // (#306); a detection already counted in still keeps the client open until it leaves (#279).

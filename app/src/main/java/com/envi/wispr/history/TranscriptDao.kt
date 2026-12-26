@@ -8,6 +8,7 @@ import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Update
 import com.envi.wispr.insertion.InsertionResults
+import com.envi.wispr.polish.PolishEngineLabels
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -227,6 +228,61 @@ internal interface TranscriptDao {
             captureDevice = existing.captureDevice, liveAfterMs = existing.liveAfterMs))
         return if (updated == 1) RecoverySaveOutcome.Saved(existing.id)
             else RecoverySaveOutcome.Failed(RecoveryWriteFailure.WRITE_FAILED)
+    }
+
+    /**
+     * Writes a take's rescued words into History (#288) in one database transaction: the deletion mark,
+     * existing words, and blank-row fill or insert cannot interleave with concurrent finalization or
+     * deletion. True when the rescue is no longer needed: History holds the words, or the user deleted
+     * the take.
+     */
+    @Transaction
+    suspend fun keepRescuedWords(
+        takeId: String,
+        text: String,
+        createdAtMs: Long,
+        stateChangedAtMs: Long,
+        snippetWordSpacing: Boolean?,
+        speechEngine: String?,
+    ): Boolean {
+        if (isTakeDeleted(takeId)) return true
+        val existing = findByTakeId(takeId)
+        if (existing != null) {
+            if (existing.finalText.isNotBlank()) return true
+            return updateRecovered(
+                existing.copy(
+                    originalText = text,
+                    finalText = text,
+                    // The draft names the engine asked for; the rescue names the one that ran (#644).
+                    speechEngine = speechEngine ?: existing.speechEngine,
+                    insertionResult = InsertionResults.INSERTION_FAILED,
+                    stateChangedAtMs = stateChangedAtMs,
+                    snippetWordSpacing = snippetWordSpacing,
+                    status = TranscriptEntity.STATUS_INSERTION_INTERRUPTED,
+                    interrupted = true,
+                ),
+            ) == 1
+        }
+        // Never for a take the user deleted: insertUnlessDeleted returns 0 then, and the rescue is done all the same.
+        insertUnlessDeleted(
+            TranscriptEntity(
+                originalText = text,
+                finalText = text,
+                snippetWordSpacing = snippetWordSpacing,
+                createdAtMs = createdAtMs,
+                durationMs = 0L,
+                // A rescue written before it named its engine leaves that unknown (#644).
+                speechEngine = speechEngine ?: PolishEngineLabels.NOT_RECORDED,
+                polishEngine = PolishEngineLabels.NOT_RECORDED,
+                polishLatencyMs = 0L,
+                insertionResult = InsertionResults.INSERTION_FAILED,
+                interrupted = true,
+                status = TranscriptEntity.STATUS_INSERTION_INTERRUPTED,
+                stateChangedAtMs = stateChangedAtMs,
+                takeId = takeId,
+            ),
+        )
+        return true
     }
 
     /**

@@ -14,11 +14,19 @@ internal object NeutralLinks {
         Words(listOf("punto"), listOf("barra obliqua", "barra"), listOf("due punti"), query = listOf("punto interrogativo")),
     )
     private fun phrases(values: Collection<String>) = SpokenIdentifiers.alt(values)
+    val allSlashWords: List<String> = rows.flatMap { it.slash }
     private val queryWords = listOf("point d'interrogation", "signo de interrogación", "signo de interrogacion", "znak zapytania", "vraagteken", "question mark") + rows.flatMap { it.query }
     private val label = "[\\p{L}\\p{N}][\\p{L}\\p{M}\\p{N}_-]*(?<![_-])"
     private val www = "(?:www|w\\s+w\\s+w|wu\\s+wu\\s+wu|uve\\s+doble\\s+uve\\s+doble\\s+uve\\s+doble|triple\\s+w|we\\s+we\\s+we|вэ\\s+вэ\\s+вэ|dáblio\\s+dáblio\\s+dáblio|vu\\s+vu\\s+vu)"
     private val endings = setOf("com", "org", "io", "co", "dev", "me", "net", "edu", "gov", "ai", "app", "xyz", "br", "it", "ру") + CleanupReferenceTables.countryCodeTLDs
-    private val dashWords = CleanupReferenceTables.neutralOnlyDashWords + setOf("strich", "bindestrich", "tiret", "guion", "guión", "trattino", "traço", "hífen", "hifen", "dash", "hyphen")
+    private val urlTokenTail = "[^\\s<>\"\\u00AB\\u00BB\\u201E\\u201C\\u201D\\u2019]"
+    private val dnsHost = "(?:[\\p{L}\\p{N}](?:[\\p{L}\\p{M}\\p{N}-]*[\\p{L}\\p{M}\\p{N}])?\\.)+(?:(?:[\\p{L}][\\p{M}]*){2,}|xn--[a-z0-9-]{2,})"
+    private val bareUrlHost = "(?:$dnsHost|localhost|\\d{1,3}(?:\\.\\d{1,3}){3}|\\[[0-9a-f:.]+\\])"
+    private val writtenUrlPattern = cleaningRegex(
+        "(?:[a-z][a-z0-9+.-]*://|mailto:)$urlTokenTail+|(?<![\\p{L}\\p{M}\\p{N}_.@/:-])www\\.$dnsHost(?::\\d{1,5})?(?:[/?#]$urlTokenTail*)?|(?<![\\p{L}\\p{M}\\p{N}_.@/:-])$bareUrlHost(?::\\d{1,5})?(?:/$urlTokenTail*|[?#]$urlTokenTail+)",
+        RegexOption.IGNORE_CASE,
+    )
+    private val dashWords = CleanupReferenceTables.neutralDashWords
     private val syntax = phrases(rows.flatMap { it.dot + it.slash + it.colon } + queryWords + dashWords)
     private val identifierSyntax = phrases(rows.flatMap { it.slash + it.colon } + queryWords + dashWords)
     private val identifierContinuation = cleaningRegex("^(?:\\s+(?:$identifierSyntax)(?:\\s+|$)|\\s*/|[.:][\\p{L}\\p{N}]|[\\p{L}\\p{M}\\p{N}_@-])", RegexOption.IGNORE_CASE)
@@ -27,6 +35,33 @@ internal object NeutralLinks {
     private val earlier = cleaningRegex("(?:^|[^\\p{L}])(?:https?|${phrases(rows.flatMap { it.dot + it.slash + it.colon })}|${phrases(CleanupReferenceTables.addressWordPairs.keys)}),?\\s+$|/\\s*$", RegexOption.IGNORE_CASE)
     fun continues(text: String, end: Int): Boolean = continuation.containsMatchIn(text.substring(end, minOf(text.length, end + 96)))
     fun startsEarlier(text: String, start: Int): Boolean = earlier.containsMatchIn(text.substring(maxOf(0, start - 48), start))
+
+    /** Full written URL spans (schemes, IPv6, `www.`, or scheme-less hosts with optional port and path/query/fragment). */
+    fun writtenUrlSpans(text: String): List<IntRange> = writtenUrlPattern.findAll(text).mapNotNull { match ->
+        var end = match.range.last
+        while (end >= match.range.first) {
+            val ch = text[end]
+            val slice = text.substring(match.range.first, end + 1)
+            when {
+                ch in ".,;:!?'\"" -> end--
+                ch == ')' && slice.count { it == ')' } > slice.count { it == '(' } -> end--
+                ch == ']' && slice.count { it == ']' } > slice.count { it == '[' } -> end--
+                ch == '}' && slice.count { it == '}' } > slice.count { it == '{' } -> end--
+                else -> break
+            }
+        }
+        if (end < match.range.first) return@mapNotNull null
+        val trimmed = text.substring(match.range.first, end + 1)
+        val hasSchemeOrWww = "://" in trimmed ||
+            trimmed.startsWith("mailto:", ignoreCase = true) ||
+            trimmed.startsWith("www.", ignoreCase = true)
+        // A bare host ending only in sentence punctuation (`info.verbena.es?`, `done.Next?!`)
+        // is not a URL once trailing punctuation is trimmed.
+        if (!hasSchemeOrWww && '/' !in trimmed && '?' !in trimmed && '#' !in trimmed) {
+            return@mapNotNull null
+        }
+        match.range.first..end
+    }.toList()
     internal fun guardedDotAlt(words: Collection<String>): String {
         val tails = queryWords.mapNotNull { query -> words.firstOrNull { query.startsWith("$it ", true) }?.let { query.substring(it.length + 1) } }
         return "(?:${phrases(words)})" + if (tails.isEmpty()) "" else "(?!\\s+(?:${phrases(tails)})(?![\\p{L}\\p{M}\\p{N}]))"
@@ -70,9 +105,10 @@ internal object NeutralLinks {
         if (!cleaningRegex("\\s+(?:${phrases(row.dot)})\\s+", RegexOption.IGNORE_CASE).containsMatchIn(raw) || cleaningRegex("^$www", RegexOption.IGNORE_CASE).containsMatchIn(raw) || cleaningRegex("^localhost(?:\\s+(?:${phrases(row.colon)})\\s+\\d{1,5})?$", RegexOption.IGNORE_CASE).matches(raw)) return true
         return raw.split(cleaningRegex(separator(row), RegexOption.IGNORE_CASE)).last().lowercase() !in setOf("ai", "app", "xyz")
     }
-    fun normalize(input: String): String {
+
+    /** Schemes run before lost-at-sign so spoken URLs keep their hosts intact. */
+    fun normalizeSchemes(input: String): String {
         var text = input
-        // Schemes precede paths/WWW/ports, so a refused prefix cannot license a tail conversion.
         for (row in rows) {
             val re = cleaningRegex("(?<![\\p{L}\\p{N}])(?<protocol>https?)(?:\\s+(?:${phrases(row.colon)})\\s+${slash(row)}\\s+${slash(row)}\\s+|://\\s*)(?<host>${host(row, false)})(?<path>${path(row)}*)(?![\\p{L}\\p{M}\\p{N}_@-])", RegexOption.IGNORE_CASE)
             text = re.replace(text) { m ->
@@ -84,6 +120,12 @@ internal object NeutralLinks {
                 else m.groups["protocol"]!!.value + "://" + written + pathWords(rawPath, row).joinToString("") { "/$it" }
             }
         }
+        return text
+    }
+
+    /** Paths, spoken `www`, and `localhost` ports run after lost-at-sign. */
+    fun normalizeRest(input: String): String {
+        var text = input
         for (row in rows) {
             val re = cleaningRegex("(?<![\\p{L}\\p{M}\\p{N}_.@/:-])(?<host>${host(row, true)})(?<path>${path(row)}+)(?![\\p{L}\\p{M}\\p{N}_@-])", RegexOption.IGNORE_CASE)
             text = re.replace(text) { m ->
@@ -108,4 +150,6 @@ internal object NeutralLinks {
             if (continues(text, m.range.last + 1) || startsEarlier(text, m.range.first) || value == null || value !in 1..65535) m.value else "${m.groups["host"]!!.value}:${m.groups["port"]!!.value}"
         }
     }
+
+    fun normalize(input: String): String = normalizeRest(normalizeSchemes(input))
 }

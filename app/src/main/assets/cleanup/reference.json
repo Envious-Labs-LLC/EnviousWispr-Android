@@ -1,11 +1,16 @@
 {
   "source_repository": "https://github.com/saurabhav88/EnviousWispr",
-  "revision": "214e550071e782f8407371599f4467f5f001e566",
+  "revision": "b60e49a3be1d0edb62ab32d86cefd508eda10388",
   "sha256": {
     "varcon-LICENSE.txt": "e91b1ffbc78c8c4ce505eb314a46eff77cc2c5607a3ce3732e6bfd1a09587e8a",
     "british-spelling.json": "d615937cbae19406fee75583454875e7de41f2184da602414bcd7fe6012a3a63",
-    "emoji-dictionary.json": "6e655d6332645e9bc414a17e0605bf11b533d0aa0ca5c14825a6bb786aca3bd4"
+    "emoji-dictionary.json": "6e655d6332645e9bc414a17e0605bf11b533d0aa0ca5c14825a6bb786aca3bd4",
+    "scowl-LICENSE.txt": "ae8cdc05001536cd95fed0b577d8ac6a5259873b6845413a2c3cd5e77cf54400",
+    "ordinary-words.txt": "816c8f2e2392c608613dfe5a0df9cb864cd40a7c954a84eab7d94bac805b73cf",
+    "first-names.txt": "e6a874b89d20d86b711cc90e18fcad7b68d5118a82e9d3030123945cd5a5509f"
   },
   "emoji_source": "Bundled EnviousWispr phrase/glyph table; app GPL-3.0; Unicode characters are textual values, not emoji artwork.",
-  "spelling_source": "VarCon 2020.12.07 subset; copyright, permission and modified-version notice in varcon-LICENSE.txt."
+  "spelling_source": "VarCon 2020.12.07 subset; copyright, permission and modified-version notice in varcon-LICENSE.txt.",
+  "ordinary_words_source": "SCOWL 2020.12.07 English word list (ordinary-words.txt); copyright and permission notice in scowl-LICENSE.txt.",
+  "first_names_source": "EnviousWispr InverseTextNormalizer+FirstNames.swift (2,826 sorted lowercase names)."
 }

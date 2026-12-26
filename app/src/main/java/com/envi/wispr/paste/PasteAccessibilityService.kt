@@ -530,7 +530,8 @@ class PasteAccessibilityService : AccessibilityService() {
     private fun armDictionaryWatch(
         takeId: String,
         evidence: ObservedInsertion,
-        captured: EditorInputSession.Captured,
+        captured: EditorInputSession.Captured?,
+        startGeneration: Long,
     ) {
         fun skip(check: String) = DebugLogger.log("DictionaryEdit", "Not watching: check=$check", takeId)
         if (!DictionaryConsent.allowed) return skip("learning_not_allowed")
@@ -538,9 +539,15 @@ class PasteAccessibilityService : AccessibilityService() {
         val target = tracker.pinnedObservationTarget() ?: return skip("no_observation_target")
         val packageName = target.node.packageName?.toString() ?: return skip("no_package_name")
         if (packageName == this.packageName) return skip("own_app_field")
-        val generation = editorInputSession?.observationGeneration(packageName, captured)
-            ?: return skip("no_input_generation")
-        dictionaryWatch?.arm(evidence, target, generation, takeId)
+        val session = editorInputSession ?: return skip("no_input_generation")
+        when (val start = session.observationStart(packageName, target.eventHost != null, captured, startGeneration)) {
+            is WatchStart.Live -> dictionaryWatch?.arm(evidence, target, start.generation, takeId)
+            is WatchStart.AwaitingBind -> {
+                dictionaryWatch?.arm(evidence, target, WATCH_NO_INPUT, takeId, reconnected = true, awaitingSession = start.awaitingSession)
+                start.currentStart?.let { dictionaryWatch?.inputStarted(packageName, it.generation, optsOutOfLearning = false, it.readField) }
+            }
+            is WatchStart.Refused -> skip(start.check)
+        }
     }
 
     private fun configureEventMode(includeContentChanges: Boolean) {

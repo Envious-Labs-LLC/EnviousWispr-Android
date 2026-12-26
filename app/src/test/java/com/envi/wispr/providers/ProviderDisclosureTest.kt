@@ -8,9 +8,11 @@ import org.junit.Test
 import java.io.File
 
 /**
- * The per-provider disclosure the setup screen shows (#308): for every provider, the text a user dictates leaves the
- * phone, and the sentence saying where is pinned as a literal, so rewording a privacy promise is a deliberate test
- * change. These bind the Play Data Safety answer about cloud text; the offline promise is `PrivacyPageSentencesTest`.
+ * Product Outcome & Drift Guard: the per-provider disclosure the setup screen shows (#308): for every provider,
+ * dictated text and up to 50 saved custom words with their aliases leave the phone, and the sentence saying where
+ * is pinned as a literal, so rewording a privacy promise is a deliberate test change. When this fails, a user
+ * enabling cloud polish reads an inaccurate disclosure or one missing custom words and aliases. These bind the
+ * Play Data Safety answer about cloud text; the offline promise is `PrivacyPageSentencesTest`.
  */
 class ProviderDisclosureTest {
 
@@ -26,13 +28,30 @@ class ProviderDisclosureTest {
     /** MUTATION m1: each destination sentence the cloud rung shows, literally. */
     @Test fun eachDestinationSentenceIsTodays() {
         val expected = mapOf(
-            Provider.OPENAI to "Text is sent to OpenAI when this provider is used.",
-            Provider.GEMINI to "Text is sent to Google Gemini when this provider is used.",
-            Provider.CLAUDE to "Text is sent to Anthropic Claude when this provider is used.",
-            Provider.SELF_HOSTED_POLISH to "Text is sent to the configured self-hosted endpoint when used.",
+            Provider.OPENAI to "Your dictated text and up to 50 saved custom words, along with any aliases for those words, are sent to OpenAI when this provider is used.",
+            Provider.GEMINI to "Your dictated text and up to 50 saved custom words, along with any aliases for those words, are sent to Google Gemini when this provider is used.",
+            Provider.CLAUDE to "Your dictated text and up to 50 saved custom words, along with any aliases for those words, are sent to Anthropic Claude when this provider is used.",
+            Provider.SELF_HOSTED_POLISH to "Your dictated text and up to 50 saved custom words, along with any aliases for those words, are sent to the configured self-hosted endpoint when used.",
         )
         assertEquals(Provider.entries.toSet(), expected.keys)
         expected.forEach { (provider, sentence) -> assertEquals(provider.name, sentence, provider.disclosure().summary) }
+    }
+
+    /** Binding check: changing `CustomVocabularyFormatter.MAX_WORDS` must force a deliberate disclosure review. */
+    @Test fun disclosureWordLimitMatchesCustomVocabularyFormatterCap() {
+        assertEquals(50, CustomVocabularyFormatter.MAX_WORDS)
+        val clause = "up to ${CustomVocabularyFormatter.MAX_WORDS} saved custom words, along with any aliases for those words"
+        Provider.entries.forEach { provider ->
+            assertTrue("$provider disclosure names formatter cap", provider.disclosure().summary.contains(clause))
+        }
+    }
+
+    /** GR-NO-DASHES: no user-facing provider disclosure carries an em-dash or en-dash. */
+    @Test fun noProviderDisclosureCarriesEmOrEnDash() {
+        Provider.entries.forEach { provider ->
+            val summary = provider.disclosure().summary
+            assertFalse("$provider disclosure carries a dash: $summary", summary.contains('—') || summary.contains('–'))
+        }
     }
 
     /** #310, MUTATIONS m3 and m4: a fresh setup offers exactly these tiles, chosen by capability, in this order. */

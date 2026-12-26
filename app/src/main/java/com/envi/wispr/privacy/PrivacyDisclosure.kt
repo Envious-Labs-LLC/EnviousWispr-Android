@@ -9,9 +9,14 @@ internal object PrivacyDisclosures {
     /** The privacy policy page, one URL for both products. */
     const val POLICY_URL = "https://enviouswispr.com/privacy-policy/"
 
+    /** Shown on the Privacy page when no browser or handler can open [POLICY_URL]. */
+    const val POLICY_UNAVAILABLE_HINT =
+        "Could not open a browser on this phone. Read the policy at enviouswispr.com/privacy-policy."
+
     /** What stays: the boundary is the network, and audio never crosses it on any path. */
     const val ON_DEVICE_SUMMARY = "Your voice stays on this phone. Audio never leaves it. Your dictated words stay here too, unless you " +
-        "connect your own AI provider for cloud polish; then the selected text goes straight to that provider under your key."
+        "connect a cloud AI provider or self-hosted server for polish; then your dictated text and up to 50 saved custom words, " +
+        "along with any aliases for those words, go straight to that provider or server."
 
     /** Shown inside the Contacts import confirmation sheet before any contact name enters the word list (#32). */
     const val CONTACTS_IMPORT = "Importing reads contact names on this phone to show this preview, and saves them only after you tap Add. " +

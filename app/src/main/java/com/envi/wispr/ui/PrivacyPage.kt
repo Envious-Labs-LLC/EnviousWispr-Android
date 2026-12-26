@@ -3,11 +3,20 @@ package com.envi.wispr.ui
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.material3.Card
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.dp
@@ -26,6 +35,7 @@ internal fun detailedLogSentenceShown(detailedLogOn: Boolean, retainedFilesExist
 @Composable
 internal fun PrivacyPage(showDetailedLog: Boolean) {
     val uriHandler = LocalUriHandler.current
+    var policyUnavailableCount by rememberSaveable { mutableIntStateOf(0) }
     ScreenContainer(subtitle = SettingsPage.Privacy.subtitle) {
         if (showDetailedLog) {
             Card {
@@ -71,8 +81,26 @@ internal fun PrivacyPage(showDetailedLog: Boolean) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        FilledTonalButton(onClick = { uriHandler.openUri(PrivacyDisclosures.POLICY_URL) }) {
+        FilledTonalButton(
+            onClick = {
+                val opened = runCatching { uriHandler.openUri(PrivacyDisclosures.POLICY_URL) }.isSuccess
+                policyUnavailableCount = if (opened) 0 else policyUnavailableCount + 1
+            },
+        ) {
             Text("Read the privacy policy")
+        }
+        if (policyUnavailableCount > 0) {
+            val bringIntoView = remember { BringIntoViewRequester() }
+            LaunchedEffect(policyUnavailableCount) {
+                withFrameNanos { }
+                bringIntoView.bringIntoView()
+            }
+            Text(
+                PrivacyDisclosures.POLICY_UNAVAILABLE_HINT,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.bringIntoViewRequester(bringIntoView),
+            )
         }
     }
 }

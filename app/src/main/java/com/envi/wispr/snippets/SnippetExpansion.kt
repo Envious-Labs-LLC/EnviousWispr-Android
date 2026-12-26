@@ -78,13 +78,17 @@ internal class SnippetFillIns(
         fun needsClipboard(text: String): Boolean = fields.findAll(text).any { kind(it) == SnippetPlaceholder.CLIPBOARD }
     }
 
+    // Formatted once per take: a long template can repeat a placeholder thousands of times.
+    private val dateText by lazy { DateFormat.getDateInstance(DateFormat.MEDIUM, locale).apply { timeZone = zone }.format(now) }
+    private val timeText by lazy { DateFormat.getTimeInstance(DateFormat.SHORT, locale).apply { timeZone = zone }.format(now) }
+
     fun resolve(template: String): String? = buildString {
         var cursor = 0
         for (match in fields.findAll(template)) {
             append(template, cursor, match.range.first)
             val replacement = when (kind(match)) {
-                SnippetPlaceholder.DATE -> DateFormat.getDateInstance(DateFormat.MEDIUM, locale).apply { timeZone = zone }.format(now)
-                SnippetPlaceholder.TIME -> DateFormat.getTimeInstance(DateFormat.SHORT, locale).apply { timeZone = zone }.format(now)
+                SnippetPlaceholder.DATE -> dateText
+                SnippetPlaceholder.TIME -> timeText
                 SnippetPlaceholder.CLIPBOARD -> return null
                 null -> match.value
             }
@@ -95,6 +99,16 @@ internal class SnippetFillIns(
     }
 }
 
+/**
+ * Most snippets one take may fire, and most characters their filled-in text may add. One snippet may hold
+ * 20,000 code points ([SnippetTransfer]), so without a take-wide budget a repeated trigger could build a
+ * multi-megabyte result: past Android's 2 MiB cursor row the saved History row crashes History on every
+ * open, and past the 1 MiB Binder limit paste and clipboard fail. 65,536 characters stays far under both
+ * even with the spoken original saved beside it. A trigger past either cap stays as the spoken words.
+ */
+internal const val MAX_SNIPPET_FIRINGS_PER_TAKE = 32
+internal const val MAX_SNIPPET_EXPANDED_CHARS = 65_536
+
 internal fun SnippetLibrary.expand(text: String, values: SnippetFillIns = SnippetFillIns(), checkActive: () -> Unit = {}): SnippetExpansion {
     val key = normalize(keyword)
     if (key.isEmpty() || snippets.isEmpty()) return SnippetExpansion.unchanged(text)
@@ -103,6 +117,7 @@ internal fun SnippetLibrary.expand(text: String, values: SnippetFillIns = Snippe
     val markerCouldCollide by lazy { text.contains("EWSNIP", true) || snippets.any { it.expansion.contains("EWSNIP", true) } }
     var cursor = 0
     var endOfCopy = 0
+    var expandedChars = 0
     val masked = buildString {
         while (cursor < words.size) {
             checkActive()
@@ -129,6 +144,9 @@ internal fun SnippetLibrary.expand(text: String, values: SnippetFillIns = Snippe
             val whole = cursor == 0 && lastIndex == words.lastIndex
             cursor = lastIndex + 1
             val literal = values.resolve(snippet.expansion) ?: continue
+            // Past either cap, this and every later trigger stay as spoken; the copy after the loop keeps them.
+            if (records.size >= MAX_SNIPPET_FIRINGS_PER_TAKE || literal.length > MAX_SNIPPET_EXPANDED_CHARS - expandedChars) break
+            expandedChars += literal.length
             val last = words[lastIndex]
             val ownsEnding = whole || endsSentence(literal)
             val marker = generateSequence { "EWSNIP" + UUID.randomUUID().toString().replace("-", "") }

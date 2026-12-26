@@ -107,8 +107,7 @@ internal class TakeJournalWriter(
                     capture(AnalyticsEvent.DictationInterrupted(open.takeId, stage, TriggerSource.entries.firstOrNull { it.name == open.triggerSource }?.wire ?: TriggerSource.UNKNOWN.wire))
                 }
             }
-            val cutoffMs = nowMs() - RETENTION_MS
-            dao.prune(cutoffMs, keep = dao.insertionTakeIdsToKeep(cutoffMs))
+            dao.pruneExpired(nowMs() - RETENTION_MS)
         }
     }
 

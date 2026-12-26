@@ -3,14 +3,34 @@ package com.envi.wispr.snippets
 import android.content.Context
 import androidx.datastore.core.CorruptionException
 import androidx.datastore.core.Serializer
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.dataStore
+import com.envi.wispr.debug.DebugLogger
 import java.io.InputStream
 import java.io.OutputStream
 import java.util.UUID
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal val Context.snippetStore by dataStore("snippets.json", SnippetSerializer)
+internal val Context.snippetStore by dataStore(
+    "snippets.json",
+    SnippetSerializer,
+    corruptionHandler = snippetCorruptionHandler(),
+)
+
+/**
+ * A snippet file DataStore cannot read is replaced with an empty library instead of failing every read and
+ * write forever, which turned off snippet expansion and looped the Snippets page's error. Empty, not the
+ * starters, so snippets the person deleted do not come back. The log names the failure's class only.
+ */
+internal fun snippetCorruptionHandler(
+    onCorrupt: (CorruptionException) -> Unit = { failure ->
+        DebugLogger.error("SnippetStore", "Snippet file corrupt; reset to empty", failure)
+    },
+): ReplaceFileCorruptionHandler<SnippetLibrary> = ReplaceFileCorruptionHandler { failure ->
+    onCorrupt(failure)
+    SnippetLibrary(snippets = emptyList())
+}
 
 internal object SnippetSerializer : Serializer<SnippetLibrary> {
     override val defaultValue: SnippetLibrary by lazy { SnippetLibrary(snippets = starterSnippets()) }

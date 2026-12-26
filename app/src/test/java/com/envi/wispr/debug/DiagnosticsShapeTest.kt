@@ -111,10 +111,9 @@ class DiagnosticsShapeTest {
     fun noReleaseLogcatLineCarriesThirdPartyPackageOrClassName() {
         val ownerText = File(owner).readText()
         assertTrue("DebugLogger must import BuildConfig", ownerText.contains("import com.envi.wispr.BuildConfig"))
-        assertTrue("DebugLogger.debug must gate Log.d on BuildConfig.DEBUG", ownerText.contains("debugBuild = BuildConfig.DEBUG"))
-        assertTrue("routeDebug must gate logcat on debugBuild", ownerText.contains("if (debugBuild) logcat()"))
-        assertTrue("routeLazyDebug must gate logcat on debugBuild", ownerText.contains("if (debugBuild) logcat(rendered)"))
-        assertTrue("routeLogWithLocalDetail must emit releaseLogcatMessage when !debugBuild", ownerText.contains("logcat(releaseLogcatMessage())"))
+        assertTrue("DebugLogger must gate debug/detail logcat on BuildConfig.DEBUG", ownerText.contains("debugBuild = BuildConfig.DEBUG"))
+        assertTrue("DebugLogger.debug must route through routeWithLocalDetail with null releaseLogcatMessage", ownerText.contains("releaseLogcatMessage = null"))
+        assertTrue("routeWithLocalDetail must emit releaseLogcatMessage only when !debugBuild", ownerText.contains("releaseLogcatMessage?.let { logcat(it()) }"))
 
         val mainSources = File("src/main/java").walkTopDown().filter { it.isFile && it.extension == "kt" }.toList()
         val offenders = mainSources.flatMap { file -> releaseLogcatPackageLeaks(file.path, file.readText()) }
@@ -122,8 +121,8 @@ class DiagnosticsShapeTest {
 
         val outcomeLine = File("src/main/java/com/envi/wispr/paste/InsertionOutcomeLine.kt").readText()
         assertTrue(
-            "InsertionOutcomeLine.format must default includeTargetPackage to BuildConfig.DEBUG",
-            outcomeLine.contains("includeTargetPackage: Boolean = BuildConfig.DEBUG"),
+            "InsertionOutcomeLine.format must require an explicit includeTargetPackage decision",
+            outcomeLine.contains("includeTargetPackage: Boolean,") && !outcomeLine.contains("includeTargetPackage: Boolean ="),
         )
         val runner = File("src/main/java/com/envi/wispr/paste/AccessibilityInsertionRunner.kt").readText()
         assertTrue(

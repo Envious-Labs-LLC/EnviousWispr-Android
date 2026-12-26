@@ -99,11 +99,7 @@ internal object DebugLogger {
      * when the hidden Detailed log switch is on.
      */
     fun debug(tag: String, message: String, takeId: String?) {
-        routeDebug(
-            debugBuild = BuildConfig.DEBUG,
-            logcat = { Log.d(tag, message) },
-            local = { LocalLog.line('D', tag, takeId, message) },
-        )
+        debug(tag, takeId) { message }
     }
 
     /**
@@ -111,10 +107,11 @@ internal object DebugLogger {
      * hidden Detailed log ([LocalLog.isAccepting]) will consume it.
      */
     fun debug(tag: String, takeId: String? = null, message: () -> String) {
-        routeLazyDebug(
+        routeWithLocalDetail(
             debugBuild = BuildConfig.DEBUG,
             localAccepting = LocalLog.isAccepting,
-            message = message,
+            releaseLogcatMessage = null,
+            detailedMessage = message,
             logcat = { Log.d(tag, it) },
             local = { LocalLog.line('D', tag, takeId, it) },
         )
@@ -137,7 +134,7 @@ internal object DebugLogger {
         releaseLogcatMessage: () -> String,
         detailedMessage: () -> String,
     ) {
-        routeLogWithLocalDetail(
+        routeWithLocalDetail(
             debugBuild = BuildConfig.DEBUG,
             localAccepting = LocalLog.isAccepting,
             releaseLogcatMessage = releaseLogcatMessage,
@@ -147,32 +144,10 @@ internal object DebugLogger {
         )
     }
 
-    internal inline fun routeDebug(
-        debugBuild: Boolean,
-        logcat: () -> Unit,
-        local: () -> Unit,
-    ) {
-        if (debugBuild) logcat()
-        local()
-    }
-
-    internal inline fun routeLazyDebug(
+    internal inline fun routeWithLocalDetail(
         debugBuild: Boolean,
         localAccepting: Boolean,
-        message: () -> String,
-        logcat: (String) -> Unit,
-        local: (String) -> Unit,
-    ) {
-        if (!debugBuild && !localAccepting) return
-        val rendered = message()
-        if (debugBuild) logcat(rendered)
-        local(rendered)
-    }
-
-    internal inline fun routeLogWithLocalDetail(
-        debugBuild: Boolean,
-        localAccepting: Boolean,
-        releaseLogcatMessage: () -> String,
+        noinline releaseLogcatMessage: (() -> String)?,
         detailedMessage: () -> String,
         logcat: (String) -> Unit,
         local: (String) -> Unit,
@@ -181,10 +156,10 @@ internal object DebugLogger {
             val full = detailedMessage()
             logcat(full)
             local(full)
-        } else {
-            logcat(releaseLogcatMessage())
-            if (localAccepting) local(detailedMessage())
+            return
         }
+        releaseLogcatMessage?.let { logcat(it()) }
+        if (localAccepting) local(detailedMessage())
     }
 
     fun warn(tag: String, message: String, takeId: String?) {

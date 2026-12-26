@@ -25,6 +25,7 @@ class InsertionOutcomeLineTest {
                 elapsedMs = 42L,
                 overrun = false,
                 targetPackage = "com.google.android.gm",
+                includeTargetPackage = true,
             ),
         )
         assertEquals(
@@ -41,6 +42,7 @@ class InsertionOutcomeLineTest {
                 elapsedMs = 2_500L,
                 overrun = false,
                 targetPackage = null,
+                includeTargetPackage = true,
             ),
         )
     }

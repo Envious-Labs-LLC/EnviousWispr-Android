@@ -81,32 +81,18 @@ class DebugLoggerRenderTest {
         assertEquals(4, DebugLogger.MAX_CAUSE_CLASSES)
     }
 
-    /** REVERT: call `Log.d` in release builds or skip `LocalLog.line` in release builds. */
+    /** REVERT: emit debug lines to release logcat or evaluate messages when neither sink is active. */
     @Test
-    fun debugRoutingGatesLogcatOnDebugBuildWhilePreservingLocalLog() {
-        var logcatCalls = 0
-        var localCalls = 0
-
-        DebugLogger.routeDebug(debugBuild = false, logcat = { logcatCalls++ }, local = { localCalls++ })
-        assertEquals(0, logcatCalls)
-        assertEquals(1, localCalls)
-
-        DebugLogger.routeDebug(debugBuild = true, logcat = { logcatCalls++ }, local = { localCalls++ })
-        assertEquals(1, logcatCalls)
-        assertEquals(2, localCalls)
-    }
-
-    /** REVERT: evaluate lazy debug messages when neither sink is active, or emit to release logcat. */
-    @Test
-    fun lazyDebugRoutingSkipsFormattingWhenInactiveAndKeepsReleaseLogcatSilent() {
+    fun debugOnlyRoutingSkipsReleaseLogcatAndInactiveFormattingWhilePreservingLocalLog() {
         val logcatLines = mutableListOf<String>()
         val localLines = mutableListOf<String>()
         var evaluations = 0
 
-        DebugLogger.routeLazyDebug(
+        DebugLogger.routeWithLocalDetail(
             debugBuild = false,
             localAccepting = false,
-            message = {
+            releaseLogcatMessage = null,
+            detailedMessage = {
                 evaluations++
                 "package=com.bank.app"
             },
@@ -117,10 +103,11 @@ class DebugLoggerRenderTest {
         assertEquals(emptyList<String>(), logcatLines)
         assertEquals(emptyList<String>(), localLines)
 
-        DebugLogger.routeLazyDebug(
+        DebugLogger.routeWithLocalDetail(
             debugBuild = false,
             localAccepting = true,
-            message = {
+            releaseLogcatMessage = null,
+            detailedMessage = {
                 evaluations++
                 "package=com.bank.app"
             },
@@ -131,10 +118,11 @@ class DebugLoggerRenderTest {
         assertEquals(emptyList<String>(), logcatLines)
         assertEquals(listOf("package=com.bank.app"), localLines)
 
-        DebugLogger.routeLazyDebug(
+        DebugLogger.routeWithLocalDetail(
             debugBuild = true,
             localAccepting = false,
-            message = {
+            releaseLogcatMessage = null,
+            detailedMessage = {
                 evaluations++
                 "package=com.example.chat"
             },
@@ -154,7 +142,7 @@ class DebugLoggerRenderTest {
         var releaseEvaluations = 0
         var detailedEvaluations = 0
 
-        DebugLogger.routeLogWithLocalDetail(
+        DebugLogger.routeWithLocalDetail(
             debugBuild = false,
             localAccepting = false,
             releaseLogcatMessage = {
@@ -173,7 +161,7 @@ class DebugLoggerRenderTest {
         assertEquals(listOf("Pinned original editor window=7"), logcatLines)
         assertEquals(emptyList<String>(), localLines)
 
-        DebugLogger.routeLogWithLocalDetail(
+        DebugLogger.routeWithLocalDetail(
             debugBuild = false,
             localAccepting = true,
             releaseLogcatMessage = {
@@ -195,7 +183,7 @@ class DebugLoggerRenderTest {
         )
         assertEquals(listOf("Pinned original editor package=com.bank.app window=7"), localLines)
 
-        DebugLogger.routeLogWithLocalDetail(
+        DebugLogger.routeWithLocalDetail(
             debugBuild = true,
             localAccepting = true,
             releaseLogcatMessage = {

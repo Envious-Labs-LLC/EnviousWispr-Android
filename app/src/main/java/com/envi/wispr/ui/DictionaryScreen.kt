@@ -87,6 +87,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.ui.platform.LocalDensity
 import com.envi.wispr.privacy.PrivacyDisclosures
 import com.envi.wispr.ui.theme.brandButtonColors
 import com.envi.wispr.ui.theme.brandCardBorder
@@ -370,29 +376,43 @@ private fun DictionaryLearningControls(
         DictionaryConsent.State.STOPPING -> R.string.dictionary_learning_stopping
         DictionaryConsent.State.SAVE_ON_FAILED, DictionaryConsent.State.SAVE_OFF_FAILED -> R.string.dictionary_setting_failed
     }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(stringResource(R.string.dictionary_learning_title), style = MaterialTheme.typography.titleMedium)
-            Text(stringResource(status), color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (progress != null) {
-                Text(stringResource(R.string.dictionary_learning_progress, progress), color = MaterialTheme.colorScheme.onSurfaceVariant)
+    val hasActions = state != DictionaryConsent.State.STOPPING
+    val multipleActions = when (state) {
+        DictionaryConsent.State.OFF, DictionaryConsent.State.SAVE_ON_FAILED ->
+            onRemoveFiles != null && filesRetained && removal != "removing"
+        DictionaryConsent.State.STOPPING -> false
+        DictionaryConsent.State.READY -> !useReady && onRetry != null
+        DictionaryConsent.State.MODELS_MISSING -> onRetry != null
+        DictionaryConsent.State.PREPARING, DictionaryConsent.State.SAVE_OFF_FAILED -> false
+    }
+    AdaptiveLearningControlsLayout(
+        hasActions = hasActions,
+        multipleActions = multipleActions,
+        info = {
+            Column {
+                Text(stringResource(R.string.dictionary_learning_title), style = MaterialTheme.typography.titleMedium)
+                Text(stringResource(status), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (progress != null) {
+                    Text(stringResource(R.string.dictionary_learning_progress, progress), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                when (removal) {
+                    "removing" -> Text(stringResource(R.string.dictionary_learning_removing), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    "removed" -> Text(stringResource(R.string.dictionary_learning_removed), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    "failed" -> Text(stringResource(R.string.dictionary_learning_remove_failed), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (routeToConfirm != null && state == DictionaryConsent.State.READY) {
+                    Text(stringResource(R.string.dictionary_learning_route_confirm, routeToConfirm), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (onConfirmRoute != null) TextButton(onClick = onConfirmRoute) { Text(stringResource(R.string.dictionary_learning_download_base)) }
+                }
+                if (missingBase != null && state != DictionaryConsent.State.OFF && state != DictionaryConsent.State.STOPPING) {
+                    Text(stringResource(R.string.dictionary_learning_needs_base, missingBase), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (onDownloadBase != null) TextButton(onClick = onDownloadBase) { Text(stringResource(R.string.dictionary_learning_download_base)) }
+                }
             }
-            when (removal) {
-                "removing" -> Text(stringResource(R.string.dictionary_learning_removing), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                "removed" -> Text(stringResource(R.string.dictionary_learning_removed), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                "failed" -> Text(stringResource(R.string.dictionary_learning_remove_failed), color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            if (routeToConfirm != null && state == DictionaryConsent.State.READY) {
-                Text(stringResource(R.string.dictionary_learning_route_confirm, routeToConfirm), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (onConfirmRoute != null) TextButton(onClick = onConfirmRoute) { Text(stringResource(R.string.dictionary_learning_download_base)) }
-            }
-            if (missingBase != null && state != DictionaryConsent.State.OFF && state != DictionaryConsent.State.STOPPING) {
-                Text(stringResource(R.string.dictionary_learning_needs_base, missingBase), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (onDownloadBase != null) TextButton(onClick = onDownloadBase) { Text(stringResource(R.string.dictionary_learning_download_base)) }
-            }
-        }
+        },
+        actions = {
         when (state) {
-            DictionaryConsent.State.OFF, DictionaryConsent.State.SAVE_ON_FAILED -> Row {
+            DictionaryConsent.State.OFF, DictionaryConsent.State.SAVE_ON_FAILED -> {
                 // Available whenever files remain on disk, whatever an earlier Remove reported (review r4 #7).
                 if (onRemoveFiles != null && filesRetained && removal != "removing") {
                     TextButton(onClick = onRemoveFiles) { Text(stringResource(R.string.dictionary_learning_remove_files)) }
@@ -400,19 +420,20 @@ private fun DictionaryLearningControls(
                 TextButton(onClick = { showConsent = true }) { Text(stringResource(R.string.dictionary_learning_enable)) }
             }
             DictionaryConsent.State.STOPPING -> Unit
-            DictionaryConsent.State.READY -> Row {
+            DictionaryConsent.State.READY -> {
                 if (!useReady && onRetry != null) TextButton(onClick = onRetry) { Text(stringResource(R.string.dictionary_learning_retry)) }
                 TextButton(onClick = { setEnabled(false) }) { Text(stringResource(R.string.dictionary_learning_disable)) }
             }
-            DictionaryConsent.State.MODELS_MISSING -> Row {
+            DictionaryConsent.State.MODELS_MISSING -> {
                 if (onRetry != null) TextButton(onClick = onRetry) { Text(stringResource(R.string.dictionary_learning_retry)) }
                 TextButton(onClick = { setEnabled(false) }) { Text(stringResource(R.string.dictionary_learning_disable)) }
             }
-            else -> TextButton(onClick = { setEnabled(false) }) {
+            DictionaryConsent.State.PREPARING, DictionaryConsent.State.SAVE_OFF_FAILED -> TextButton(onClick = { setEnabled(false) }) {
                 Text(stringResource(R.string.dictionary_learning_disable))
             }
         }
-    }
+        },
+    )
     if (showConsent) {
         AlertDialog(
             onDismissRequest = { showConsent = false },
@@ -699,36 +720,35 @@ internal fun DictionaryScreen(
         }
     }
     // Row keys only (DictionaryListEntry.key): a delete resolves them against the words as they are when it runs.
-    var selected by remember { mutableStateOf(emptySet<String>()) }
-    var showNewEditor by remember { mutableStateOf(false) }
-    var editTarget by remember { mutableStateOf<DictionaryListEntry?>(null) }
-    var deleteTarget by remember { mutableStateOf<DictionaryListEntry?>(null) }
-    var confirmBulkDelete by remember { mutableStateOf(false) }
-    var showImport by remember { mutableStateOf(false) }
+    var selected by rememberSaveable(stateSaver = StringSetSaver) { mutableStateOf(emptySet<String>()) }
+    var showNewEditor by rememberSaveable { mutableStateOf(false) }
+    var editTarget by rememberSaveableEntryTarget(entries, allTerms)
+    var deleteTarget by rememberSaveableEntryTarget(entries, allTerms)
+    var confirmBulkDelete by rememberSaveable { mutableStateOf(false) }
+    var showImport by rememberSaveable { mutableStateOf(false) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
-    var showImportPicker by remember { mutableStateOf(false) }
+    var showImportPicker by rememberSaveable { mutableStateOf(false) }
+    // Save only the dialog's open flag; ContactsImportPlan holds up to 2,000 terms and is safely re-previewed after rotation.
+    var showContactsPreview by rememberSaveable { mutableStateOf(false) }
     var pendingContactsPlan by remember { mutableStateOf<ContactsImportPlan?>(null) }
-    var loadingContactsPreview by remember { mutableStateOf(false) }
-    fun loadContactsPreview() {
-        if (loadingContactsPreview) return
-        loadingContactsPreview = true
-        scope.launch {
-            try {
-                runCatching { onPreviewContacts() }
-                    .onSuccess { pendingContactsPlan = it }
-                    .onFailure { failure ->
-                        if (failure is CancellationException) throw failure
-                        val message = if (failure is SecurityException) {
-                            "Contacts permission is needed to preview names."
-                        } else {
-                            failure.message ?: "Could not read Contacts."
-                        }
-                        Toast.makeText(context, message, Toast.LENGTH_LONG).show()
-                    }
-            } finally {
-                loadingContactsPreview = false
+    val latestOnPreviewContacts by rememberUpdatedState(onPreviewContacts)
+    LaunchedEffect(showContactsPreview) {
+        if (!showContactsPreview || pendingContactsPlan != null) return@LaunchedEffect
+        runCatching { latestOnPreviewContacts() }
+            .onSuccess { pendingContactsPlan = it }
+            .onFailure { failure ->
+                if (failure is CancellationException) throw failure
+                showContactsPreview = false
+                val message = if (failure is SecurityException) {
+                    "Contacts permission is needed to preview names."
+                } else {
+                    failure.message ?: "Could not read Contacts."
+                }
+                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
             }
-        }
+    }
+    fun loadContactsPreview() {
+        showContactsPreview = true
     }
     val contactsPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -926,6 +946,7 @@ internal fun DictionaryScreen(
             confirmButton = {
                 TextButton(onClick = {
                     selected = selected - entry.key
+                    if (editTarget?.key == entry.key) editTarget = null
                     onDelete(setOf(entry.key))
                     deleteTarget = null
                 }) { Text("Delete") }
@@ -933,13 +954,14 @@ internal fun DictionaryScreen(
             dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("Cancel") } },
         )
     }
-    if (confirmBulkDelete) {
+    if (confirmBulkDelete && selected.isNotEmpty()) {
         AlertDialog(
             onDismissRequest = { confirmBulkDelete = false },
             title = { Text(if (selected.size == 1) "Delete 1 word?" else "Delete ${selected.size} words?") },
             text = { Text("This permanently removes the selected words from this phone.") },
             confirmButton = {
                 TextButton(onClick = {
+                    if (editTarget?.key in selected) editTarget = null
                     onDelete(selected)
                     selected = emptySet()
                     confirmBulkDelete = false
@@ -989,10 +1011,14 @@ internal fun DictionaryScreen(
     pendingContactsPlan?.let { plan ->
         ContactsImportConfirmDialog(
             plan = plan,
-            onDismiss = { pendingContactsPlan = null },
+            onDismiss = {
+                pendingContactsPlan = null
+                showContactsPreview = false
+            },
             onConfirm = {
                 onApplyContacts(plan)
                 pendingContactsPlan = null
+                showContactsPreview = false
             },
         )
     }
@@ -1008,13 +1034,15 @@ private fun CustomTermEditorDialog(
 ) {
     val existing = record?.term ?: learned
     val stateKey = record?.id ?: learned?.spelling
-    var spelling by remember(stateKey) { mutableStateOf(existing?.spelling.orEmpty()) }
-    var aliases by remember(stateKey) { mutableStateOf(existing?.aliases.orEmpty()) }
-    var newAlias by remember(stateKey) { mutableStateOf("") }
-    var matchStrictness by remember(stateKey) {
+    var spelling by rememberSaveable(stateKey) { mutableStateOf(existing?.spelling.orEmpty()) }
+    var aliases by rememberSaveable(stateKey, stateSaver = StringListSaver) {
+        mutableStateOf(existing?.aliases.orEmpty())
+    }
+    var newAlias by rememberSaveable(stateKey) { mutableStateOf("") }
+    var matchStrictness by rememberSaveable(stateKey, stateSaver = MatchStrictnessSaver) {
         mutableStateOf(MatchStrictness.from(existing?.minSimilarityOverride))
     }
-    var error by remember(stateKey) { mutableStateOf<String?>(null) }
+    var error by rememberSaveable(stateKey) { mutableStateOf<String?>(null) }
     val learnedLabel = stringResource(R.string.dictionary_learned_marker)
     // Forms learned for one of the user's own words are shown, marked and read-only; only authored aliases are saved.
     val attachedLearned = if (learned == null) learnedHeard.filter { heard -> aliases.none { it.equals(heard, ignoreCase = true) } } else emptyList()
@@ -1112,7 +1140,10 @@ private fun CustomTermEditorDialog(
                     ) { Text("Add") }
                 }
                 Text("Match strictness", style = MaterialTheme.typography.titleSmall)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     MatchStrictness.entries.forEach { strictness ->
                         FilterChip(
                             selected = matchStrictness == strictness,
@@ -1121,7 +1152,13 @@ private fun CustomTermEditorDialog(
                         )
                     }
                 }
-                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                error?.let {
+                    Text(
+                        it,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                }
             }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
@@ -1268,7 +1305,7 @@ private fun ImportPickerCard(
 
 @Composable
 private fun VocabularyImportDialog(onDismiss: () -> Unit, onImport: (String) -> Unit) {
-    var input by remember { mutableStateOf("") }
+    var input by rememberSaveable(stateSaver = BoundedImportDraftSaver) { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Import vocabulary") },
@@ -1299,4 +1336,119 @@ private fun VocabularyImportDialog(onDismiss: () -> Unit, onImport: (String) -> 
             }
         },
     )
+}
+
+internal const val DICTIONARY_LEARNING_STACK_FONT_SCALE = 1.35f
+internal const val DICTIONARY_LEARNING_STACK_WIDTH_DP = 320f
+internal const val DICTIONARY_LEARNING_MULTI_ACTION_STACK_WIDTH_DP = 400f
+internal const val MAX_SAVEABLE_IMPORT_DRAFT_CHARS = 64_000
+
+internal fun shouldStackDictionaryLearningControls(
+    fontScale: Float,
+    availableWidthDp: Float,
+    multipleActions: Boolean,
+): Boolean = fontScale >= DICTIONARY_LEARNING_STACK_FONT_SCALE ||
+    availableWidthDp < DICTIONARY_LEARNING_STACK_WIDTH_DP ||
+    (multipleActions && availableWidthDp < DICTIONARY_LEARNING_MULTI_ACTION_STACK_WIDTH_DP)
+
+internal val StringListSaver: Saver<List<String>, ArrayList<String>> = Saver(
+    save = { ArrayList(it) },
+    restore = { it.toList() },
+)
+
+internal val StringSetSaver: Saver<Set<String>, ArrayList<String>> = Saver(
+    save = { ArrayList(it) },
+    restore = { it.toSet() },
+)
+
+internal val MatchStrictnessSaver: Saver<MatchStrictness, String> = Saver(
+    save = { it.name },
+    restore = { saved -> MatchStrictness.entries.firstOrNull { it.name == saved } ?: MatchStrictness.DEFAULT },
+)
+
+internal val BoundedImportDraftSaver: Saver<String, String> = Saver(
+    save = { draft -> if (draft.length <= MAX_SAVEABLE_IMPORT_DRAFT_CHARS) draft else "" },
+    restore = { it },
+)
+
+internal fun resolveDictionaryEntry(
+    key: String,
+    entries: List<DictionaryListEntry>,
+    allTerms: List<CustomTermRecord>,
+): DictionaryListEntry? {
+    entries.firstOrNull { it.key == key }?.let { return it }
+    if (!key.startsWith("term:")) return null
+    val id = key.removePrefix("term:").toLongOrNull() ?: return null
+    val record = allTerms.firstOrNull { it.id == id } ?: return null
+    return DictionaryListEntry(record.term.spelling, record, emptyList())
+}
+
+@Composable
+private fun rememberSaveableEntryTarget(
+    entries: List<DictionaryListEntry>,
+    allTerms: List<CustomTermRecord>,
+): MutableState<DictionaryListEntry?> {
+    var targetKey by rememberSaveable { mutableStateOf<String?>(null) }
+    val currentEntries by rememberUpdatedState(entries)
+    val currentAllTerms by rememberUpdatedState(allTerms)
+    return remember {
+        object : MutableState<DictionaryListEntry?> {
+            override var value: DictionaryListEntry?
+                get() = targetKey?.let { resolveDictionaryEntry(it, currentEntries, currentAllTerms) }
+                set(value) { targetKey = value?.key }
+
+            override fun component1(): DictionaryListEntry? = value
+            override fun component2(): (DictionaryListEntry?) -> Unit = { value = it }
+        }
+    }
+}
+
+@Composable
+private fun AdaptiveLearningControlsLayout(
+    hasActions: Boolean,
+    multipleActions: Boolean,
+    info: @Composable () -> Unit,
+    actions: @Composable () -> Unit,
+) {
+    val density = LocalDensity.current
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val stack = shouldStackDictionaryLearningControls(
+            fontScale = density.fontScale,
+            availableWidthDp = maxWidth.value,
+            multipleActions = multipleActions,
+        )
+        if (stack) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                info()
+                if (hasActions) {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        actions()
+                    }
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(Modifier.weight(1f)) { info() }
+                if (hasActions) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        actions()
+                    }
+                }
+            }
+        }
+    }
 }

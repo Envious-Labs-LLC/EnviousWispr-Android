@@ -20,7 +20,11 @@ import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.Column
 import com.envi.wispr.models.EngineCache
 import com.envi.wispr.models.ModelFolderFootprint
 import com.envi.wispr.models.ModelFootprint
@@ -160,23 +164,43 @@ internal sealed interface StorageReading {
 
 @Composable
 private fun StorageRow(title: String, value: String, emphasise: Boolean = false) {
-    Row(
-        Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            title,
-            style = if (emphasise) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyLarge,
-        )
-        Text(
-            value,
-            style = if (emphasise) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyLarge,
-            color = if (emphasise) {
-                MaterialTheme.colorScheme.onSurface
-            } else {
-                MaterialTheme.colorScheme.onSurfaceVariant
-            },
-        )
+    val textStyle = if (emphasise) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyLarge
+    val valueColor = if (emphasise) {
+        MaterialTheme.colorScheme.onSurface
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    if (LocalDensity.current.fontScale >= 1.35f) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics(mergeDescendants = true) {}
+                .padding(horizontal = 18.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(title, style = textStyle)
+            Text(value, style = textStyle, color = valueColor)
+        }
+    } else {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics(mergeDescendants = true) {}
+                .padding(horizontal = 18.dp, vertical = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                title,
+                style = textStyle,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                value,
+                style = textStyle,
+                color = valueColor,
+                textAlign = TextAlign.End,
+            )
+        }
     }
 }

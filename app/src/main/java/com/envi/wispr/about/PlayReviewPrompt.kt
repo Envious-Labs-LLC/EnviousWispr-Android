@@ -2,6 +2,7 @@ package com.envi.wispr.about
 
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.view.ViewTreeObserver
@@ -16,6 +17,9 @@ import androidx.lifecycle.lifecycleScope
 import com.envi.wispr.history.TranscriptRepository
 import com.envi.wispr.models.ModelBootstrapApplication
 import com.envi.wispr.paste.AccessibilityPermission
+import com.envi.wispr.paste.AccessibilityPermissionCheck
+import com.envi.wispr.paste.AutoPasteAvailability
+import com.envi.wispr.paste.AutoPasteReadiness
 import com.envi.wispr.ui.ModelUpdatePromptDecision
 import com.envi.wispr.paste.PasteAccessibilityService
 import com.envi.wispr.settings.AppPreferences
@@ -84,6 +88,46 @@ internal enum class ReviewHeldReason(val wire: String) {
     BUSY("busy"),
     MODEL_QUESTION("model_question"),
     PLAY_REQUEST_OPEN("play_request_open"),
+    AUTO_PASTE_UNAVAILABLE("auto_paste_unavailable"),
+}
+
+/**
+ * Current auto-paste readiness for rating gates (#671): combines Android's permission setting with
+ * `PasteAccessibilityService`'s pushed liveness through [AutoPasteReadiness.evaluate], failing closed on error.
+ */
+internal fun readAutoPasteAvailability(context: Context): AutoPasteAvailability {
+    val permission = runCatching { AccessibilityPermissionCheck.of(AccessibilityPermission.isGranted(context)) }
+        .getOrDefault(AccessibilityPermissionCheck.UNCHECKED)
+    return AutoPasteReadiness.evaluate(permission, PasteAccessibilityService.lifecycle.current.value)
+}
+
+/**
+ * Process run-ledger hold shared by both rating routes (#671). No journal means no one reported this process's
+ * endings: hold rather than guess.
+ */
+internal fun reviewLedgerHold(): ReviewHeldReason? =
+    if (Telemetry.journal == null) ReviewHeldReason.FAILED_TAKE else ReviewRunLedger.RUN.hold
+
+/** Whether [availability] blocks a rating prompt right now (#671). Exhaustive over [AutoPasteAvailability]. */
+internal fun autoPasteReviewHold(availability: AutoPasteAvailability): ReviewHeldReason? = when (availability) {
+    AutoPasteAvailability.LIVE -> null
+    AutoPasteAvailability.NOT_PERMITTED,
+    AutoPasteAvailability.SWITCHED_OFF_UNEXPECTEDLY,
+    AutoPasteAvailability.PERMITTED_NOT_RUNNING,
+    -> ReviewHeldReason.AUTO_PASTE_UNAVAILABLE
+}
+
+/**
+ * Whether auto-paste permission is off (not merely waiting to bind on cold start), so an in-app visit holds
+ * immediately even if toggled back on in-place without pausing (#671).
+ */
+internal fun autoPasteRevoked(availability: AutoPasteAvailability): Boolean = when (availability) {
+    AutoPasteAvailability.NOT_PERMITTED,
+    AutoPasteAvailability.SWITCHED_OFF_UNEXPECTEDLY,
+    -> true
+    AutoPasteAvailability.PERMITTED_NOT_RUNNING,
+    AutoPasteAvailability.LIVE,
+    -> false
 }
 
 /** How much delivered use each way of asking needs, on that many separate local days. */
@@ -246,6 +290,8 @@ internal class PlayReviewAttempt(
      * callback, so its users are never asked).
      */
     private val blocker: () -> ReviewHeldReason?,
+    /** Live auto-paste readiness (#671); initial revoked state is captured when this visit is created. */
+    private val autoPaste: () -> AutoPasteAvailability,
     private val keyboardOpen: () -> Boolean,
     /** Each touch, key and window-focus change while the attempt waits. */
     private val disturbances: Flow<Unit>,
@@ -258,9 +304,23 @@ internal class PlayReviewAttempt(
     private val inFlight: AtomicBoolean = IN_FLIGHT,
     private val requestTimeoutMs: Long = REQUEST_TIMEOUT_MS,
 ) {
+    /**
+     * Whether auto-paste permission was already off when this visit started (before `screenReady`, preferences,
+     * History, or the model question): a user who toggles it back on in-place via the Accessibility Shortcut is not
+     * asked on that same recovery visit (#671).
+     */
+    private val revokedAtStart: Boolean = autoPasteRevoked(autoPaste())
+
     /** True from the moment the wait succeeds and Play is asked: from then on a touch or a focus loss ends the attempt instead of postponing it. */
     var asking = false
         private set
+
+    private fun activeBlocker(): ReviewHeldReason? {
+        val current = blocker()
+        if (current == ReviewHeldReason.OTHER_SERVICE) return current
+        if (revokedAtStart) return ReviewHeldReason.AUTO_PASTE_UNAVAILABLE
+        return autoPasteReviewHold(autoPaste()) ?: current
+    }
 
     suspend fun run() {
         if (!inFlight.compareAndSet(false, true)) return
@@ -313,7 +373,7 @@ internal class PlayReviewAttempt(
                 return
             }
             // Play may have taken seconds: a take or a departure since then ends the attempt before any cooldown is spent.
-            if (!inForeground() || blocker() != null) {
+            if (!inForeground() || activeBlocker() != null) {
                 send(ReviewPromptResult.NOT_RESUMED)
                 return
             }
@@ -326,7 +386,7 @@ internal class PlayReviewAttempt(
                 return
             }
             // From here to the launch call nothing suspends, so no cancellation can land between check and launch.
-            if (!inForeground() || blocker() != null) {
+            if (!inForeground() || activeBlocker() != null) {
                 send(ReviewPromptResult.NOT_RESUMED)
                 return
             }
@@ -339,7 +399,7 @@ internal class PlayReviewAttempt(
             }
             send(if (launched) ReviewPromptResult.LAUNCH_CALLED else ReviewPromptResult.LAUNCH_FAILED)
         } catch (cancelled: CancellationException) {
-            if (asking) send(ReviewPromptResult.NOT_RESUMED) else if (established) hold(blocker() ?: ReviewHeldReason.LEFT_EARLY)
+            if (asking) send(ReviewPromptResult.NOT_RESUMED) else if (established) hold(activeBlocker() ?: ReviewHeldReason.LEFT_EARLY)
             throw cancelled
         } finally {
             detachListeners()
@@ -359,15 +419,20 @@ internal class PlayReviewAttempt(
                     outcome = ReviewHeldReason.MODEL_QUESTION
                     break
                 }
+                if (revokedAtStart || autoPasteRevoked(autoPaste())) {
+                    outcome = blocker().takeIf { it == ReviewHeldReason.OTHER_SERVICE }
+                        ?: ReviewHeldReason.AUTO_PASTE_UNAVAILABLE
+                    break
+                }
                 val undisturbed = withTimeoutOrNull(QUIET_MS) { disturbances.first() } == null
-                if (undisturbed && !modelUpdateQuestion() && inForeground() && !keyboardOpen() && blocker() == null) {
+                if (undisturbed && !modelUpdateQuestion() && inForeground() && !keyboardOpen() && activeBlocker() == null) {
                     asking = true // Here, with the checks: a touch from now on ends the attempt.
                     break
                 }
             }
             true
         }
-        return if (ended == null) blocker() ?: ReviewHeldReason.NEVER_QUIET else outcome
+        return if (ended == null) activeBlocker() ?: ReviewHeldReason.NEVER_QUIET else outcome
     }
 
     companion object {
@@ -424,6 +489,7 @@ internal object PlayReviewPrompt {
                     else -> ledger()
                 }
             },
+            autoPaste = { readAutoPasteAvailability(activity) },
             keyboardOpen = {
                 ViewCompat.getRootWindowInsets(activity.window.decorView)?.isVisible(WindowInsetsCompat.Type.ime()) == true
             },

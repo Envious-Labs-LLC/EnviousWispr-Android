@@ -17,6 +17,7 @@ import com.envi.wispr.R
 import com.envi.wispr.debug.DebugLogger
 import com.envi.wispr.history.EnviousWisprDatabase
 import com.envi.wispr.history.TranscriptRepository
+import com.envi.wispr.paste.AutoPasteAvailability
 import com.envi.wispr.paste.PasteAccessibilityService
 import com.envi.wispr.settings.AppPreferences
 import com.envi.wispr.shortcuts.RecordingOverlayState
@@ -43,6 +44,8 @@ internal class RatingNoticeCheck(
     private val readPrefs: suspend () -> ReviewPromptPrefs?,
     private val installSource: () -> InstallSource,
     private val delivered: suspend (nowMs: Long) -> List<Long>,
+    private val autoPaste: () -> AutoPasteAvailability,
+    private val ledgerHold: () -> ReviewHeldReason?,
     private val busy: () -> Boolean,
     private val notificationsOn: () -> Boolean,
     /** Marks the notice used, and with `posting` starts the cooldown too; false when someone else already did. */
@@ -52,8 +55,43 @@ internal class RatingNoticeCheck(
     private val clock: () -> Long = System::currentTimeMillis,
     private val zone: () -> ZoneId = ZoneId::systemDefault,
 ) {
+    private enum class NoticeGate { ALLOW, DEFER, BLOCK }
+
+    private fun autoPasteGate(availability: AutoPasteAvailability): NoticeGate = when (availability) {
+        AutoPasteAvailability.LIVE -> NoticeGate.ALLOW
+        AutoPasteAvailability.PERMITTED_NOT_RUNNING -> NoticeGate.DEFER
+        AutoPasteAvailability.NOT_PERMITTED,
+        AutoPasteAvailability.SWITCHED_OFF_UNEXPECTEDLY,
+        -> NoticeGate.BLOCK
+    }
+
+    private fun ledgerGate(hold: ReviewHeldReason?): NoticeGate = when (hold) {
+        null -> NoticeGate.ALLOW
+        ReviewHeldReason.BUSY -> NoticeGate.DEFER
+        ReviewHeldReason.FAILED_TAKE,
+        ReviewHeldReason.AUTO_PASTE_UNAVAILABLE,
+        ReviewHeldReason.LEFT_EARLY,
+        ReviewHeldReason.NEVER_QUIET,
+        ReviewHeldReason.OTHER_SERVICE,
+        ReviewHeldReason.MODEL_QUESTION,
+        ReviewHeldReason.PLAY_REQUEST_OPEN,
+        -> NoticeGate.BLOCK
+    }
+
+    private fun runtimeGate(): NoticeGate {
+        val paste = autoPasteGate(autoPaste())
+        if (paste == NoticeGate.BLOCK) return NoticeGate.BLOCK
+        val ledger = ledgerGate(ledgerHold())
+        if (ledger == NoticeGate.BLOCK) return NoticeGate.BLOCK
+        return if (paste == NoticeGate.DEFER || ledger == NoticeGate.DEFER || busy()) {
+            NoticeGate.DEFER
+        } else {
+            NoticeGate.ALLOW
+        }
+    }
+
     /** Preferences first, so a user already asked costs no History read. */
-    suspend fun due(): Boolean {
+    private suspend fun policyAndUseEligible(): Boolean {
         val prefs = readPrefs() ?: return false
         val source = installSource()
         val nowMs = clock()
@@ -61,16 +99,34 @@ internal class RatingNoticeCheck(
         return ReviewPolicy.decide(prefs, source, delivered(nowMs), nowMs, zone(), ReviewUse.NOTICE) == ReviewEligibility.Ask
     }
 
-    /** True when the user is busy and the notice should be tried again later. */
+    /** Whether the delayed notice should be scheduled now: live auto-paste, no hard ledger hold, and eligible use. */
+    suspend fun due(): Boolean {
+        if (autoPasteGate(autoPaste()) != NoticeGate.ALLOW) return false
+        if (ledgerGate(ledgerHold()) == NoticeGate.BLOCK) return false
+        return policyAndUseEligible()
+    }
+
+    /** True when the user is busy, a delivery is in flight, or auto-paste is still connecting and should retry later. */
     suspend fun run(): Boolean {
-        if (!due()) return false
-        if (busy()) return true
-        val posting = notificationsOn()
-        // Claimed before it is posted: a crash in between loses the notice, and it can never show twice.
-        if (!claim(clock(), posting)) return false
-        if (posting) post()
-        report(if (posting) RatingNoticeResult.POSTED else RatingNoticeResult.NOTIFICATIONS_OFF)
-        return false
+        if (runtimeGate() == NoticeGate.BLOCK) return false
+        if (!policyAndUseEligible()) return false
+        return when (runtimeGate()) {
+            NoticeGate.BLOCK -> false
+            NoticeGate.DEFER -> true
+            NoticeGate.ALLOW -> {
+                val posting = notificationsOn()
+                // Claimed before it is posted: a crash in between loses the notice, and it can never show twice.
+                if (!claim(clock(), posting)) return false
+                if (posting) {
+                    // Recheck after DataStore suspends: if a blocker appeared mid-claim, keep the once-only
+                    // reservation and exit silently without posting, reporting `posted`, or retrying.
+                    if (runtimeGate() != NoticeGate.ALLOW) return false
+                    post()
+                }
+                report(if (posting) RatingNoticeResult.POSTED else RatingNoticeResult.NOTIFICATIONS_OFF)
+                false
+            }
+        }
     }
 }
 
@@ -130,6 +186,8 @@ internal object RatingNotice {
             readPrefs = prefs::readReviewPromptPrefs,
             installSource = installSource,
             delivered = TranscriptRepository(EnviousWisprDatabase.get(context).transcriptDao())::deliveredCreatedAtMs,
+            autoPaste = { readAutoPasteAvailability(context) },
+            ledgerHold = ::reviewLedgerHold,
             busy = {
                 RecordingOverlayState.snapshots.value.phase != RecordingOverlayState.Phase.IDLE ||
                     PasteAccessibilityService.insertionPending ||

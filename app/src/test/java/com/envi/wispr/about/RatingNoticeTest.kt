@@ -1,8 +1,12 @@
 package com.envi.wispr.about
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import com.envi.wispr.insertion.InsertionResults
+import com.envi.wispr.paste.AutoPasteAvailability
 import com.envi.wispr.settings.AppPreferences
 import com.envi.wispr.telemetry.InstallSource
+import com.envi.wispr.ui.TerminalResult
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -33,17 +37,30 @@ class RatingNoticeTest {
         val prefs: ReviewPromptPrefs? = ready,
         val source: InstallSource = InstallSource.PLAY,
         val history: List<Long> = rows(20, 5),
-        val busy: Boolean = false,
+        var autoPaste: AutoPasteAvailability = AutoPasteAvailability.LIVE,
+        var ledgerHold: ReviewHeldReason? = null,
+        var busy: Boolean = false,
         val on: Boolean = true,
         val wins: Boolean = true,
+        var onDelivered: () -> Unit = {},
+        var onClaim: suspend () -> Unit = {},
     ) {
         var historyReads = 0
         val claims = mutableListOf<Pair<Long, Boolean>>()
         val order = mutableListOf<String>()
         val check = RatingNoticeCheck(
-            readPrefs = { prefs }, installSource = { source }, delivered = { historyReads++; history }, busy = { busy },
-            notificationsOn = { on }, claim = { at, posting -> claims += at to posting; order += "claim"; wins },
-            post = { order += "post" }, report = { order += it.wire }, clock = { now }, zone = { ZoneOffset.UTC },
+            readPrefs = { prefs },
+            installSource = { source },
+            delivered = { historyReads++; onDelivered(); history },
+            autoPaste = { autoPaste },
+            ledgerHold = { ledgerHold },
+            busy = { busy },
+            notificationsOn = { on },
+            claim = { at, posting -> claims += at to posting; order += "claim"; onClaim(); wins },
+            post = { order += "post" },
+            report = { order += it.wire },
+            clock = { now },
+            zone = { ZoneOffset.UTC },
         )
     }
 
@@ -126,5 +143,110 @@ class RatingNoticeTest {
         assertTrue(prefs.claimRatingNotice(now, posting = false))
         assertEquals(null, prefs.readReviewPromptPrefs()!!.lastAskedMs)
         assertFalse("never again", prefs.claimRatingNotice(now, posting = true))
+    }
+
+    @Test
+    fun revokedAutoPasteBlocksSchedulingAndRunningWithoutReadingHistoryOrClaiming() = runBlocking {
+        for (revoked in listOf(AutoPasteAvailability.NOT_PERMITTED, AutoPasteAvailability.SWITCHED_OFF_UNEXPECTEDLY)) {
+            val rig = Rig(autoPaste = revoked)
+            assertFalse("$revoked: not due", rig.check.due())
+            assertFalse("$revoked: run finishes without retrying", rig.check.run())
+            assertEquals("$revoked: zero History reads", 0, rig.historyReads)
+            assertTrue("$revoked: zero claims, posts, or reports", rig.claims.isEmpty() && rig.order.isEmpty())
+        }
+    }
+
+    @Test
+    fun permittedNotRunningBlocksSchedulingAndRetriesOnlyWhenEligible() = runBlocking {
+        val eligible = Rig(autoPaste = AutoPasteAvailability.PERMITTED_NOT_RUNNING)
+        assertFalse("do not schedule while unbound", eligible.check.due())
+        assertEquals(0, eligible.historyReads)
+        assertTrue("retry when eligible and still connecting", eligible.check.run())
+        assertTrue("zero claims or posts while retrying", eligible.claims.isEmpty() && eligible.order.isEmpty())
+
+        val ineligible = Rig(autoPaste = AutoPasteAvailability.PERMITTED_NOT_RUNNING, history = emptyList())
+        assertFalse("never retry an ineligible user", ineligible.check.run())
+        assertTrue(ineligible.claims.isEmpty() && ineligible.order.isEmpty())
+
+        val alreadyUsed = Rig(autoPaste = AutoPasteAvailability.PERMITTED_NOT_RUNNING, prefs = ready.copy(noticeUsed = true))
+        assertFalse("never retry once already used", alreadyUsed.check.run())
+        assertEquals(0, alreadyUsed.historyReads)
+    }
+
+    @Test
+    fun runLedgerFailedTakeBlocksAndBusyDefersUntilDeliveryLands() = runBlocking {
+        var elapsed = 1_000_000L
+        val ledger = ReviewRunLedger { elapsed }
+        ledger.ended("failed-take", TerminalResult.FAILED)
+
+        val afterFailure = Rig()
+        val failedCheck = RatingNoticeCheck(
+            readPrefs = { ready }, installSource = { InstallSource.PLAY }, delivered = { afterFailure.historyReads++; afterFailure.history },
+            autoPaste = { AutoPasteAvailability.LIVE }, ledgerHold = { ledger.hold }, busy = { false }, notificationsOn = { true },
+            claim = { at, posting -> afterFailure.claims += at to posting; afterFailure.order += "claim"; true },
+            post = { afterFailure.order += "post" }, report = { afterFailure.order += it.wire }, clock = { now }, zone = { ZoneOffset.UTC },
+        )
+        assertFalse("failed take blocks scheduling", failedCheck.due())
+        assertFalse("failed take blocks running without retrying", failedCheck.run())
+        assertEquals(0, afterFailure.historyReads)
+        assertTrue(afterFailure.claims.isEmpty() && afterFailure.order.isEmpty())
+
+        // After 24 h, a completed take still awaiting delivery defers until delivery lands cleanly.
+        elapsed += ReviewRunLedger.HOLD_MS
+        ledger.ended("in-flight", TerminalResult.COMPLETED)
+        assertTrue("transient in-flight delivery still allows scheduling", failedCheck.due())
+        assertTrue("in-flight delivery defers run for retry", failedCheck.run())
+        assertTrue(afterFailure.claims.isEmpty() && afterFailure.order.isEmpty())
+
+        ledger.delivered("in-flight", InsertionResults.COMMITTED)
+        assertFalse("clean ledger and live auto-paste posts once", failedCheck.run())
+        assertEquals(listOf("claim", "post", "posted"), afterFailure.order)
+    }
+
+    @Test
+    fun aBlockerArrivingDuringHistoryReadPreventsClaimAndPost() = runBlocking {
+        val revokedMidRead = Rig()
+        revokedMidRead.onDelivered = { revokedMidRead.autoPaste = AutoPasteAvailability.SWITCHED_OFF_UNEXPECTEDLY }
+        assertFalse(revokedMidRead.check.run())
+        assertTrue(revokedMidRead.claims.isEmpty() && revokedMidRead.order.isEmpty())
+
+        val failedMidRead = Rig()
+        failedMidRead.onDelivered = { failedMidRead.ledgerHold = ReviewHeldReason.FAILED_TAKE }
+        assertFalse(failedMidRead.check.run())
+        assertTrue(failedMidRead.claims.isEmpty() && failedMidRead.order.isEmpty())
+
+        val unboundMidRead = Rig()
+        unboundMidRead.onDelivered = { unboundMidRead.autoPaste = AutoPasteAvailability.PERMITTED_NOT_RUNNING }
+        assertTrue("defer when service unbinds mid-read", unboundMidRead.check.run())
+        assertTrue(unboundMidRead.claims.isEmpty() && unboundMidRead.order.isEmpty())
+    }
+
+    @Test
+    fun aBlockerArrivingWhileClaimSuspendsSuppressesPostAndPostedReportWithoutRetry() = runBlocking {
+        val mutations: List<Pair<String, (Rig) -> Unit>> = listOf(
+            "NOT_PERMITTED" to { it.autoPaste = AutoPasteAvailability.NOT_PERMITTED },
+            "SWITCHED_OFF_UNEXPECTEDLY" to { it.autoPaste = AutoPasteAvailability.SWITCHED_OFF_UNEXPECTEDLY },
+            "PERMITTED_NOT_RUNNING" to { it.autoPaste = AutoPasteAvailability.PERMITTED_NOT_RUNNING },
+            "FAILED_TAKE" to { it.ledgerHold = ReviewHeldReason.FAILED_TAKE },
+            "BUSY" to { it.busy = true },
+        )
+        for ((label, mutate) in mutations) {
+            val claimStarted = CompletableDeferred<Unit>()
+            val releaseClaim = CompletableDeferred<Unit>()
+            val rig = Rig(
+                onClaim = {
+                    claimStarted.complete(Unit)
+                    releaseClaim.await()
+                },
+            )
+            val result = async { rig.check.run() }
+            claimStarted.await()
+            mutate(rig)
+            releaseClaim.complete(Unit)
+
+            assertFalse("$label: never retries once claimed", result.await())
+            assertEquals("$label: claim ran once", listOf(now to true), rig.claims)
+            assertEquals("$label: suppressed post and posted telemetry", listOf("claim"), rig.order)
+        }
     }
 }

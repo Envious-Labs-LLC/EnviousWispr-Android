@@ -178,4 +178,46 @@ class InsertionTextTest {
     fun onlyTheLastSixtyFourCharactersAreHandedOver() {
         assertEquals("word ".repeat(40).takeLast(64), seam("word ".repeat(40), "Call me")?.left)
     }
+
+    @Test
+    fun smartInsertionHandlesMultilingualDelimitersAndNbspWithoutSpuriousSpaces() {
+        // Spanish inverted marks: no space after opener; capitalize at sentence start, keep lowercase after comma.
+        assertEquals("Cómo estás? ", InsertionText.smartPayload("¿", "cómo estás?", 1, 1))
+        assertEquals("Cómo estás? ", InsertionText.smartPayload("Hola. ¿", "cómo estás?", 7, 7))
+        assertEquals("cómo estás? ", InsertionText.smartPayload("Hola, ¿", "cómo estás?", 7, 7))
+        assertEquals("Qué bien! ", InsertionText.smartPayload("¡", "qué bien!", 1, 1))
+        assertEquals(" ¿cómo? ", InsertionText.smartPayload("Hola", "¿cómo?", 4, 4))
+        assertEquals("¿", InsertionText.smartPayload("", "¿", 0, 0))
+
+        // French guillemets with NBSP: no double space, sentence-start capital preserved.
+        assertEquals("Bonjour ", InsertionText.smartPayload("«\u00A0", "bonjour", 2, 2))
+        assertEquals("Bonjour ", InsertionText.smartPayload("Il a dit. «\u00A0", "bonjour", 12, 12))
+        assertEquals("bonjour ", InsertionText.smartPayload("Il a dit «\u00A0", "bonjour", 11, 11))
+        assertEquals("\u00A0» ", InsertionText.smartPayload("bonjour", "\u00A0»", 7, 7))
+
+        // Russian bare guillemets and German/Polish lower opening quote.
+        assertEquals("Привет ", InsertionText.smartPayload("«", "привет", 1, 1))
+        assertEquals("» ", InsertionText.smartPayload("да", "»", 2, 2))
+        assertEquals("Hallo ", InsertionText.smartPayload("„", "hallo", 1, 1))
+        assertEquals("Hallo ", InsertionText.smartPayload("Er sagte. „", "hallo", 11, 11))
+
+        // Ellipsis: attaches to left, no trailing space before existing ellipsis, capitalizes after ellipsis.
+        assertEquals("… ", InsertionText.smartPayload("Hola", "…", 4, 4))
+        assertEquals(" mundo", InsertionText.smartPayload("Hola…", "mundo", 4, 4))
+        assertEquals("Hola ", InsertionText.smartPayload("Eso creo… ", "hola", 10, 10))
+
+        // Guard against German U+201C trap: English opening U+201C must keep a space before it.
+        assertEquals(" “hello” ", InsertionText.smartPayload("He said", "“hello”", 7, 7))
+    }
+
+    @Test
+    fun continuationSeamHandlesNbspAndMultilingualOpeners() {
+        assertEquals(
+            InsertionText.ContinuationSeam("et puis\u00A0", "Appelle"),
+            seam("et puis\u00A0", "Appelle"),
+        )
+        for (left in listOf("«\u00A0", "Il a dit «\u00A0", "Il a dit. «\u00A0", "Hola, ¿", "Hola. ¿", "Er sagte „")) {
+            assertEquals("[$left]", null, seam(left, "Call me later."))
+        }
+    }
 }

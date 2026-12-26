@@ -1,5 +1,7 @@
 package com.envi.wispr.cleanup
 
+import java.util.Locale
+
 /** The reference's ordered slash reading table. Backslash remains under spoken punctuation. */
 internal object SpokenSlash {
     private enum class Reading { WORD, PAIR, PREFIX, GLUE, UNRESOLVED }
@@ -14,7 +16,7 @@ internal object SpokenSlash {
         var value = raw.trim { it in AROUND_A_WORD }
         if (left) value = value.substringAfterLast('/').substringAfterLast('\\')
         else value = value.substringBefore('/').substringBefore('\\')
-        return value.replace('’', '\'').lowercase()
+        return value.replace('’', '\'').lowercase(Locale.ROOT)
     }
     private fun before(text: String, position: Int): Token {
         var end = position
@@ -95,7 +97,7 @@ internal object SpokenSlash {
             if (sentenceBreak.containsMatchIn(text.substring(previousEnd, group.range.first))) previous = null
             previousEnd = group.range.last + 1
             val command = group.value
-            if (command.lowercase().startsWith("back")) {
+            if (command.lowercase(Locale.ROOT).startsWith("back")) {
                 previous = if (punctuation) Reading.GLUE else Reading.WORD
                 if (punctuation) (if (',' in m.value) ",\\" else "\\") else m.value
             } else {
@@ -119,6 +121,6 @@ internal object SpokenSlash {
                 }
             }
         }
-        return if (wrote && cleaningRegex("^\\s*(/[\\p{L}\\p{N}_][\\p{L}\\p{N}_-]*)\\s*\\.?\\s*$").matches(result)) result.trim().removeSuffix(".").trim().lowercase() else result
+        return if (wrote && cleaningRegex("^\\s*(/[\\p{L}\\p{N}_][\\p{L}\\p{N}_-]*)\\s*\\.?\\s*$").matches(result)) result.trim().removeSuffix(".").trim().lowercase(Locale.ROOT) else result
     }
 }

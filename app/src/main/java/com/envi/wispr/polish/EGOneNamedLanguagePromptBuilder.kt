@@ -1,6 +1,7 @@
 package com.envi.wispr.polish
 
 import com.envi.wispr.cleanup.CleanupLanguage
+import com.envi.wispr.cleanup.CleanupLanguagePolicy
 import kotlin.math.roundToInt
 
 /**
@@ -65,7 +66,7 @@ internal object EGOneNamedLanguagePromptBuilder {
     private const val PROMPT_OVERHEAD_TOKENS = 280
 
     fun systemPrompt(language: CleanupLanguage = CleanupLanguage.Unknown): String {
-        val code = (language as? CleanupLanguage.Known)?.code?.trim()?.lowercase()
+        val code = CleanupLanguagePolicy.baseCode((language as? CleanupLanguage.Known)?.code)
         val named = if (code == null || code == "en") null else SUPPORTED_NAMED_LANGUAGES[code]
         return if (named == null) SYSTEM_PROMPT else "$SYSTEM_PROMPT The transcript is in $named; write the cleaned text in $named."
     }

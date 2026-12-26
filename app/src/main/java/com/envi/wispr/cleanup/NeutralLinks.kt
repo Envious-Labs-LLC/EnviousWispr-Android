@@ -1,5 +1,7 @@
 package com.envi.wispr.cleanup
 
+import java.util.Locale
+
 /** The reference's four neutral link producers; plain foreign prose is never a fifth producer. */
 internal object NeutralLinks {
     private data class Words(val dot: List<String>, val slash: List<String>, val colon: List<String>, val glue: Boolean = false, val query: List<String> = emptyList())
@@ -68,7 +70,7 @@ internal object NeutralLinks {
     private fun gluedWord(raw: String, row: Words) = row.glue && cleaningRegex("schuine\\s+streep(?:je|jes|en|e|s)(?![\\p{L}\\p{M}\\p{N}])", RegexOption.IGNORE_CASE).containsMatchIn(raw)
     private fun spokenHostAllowed(raw: String, row: Words): Boolean {
         if (!cleaningRegex("\\s+(?:${phrases(row.dot)})\\s+", RegexOption.IGNORE_CASE).containsMatchIn(raw) || cleaningRegex("^$www", RegexOption.IGNORE_CASE).containsMatchIn(raw) || cleaningRegex("^localhost(?:\\s+(?:${phrases(row.colon)})\\s+\\d{1,5})?$", RegexOption.IGNORE_CASE).matches(raw)) return true
-        return raw.split(cleaningRegex(separator(row), RegexOption.IGNORE_CASE)).last().lowercase() !in setOf("ai", "app", "xyz")
+        return raw.split(cleaningRegex(separator(row), RegexOption.IGNORE_CASE)).last().lowercase(Locale.ROOT) !in setOf("ai", "app", "xyz")
     }
     fun normalize(input: String): String {
         var text = input

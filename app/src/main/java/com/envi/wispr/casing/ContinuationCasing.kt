@@ -125,7 +125,9 @@ internal object ContinuationCasing {
     private fun language(left: String, dictation: String, detector: LanguageDetector): String? {
         val sample = dictation.take(LANGUAGE_SAMPLE_CHARS)
         val together = detector.detect("${left.trimEnd()} $sample")
-            ?.takeIf { it.confidence >= LANGUAGE_FROM && it.code in LANGUAGES }?.code
+            ?.takeIf { it.confidence >= LANGUAGE_FROM }
+            ?.let { CleanupLanguagePolicy.baseCode(it.code) }
+            ?.takeIf { it in LANGUAGES }
             ?: return null
         return when (val alone = CleanupLanguagePolicy.resolve(detector.detect(sample))) {
             CleanupLanguage.Unknown -> together

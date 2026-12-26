@@ -1,6 +1,7 @@
 package com.envi.wispr.cleanup
 
 import com.envi.wispr.text.SentenceStart
+import java.util.Locale
 
 internal enum class EnglishSpelling {
     AMERICAN, BRITISH;
@@ -23,7 +24,7 @@ internal object BritishSpelling {
             val start = index++
             while (index < text.length && (asciiLetter(text[index]) || (apostrophe(text[index]) && index + 1 < text.length && asciiLetter(text[index + 1])))) index++
             val token = text.substring(start, index)
-            val key = token.lowercase(java.util.Locale.ROOT).replace('’', '\'')
+            val key = token.lowercase(Locale.ROOT).replace('’', '\'')
             val replacement = table[key]
             val lower = token.none(Char::isUpperCase)
             val title = token.first().isUpperCase() && token.drop(1).none(Char::isUpperCase)
@@ -32,7 +33,7 @@ internal object BritishSpelling {
                 (index + 1 < text.length && text[index] in ".:" && !text[index + 1].isWhitespace() && text[index + 1] !in "\"')]”’")
             if (replacement == null || key in protectedWords || inCode || !(lower || title && SentenceStart.isAt(text, start))) out.append(token)
             else {
-                var rendered = if (title) replacement.replaceFirstChar(Char::uppercase) else replacement
+                var rendered = if (title) replacement.replaceFirstChar { it.uppercase(Locale.ROOT) } else replacement
                 if ('’' in token) rendered = rendered.replace('\'', '’')
                 out.append(rendered); changed = true
             }
@@ -40,7 +41,7 @@ internal object BritishSpelling {
         return if (changed) out.toString() else text
     }
     fun protectedWords(userCanonicals: Collection<String>): Set<String> = userCanonicals.flatMap { canonical ->
-        val lower = canonical.lowercase(java.util.Locale.ROOT).replace('’', '\'')
+        val lower = canonical.lowercase(Locale.ROOT).replace('’', '\'')
         listOf(lower) + lower.split(Regex("[^\\p{L}']+")).filter(String::isNotEmpty)
     }.toSet()
 }

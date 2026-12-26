@@ -24,4 +24,28 @@ class SentenceStartTest {
             assertEquals("[$left]", false, startsAtEnd(left))
         }
     }
+
+    @Test
+    fun multilingualOpenersEllipsisAndNbspStartASentence() {
+        for (left in listOf(
+            "\u00AB", "\u00AB\u00A0", "Il a dit. \u00AB\u00A0", "Done.\u00A0", "Done.\u202F",
+            "\u201E", "Er sagte. \u201E",
+            "\u00BF", "Hola. \u00BF", "\u00A1", "Hola. \u00A1",
+            "Eso creo\u2026 ", "Eso creo\u2026\u00A0",
+            "a\n\u00A0- ",
+        )) {
+            assertEquals("[$left]", true, startsAtEnd(left))
+        }
+    }
+
+    @Test
+    fun midSentenceMultilingualOpenersContinueTheSentence() {
+        for (left in listOf(
+            "Hola, \u00BF", "Bueno, \u00A1",
+            "Il a dit \u00AB\u00A0", "Er sagte \u201E",
+            "et puis\u00A0",
+        )) {
+            assertEquals("[$left]", false, startsAtEnd(left))
+        }
+    }
 }

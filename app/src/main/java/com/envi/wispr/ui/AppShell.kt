@@ -216,7 +216,7 @@ internal fun EnviousWisprApp(
                             onKeep = actions.history.onKeep,
                             onDelete = actions.history.onDelete,
                             onDeleteAll = actions.history.onDeleteAll,
-                            onRetryInsert = { transcript, manualSwitch ->
+                            onRetryInsert = { transcript, manualSwitch, onResult ->
                                 PasteAccessibilityService.insertFromHistory(
                                     transcriptId = transcript.id,
                                     text = transcript.finalText,
@@ -227,6 +227,7 @@ internal fun EnviousWisprApp(
                                         snippetWordSpacing = transcript.snippetWordSpacing,
                                     ),
                                     manualSwitch = manualSwitch,
+                                    onResult = onResult,
                                 )
                             },
                             onFallbackToManualSwitch = PasteAccessibilityService::extendRecoveryTimeout,

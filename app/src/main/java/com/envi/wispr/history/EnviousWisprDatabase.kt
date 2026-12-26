@@ -57,12 +57,8 @@ internal abstract class EnviousWisprDatabase : RoomDatabase() {
             }
         }
 
-        internal fun reclaimDeletedSpace(context: Context) {
-            val db = instance ?: run {
-                val hasRealContext = runCatching { context.applicationContext.filesDir }.getOrNull() != null
-                if (!hasRealContext) return
-                get(context)
-            }
+        internal fun reclaimDeletedSpaceIfOpen() {
+            val db = instance ?: return
             reclaimDeletedSpace(db.openHelper.writableDatabase)
         }
 

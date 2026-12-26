@@ -179,16 +179,22 @@ class PasteAccessibilityService : AccessibilityService() {
             text: String,
             policy: ClipboardInsertionPolicy = ClipboardInsertionPolicy(),
             manualSwitch: Boolean = false,
-        ): InsertionHandoff {
-            if (text.isBlank()) return InsertionHandoff.EMPTY_TEXT
+            onResult: (InsertionHandoff) -> Unit,
+        ) {
+            if (text.isBlank()) {
+                onResult(InsertionHandoff.EMPTY_TEXT)
+                return
+            }
             if (com.envi.wispr.ui.HistoryInsertionRecovery.isSessionRecovered(transcriptId)) {
-                return InsertionHandoff.INSERTION_ALREADY_PENDING
+                onResult(InsertionHandoff.INSERTION_ALREADY_PENDING)
+                return
             }
             val service = instance ?: run {
                 DebugLogger.warn(TAG, "Accessibility service is not running; cannot retry History insertion")
-                return InsertionHandoff.SERVICE_NOT_RUNNING
+                onResult(InsertionHandoff.SERVICE_NOT_RUNNING)
+                return
             }
-            return service.callOnMain(InsertionHandoff.SERVICE_DID_NOT_ANSWER) {
+            val immediate = service.callOnMain(InsertionHandoff.SERVICE_DID_NOT_ANSWER) {
                 if (com.envi.wispr.ui.HistoryInsertionRecovery.isSessionRecovered(transcriptId) ||
                     service.recoveryLaunch.hasInFlight
                 ) {
@@ -196,7 +202,7 @@ class PasteAccessibilityService : AccessibilityService() {
                 }
                 when (service.tracker.pinTargetForRecovery(insertionPending = service.runner.isPending)) {
                     DictationTargetPin.PINNED -> {
-                        val started = service.recoveryLaunch.begin(transcriptId, manualSwitch) { hadPriorUncertain, effectiveManual ->
+                        val started = service.recoveryLaunch.begin(transcriptId, onResult) { hadPriorUncertain ->
                             service.runner.requestInsertion(
                                 row = HistoryRow.Saved,
                                 text = text,
@@ -206,10 +212,10 @@ class PasteAccessibilityService : AccessibilityService() {
                                 acceptedAtMs = 0L,
                                 recoveryTranscriptId = transcriptId,
                                 recoveryHadPriorUncertain = hadPriorUncertain,
-                                timeoutMs = AccessibilityInsertionRunner.recoveryTimeoutMs(effectiveManual),
+                                timeoutMs = AccessibilityInsertionRunner.recoveryTimeoutMs(manualSwitch),
                             )
                         }
-                        if (started) InsertionHandoff.SCHEDULED else InsertionHandoff.INSERTION_ALREADY_PENDING
+                        if (started) null else InsertionHandoff.INSERTION_ALREADY_PENDING
                     }
                     DictationTargetPin.NO_TARGET -> InsertionHandoff.NO_PINNED_TARGET
                     DictationTargetPin.INSERTION_BUSY -> InsertionHandoff.INSERTION_ALREADY_PENDING
@@ -217,12 +223,14 @@ class PasteAccessibilityService : AccessibilityService() {
                     DictationTargetPin.SERVICE_DID_NOT_ANSWER -> InsertionHandoff.SERVICE_DID_NOT_ANSWER
                 }
             }
+            if (immediate != null) {
+                onResult(immediate)
+            }
         }
 
         internal fun extendRecoveryTimeout(transcriptId: Long) {
             val service = instance ?: return
             service.callOnMain(Unit) {
-                service.recoveryLaunch.extendTimeout(transcriptId)
                 service.runner.extendPendingRecoveryDeadline(transcriptId)
             }
         }
@@ -618,7 +626,7 @@ class PasteAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
-        recoveryLaunch.cancel()
+        recoveryLaunch.cancel(InsertionHandoff.SERVICE_DID_NOT_ANSWER)
         dictionaryWatch?.cancel("service_interrupted")
         dictionaryNotice?.close()
         DebugLogger.warn(TAG, "Accessibility insertion service interrupted")
@@ -643,7 +651,7 @@ class PasteAccessibilityService : AccessibilityService() {
         if (instance === this) publishBinding(null)
         markStopWasClean()
         bubble.onServiceUnbound()
-        recoveryLaunch.cancel()
+        recoveryLaunch.cancel(InsertionHandoff.SERVICE_NOT_RUNNING)
         return super.onUnbind(intent)
     }
 
@@ -661,7 +669,7 @@ class PasteAccessibilityService : AccessibilityService() {
         // order, and the bubble-position saves on this scope are a preference whose next save wins, so a
         // cancelled in-flight one costs nothing the next open does not restore.
         historyScope.cancel()
-        recoveryLaunch.cancel()
+        recoveryLaunch.cancel(InsertionHandoff.SERVICE_NOT_RUNNING)
         tracker.close()
         // LAST, and written HERE rather than queued behind the outcome write (#115 review, F4): the marker
         // answers whether THIS service stopped in order, which it did once this method runs, and a

@@ -93,8 +93,18 @@ internal class ProtectedHistoryDeletion(
 
     private val appContext = context.applicationContext
 
-    @Volatile
-    internal var reclaimDeletedStorage: () -> Unit = { EnviousWisprDatabase.reclaimDeletedSpace(appContext) }
+    private var reclaimDeletedStorage: () -> Unit = EnviousWisprDatabase::reclaimDeletedSpaceIfOpen
+
+    internal constructor(
+        context: Context,
+        repository: TranscriptRepository,
+        words: RescuedWords,
+        recordings: RecordingProtectionOwner,
+        audio: AudioHistoryRecovery,
+        reclaimDeletedStorage: () -> Unit,
+    ) : this(context, repository, words, recordings, audio) {
+        this.reclaimDeletedStorage = reclaimDeletedStorage
+    }
 }
 
 internal class HistoryDeletionUnavailable : IllegalStateException("Couldn't delete history. Please try again.")

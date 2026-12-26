@@ -206,7 +206,7 @@ internal class HistoryRecoveryLaunchCoordinator(
     private val onPersistFailed: () -> Unit,
 ) {
     private var inFlightId: Long? = null
-    private var inFlightManualSwitch: Boolean = false
+    private var inFlightOnResult: ((InsertionHandoff) -> Unit)? = null
     private var generation: Long = 0L
 
     val hasInFlight: Boolean get() = inFlightId != null
@@ -214,12 +214,12 @@ internal class HistoryRecoveryLaunchCoordinator(
     /** Main thread: starts off-main marker persistence for [transcriptId]. Returns false if one is already pending. */
     fun begin(
         transcriptId: Long,
-        manualSwitch: Boolean,
-        requestInsertion: (hadPriorUncertain: Boolean, effectiveManualSwitch: Boolean) -> InsertionHandoff,
+        onResult: (InsertionHandoff) -> Unit,
+        requestInsertion: (hadPriorUncertain: Boolean) -> InsertionHandoff,
     ): Boolean {
         if (inFlightId != null) return false
         inFlightId = transcriptId
-        inFlightManualSwitch = manualSwitch
+        inFlightOnResult = onResult
         val expectedGeneration = ++generation
         launchIo {
             val mark = persist(transcriptId)
@@ -238,38 +238,41 @@ internal class HistoryRecoveryLaunchCoordinator(
         return true
     }
 
-    /** Main thread: extends the pending retry to manual-switch timeout before handoff completes. */
-    fun extendTimeout(transcriptId: Long) {
-        if (inFlightId == transcriptId) {
-            inFlightManualSwitch = true
-        }
-    }
-
-    /** Main thread: invalidates any in-flight persistence so its completion cleans up instead of inserting. */
-    fun cancel() {
+    /** Main thread: invalidates any in-flight persistence and notifies the waiting caller with [handoff]. */
+    fun cancel(handoff: InsertionHandoff = InsertionHandoff.SERVICE_DID_NOT_ANSWER) {
+        val pendingCallback = inFlightOnResult
         inFlightId = null
-        inFlightManualSwitch = false
+        inFlightOnResult = null
         generation++
+        pendingCallback?.invoke(handoff)
     }
 
     private fun completeOnMain(
         expectedGeneration: Long,
         transcriptId: Long,
         mark: HistoryInsertionRecovery.RecoveryStartMark,
-        requestInsertion: (hadPriorUncertain: Boolean, effectiveManualSwitch: Boolean) -> InsertionHandoff,
+        requestInsertion: (hadPriorUncertain: Boolean) -> InsertionHandoff,
     ) {
-        if (!isStillValid() || inFlightId != transcriptId || generation != expectedGeneration) {
+        if (inFlightId != transcriptId || generation != expectedGeneration) {
             if (mark.persisted && !mark.hadPriorUncertain) {
                 clearOffMain(transcriptId)
             }
             return
         }
-        val effectiveManualSwitch = inFlightManualSwitch
+        val callback = inFlightOnResult
         inFlightId = null
-        inFlightManualSwitch = false
+        inFlightOnResult = null
+        if (!isStillValid()) {
+            if (mark.persisted && !mark.hadPriorUncertain) {
+                clearOffMain(transcriptId)
+            }
+            callback?.invoke(InsertionHandoff.SERVICE_NOT_RUNNING)
+            return
+        }
         if (!mark.persisted) {
             onPersistFailed()
             clearPinnedTargetIfIdle()
+            callback?.invoke(InsertionHandoff.SERVICE_DID_NOT_ANSWER)
             return
         }
         if (isSessionRecovered(transcriptId)) {
@@ -277,14 +280,16 @@ internal class HistoryRecoveryLaunchCoordinator(
                 clearOffMain(transcriptId)
             }
             clearPinnedTargetIfIdle()
+            callback?.invoke(InsertionHandoff.INSERTION_ALREADY_PENDING)
             return
         }
-        val handoff = requestInsertion(mark.hadPriorUncertain, effectiveManualSwitch)
+        val handoff = requestInsertion(mark.hadPriorUncertain)
         if (handoff != InsertionHandoff.SCHEDULED) {
             if (!mark.hadPriorUncertain) {
                 clearOffMain(transcriptId)
             }
             clearPinnedTargetIfIdle()
         }
+        callback?.invoke(handoff)
     }
 }

@@ -237,7 +237,7 @@ class HistoryInsertionRecoveryTest {
     }
 
     @Test
-    fun launchCoordinatorPersistsOffMainAndHandsOffToMainInOrder() {
+    fun launchCoordinatorPersistsOffMainAndDeliversHandoffToCallbackInOrder() {
         val mainExecutor = Executors.newSingleThreadExecutor { Thread(it, "recovery-launch-main") }
         val ioExecutor = Executors.newSingleThreadExecutor { Thread(it, "recovery-launch-io") }
         val mainThread = mainExecutor.submit<Thread> { Thread.currentThread() }.get()
@@ -247,8 +247,10 @@ class HistoryInsertionRecoveryTest {
             val ctx = prefsContext(prefs)
             val persistThread = arrayOfNulls<Thread>(1)
             val requestThread = arrayOfNulls<Thread>(1)
-            val requestEntered = CountDownLatch(1)
-            val recordedParams = mutableListOf<Pair<Boolean, Boolean>>()
+            val callbackThread = arrayOfNulls<Thread>(1)
+            val resultLatch = CountDownLatch(1)
+            val delivered = mutableListOf<InsertionHandoff>()
+            val recordedPrior = mutableListOf<Boolean>()
 
             val coordinator = HistoryRecoveryLaunchCoordinator(
                 persist = { id ->
@@ -267,25 +269,34 @@ class HistoryInsertionRecoveryTest {
             )
 
             val started = mainExecutor.submit<Boolean> {
-                val first = coordinator.begin(42L, manualSwitch = false) { hadPrior, manual ->
+                val first = coordinator.begin(
+                    transcriptId = 42L,
+                    onResult = { handoff ->
+                        callbackThread[0] = Thread.currentThread()
+                        delivered += handoff
+                        resultLatch.countDown()
+                    },
+                ) { hadPrior ->
                     requestThread[0] = Thread.currentThread()
-                    recordedParams += hadPrior to manual
-                    requestEntered.countDown()
+                    recordedPrior += hadPrior
                     InsertionHandoff.SCHEDULED
                 }
                 assertTrue(coordinator.hasInFlight)
                 // Re-entrant tap while persistence is still running is refused cleanly.
-                assertFalse(coordinator.begin(43L, manualSwitch = false) { _, _ -> InsertionHandoff.SCHEDULED })
-                coordinator.extendTimeout(42L)
+                assertFalse(
+                    coordinator.begin(43L, onResult = {}) { InsertionHandoff.SCHEDULED },
+                )
                 first
             }.get(5, TimeUnit.SECONDS)
 
             assertTrue(started)
-            assertTrue("handoff timed out", requestEntered.await(5, TimeUnit.SECONDS))
+            assertTrue("handoff timed out", resultLatch.await(5, TimeUnit.SECONDS))
             assertSame(ioThread, persistThread[0])
             assertNotSame(mainThread, persistThread[0])
             assertSame(mainThread, requestThread[0])
-            assertEquals(listOf(false to true), recordedParams)
+            assertSame(mainThread, callbackThread[0])
+            assertEquals(listOf(false), recordedPrior)
+            assertEquals(listOf(InsertionHandoff.SCHEDULED), delivered)
             assertFalse(coordinator.hasInFlight)
             assertEquals(setOf("42"), prefs.getStringSet("uncertain_ids", mutableSetOf()))
         } finally {
@@ -295,13 +306,14 @@ class HistoryInsertionRecoveryTest {
     }
 
     @Test
-    fun launchCoordinatorCleansUpOnRejectedHandoffPersistFailureAndCancellation() {
+    fun launchCoordinatorDeliversTrueResultAndCleansUpOnEveryExitPath() {
         val prefs = InMemorySharedPreferences()
         val ctx = prefsContext(prefs)
         val cleared = mutableListOf<Long>()
         val pinClears = AtomicInteger(0)
         val persistFailures = AtomicInteger(0)
         var valid = true
+        var recovered = false
         val ioTasks = mutableListOf<Runnable>()
         val mainTasks = mutableListOf<Runnable>()
 
@@ -314,59 +326,89 @@ class HistoryInsertionRecoveryTest {
             launchIo = { work -> ioTasks += Runnable(work) },
             postMain = { work -> mainTasks += Runnable(work); true },
             isStillValid = { valid },
-            isSessionRecovered = { false },
+            isSessionRecovered = { recovered },
             clearPinnedTargetIfIdle = { pinClears.incrementAndGet() },
             onPersistFailed = { persistFailures.incrementAndGet() },
         )
 
-        // 1. Refused handoff clears newly added marker, preserves prior marker.
+        // 1. Refused handoff delivers runner's result, clears newly added marker, preserves prior marker.
         val c1 = makeCoordinator()
-        assertTrue(c1.begin(10L, manualSwitch = false) { _, _ -> InsertionHandoff.NO_PINNED_TARGET })
+        val r1 = mutableListOf<InsertionHandoff>()
+        assertTrue(c1.begin(10L, onResult = { r1 += it }) { InsertionHandoff.NO_PINNED_TARGET })
         ioTasks.removeAt(0).run()
         mainTasks.removeAt(0).run()
+        assertEquals(listOf(InsertionHandoff.NO_PINNED_TARGET), r1)
         assertEquals(listOf(10L), cleared)
         assertEquals(1, pinClears.get())
         assertEquals(emptySet<String>(), prefs.getStringSet("uncertain_ids", mutableSetOf()))
 
         // Pre-existing uncertain id must NOT be cleared when a new attempt fails handoff.
         cleared.clear()
+        r1.clear()
         HistoryInsertionRecovery.recordRecoveryStarted(ctx, 11L)
-        assertTrue(c1.begin(11L, manualSwitch = false) { _, _ -> InsertionHandoff.NO_PINNED_TARGET })
+        assertTrue(c1.begin(11L, onResult = { r1 += it }) { InsertionHandoff.NO_PINNED_TARGET })
         ioTasks.removeAt(0).run()
         mainTasks.removeAt(0).run()
+        assertEquals(listOf(InsertionHandoff.NO_PINNED_TARGET), r1)
         assertTrue(cleared.isEmpty())
         assertEquals(setOf("11"), prefs.getStringSet("uncertain_ids", mutableSetOf()))
 
-        // 2. Cancelled while persistence is in flight cleans up newly persisted marker without calling requestInsertion.
+        // 2. Cancelled on interrupt while persistence is in flight delivers SERVICE_DID_NOT_ANSWER once and cleans up.
+        val r2 = mutableListOf<InsertionHandoff>()
         var requestedAfterCancel = false
-        assertTrue(c1.begin(12L, manualSwitch = false) { _, _ ->
+        assertTrue(c1.begin(12L, onResult = { r2 += it }) {
             requestedAfterCancel = true
             InsertionHandoff.SCHEDULED
         })
-        c1.cancel()
+        c1.cancel(InsertionHandoff.SERVICE_DID_NOT_ANSWER)
         assertFalse(c1.hasInFlight)
         ioTasks.removeAt(0).run()
         mainTasks.removeAt(0).run()
         assertFalse(requestedAfterCancel)
+        assertEquals(listOf(InsertionHandoff.SERVICE_DID_NOT_ANSWER), r2)
         assertEquals(listOf(12L), cleared)
         assertEquals(setOf("11"), prefs.getStringSet("uncertain_ids", mutableSetOf()))
 
-        // 3. Persistence failure refuses insertion and clears pin without clearing prior marker.
+        // 3. Persistence failure delivers SERVICE_DID_NOT_ANSWER and clears pin without clearing prior marker.
         cleared.clear()
         prefs.commitResult = false
+        val r3 = mutableListOf<InsertionHandoff>()
         var requestedOnPersistFail = false
-        assertTrue(c1.begin(13L, manualSwitch = false) { _, _ ->
+        assertTrue(c1.begin(13L, onResult = { r3 += it }) {
             requestedOnPersistFail = true
             InsertionHandoff.SCHEDULED
         })
         ioTasks.removeAt(0).run()
         mainTasks.removeAt(0).run()
         assertFalse(requestedOnPersistFail)
+        assertEquals(listOf(InsertionHandoff.SERVICE_DID_NOT_ANSWER), r3)
         assertEquals(1, persistFailures.get())
         assertEquals(3, pinClears.get())
 
-        // 4. Looper dead (`postMain == false`) cleans up newly persisted marker immediately off-main.
+        // 4. Unbound / invalid service delivers SERVICE_NOT_RUNNING and cleans up newly added marker.
         prefs.commitResult = true
+        cleared.clear()
+        valid = false
+        val r4 = mutableListOf<InsertionHandoff>()
+        assertTrue(c1.begin(15L, onResult = { r4 += it }) { InsertionHandoff.SCHEDULED })
+        ioTasks.removeAt(0).run()
+        mainTasks.removeAt(0).run()
+        assertEquals(listOf(InsertionHandoff.SERVICE_NOT_RUNNING), r4)
+        assertEquals(listOf(15L), cleared)
+
+        // 5. Already recovered after persistence delivers INSERTION_ALREADY_PENDING and cleans up newly added marker.
+        valid = true
+        recovered = true
+        cleared.clear()
+        val r5 = mutableListOf<InsertionHandoff>()
+        assertTrue(c1.begin(16L, onResult = { r5 += it }) { InsertionHandoff.SCHEDULED })
+        ioTasks.removeAt(0).run()
+        mainTasks.removeAt(0).run()
+        assertEquals(listOf(InsertionHandoff.INSERTION_ALREADY_PENDING), r5)
+        assertEquals(listOf(16L), cleared)
+
+        // 6. Looper dead (`postMain == false`) cleans up newly persisted marker immediately off-main.
+        recovered = false
         cleared.clear()
         val deadLooperCoordinator = HistoryRecoveryLaunchCoordinator(
             persist = { id -> HistoryInsertionRecovery.recordRecoveryStarted(ctx, id) },
@@ -381,10 +423,9 @@ class HistoryInsertionRecoveryTest {
             clearPinnedTargetIfIdle = {},
             onPersistFailed = {},
         )
-        assertTrue(deadLooperCoordinator.begin(14L, manualSwitch = false) { _, _ -> InsertionHandoff.SCHEDULED })
+        assertTrue(deadLooperCoordinator.begin(14L, onResult = {}) { InsertionHandoff.SCHEDULED })
         ioTasks.removeAt(0).run()
         assertEquals(listOf(14L), cleared)
         assertEquals(setOf("11"), prefs.getStringSet("uncertain_ids", mutableSetOf()))
-        valid = false
     }
 }

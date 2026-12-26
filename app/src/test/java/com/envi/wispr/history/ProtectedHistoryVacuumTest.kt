@@ -254,8 +254,7 @@ class ProtectedHistoryVacuumTest {
             chosenEngine = { SpeechEngine.PARAKEET },
             transform = { raw, _ -> RecoveredSnippetText(raw, null) },
         )
-        val deletion = ProtectedHistoryDeletion(ctx, repo, words, recordings, audio)
-        deletion.reclaimDeletedStorage = {
+        val deletion = ProtectedHistoryDeletion(ctx, repo, words, recordings, audio) {
             assertFalse("reclaim must run outside DB transaction", inDeleteTransaction)
             assertTrue("rows must already be deleted before reclaim", dao.rows.isEmpty())
             orderedEvents += "reclaim"
@@ -294,9 +293,10 @@ class ProtectedHistoryVacuumTest {
             chosenEngine = { SpeechEngine.PARAKEET },
             transform = { raw, _ -> RecoveredSnippetText(raw, null) },
         )
-        val deletion = ProtectedHistoryDeletion(ctx, repo, words, recordings, audio)
         var reclaimed = false
-        deletion.reclaimDeletedStorage = { reclaimed = true }
+        val deletion = ProtectedHistoryDeletion(ctx, repo, words, recordings, audio) {
+            reclaimed = true
+        }
 
         val result = runCatching { deletion.deleteAll() }
         assertTrue(result.isFailure)

@@ -82,7 +82,9 @@ internal fun HistoryScreen(
     onDelete: (TranscriptEntity) -> Unit,
     onDeleteAll: () -> Unit,
     /** Re-attempts insertion into the focused or last remembered editor (#17). `manualSwitch` uses a longer bounded timeout when History stays visible. */
-    onRetryInsert: (TranscriptEntity, Boolean) -> InsertionHandoff = { _, _ -> InsertionHandoff.SERVICE_NOT_RUNNING },
+    onRetryInsert: (TranscriptEntity, Boolean, (InsertionHandoff) -> Unit) -> Unit = { _, _, onResult ->
+        onResult(InsertionHandoff.SERVICE_NOT_RUNNING)
+    },
     /** Extends the recovery deadline to the manual-switch window if `moveTaskToBack` was declined (#17). */
     onFallbackToManualSwitch: (Long) -> Unit = {},
     /** The Developer page is unlocked (#378 D8): the open card also shows the take's timings. */
@@ -162,7 +164,7 @@ internal fun HistoryScreen(
                     },
                     onKeep = { onKeep(transcript) },
                     onDelete = { confirmDelete = transcript },
-                    onRetryInsert = { manualSwitch -> onRetryInsert(transcript, manualSwitch) },
+                    onRetryInsert = { manualSwitch, onResult -> onRetryInsert(transcript, manualSwitch, onResult) },
                     onFallbackToManualSwitch = { onFallbackToManualSwitch(transcript.id) },
                     showTimings = showTimings,
                 )
@@ -210,7 +212,7 @@ private fun HistoryCard(
     onToggle: () -> Unit,
     onKeep: () -> Unit,
     onDelete: () -> Unit,
-    onRetryInsert: (Boolean) -> InsertionHandoff,
+    onRetryInsert: (Boolean, (InsertionHandoff) -> Unit) -> Unit,
     onFallbackToManualSwitch: () -> Unit,
     showTimings: Boolean,
 ) {
@@ -341,24 +343,31 @@ private fun HistoryCard(
                     }
                     val activity = context.findActivity()
                     val requiresManualSwitch = activity == null || activity.isInMultiWindowMode
-                    val handoff = onRetryInsert(requiresManualSwitch)
-                    val feedback = HistoryInsertionRecovery.feedbackMessage(handoff)
-                    if (feedback != null) {
-                        Toast.makeText(context, feedback, Toast.LENGTH_LONG).show()
-                    } else {
-                        val moved = activity != null && !activity.isInMultiWindowMode && activity.moveTaskToBack(true)
-                        if (!requiresManualSwitch && !moved) {
-                            onFallbackToManualSwitch()
+                    val appContext = context.applicationContext
+                    onRetryInsert(requiresManualSwitch) { handoff ->
+                        val feedback = HistoryInsertionRecovery.feedbackMessage(handoff)
+                        if (feedback != null) {
+                            Toast.makeText(appContext, feedback, Toast.LENGTH_LONG).show()
+                        } else {
+                            val currentActivity = context.findActivity()
+                            val moved = currentActivity != null &&
+                                !currentActivity.isFinishing &&
+                                !currentActivity.isDestroyed &&
+                                !currentActivity.isInMultiWindowMode &&
+                                currentActivity.moveTaskToBack(true)
+                            if (!requiresManualSwitch && !moved) {
+                                onFallbackToManualSwitch()
+                            }
+                            Toast.makeText(
+                                appContext,
+                                if (moved) {
+                                    "Returning to your editor to insert"
+                                } else {
+                                    "Switch to your editor to finish inserting"
+                                },
+                                Toast.LENGTH_SHORT,
+                            ).show()
                         }
-                        Toast.makeText(
-                            context,
-                            if (moved) {
-                                "Returning to your editor to insert"
-                            } else {
-                                "Switch to your editor to finish inserting"
-                            },
-                            Toast.LENGTH_SHORT,
-                        ).show()
                     }
                 }
 

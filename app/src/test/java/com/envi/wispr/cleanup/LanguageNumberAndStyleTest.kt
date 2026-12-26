@@ -51,6 +51,8 @@ class LanguageNumberAndStyleTest {
             "Meine Adresse ist Hauptstraße 12 10.115 Berlin." to "Meine Adresse ist Hauptstraße 12 10115 Berlin.",
             "Hauptstraße 12, 10.115 Berlin" to "Hauptstraße 12, 10115 Berlin",
             "Postleitzahl 50.667 Köln." to "Postleitzahl 50667 Köln.",
+            "PLZ: 10.115 Berlin" to "PLZ: 10115 Berlin",
+            "Hauptstr. 12 10.115 Berlin" to "Hauptstr. 12 10115 Berlin",
             "Die PLZ 80.331 München, bitte." to "Die PLZ 80331 München, bitte.",
             "Lindenallee 5a 01.067 Dresden" to "Lindenallee 5a 01067 Dresden",
         )
@@ -66,6 +68,11 @@ class LanguageNumberAndStyleTest {
             "Haus 12 10.115 Berlin",
             "Postleitzahl 150.667 Köln",
             "Postleitzahl 10115 Berlin",
+            // Sentence boundaries and currency/unit tails must never lose grouping dots.
+            "Sie belegte Platz 12. 10.115 Zuschauer waren im Stadion.",
+            "Bitte prüfe die PLZ. 10.115 Adressen sind noch offen.",
+            "Die Kosten betragen je Postleitzahl 12.345 Euro.",
+            "Wir verwenden das Feld PLZ 10.115. Berlin ist der nächste Standort.",
         )
         for (text in unchanged) {
             assertEquals(text, text, styled(text))
@@ -86,6 +93,19 @@ class LanguageNumberAndStyleTest {
         assertEquals(
             "Hauptstraße 12 10115 Berlin, 48%.",
             DeterministicCleanup.apply("Hauptstraße 12 10.115 Berlin, 48 Prozent Diktiere Punkt", options, CleanupLanguage.Known("de")).text,
+        )
+        // German percentages + recognizer marks + spoken punctuation must emit a single mark (no 48%.. / 48%,, / 48%??).
+        assertEquals(
+            "Die Quote beträgt 48%.",
+            DeterministicCleanup.apply("Die Quote beträgt 48 Prozent. Diktiere Punkt", options, CleanupLanguage.Known("de")).text,
+        )
+        assertEquals(
+            "Die Quote beträgt 48%, weiter",
+            DeterministicCleanup.apply("Die Quote beträgt 48 Prozent, Diktiere Komma weiter", options, CleanupLanguage.Known("de")).text,
+        )
+        assertEquals(
+            "Die Quote beträgt 48%?",
+            DeterministicCleanup.apply("Die Quote beträgt 48 Prozent? Diktiere Fragezeichen", options, CleanupLanguage.Known("de")).text,
         )
         assertEquals(
             "48 Prozent",

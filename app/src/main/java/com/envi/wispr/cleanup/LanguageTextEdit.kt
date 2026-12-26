@@ -45,6 +45,7 @@ internal data class LanguageTextEdit(
 internal class LanguageTextSnapshot(val text: String) {
     val utf16Length: Int = text.length
     val identity: Long
+    val chunks: List<LanguageProtectedSpans.Chunk> by lazy { LanguageProtectedSpans.chunks(text) }
     private val characterBoundaries: IntArray
 
     init {

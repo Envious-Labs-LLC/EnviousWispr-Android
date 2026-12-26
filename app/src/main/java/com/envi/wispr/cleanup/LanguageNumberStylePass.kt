@@ -35,7 +35,7 @@ internal data class LanguageNumberStyleRules(
 
 internal class LanguageNumberStylePass(val rules: LanguageNumberStyleRules) {
     fun propose(snapshot: LanguageTextSnapshot): List<LanguageTextEdit> {
-        val chunks = LanguageProtectedSpans.chunks(snapshot.text)
+        val chunks = snapshot.chunks
         val words = chunks.map { LanguageProtectedSpans.splitEdgePunctuation(it.text) }
         val edits = ArrayList<LanguageTextEdit>()
         var index = 0
@@ -74,23 +74,33 @@ internal class LanguageNumberStylePass(val rules: LanguageNumberStyleRules) {
         chunks: List<LanguageProtectedSpans.Chunk>,
         words: List<LanguageProtectedSpans.SplitWord>,
     ): Boolean {
-        val core = words[index].core
+        val current = words[index]
+        val core = current.core
         val parts = core.split('.')
         if (parts.size != 2 || parts.any { it.any { ch -> ch !in '0'..'9' } }) return false
         if (parts[0].length != 2 || parts[0].length + parts[1].length != rules.postcodeDigits) return false
-        if (words[index].leading.isNotEmpty()) return false
+        if (current.leading.isNotEmpty() || (current.trailing.isNotEmpty() && current.trailing != ",")) return false
         if (index + 1 >= chunks.size || !chunks[index].gapAfterIsHorizontal) return false
-        val nextCore = words[index + 1].core
-        if (nextCore.isEmpty()) return false
-        val nextFirstCp = nextCore.codePointAt(0)
+        val next = words[index + 1]
+        if (next.leading.isNotEmpty() || next.core.isEmpty()) return false
+        val nextFirstCp = next.core.codePointAt(0)
         if (!Character.isUpperCase(nextFirstCp) || !Character.isLetter(nextFirstCp)) return false
+        if (LanguageProtectedSpans.isMeasurementOrCurrencyUnit(chunks[index + 1].text)) return false
         if (index < 1 || !chunks[index - 1].gapAfterIsHorizontal) return false
-        val previous = LanguageNumberGrammar.fold(words[index - 1].core)
-        if (previous in rules.postcodeLabels) return true
+        val prevWord = words[index - 1]
+        val previous = LanguageNumberGrammar.fold(prevWord.core)
+        if (previous in rules.postcodeLabels) {
+            return prevWord.trailing.isEmpty() || prevWord.trailing == ":"
+        }
         if (index < 2 || !chunks[index - 2].gapAfterIsHorizontal) return false
-        if (!isHouseNumber(words[index - 1].core)) return false
-        val street = LanguageNumberGrammar.fold(words[index - 2].core)
-        return rules.streetSuffixes.any { street.endsWith(it) }
+        if ((prevWord.trailing.isNotEmpty() && prevWord.trailing != ",") || !isHouseNumber(prevWord.core)) {
+            return false
+        }
+        val streetWord = words[index - 2]
+        val street = LanguageNumberGrammar.fold(streetWord.core)
+        val streetTrailingOk = streetWord.trailing.isEmpty() ||
+            (streetWord.trailing == "." && street.endsWith("str"))
+        return streetTrailingOk && rules.streetSuffixes.any { street.endsWith(it) }
     }
 
     companion object {

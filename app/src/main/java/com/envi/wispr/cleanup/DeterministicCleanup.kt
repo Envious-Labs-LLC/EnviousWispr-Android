@@ -312,9 +312,6 @@ internal object DeterministicCleanup {
                     NeutralAddresses.normalize(value, neutral = true, german = isGerman),
                     english = false,
                 )
-                if (language is CleanupLanguage.Known) {
-                    value = LanguagePassCatalog.apply(value, language.code)
-                }
                 if (options.spokenPunctuation && language is CleanupLanguage.Known) {
                     val defaultStartWord = SpokenPunctuationRules.defaultStartWord(language.code)
                     if (defaultStartWord != null) {
@@ -330,6 +327,9 @@ internal object DeterministicCleanup {
                             punctuationFinalFullStop = punctuated.spokenFinalFullStop
                         }
                     }
+                }
+                if (language is CleanupLanguage.Known) {
+                    value = LanguagePassCatalog.apply(value, language.code)
                 }
             }
             if (!TextSafety.isDeterministicSafe(lastGood, value, true)) return CleanupResult(lastGood, lastGood != original, true)

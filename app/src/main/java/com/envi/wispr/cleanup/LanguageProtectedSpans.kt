@@ -58,9 +58,13 @@ internal object LanguageProtectedSpans {
         "копійка", "копійки", "копійок",
     )
 
-    private val temperatureAndPercentUnits: Set<String> = setOf(
-        "%", "‰", "°", "°c", "°f", "prozent", "grad",
-    )
+    private val temperatureAndPercentUnits: Set<String> = buildSet {
+        addAll(listOf("‰", "°", "°c", "°f", "grad"))
+        for ((word, symbol) in LanguageNumberData.GermanNumberStyle.unitSymbols) {
+            add(LanguageNumberGrammar.fold(word))
+            add(LanguageNumberGrammar.fold(symbol))
+        }
+    }
 
     private val otherUnits: Set<String> = setOf(
         "uhr", "km", "m", "cm", "mm", "kg", "g", "mg",
@@ -78,7 +82,7 @@ internal object LanguageProtectedSpans {
     private val units: Set<String> = temperatureAndPercentUnits + otherUnits
 
     fun collect(snapshot: LanguageTextSnapshot): List<LanguageProtectedSpan> {
-        val chunks = chunks(snapshot.text)
+        val chunks = snapshot.chunks
         val kinds = arrayOfNulls<LanguageProtectedSpan.Kind>(chunks.size)
         for (i in chunks.indices) {
             val chunk = chunks[i]

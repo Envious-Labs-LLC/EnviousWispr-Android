@@ -121,6 +121,7 @@ internal object CleanupReferenceTables {
         """
         escribe escribes escribir pon poner falta usa usar añade añadir borra primero luego después
         símbolo signo tecla lleva tiene sin no mi tu su como sobre desde hasta se está dirección palabra
+        escríbeme escribeme envía envia envíame enviame enviar manda mándame mandame
         """,
     )
 
@@ -292,4 +293,8 @@ internal object CleanupReferenceTables {
     val functionSurnames: Set<String> = wordSet("he may will do so no can must back")
     val placeWords: Set<String> = wordSet("san santa saint sao são los las")
     val italianGluedEmailCueWords: List<String> = listOf("scrivi", "scrivimi", "manda")
+    val spanishGluedEmailCueWords: List<String> = listOf(
+        "escribe", "escribes", "escríbeme", "escribeme", "escribir",
+        "envía", "envia", "envíame", "enviame", "enviar", "manda", "mándame", "mandame",
+    )
 }

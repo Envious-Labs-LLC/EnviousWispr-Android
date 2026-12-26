@@ -138,9 +138,41 @@ class ProcessingDiagnosticsTest {
         assertTrue(unqualifiedGpu.offerSwitchToAutomatic)
         assertCleanCopy(unqualifiedGpu)
 
+        // When CPU is qualified and GPU failed a check on this Android build, never say GPU was never checked.
+        val cpuFirstGpuCheckFailed = ProcessingQualification.of(context, setOf(cpu))
+            .observed(emptySet(), setOf(gpu), false, 0, ProcessingEvidenceStamp(1, 100))
+        val afterFailedCheck = processingCardDiagnostics(
+            preference = cpuFirst,
+            implemented = geniex,
+            qualification = cpuFirstGpuCheckFailed,
+            contextId = context,
+            latestObservation = s1Observation(backend = cpu, pref = cpuFirst),
+            runtimeNote = null,
+            modelReady = true,
+        )
+        assertEquals("Why CPU was used", afterFailedCheck.whyCpuTitle)
+        assertTrue(afterFailedCheck.whyCpuDetail!!.contains("GPU failed on this version of Android"))
+        assertFalse(afterFailedCheck.whyCpuDetail!!.contains("not checked on this version of Android yet"))
+        assertEquals(gpu, afterFailedCheck.sidelinedBackend)
+        assertEquals(ProcessingRecoveryAction.CHECK_PREFERRED, afterFailedCheck.primaryAction)
+        assertTrue(afterFailedCheck.offerSwitchToAutomatic)
+        assertCleanCopy(afterFailedCheck)
+
         // When CPU is qualified and GPU failed earlier, advancing retryRevision puts GPU as fallback (not first).
         val cpuFirstGpuFailed = ProcessingQualification.of(context, setOf(cpu, gpu))
             .observed(setOf(cpu), setOf(gpu), false, 0, ProcessingEvidenceStamp(1, 100))
+        val cpuFirstSidelined = processingCardDiagnostics(
+            preference = cpuFirst,
+            implemented = geniex,
+            qualification = cpuFirstGpuFailed,
+            contextId = context,
+            latestObservation = s1Observation(backend = cpu, pref = cpuFirst),
+            runtimeNote = null,
+            modelReady = true,
+        )
+        assertTrue(cpuFirstSidelined.whyCpuDetail!!.contains("GPU failed on an earlier dictation"))
+        assertEquals(ProcessingRecoveryAction.CHECK_PREFERRED, cpuFirstSidelined.primaryAction)
+        assertCleanCopy(cpuFirstSidelined)
         val cpuFirstRetried = processingCardDiagnostics(
             preference = cpuFirst.retry(),
             implemented = geniex,

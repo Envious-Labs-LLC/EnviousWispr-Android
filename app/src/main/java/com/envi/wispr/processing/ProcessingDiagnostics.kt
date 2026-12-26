@@ -137,9 +137,15 @@ internal fun processingCardDiagnostics(
             // Case B: Custom order itself puts CPU ahead of GPU and candidates selects CPU first.
             val gpuUnqualified = ProcessingBackend.GPU !in qualified
             val gpuFallbackAvailable = ProcessingBackend.GPU in candidates
+            val gpuFailedPreviously = ProcessingBackend.GPU in failedAtRevision
+            val gpuAttemptedFailed = ProcessingBackend.GPU in attemptedFailedBackends
             val detail = when {
                 gpuUnqualified && gpuFallbackAvailable ->
                     "Custom order puts CPU ahead of GPU. GPU is available as a fallback. Check GPU, then move it above CPU, or switch to Automatic."
+                gpuUnqualified && gpuFailedPreviously ->
+                    "Custom order puts CPU ahead of GPU. GPU failed on an earlier dictation. Check GPU, then move it above CPU, or switch to Automatic."
+                gpuUnqualified && gpuAttemptedFailed ->
+                    "Custom order puts CPU ahead of GPU. GPU failed on this version of Android. Check GPU again, then move it above CPU, or switch to Automatic to try GPU first."
                 gpuUnqualified ->
                     "Custom order puts CPU ahead of GPU, and GPU is not checked on this version of Android yet. Check GPU, then move it above CPU, or switch to Automatic."
                 else ->

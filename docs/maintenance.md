@@ -4,7 +4,7 @@
 
 [EnviousWispr is available on Google Play](https://play.google.com/store/apps/details?id=com.envi.wispr).
 The first worldwide release was October 18, 2026. Google confirmed publication of version
-0.5.1 (build 384) on December 18, 2026. See the [release history](../app/src/main/java/com/envi/wispr/about/ReleaseNotes.kt)
+0.5.5 (build 405) on December 24, 2026. See the [release history](../app/src/main/java/com/envi/wispr/about/ReleaseNotes.kt)
 for what changed.
 
 For each update, match the production submission to the Play Console publication record or
@@ -23,9 +23,7 @@ Keep the accepted device sample and limitations explicit.
 | Nominal support and actual store filter | [Device support](device-support-decision.md) |
 | Submitted listing and claims | [Listing](play-listing/store-listing.md) |
 | Data Safety and declarations | [Data Safety](play-data-safety-answers.md), [declarations](play-listing/console-declarations.md) |
-| Optional test repeatability and API lint | Issue440 |
-| More device qualification and speed work | Issues418 and433 |
-| Model replacement and interruption recovery | Issues108 and43 |
+| More device qualification | Issue #418 |
 
 ## Safe update workflow
 
@@ -46,8 +44,8 @@ For later production updates, confirm in Play Console that `versionName` in `app
 the intended countries and release behavior, then submit the reviewed candidate. Preserve settings,
 history, vocabulary, keys and models across upgrades. Qualify an intentional required-model replacement
 before changing its manifest. The Parakeet Ultra swap (#458) accepted that an upgraded phone cannot
-dictate until the new model lands over Wi-Fi (founder-approved, 2026-10-20); Issue108 owns removing
-that gap before the next replacement.
+dictate until the new model lands over Wi-Fi (founder-approved, 2026-10-20); Issue #108 owned removing
+that gap and was closed as completed on October 25, 2026.
 
 ## Historical material
 

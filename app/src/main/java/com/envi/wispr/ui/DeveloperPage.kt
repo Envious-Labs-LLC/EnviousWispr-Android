@@ -23,10 +23,19 @@ import androidx.core.content.FileProvider
 import com.envi.wispr.BuildConfig
 import com.envi.wispr.debug.DeveloperLogs
 import com.envi.wispr.debug.DeveloperSwitches
+import com.envi.wispr.debug.LogFiles
 import com.envi.wispr.paste.PasteAccessibilityService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+/**
+ * The most the Detailed log keeps, in MB, as the writers actually bound it: every process in
+ * [LogFiles.PROCESSES] keeps its current file plus [LogFiles.ROTATIONS] rotated ones of [LogFiles.MAX_FILE_BYTES].
+ * The Developer page and Settings Search both say this number, so a new process can never leave the copy behind.
+ */
+internal val DETAILED_LOG_CAP_MB: Long =
+    LogFiles.PROCESSES.size * (LogFiles.ROTATIONS + 1) * LogFiles.MAX_FILE_BYTES / 1_000_000
 
 /**
  * The hidden Developer page (#378 D1, D5, D6): the Detailed log and Keep recordings switches, Share log and
@@ -54,7 +63,7 @@ internal fun DeveloperPage() {
                 title = "Detailed log",
                 subtitle = switchSubtitle(
                     state.detailedLog,
-                    on = "On. Every step of each dictation, with its words, is written to a file on this phone (last 50 MB).",
+                    on = "On. Every step of each dictation, with its words, is written to a file on this phone (last $DETAILED_LOG_CAP_MB MB).",
                     off = "Off. Turning it off stops new logging; earlier logs stay until later logging overwrites them.",
                 ),
                 checked = state.detailedLog == DeveloperSwitches.Switch.On,

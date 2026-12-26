@@ -22,14 +22,16 @@ internal class EditorInputSession(service: AccessibilityService) : InputMethod(s
         const val TAG = "PasteService"
     }
 
-    /** The connection and package the service captured at one eligibility check. */
+    /** The connection, package, generation, and opt-out flag captured at one eligibility check. */
     class Captured(
         val connection: AccessibilityInputConnection,
         val packageName: String?,
         val generation: Long,
+        val optsOutOfLearning: Boolean = false,
     )
 
     private val gate = InputSessionGate()
+    private var lastOptOutGeneration: Long = 0L
 
     val generation: Long
         get() = gate.generation
@@ -81,6 +83,25 @@ internal class EditorInputSession(service: AccessibilityService) : InputMethod(s
         return captured.generation
     }
 
+    /** How a verified insertion should arm [DictionaryEditWatch] (#602): live, awaiting bind, or refused. */
+    fun observationStart(packageName: String, delegated: Boolean, captured: Captured?, writeGeneration: Long): WatchStart {
+        val info = currentInputEditorInfo
+        return resolveWatchStart(
+            packageName = packageName, delegated = delegated,
+            liveCommitGeneration = captured?.let { observationGeneration(packageName, it) },
+            capturedGeneration = captured?.generation, capturedOptsOut = captured?.optsOutOfLearning == true,
+            writeGeneration = writeGeneration, currentInputStarted = currentInputStarted, livePackage = gate.livePackage,
+            currentGeneration = generation, currentEditorInfoValid = info != null && info.packageName == packageName,
+            currentOptsOut = info?.let(::optsOutOfLearning) == true, lastOptOutGeneration = lastOptOutGeneration,
+            readCurrentField = info?.let { { initialSurrounding(it) } },
+        )
+    }
+
+    private fun initialSurrounding(info: EditorInfo): Pair<Int, String?> {
+        val initial = info.getInitialSurroundingText(RECONNECT_TEXT_CHARS, RECONNECT_TEXT_CHARS, 0)
+        return (initial?.offset ?: -1) to initial?.text?.toString()
+    }
+
     override fun onUpdateSelection(
         oldSelStart: Int, oldSelEnd: Int, newSelStart: Int, newSelEnd: Int, candidatesStart: Int, candidatesEnd: Int,
     ) {
@@ -95,6 +116,7 @@ internal class EditorInputSession(service: AccessibilityService) : InputMethod(s
         recordEndedSession()
         composing = false
         gate.onStart(attribute.packageName, attribute.inputType)
+        if (optsOutOfLearning(attribute)) lastOptOutGeneration = generation
         // The field's own text as the app hands it to the keyboard: how the watch ties a reconnect to its field (#574).
         // Read lazily: only a live watch in the same app on a field that allows learning asks for it.
         dictionaryWatch?.inputStarted(attribute.packageName, generation, optsOutOfLearning(attribute)) {
@@ -122,7 +144,8 @@ internal class EditorInputSession(service: AccessibilityService) : InputMethod(s
     fun capture(): Captured? {
         if (!gate.canCapture(currentInputStarted, currentInputConnection != null)) return null
         val connection = currentInputConnection ?: return null
-        return Captured(connection, gate.livePackage, generation)
+        val optsOut = currentInputEditorInfo?.let(::optsOutOfLearning) ?: true
+        return Captured(connection, gate.livePackage, generation, optsOut)
     }
 
     /** Main-thread snapshot for off-main Tier-2 probes (#668). */
@@ -143,4 +166,34 @@ internal class EditorInputSession(service: AccessibilityService) : InputMethod(s
         gate.hasLiveSessionFor(currentInputStarted, packageName)
 
     fun isPasswordField(): Boolean = PasswordFieldRule.isPasswordInputType(gate.liveInputType)
+}
+
+/** A same-package live input start already present at verification, replayed through the watch's bind proof (#602). */
+internal data class PendingSessionStart(val generation: Long, val readField: () -> Pair<Int, String?>)
+
+/** How a verified insertion arms [DictionaryEditWatch] (#602): live COMMIT, shared pending-bind path, or refused. */
+internal sealed interface WatchStart {
+    data class Live(val generation: Long) : WatchStart
+    data class AwaitingBind(val awaitingSession: Boolean, val currentStart: PendingSessionStart? = null) : WatchStart
+    data class Refused(val check: String) : WatchStart
+}
+
+/** Pure arming decision behind [EditorInputSession.observationStart] (#602); delegated editors stay Live-only. */
+internal fun resolveWatchStart(
+    packageName: String, delegated: Boolean, liveCommitGeneration: Long?, capturedGeneration: Long?,
+    capturedOptsOut: Boolean, writeGeneration: Long, currentInputStarted: Boolean, livePackage: String?,
+    currentGeneration: Long, currentEditorInfoValid: Boolean, currentOptsOut: Boolean,
+    lastOptOutGeneration: Long, readCurrentField: (() -> Pair<Int, String?>)?,
+): WatchStart {
+    if (liveCommitGeneration != null) return WatchStart.Live(liveCommitGeneration)
+    if (delegated) return WatchStart.Refused("no_input_generation")
+    val isPaste = capturedGeneration == null
+    if (!isPaste && capturedOptsOut || lastOptOutGeneration > (capturedGeneration ?: writeGeneration)) {
+        return WatchStart.Refused("input_opts_out_of_learning")
+    }
+    if (!currentInputStarted || livePackage == null) return WatchStart.AwaitingBind(awaitingSession = isPaste)
+    if (livePackage != packageName) return WatchStart.Refused("input_session_in_other_app")
+    if (!currentEditorInfoValid || currentOptsOut) return WatchStart.Refused("input_opts_out_of_learning")
+    val reader = readCurrentField ?: return WatchStart.Refused("no_input_generation")
+    return WatchStart.AwaitingBind(awaitingSession = isPaste, currentStart = PendingSessionStart(currentGeneration, reader))
 }

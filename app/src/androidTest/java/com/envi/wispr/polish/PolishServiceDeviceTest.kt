@@ -225,11 +225,16 @@ class PolishServiceDeviceTest {
 
     private class Timed(val outcome: PolishOutcome, val elapsedMs: Long)
 
-    private fun timedRequest(proxy: IPolishService, id: Long, literal: String = "please send the report to the whole team tomorrow morning"): Timed {
+    private fun timedRequest(
+        proxy: IPolishService,
+        id: Long,
+        literal: String = "please send the report to the whole team tomorrow morning",
+        policy: PolishPolicy.LocalS1 = PolishPolicy.LocalS1(S1ControlSettings.DEFAULT),
+    ): Timed {
         val done = CountDownLatch(1)
         var answer: PolishOutcome? = null
         val sentAt = SystemClock.elapsedRealtime()
-        proxy.polishRequest(id, literal, true, true, false, PolishPolicy.LocalS1(S1ControlSettings.DEFAULT), object : IPolishCallback.Stub() {
+        proxy.polishRequest(id, literal, true, true, false, policy, object : IPolishCallback.Stub() {
             override fun onOutcome(result: PolishOutcome?) {
                 answer = result
                 done.countDown()
@@ -348,22 +353,9 @@ class PolishServiceDeviceTest {
             ProcessingQualification.NONE,
             LocalPolishModel.EG1_MICRO,
         )
-        fun runWithPolicy(id: Long, text: String, policy: PolishPolicy.LocalS1): PolishOutcome {
-            val done = CountDownLatch(1)
-            var delivered: PolishOutcome? = null
-            proxy.polishRequest(id, text, true, true, false, policy, object : IPolishCallback.Stub() {
-                override fun onOutcome(result: PolishOutcome?) {
-                    delivered = result
-                    done.countDown()
-                }
-            })
-            assertTrue("Request $id timed out", done.await(90, TimeUnit.SECONDS))
-            return checkNotNull(delivered).also { assertEquals(id, it.requestId) }
-        }
-
         shell("logcat -c")
         proxy.warmUpWithPolicy(s1Policy)
-        val s1Outcome = runWithPolicy(301, "please review the $canary tomorrow morning thumbs up emoji", s1Policy)
+        val s1Outcome = timedRequest(proxy, 301, "please review the $canary tomorrow morning thumbs up emoji", s1Policy).outcome
         assertEquals(PolishReason.POLISHED, s1Outcome.reason)
         assertEquals(
             "Expected GenieX runtime (${S1RuntimeKind.GENIEX.identity}), got ${s1Outcome.diagnostics?.runtime?.identity}",
@@ -378,7 +370,7 @@ class PolishServiceDeviceTest {
         assertEquals("/dev/null", readPolishFdTarget(pid, 2))
 
         proxy.warmUpWithPolicy(eg1Policy)
-        val eg1Outcome = runWithPolicy(302, "please archive the $canary before friday evening", eg1Policy)
+        val eg1Outcome = timedRequest(proxy, 302, "please archive the $canary before friday evening", eg1Policy).outcome
         assertEquals(PolishReason.POLISHED, eg1Outcome.reason)
         assertEquals(S1RuntimeKind.MNN_CPU, eg1Outcome.diagnostics?.runtime)
         assertTrue("Canary marker missing from EG-1 output", eg1Outcome.text.lowercase().contains(canary))
@@ -386,7 +378,10 @@ class PolishServiceDeviceTest {
         assertEquals("/dev/null", readPolishFdTarget(pid, 1))
         assertEquals("/dev/null", readPolishFdTarget(pid, 2))
 
+        val sweepMarker = "geniexStdioSweepMarker=$pid"
+        DebugLogger.log("S1DeviceTest", sweepMarker)
         val allLogcat = shell("logcat -d").lowercase()
+        assertTrue("Logcat capture missing sweep marker ($sweepMarker)", allLogcat.contains(sweepMarker.lowercase()))
         assertFalse("Canary phrase leaked into logcat", allLogcat.contains(canary))
         for (word in canary.split(' ')) {
             assertFalse("Canary word '$word' leaked into logcat", allLogcat.contains(word))

@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
+import androidx.annotation.VisibleForTesting
 import com.envi.wispr.asr.AsrBounds
 import com.envi.wispr.asr.SpeechEngine
 import com.envi.wispr.audio.RecordingLimits
@@ -22,6 +23,48 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
+internal interface RecoveryReplayLeasePort {
+    fun contextOnWorker(): FrozenRecoveryContext
+    fun reserveAttemptOnWorker(): RecoveryStoreResult<RecoveryReplayRef>
+    fun closeOnWorker(): RecoveryClaimRelease
+}
+
+internal interface RecoveryStorePort {
+    fun snapshotOnWorker(): RecoveryStoreResult<RecoveryStoreSnapshot>
+    fun sealOrphanOnWorker(ref: RecoveryRecordRef): RecoveryStoreResult<RecoveryReplayLeasePort>
+    fun markTerminalOnWorker(ref: RecoveryRecordRef, disposition: RecoveryDisposition): RecoveryStoreResult<Unit>
+    fun cleanupOnWorker(ref: RecoveryRecordRef): RecoveryStoreResult<Unit>
+}
+
+internal interface RecoveryReplayClientPort : AutoCloseable {
+    fun start(wanted: () -> Boolean): Boolean
+}
+
+internal interface RecoveryProtectionPort {
+    fun retryClosedOnWorker()
+    fun pendingTakeIds(): Set<UUID>
+    fun forgetDisposed(ref: RecoveryRecordRef)
+}
+
+@VisibleForTesting
+internal class AudioHistoryRecoverySeams(
+    val store: RecoveryStorePort,
+    val protection: RecoveryProtectionPort,
+    val isMainThread: () -> Boolean,
+    val postToMain: (() -> Unit) -> Unit,
+    val resolveEngine: suspend () -> SpeechEngine?,
+    val createReplayClient: (
+        replay: RecoveryReplayRef,
+        engine: SpeechEngine,
+        result: (RecoveryResult?) -> Unit,
+        drained: () -> Unit,
+    ) -> RecoveryReplayClientPort,
+    val notifyRecovered: () -> Unit = {},
+    val deviceTierBlocked: () -> Boolean = { false },
+    val replayTimeoutMs: Long = 5_000L,
+    val saveTimeoutMs: Long = 5_000L,
+)
+
 /** Audio subordinate of HistoryRecoveryCoordinator. Only explicit visible-app/History events start a pass. */
 internal class AudioHistoryRecovery(
     context: Context,
@@ -34,16 +77,49 @@ internal class AudioHistoryRecovery(
     private val chosenEngine: suspend () -> SpeechEngine,
     private val transform: suspend (String, FrozenRecoveryContext) -> com.envi.wispr.snippets.RecoveredSnippetText,
     private val gate: ModelSwapGate = ModelSwapGate.main,
+    @param:VisibleForTesting
+    private val seams: AudioHistoryRecoverySeams? = null,
 ) {
-    private val application = context.applicationContext
-    private val store = RecoveryAudioStore(application)
-    private val main = Handler(Looper.getMainLooper())
+    private val application by lazy { context.applicationContext }
+    private val androidStore by lazy { RecoveryAudioStore(application) }
+    private val store: RecoveryStorePort = seams?.store ?: object : RecoveryStorePort {
+        override fun snapshotOnWorker(): RecoveryStoreResult<RecoveryStoreSnapshot> = androidStore.snapshotOnWorker()
+        override fun sealOrphanOnWorker(ref: RecoveryRecordRef): RecoveryStoreResult<RecoveryReplayLeasePort> =
+            when (val result = androidStore.sealOrphanOnWorker(ref)) {
+                is RecoveryStoreResult.Ready -> RecoveryStoreResult.Ready(object : RecoveryReplayLeasePort {
+                    override fun contextOnWorker(): FrozenRecoveryContext = result.value.contextOnWorker()
+                    override fun reserveAttemptOnWorker(): RecoveryStoreResult<RecoveryReplayRef> = result.value.reserveAttemptOnWorker()
+                    override fun closeOnWorker(): RecoveryClaimRelease = result.value.closeOnWorker()
+                })
+                RecoveryStoreResult.Busy -> RecoveryStoreResult.Busy
+                is RecoveryStoreResult.Unavailable -> result
+            }
+
+        override fun markTerminalOnWorker(ref: RecoveryRecordRef, disposition: RecoveryDisposition): RecoveryStoreResult<Unit> =
+            androidStore.markTerminalOnWorker(ref, disposition)
+
+        override fun cleanupOnWorker(ref: RecoveryRecordRef): RecoveryStoreResult<Unit> =
+            androidStore.cleanupOnWorker(ref)
+    }
+    private val protection: RecoveryProtectionPort = seams?.protection ?: object : RecoveryProtectionPort {
+        override fun retryClosedOnWorker() = recordings.retryClosedOnWorker()
+        override fun pendingTakeIds(): Set<UUID> = recordings.pendingTakeIds()
+        override fun forgetDisposed(ref: RecoveryRecordRef) = recordings.forgetDisposed(ref)
+    }
+    private val main by lazy { Handler(Looper.getMainLooper()) }
     private var visible: Any? = null // Main-thread lifecycle identity; never an Activity.
     private val slot = RecoveryPassSlot<Pass> { onMain(it) }
     private val current: Pass? get() = slot.current
     private var transportDrained: CompletableDeferred<Unit>? = null
     private val cleanupRunning = AtomicBoolean()
+    @Volatile private var cleanupJob: Job? = null
     private val authenticated = ConcurrentHashMap<UUID, RecoveryRecordRef>()
+
+    @VisibleForTesting
+    internal fun currentPassJobForTest(): Job? = current?.let { if (it.hasJob()) it.job else null }
+
+    @VisibleForTesting
+    internal fun cleanupJobForTest(): Job? = cleanupJob
 
     fun foregroundStarted(beforeWords: suspend () -> Boolean): AutoCloseable {
         checkMain()
@@ -76,7 +152,9 @@ internal class AudioHistoryRecovery(
         val pass = Pass(lease)
         pass.job = slot.hold(pass) { scope.launch(Dispatchers.IO) {
             try {
-                if (com.envi.wispr.device.DeviceTier.current == com.envi.wispr.device.DeviceTier.BLOCKED) return@launch
+                val blocked = seams?.deviceTierBlocked?.invoke()
+                    ?: (com.envi.wispr.device.DeviceTier.current == com.envi.wispr.device.DeviceTier.BLOCKED)
+                if (blocked) return@launch
                 if (!beforeWords()) return@launch
                 pass.run()
             } catch (cancelled: CancellationException) { throw cancelled }
@@ -90,16 +168,17 @@ internal class AudioHistoryRecovery(
     private inner class Pass(private val visibility: Any) {
         val live = AtomicBoolean(true)
         lateinit var job: Job
+        fun hasJob(): Boolean = ::job.isInitialized
         /** Whether this pass's job is still running; false once it ended, ran or not. */
         val running: Boolean get() = ::job.isInitialized && job.isActive
-        var client: RecoverySpeechClient? = null // Main thread only.
+        var client: RecoveryReplayClientPort? = null // Main thread only.
         var claimed = false // Main: accepted text may save quietly after foreground/preemption ends.
         @Volatile var take: UUID? = null
         fun wanted(): Boolean = live.get() && visible === visibility && current === this
         fun close() { live.set(false); client?.close(); if (!claimed) job.cancel() }
 
         suspend fun run() {
-            recordings.retryClosedOnWorker()
+            protection.retryClosedOnWorker()
             val snapshot = value(store.snapshotOnWorker()) ?: return
             val records = snapshot.ledger.slots.mapIndexedNotNull { slot, record ->
                 record?.let { RecoveryRecordRef(snapshot.ledger.storeId, slot, it.identity) to it }
@@ -118,8 +197,9 @@ internal class AudioHistoryRecovery(
         }
 
         private suspend fun replay(ref: RecoveryRecordRef) {
-            if (ref.identity.takeId in recordings.pendingTakeIds() || words.hasPendingOrStoredWords(ref.identity.takeId)) return
-            val engine = SpeechEngine.resolve(chosenEngine()) { ModelStorage.usable(application, it.descriptor) }?.engine ?: return
+            if (ref.identity.takeId in protection.pendingTakeIds() || words.hasPendingOrStoredWords(ref.identity.takeId)) return
+            val engine = (if (seams != null) seams.resolveEngine() else SpeechEngine.resolve(chosenEngine()) { ModelStorage.usable(application, it.descriptor) }?.engine)
+                ?: return
             val lease = value(store.sealOrphanOnWorker(ref)) ?: return
             var disposition: RecoveryDisposition? = null
             take = ref.identity.takeId
@@ -136,14 +216,27 @@ internal class AudioHistoryRecovery(
                 val started = withContext(Dispatchers.Main.immediate) {
                     if (!wanted() || transportDrained?.isCompleted == false) false else {
                         transportDrained = localDrain
-                        val next = RecoverySpeechClient(application, authorization, engine, scope,
-                            result = { answer.complete(it) }, drained = { localDrain.complete(Unit) })
+                        val next = seams?.createReplayClient?.invoke(
+                            authorization,
+                            engine,
+                            { answer.complete(it) },
+                            { localDrain.complete(Unit) },
+                        ) ?: object : RecoveryReplayClientPort {
+                            private val real = RecoverySpeechClient(
+                                application, authorization, engine, scope,
+                                result = { answer.complete(it) }, drained = { localDrain.complete(Unit) },
+                            )
+                            override fun start(wanted: () -> Boolean): Boolean = real.start(wanted)
+                            override fun close() = real.close()
+                        }
                         client = next
                         next.start { wanted() }
                     }
                 }
                 if (!started) return
-                val result = withTimeoutOrNull(AsrBounds.LOAD_BOUND_MS + AsrBounds.requestBoundMs(RecordingLimits.MAX_DURATION_MS) + AsrBounds.DECODE_GRACE_MS) {
+                val replayTimeout = seams?.replayTimeoutMs
+                    ?: (AsrBounds.LOAD_BOUND_MS + AsrBounds.requestBoundMs(RecordingLimits.MAX_DURATION_MS) + AsrBounds.DECODE_GRACE_MS)
+                val result = withTimeoutOrNull(replayTimeout) {
                     answer.await()
                 } ?: return
                 if (result.rawText.isBlank()) return
@@ -166,30 +259,38 @@ internal class AudioHistoryRecovery(
                     recoveryModelIdentity = result.model.storedIdentity())
                 val saved = writes.saveRecovered(row)
                 val rescue = words.keepRecovered(RecoveredWordsRecord(row, result.sampleCount), saved)
-                when (withTimeoutOrNull(HistorySaveObserver.HISTORY_SAVE_BOUND_MS) { saved.await() }) {
+                val saveTimeout = seams?.saveTimeoutMs ?: HistorySaveObserver.HISTORY_SAVE_BOUND_MS
+                when (withTimeoutOrNull(saveTimeout) { saved.await() }) {
                     is RecoverySaveOutcome.Saved -> {
                         disposition = RecoveryDisposition.TEXT_SAVED
                         withContext(Dispatchers.Main.immediate) {
-                            if (wanted()) Toast.makeText(application, "Recovered a recording\nSaved to History", Toast.LENGTH_LONG).show()
+                            if (wanted()) {
+                                seams?.notifyRecovered?.invoke()
+                                    ?: Toast.makeText(application, "Recovered a recording\nSaved to History", Toast.LENGTH_LONG).show()
+                            }
                         }
                     }
                     is RecoverySaveOutcome.PreservedExisting -> disposition = RecoveryDisposition.TEXT_SAVED
                     RecoverySaveOutcome.Deleted -> disposition = RecoveryDisposition.DISCARDED
                     is RecoverySaveOutcome.Failed, null -> {
-                        if (withTimeoutOrNull(HistorySaveObserver.HISTORY_SAVE_BOUND_MS) { rescue.await() } == RescueOutcome.KEPT) {
+                        if (withTimeoutOrNull(saveTimeout) { rescue.await() } == RescueOutcome.KEPT) {
                             disposition = RecoveryDisposition.TEXT_SAVED
                         }
                     }
                 }
             } finally {
-                withContext(NonCancellable + Dispatchers.Main.immediate) { client?.close(); client = null; claimed = false }
-                withContext(NonCancellable + Dispatchers.IO) {
-                    val terminal = disposition?.let { store.markTerminalOnWorker(ref, it) is RecoveryStoreResult.Ready } == true
-                    val released = lease.closeOnWorker() == RecoveryClaimRelease.RELEASED
-                    authenticated.remove(ref.identity.takeId, ref)
-                    if (terminal && released && store.cleanupOnWorker(ref) is RecoveryStoreResult.Ready) recordings.forgetDisposed(ref)
+                // Keep all cleanup inside a single NonCancellable block so preemption cancellation does not abort
+                // between dispatchers before releasing the claim lease and clearing authenticated state.
+                withContext(NonCancellable) {
+                    withContext(Dispatchers.Main.immediate) { client?.close(); client = null; claimed = false }
+                    withContext(Dispatchers.IO) {
+                        val terminal = disposition?.let { store.markTerminalOnWorker(ref, it) is RecoveryStoreResult.Ready } == true
+                        val released = lease.closeOnWorker() == RecoveryClaimRelease.RELEASED
+                        authenticated.remove(ref.identity.takeId, ref)
+                        if (terminal && released && store.cleanupOnWorker(ref) is RecoveryStoreResult.Ready) protection.forgetDisposed(ref)
+                    }
+                    take = null
                 }
-                take = null
             }
         }
     }
@@ -197,15 +298,20 @@ internal class AudioHistoryRecovery(
     /** Cleanup is event-driven and never creates an ASR binding or retries native speech. */
     fun requestCleanup() {
         if (!cleanupRunning.compareAndSet(false, true)) return
-        scope.launch(Dispatchers.IO) {
-            try {
-                recordings.retryClosedOnWorker()
-                val snapshot = value(store.snapshotOnWorker()) ?: return@launch
-                snapshot.ledger.slots.forEachIndexed { slot, record ->
-                    record?.let { settled(RecoveryRecordRef(snapshot.ledger.storeId, slot, it.identity), it) }
-                }
-            } catch (_: Exception) { /* Unknown query/ownership defers; never infer empty/deleted. */ }
-            finally { cleanupRunning.set(false) }
+        try {
+            cleanupJob = scope.launch(Dispatchers.IO) {
+                try {
+                    protection.retryClosedOnWorker()
+                    val snapshot = value(store.snapshotOnWorker()) ?: return@launch
+                    snapshot.ledger.slots.forEachIndexed { slot, record ->
+                        record?.let { settled(RecoveryRecordRef(snapshot.ledger.storeId, slot, it.identity), it) }
+                    }
+                } catch (_: Exception) { /* Unknown query/ownership defers; never infer empty/deleted. */ }
+                finally { cleanupRunning.set(false) }
+            }
+        } catch (t: Throwable) {
+            cleanupRunning.set(false)
+            throw t
         }
     }
 
@@ -217,7 +323,7 @@ internal class AudioHistoryRecovery(
             else -> null
         } ?: return false
         if (store.markTerminalOnWorker(ref, disposition) is RecoveryStoreResult.Ready &&
-            store.cleanupOnWorker(ref) is RecoveryStoreResult.Ready) recordings.forgetDisposed(ref)
+            store.cleanupOnWorker(ref) is RecoveryStoreResult.Ready) protection.forgetDisposed(ref)
         return true
     }
 
@@ -225,6 +331,9 @@ internal class AudioHistoryRecovery(
         is RecoveryStoreResult.Ready -> result.value
         RecoveryStoreResult.Busy, is RecoveryStoreResult.Unavailable -> null // Defer, never claim an empty successful scan.
     }
-    private fun checkMain() = check(Looper.myLooper() == Looper.getMainLooper())
-    private fun onMain(action: () -> Unit) { if (Looper.myLooper() == Looper.getMainLooper()) action() else main.post { action() } }
+    private fun checkMain() = check(seams?.isMainThread?.invoke() ?: (Looper.myLooper() == Looper.getMainLooper()))
+    private fun onMain(action: () -> Unit) {
+        val isMain = seams?.isMainThread?.invoke() ?: (Looper.myLooper() == Looper.getMainLooper())
+        if (isMain) action() else seams?.postToMain?.invoke(action) ?: main.post { action() }
+    }
 }

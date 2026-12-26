@@ -53,12 +53,12 @@ class EditWatchSpacesTest {
     }
 
     @Test
-    fun `the no-op is dropped before the confirm guard, the busy-read cancel and the revision bump`() {
+    fun `the no-op is dropped before the confirm guard, the busy-read queue and the revision bump`() {
         val handler = watch.substringAfter("fun onTextChanged(event: AccessibilityEvent) {").substringBefore("\n    }\n")
         val noOp = handler.indexOf("if (isFoldedNoOp(event.beforeText?.toString(), event.text.singleOrNull()?.toString(), event.fromIndex, event.addedCount, event.removedCount)) {")
         assertTrue(noOp > 0)
         assertTrue(noOp < handler.indexOf("if (current.deciding) {"))
         assertTrue(noOp < handler.indexOf("++current.eventRevision"))
-        assertTrue(noOp < handler.indexOf("cancel(\"text_event_during_source_read\")"))
+        assertTrue(noOp < handler.indexOf("sourceSlot.tryAcquire("))
     }
 }

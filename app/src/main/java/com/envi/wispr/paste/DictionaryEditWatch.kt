@@ -8,7 +8,9 @@ import com.envi.wispr.debug.DebugLogger
 import com.envi.wispr.dictionary.DictionaryConsent
 import com.envi.wispr.dictionary.FinishedEditCandidate
 import com.envi.wispr.dictionary.ObservedInsertion
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -76,6 +78,8 @@ internal class DictionaryEditWatch(
         @Volatile var deadline: Long,
     ) {
         var eventRevision = 0
+        // Burst-coalesced before/after/range overrides keyed by revision when queuedEvents compacts.
+        val coalescedEvents = HashMap<Int, CoalescedTextEvent>()
         @Volatile var text: String = insertion.text
         var candidate: FinishedEditCandidate? = null
         // The fix as the user last made it by editing the dictated word itself; text typed beside it later does not move
@@ -159,6 +163,8 @@ internal class DictionaryEditWatch(
     }
 
     @Volatile private var watch: Observation? = null
+    // Main-only: one-shot waiter registered on [sourceSlot] when another instance's read is still in flight.
+    private var slotWaiter: SourceSlot.Waiter? = null
     // At the deadline a standing candidate still finishes (weak), unless it was edited just now.
     private val expire: Runnable = Runnable {
         val current = watch ?: return@Runnable
@@ -203,7 +209,7 @@ internal class DictionaryEditWatch(
 
     fun arm(insertion: ObservedInsertion, target: DictionaryEditTarget, inputGeneration: Long, takeId: String) {
         cancel("replaced_by_new_insertion")
-        if (sourceSlot.get()) { DebugLogger.log(TAG, "Not watching: check=source_slot_busy", takeId); return }
+        if (sourceSlot.isBusy()) DebugLogger.log(TAG, "Arming while prior source read finishes", takeId)
         val now = SystemClock.uptimeMillis()
         // Every text the watch holds or compares is folded the same way as the insertion judge (Gmail's no-break space,
         // #589: the first edit read back U+00A0 where the observation had a space, and the watch gave up).
@@ -224,6 +230,8 @@ internal class DictionaryEditWatch(
     fun cancel(check: String) {
         val current = watch ?: return
         watch = null
+        clearSlotWaiter()
+        current.coalescedEvents.clear()
         note(current, if (current.confirmed) "Stopped watching confirmed fix: check=$check" else "Stopped watching: check=$check")
         if (!current.confirmed) current.job?.cancel()
         current.strongEnd.complete(false)
@@ -479,29 +487,119 @@ internal class DictionaryEditWatch(
         }
         val revision = ++current.eventRevision
         val snapshot = AccessibilityEvent(event)
-        if (sourceReadInFlight) {
+        if (sourceReadInFlight || current.queuedEvents.isNotEmpty()) {
             // A keyboard suggestion replaces a word in two quick events: the second waits for the first, in order, instead
-            // of ending the watch (S26 build 358: Gboard in WhatsApp). A runaway burst is still unknown.
-            if (current.queuedEvents.size >= MAX_QUEUED_EVENTS) { cancel("text_events_overflow"); return }
-            current.queuedEvents.addLast(revision to snapshot)
+            // of ending the watch (S26 build 358: Gboard in WhatsApp). Under a burst while a read stalls, adjacent
+            // single-word/backspace steps coalesce before failing closed on overflow.
+            if (!enqueueTextEvent(current, revision, snapshot)) { cancel("text_events_overflow"); return }
+            if (!sourceReadInFlight) awaitSourceSlot(current)
             return
         }
-        if (!sourceSlot.compareAndSet(false, true)) {
-            cancel("text_event_during_source_read")
+        val lease = sourceSlot.tryAcquire(this)
+        if (lease == null) {
+            if (!enqueueTextEvent(current, revision, snapshot)) { cancel("text_events_overflow"); return }
+            awaitSourceSlot(current)
             return
         }
-        readSource(current, revision, snapshot)
+        readSource(current, revision, snapshot, lease)
+    }
+
+    /** Main only: queues one text event, compacting an adjacent same-word/backspace burst before overflowing. */
+    private fun enqueueTextEvent(current: Observation, revision: Int, snapshot: AccessibilityEvent): Boolean =
+        enqueueWithBurstCompaction(current.queuedEvents, revision to snapshot, MAX_QUEUED_EVENTS) { first, second ->
+            val firstStep = current.coalescedEvents[first.first] ?: coalescedStepOf(first.second)
+                ?: return@enqueueWithBurstCompaction null
+            val secondStep = current.coalescedEvents[second.first] ?: coalescedStepOf(second.second)
+                ?: return@enqueueWithBurstCompaction null
+            val merged = coalesceBurstSteps(firstStep, secondStep, delegated = current.target.eventHost != null)
+                ?: return@enqueueWithBurstCompaction null
+            current.coalescedEvents.remove(first.first)
+            current.coalescedEvents[second.first] = merged
+            second
+        }
+
+    private fun coalescedStepOf(event: AccessibilityEvent): CoalescedTextEvent? {
+        val before = event.beforeText?.toString() ?: return null
+        val after = event.text.singleOrNull()?.toString() ?: return null
+        val protectedEvent = event.isPassword ||
+            (android.os.Build.VERSION.SDK_INT >= 34 && event.isAccessibilityDataSensitive)
+        return CoalescedTextEvent(
+            rawBefore = before,
+            rawAfter = after,
+            fromIndex = event.fromIndex,
+            addedCount = event.addedCount,
+            removedCount = event.removedCount,
+            className = event.className?.toString(),
+            protectedEvent = protectedEvent,
+        )
+    }
+
+    /** Main only: wakes this watch on main once the process-wide [sourceSlot] becomes free. */
+    private fun awaitSourceSlot(current: Observation) {
+        if (slotWaiter?.isDone == false) return
+        val ref = AtomicReference<SourceSlot.Waiter?>(null)
+        val waiter = sourceSlot.onFree {
+            main.post {
+                val registered = ref.get()
+                if (registered != null && slotWaiter === registered) slotWaiter = null
+                val active = watch
+                if (active != null) drainQueuedIfSlotFree(active)
+            }
+        }
+        ref.set(waiter)
+        if (!waiter.isDone && watch === current) slotWaiter = waiter else if (watch !== current) waiter.cancel()
+    }
+
+    private fun clearSlotWaiter() {
+        slotWaiter?.cancel()
+        slotWaiter = null
+    }
+
+    /** Main only: drains either the active replacement watch (if re-armed mid-read) or [finished]. */
+    private fun drainAfterRead(finished: Observation) {
+        val active = watch
+        if (active != null && active !== finished) {
+            finished.queuedEvents.clear()
+            finished.coalescedEvents.clear()
+            finished.drainActions.clear()
+            drainQueuedIfSlotFree(active)
+            return
+        }
+        readNext(finished)
+    }
+
+    /** Main only: starts the next queued read for [current] when the slot is free, else awaits it. */
+    private fun drainQueuedIfSlotFree(current: Observation) {
+        if (sourceReadInFlight || watch !== current || current.deciding) return
+        if (current.queuedEvents.isNotEmpty() && sourceSlot.isBusy()) {
+            awaitSourceSlot(current)
+            return
+        }
+        readNext(current)
     }
 
     /** Main only, holding [sourceSlot]: resolves one text event's source off main, then hands the answer back to main. */
-    private fun readSource(current: Observation, revision: Int, snapshot: AccessibilityEvent) {
+    private fun readSource(
+        current: Observation,
+        revision: Int,
+        snapshot: AccessibilityEvent,
+        acquiredLease: SourceSlot.Lease? = null,
+    ) {
+        val lease = acquiredLease ?: sourceSlot.promoteLegacy(this)
+        val coalesced = current.coalescedEvents.remove(revision)
         sourceReadInFlight = true
-        // One answer per read (r17 #1): on main, the slot and the in-flight flag are released together and once, then the
-        // answer applies and the next queued event of this watch is read. A new watch cannot arm before that callback.
+        // One answer per read (r17 #1): on main, only this read's lease and the in-flight flag are released together
+        // and once, then the answer applies and either this watch or a newly armed replacement drains next.
         val answered = AtomicBoolean(false)
         fun deliver(block: () -> Unit) {
             if (!answered.compareAndSet(false, true)) return
-            main.post { sourceSlot.set(false); sourceReadInFlight = false; block(); readNext(current) }
+            val posted = main.post {
+                sourceSlot.release(lease)
+                sourceReadInFlight = false
+                block()
+                drainAfterRead(current)
+            }
+            if (!posted) sourceSlot.release(lease)
         }
         sourceScope.launch {
             try {
@@ -534,13 +632,14 @@ internal class DictionaryEditWatch(
                 }
                 var missing = "not_authorized"
                 val read = if (isTarget && authorized()) {
-                    val before = snapshot.beforeText?.toString()
-                    val after = snapshot.text.singleOrNull()?.toString()
+                    val before = coalesced?.rawBefore ?: snapshot.beforeText?.toString()
+                    val after = coalesced?.rawAfter ?: snapshot.text.singleOrNull()?.toString()
                     when {
                         before == null -> { missing = "before_text_null"; null }
                         after == null -> { missing = "after_text_not_single"; null }
                         !authorized() -> null
                         !current.target.matchesBodyText(after) -> { missing = "body_text_mismatch"; null }
+                        coalesced != null -> sourceReadTexts(before, after, coalesced.fromIndex, coalesced.addedCount, coalesced.removedCount)
                         else -> sourceReadTexts(before, after, snapshot.fromIndex, snapshot.addedCount, snapshot.removedCount)
                     }
                 } else null
@@ -551,7 +650,11 @@ internal class DictionaryEditWatch(
                     !authorizedAtCheck -> "not_authorized"
                     else -> "source_not_accepted"
                 }
-                val range = Triple(snapshot.fromIndex, snapshot.addedCount, snapshot.removedCount)
+                val range = if (coalesced != null) {
+                    Triple(coalesced.fromIndex, coalesced.addedCount, coalesced.removedCount)
+                } else {
+                    Triple(snapshot.fromIndex, snapshot.addedCount, snapshot.removedCount)
+                }
                 deliver { accept(current, revision, isTarget, read, missing, ignored, range) }
             } catch (_: Exception) {
                 deliver { accept(current, revision, true, null, missing = "source_read_threw") }
@@ -735,6 +838,15 @@ internal class DictionaryEditWatch(
             return
         }
         val candidate = current.candidate ?: return
+        // Unread events waiting on a busy cross-instance slot mean selection coordinates cannot be tied to current.text.
+        if (current.queuedEvents.isNotEmpty()) {
+            once(current, "Ignored selection: check=queued_events_pending")
+            if (current.caretOutside) {
+                current.caretOutside = false
+                scheduleSettle(current)
+            }
+            return
+        }
         val validSelection = start in 0..current.text.length && end in start..current.text.length
         if (!validSelection) { once(current, "Ignored selection: check=selection_out_of_bounds"); return }
         val composingBoundsKnown = (composingStart == -1 && composingEnd == -1) ||
@@ -1216,6 +1328,7 @@ internal class DictionaryEditWatch(
         // (S26 build 361, "Ulex" after "Wisprized") is no edit to it.
         val now = scan.candidates.firstOrNull { sameFix(it, claimed, change) } ?: sameFixReplaced(scan.candidates, claimed, change)
             ?: anchor?.takeIf { scan.changes <= 1 && rejected == "correction_not_a_term" }?.candidate()
+            ?: if (nextTake) shiftPreservedFix(claimed, before, change) else null
         if (now == null || now.original != claimed.original || now.replacement != claimed.replacement) {
             return if (nextTake) "fix_edited_after_next_take" else "fix_edited_after_confirm"
         }
@@ -1326,12 +1439,12 @@ internal class DictionaryEditWatch(
         const val DEADLINE = "deadline"
         // The judge's whole budget plus margin for the language check and the save.
         const val SEND_CHECK_WAIT_MS = 1_000L
-        // Text events that may wait for an earlier source read; more is a burst the watch cannot follow.
-        const val MAX_QUEUED_EVENTS = 16
+        // Text events that may wait for an earlier source read before coalescing or failing closed on overflow.
+        const val MAX_QUEUED_EVENTS = 64
         // How long a save waits for the clear event of an editor already read empty: well past the 50 ms timeout.
         const val CLEAR_ARRIVAL_WAIT_MS = 500L
         const val CONFIRMED_HOLD_MS = com.envi.wispr.dictionary.DICTIONARY_EDIT_BUDGET_MS + 2_000L
-        val sourceSlot = AtomicBoolean(false)
+        val sourceSlot = SourceSlot()
     }
 }
 
@@ -1525,4 +1638,241 @@ internal fun isFoldedNoOp(before: String?, after: String?, from: Int, added: Int
     val folded = before?.let(AccessibilityInsertionRules::foldSpaces) ?: return false
     val change = TextChange.fromEvent(folded, after?.let(AccessibilityInsertionRules::foldSpaces), from, added, removed) ?: return false
     return !change.emptied && change.after == folded
+}
+
+/**
+ * Process-wide single-flight gate for off-main `AccessibilityEvent.getSource(0)` IPCs.
+ *
+ * Each acquisition returns a unique [Lease] token; [release] succeeds only while that exact lease is
+ * still the active holder, preventing a destroyed service instance's late completion callback from
+ * clearing a newer instance's active read. Callers encountering a busy slot register a cancellable
+ * [Waiter] via [onFree] instead of dropping the new watch or aborting on the first text event.
+ */
+internal class SourceSlot {
+    class Lease internal constructor(val owner: Any)
+
+    class Waiter internal constructor(
+        private val queue: ConcurrentLinkedQueue<Waiter>,
+        private val action: () -> Unit,
+    ) {
+        private val done = AtomicBoolean(false)
+        val isDone: Boolean get() = done.get()
+
+        internal fun fire() {
+            if (done.compareAndSet(false, true)) action()
+        }
+
+        fun cancel() {
+            if (done.compareAndSet(false, true)) queue.remove(this)
+        }
+    }
+
+    private val active = AtomicReference<Lease?>(null)
+    private val waiters = ConcurrentLinkedQueue<Waiter>()
+
+    /** Acquires the single in-flight slot for [owner], or null when another read holds it. */
+    fun tryAcquire(owner: Any): Lease? {
+        val lease = Lease(owner)
+        return if (active.compareAndSet(null, lease)) lease else null
+    }
+
+    /**
+     * Upgrades a legacy `compareAndSet(false, true)` acquisition on the main thread (used by `readNext`)
+     * into a unique [Lease] owned by [owner] so only this read can release it.
+     */
+    fun promoteLegacy(owner: Any): Lease {
+        val lease = Lease(owner)
+        if (active.compareAndSet(LEGACY_LEASE, lease)) return lease
+        active.compareAndSet(null, lease)
+        return lease
+    }
+
+    /**
+     * Releases the slot ONLY if [lease] is still the active holder. Returns true when released and
+     * notifies waiting watches; returns false without touching the active holder on stale releases.
+     */
+    fun release(lease: Lease): Boolean {
+        if (!active.compareAndSet(lease, null)) return false
+        notifyWaiters()
+        return true
+    }
+
+    fun isBusy(): Boolean = active.get() != null
+    fun isHeldBy(owner: Any): Boolean = active.get()?.owner === owner
+
+    /** Registers a one-shot cancellable waiter invoked once the slot transitions to free. */
+    fun onFree(action: () -> Unit): Waiter {
+        val waiter = Waiter(waiters, action)
+        waiters.add(waiter)
+        if (active.get() == null) notifyWaiters()
+        return waiter
+    }
+
+    private fun notifyWaiters() {
+        while (active.get() == null) {
+            val waiter = waiters.poll() ?: return
+            waiter.fire()
+        }
+    }
+
+    // Compatibility shims for callers sharing the same single-flight gate via boolean CAS.
+    fun get(): Boolean = isBusy()
+
+    fun compareAndSet(expect: Boolean, update: Boolean): Boolean = when {
+        !expect && update -> active.compareAndSet(null, LEGACY_LEASE)
+        expect && !update -> active.compareAndSet(LEGACY_LEASE, null).also { if (it) notifyWaiters() }
+        else -> (active.get() != null) == expect
+    }
+
+    fun set(value: Boolean) {
+        if (!value) {
+            // Never allow an unowned set(false) to clear a token-owned Lease.
+            if (active.compareAndSet(LEGACY_LEASE, null)) notifyWaiters()
+        } else {
+            active.compareAndSet(null, LEGACY_LEASE)
+        }
+    }
+
+    private companion object {
+        val LEGACY_LEASE = Lease(Any())
+    }
+}
+
+/**
+ * When a fix is already finished by the next dictation (`nextTake`), a boundary edit from that take
+ * (e.g., Casual mode replacing a trailing period or space, or appending/prepending text beside the
+ * fixed word) must not falsely revert [claimed] when the effective change neither touches [claimed]'s
+ * span nor alters its text or word boundaries. A real edit or undo touching [claimed] returns null.
+ */
+internal fun shiftPreservedFix(
+    claimed: FinishedEditCandidate,
+    before: String,
+    change: TextChange,
+): FinishedEditCandidate? {
+    val effective = if (change.start == 0 && change.end == before.length) {
+        TextChange.between(before, change.after)
+    } else {
+        change
+    }
+    if (effective.touches(claimed.start, claimed.end)) return null
+    val shift = if (effective.end <= claimed.start) effective.delta else 0
+    val start = claimed.start + shift
+    val end = claimed.end + shift
+    if (start < 0 || end > change.after.length) return null
+    if (change.after.substring(start, end) != claimed.replacement) return null
+    if (start > 0 && FinishedEditCandidate.wordPart(change.after[start - 1])) return null
+    if (end < change.after.length && FinishedEditCandidate.wordPart(change.after[end])) return null
+    return FinishedEditCandidate(
+        claimed.original, claimed.replacement, claimed.context,
+        start, end, claimed.heardStart, claimed.heardEnd,
+    )
+}
+
+/** Snapshot of one queued text-change step used when compacting an overflowing burst. */
+internal data class CoalescedTextEvent(
+    val rawBefore: String,
+    val rawAfter: String,
+    val fromIndex: Int,
+    val addedCount: Int,
+    val removedCount: Int,
+    val className: String?,
+    val protectedEvent: Boolean,
+    val mergedCount: Int = 1,
+)
+
+internal const val MAX_COALESCED_PER_SLOT = 64
+
+/**
+ * Merges two consecutive queued text-change steps into one chained step ONLY when both are
+ * unprotected, non-delegated, same-widget, non-clearing, non-whole-buffer edits that either form a
+ * continuous deletion run or edit within a single contiguous word without crossing whitespace or
+ * punctuation boundaries. Returns null whenever coalescing would risk losing a clear, protection
+ * signal, or word/region boundary.
+ */
+internal fun coalesceBurstSteps(
+    first: CoalescedTextEvent,
+    second: CoalescedTextEvent,
+    delegated: Boolean,
+    maxMergedPerSlot: Int = MAX_COALESCED_PER_SLOT,
+): CoalescedTextEvent? {
+    if (delegated || first.protectedEvent || second.protectedEvent) return null
+    if (first.className != second.className) return null
+    if (first.mergedCount + second.mergedCount > maxMergedPerSlot) return null
+    val before1 = AccessibilityInsertionRules.foldSpaces(first.rawBefore)
+    val after1 = AccessibilityInsertionRules.foldSpaces(first.rawAfter)
+    val before2 = AccessibilityInsertionRules.foldSpaces(second.rawBefore)
+    val after2 = AccessibilityInsertionRules.foldSpaces(second.rawAfter)
+    if (before1.isEmpty() || after1.isEmpty() || before2.isEmpty() || after2.isEmpty()) return null
+    if (after1 != before2 || after2.length > FinishedEditCandidate.MAX_FIELD_CHARS) return null
+    val c1 = TextChange.fromEvent(before1, after1, first.fromIndex, first.addedCount, first.removedCount) ?: return null
+    val c2 = TextChange.fromEvent(before2, after2, second.fromIndex, second.addedCount, second.removedCount) ?: return null
+    if (c1.emptied || c2.emptied) return null
+    // Whole-buffer replacements do not localize the edit span.
+    if (c1.start == 0 && c1.end == before1.length && first.addedCount == after1.length) return null
+    if (c2.start == 0 && c2.end == before2.length && second.addedCount == after2.length) return null
+
+    val c1NewEnd = c1.end + c1.delta
+    val c2NewEnd = c2.end + c2.delta
+    val ins1 = after1.substring(c1.start, c1NewEnd)
+    val ins2 = after2.substring(c2.start, c2NewEnd)
+
+    val mergedRange: Triple<Int, Int, Int>? = when {
+        // Continuous leftward backspace run, optionally followed by retyping a word ending at the same point.
+        ins1.isEmpty() && c2.end == c1.start && ins2.all(FinishedEditCandidate::wordPart) ->
+            Triple(c2.start, c2NewEnd - c2.start, c1.end - c2.start)
+        // Continuous forward-delete run at the same cursor, optionally followed by replacing with a word.
+        ins1.isEmpty() && c2.start == c1.start && ins2.all(FinishedEditCandidate::wordPart) ->
+            Triple(c1.start, c2NewEnd - c2.start, (c1.end - c1.start) + (c2.end - c2.start))
+        // Contiguous single-word typing, replacement, or composing update with no separator crossed.
+        c2.start in c1.start..c1NewEnd && c2.end in c1.start..c1NewEnd &&
+            ins1.all(FinishedEditCandidate::wordPart) && ins2.all(FinishedEditCandidate::wordPart) ->
+            Triple(c1.start, (c1NewEnd - c1.start) + c2.delta, c1.end - c1.start)
+        else -> null
+    }
+    val (from, added, removed) = mergedRange ?: return null
+    val combinedFolded = TextChange.fromEvent(before1, after2, from, added, removed) ?: return null
+    if (combinedFolded.emptied) return null
+    if (TextChange.fromEvent(first.rawBefore, second.rawAfter, from, added, removed) == null) return null
+    return CoalescedTextEvent(
+        rawBefore = first.rawBefore,
+        rawAfter = second.rawAfter,
+        fromIndex = from,
+        addedCount = added,
+        removedCount = removed,
+        className = second.className,
+        protectedEvent = false,
+        mergedCount = first.mergedCount + second.mergedCount,
+    )
+}
+
+/**
+ * Appends [incoming] to [queue] up to [maxSize]. When at capacity, tries coalescing [incoming] with
+ * the tail, then scans backward for one compactable adjacent pair inside [queue] before failing closed.
+ */
+internal fun <T> enqueueWithBurstCompaction(
+    queue: ArrayDeque<T>,
+    incoming: T,
+    maxSize: Int,
+    tryMerge: (T, T) -> T?,
+): Boolean {
+    if (queue.size < maxSize) {
+        queue.addLast(incoming)
+        return true
+    }
+    if (queue.isEmpty()) return false
+    val tailMerged = tryMerge(queue.last(), incoming)
+    if (tailMerged != null) {
+        queue[queue.lastIndex] = tailMerged
+        return true
+    }
+    for (i in queue.lastIndex - 1 downTo 0) {
+        val merged = tryMerge(queue[i], queue[i + 1])
+        if (merged != null) {
+            queue[i] = merged
+            queue.removeAt(i + 1)
+            queue.addLast(incoming)
+            return true
+        }
+    }
+    return false
 }

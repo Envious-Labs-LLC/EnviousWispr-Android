@@ -254,23 +254,26 @@ class EditWatchKeepsWatchingTest {
         assertFalse(watch.contains("bridgesMissedKeystrokes"))
         // S26 build 358 (Gboard suggestion in WhatsApp): the second quick event waits for the first, bounded, in order.
         val text = body(watch, "fun onTextChanged(")
-        val queued = text.indexOf("current.queuedEvents.addLast(revision to snapshot)")
-        assertTrue(queued in text.indexOf("if (sourceReadInFlight) {") until text.indexOf("readSource(current, revision, snapshot)"))
-        assertTrue(text.indexOf("if (current.queuedEvents.size >= MAX_QUEUED_EVENTS) { cancel(\"text_events_overflow\"); return }") in 0 until queued)
+        val queued = text.indexOf("if (!enqueueTextEvent(current, revision, snapshot)) { cancel(\"text_events_overflow\"); return }")
+        assertTrue(queued in text.indexOf("if (sourceReadInFlight || current.queuedEvents.isNotEmpty()) {") until text.indexOf("readSource(current, revision, snapshot, lease)"))
         val next = body(watch, "private fun readNext(")
         assertTrue(next.contains("if (watch !== current || current.deciding) { current.queuedEvents.clear(); runDrained(current); return }"))
         assertTrue(next.contains("current.queuedEvents.removeFirstOrNull()"))
-        // r17 #1: one answer per read; on main the slot and the in-flight flag are released together, once, before the
-        // answer applies and the next read starts. A read that ends without an answer releases through the same door.
+        // r17 #1: one answer per read; on main only this read's lease and the in-flight flag are released together,
+        // once, before the answer applies and either this watch or a newly armed replacement drains next.
         val read = body(watch, "private fun readSource(")
         assertTrue(read.contains("if (!answered.compareAndSet(false, true)) return"))
-        assertTrue(read.contains("main.post { sourceSlot.set(false); sourceReadInFlight = false; block(); readNext(current) }"))
+        assertTrue(read.contains("sourceSlot.release(lease)"))
+        assertTrue(read.indexOf("sourceSlot.release(lease)") in read.indexOf("main.post {") until read.indexOf("sourceReadInFlight = false"))
+        assertTrue(read.indexOf("sourceReadInFlight = false") in 0 until read.indexOf("block()"))
+        assertTrue(read.indexOf("block()") in 0 until read.indexOf("drainAfterRead(current)"))
         assertTrue(read.contains("}.invokeOnCompletion { deliver {} }"))
         assertFalse(read.contains("invokeOnCompletion { sourceSlot.set(false) }"))
         assertFalse(read.contains("main.post { accept("))
         assertFalse(body(watch, "private fun accept(").contains("sourceReadInFlight = false"))
-        // A new watch cannot arm while a read's answer is still on its way.
-        assertTrue(body(watch, "fun arm(").contains("if (sourceSlot.get()) {"))
+        // PASTE-3: a rapid replacement watch arms instead of dropping on source_slot_busy; events queue until the prior lease frees.
+        assertFalse(body(watch, "fun arm(").contains("check=source_slot_busy"))
+        assertTrue(body(watch, "private fun drainAfterRead(").contains("drainQueuedIfSlotFree(active)"))
         // r17-r19: a selection update during a read cannot be tied to the text it was made on, so it is dropped, and
         // every applied answer resets the caret evidence and restarts the quiet window.
         val selection = body(watch, "fun onSelection(")

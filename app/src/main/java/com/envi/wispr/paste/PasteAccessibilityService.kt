@@ -632,6 +632,10 @@ class PasteAccessibilityService : AccessibilityService() {
         dictionaryWatch?.cancel("service_unbound")
         dictionaryNotice?.close()
         if (instance === this) publishBinding(null)
+        // Abandon any pending insertion promptly on unbind so retryRunnable cannot fire after
+        // instance is retracted (onDestroy's runner.close() is idempotent when nothing is pending).
+        runner.abandon(ServiceFallbackReason.SERVICE_DESTROYED, InsertionOutcomeLine.Outcome.DESTROYED)
+        tracker.clearPinnedTarget()
         markStopWasClean()
         bubble.onServiceUnbound()
         return super.onUnbind(intent)

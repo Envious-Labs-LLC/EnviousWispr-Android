@@ -16,7 +16,8 @@ import java.util.concurrent.locks.ReentrantLock
  * process must go through one channel and one mutex.
  *
  * Holders: the process's own [LogWriter] (every append batch, rotation and snapshot pin), and in main only,
- * the Detailed log Off barrier, which takes every process's lock. Nothing else.
+ * the Detailed log Off barrier, which takes every process's lock, and the export fallback ([LogExport]), which
+ * takes an unconfirmed process's lock to copy its files. Nothing else.
  */
 internal class ProcessLogLock private constructor(private val file: File) {
     private val mutex = ReentrantLock()

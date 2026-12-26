@@ -17,12 +17,11 @@ enables a cloud provider. Model downloads use the Envious Labs mirror with pinne
 Hugging Face fallback. Automatic PostHog/Sentry reports include usage, app/result/timing metadata,
 crash locations and a random install identifier; PostHog may derive approximate location from IP.
 Automatic reports exclude audio, dictated words, entered names, file contents and keys.
-Since 0.5.5 (build 405), referral tracking also reports bounded publisher campaign labels (source, medium,
+Since production 315 (November 2026), referral tracking also reports bounded publisher campaign labels (source, medium,
 campaign and placement) and available Google Play server click/install-start times through the same
 PostHog analytics path. It does not send the raw referral string, search terms or advertising click IDs.
-Earbud connection diagnostics may include a three-level peak microphone loudness bucket from the wait. Play referral diagnostics may include a fixed reason code describing the parser result.
-These referral and diagnostic fields shipped in 0.5.5 (build 405); the release record names no Data Safety
-form change for them.
+Earbud connection diagnostics may include a three-level peak microphone loudness bucket from the wait. Since 0.5.5 (build 405), Play referral diagnostics may include a fixed reason code describing the parser result.
+The release records name no Data Safety form change for these fields.
 Voluntary feedback separately sends the chosen message, optional reply email and previewed diagnostics
 to Envious Labs via Sentry. Do not describe all outbound data as content-free.
 

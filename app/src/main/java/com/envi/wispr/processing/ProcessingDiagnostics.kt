@@ -136,20 +136,37 @@ internal fun processingCardDiagnostics(
 
             // Case B: Custom order itself puts CPU ahead of GPU and candidates selects CPU first.
             val gpuUnqualified = ProcessingBackend.GPU !in qualified
+            val cpuQualified = ProcessingBackend.CPU in qualified
             val gpuFallbackAvailable = ProcessingBackend.GPU in candidates
             val gpuFailedPreviously = ProcessingBackend.GPU in failedAtRevision
             val gpuAttemptedFailed = ProcessingBackend.GPU in attemptedFailedBackends
-            val detail = when {
+            val fallbackPrefix = if (latestGpuFailed) {
+                "Graphics (GPU) could not load on your last dictation, so CPU took over. "
+            } else {
+                ""
+            }
+            val checkStep = if (cpuQualified) {
+                "Check GPU, then move it above CPU, or switch to Automatic."
+            } else {
+                "Check GPU or switch to Automatic to use GPU first."
+            }
+            val detail = fallbackPrefix + when {
+                gpuUnqualified && gpuAttemptedFailed && !gpuFallbackAvailable ->
+                    if (cpuQualified) {
+                        "Custom order puts CPU ahead of GPU. GPU failed on this version of Android. Check GPU again, then move it above CPU, or switch to Automatic to try GPU first."
+                    } else {
+                        "Custom order puts CPU ahead of GPU. GPU failed on this version of Android. Check GPU again or switch to Automatic to try GPU first."
+                    }
+                gpuUnqualified && gpuFailedPreviously && !gpuFallbackAvailable ->
+                    "Custom order puts CPU ahead of GPU. GPU failed on an earlier dictation. $checkStep"
                 gpuUnqualified && gpuFallbackAvailable ->
-                    "Custom order puts CPU ahead of GPU. GPU is available as a fallback. Check GPU, then move it above CPU, or switch to Automatic."
-                gpuUnqualified && gpuFailedPreviously ->
-                    "Custom order puts CPU ahead of GPU. GPU failed on an earlier dictation. Check GPU, then move it above CPU, or switch to Automatic."
-                gpuUnqualified && gpuAttemptedFailed ->
-                    "Custom order puts CPU ahead of GPU. GPU failed on this version of Android. Check GPU again, then move it above CPU, or switch to Automatic to try GPU first."
+                    "Custom order puts CPU ahead of GPU. GPU is available as a fallback. $checkStep"
                 gpuUnqualified ->
-                    "Custom order puts CPU ahead of GPU, and GPU is not checked on this version of Android yet. Check GPU, then move it above CPU, or switch to Automatic."
-                else ->
+                    "Custom order puts CPU ahead of GPU, and GPU is not checked on this version of Android yet. $checkStep"
+                cpuQualified ->
                     "Custom order puts CPU ahead of GPU. Move Graphics (GPU) above CPU or switch to Automatic to use GPU first."
+                else ->
+                    "Custom order puts CPU ahead of GPU. Switch to Automatic to use GPU first."
             }
             return ProcessingCardDiagnostics(
                 whyCpuTitle = cpuTitle,
@@ -181,7 +198,9 @@ internal fun processingCardDiagnostics(
         val requalifiedAfterFailure = local.loadStamp != null &&
             ProcessingBackend.GPU in qualified &&
             gpuEvidenceStamp?.newerThan(local.loadStamp) == true
-        val retryQueued = preference.retryRevision > local.preference.retryRevision
+        // Mirrors `S1LoadedConfiguration.matches`: any preference change (mode switch, reorder, or retry)
+        // invalidates the cached CPU fallback so the next dictation reloads and tries GPU first.
+        val preferenceInvalidatedFallback = preference != local.preference
         val gpuFirstNext = nextFirst == ProcessingBackend.GPU
         return when {
             !gpuFirstNext -> ProcessingCardDiagnostics(
@@ -199,7 +218,7 @@ internal fun processingCardDiagnostics(
                 whyCpuDetail = "Graphics (GPU) could not load on your last dictation, so CPU took over. GPU passed its check and will be tried first on your next dictation.",
                 candidates = candidates,
             )
-            retryQueued -> ProcessingCardDiagnostics(
+            preferenceInvalidatedFallback -> ProcessingCardDiagnostics(
                 whyCpuTitle = WHY_CPU_WAS_USED_TITLE,
                 whyCpuDetail = "Graphics (GPU) could not load on your last dictation, so CPU took over. GPU will be tried first on your next dictation.",
                 candidates = candidates,

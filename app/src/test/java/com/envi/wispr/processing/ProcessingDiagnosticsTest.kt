@@ -217,6 +217,39 @@ class ProcessingDiagnosticsTest {
         assertNull(bothQualifiedNoDictation.primaryAction)
         assertTrue(bothQualifiedNoDictation.offerSwitchToAutomatic)
         assertCleanCopy(bothQualifiedNoDictation)
+
+        // When only GPU is qualified and CPU was reopened via retry, CPU is absent from reorder controls.
+        val cpuRetriedOnlyGpuQualified = ProcessingQualification.of(context, setOf(cpu, gpu))
+            .observed(setOf(gpu), setOf(cpu), false, 0, ProcessingEvidenceStamp(1, 100))
+        val noReorderControls = processingCardDiagnostics(
+            preference = cpuFirst.retry(),
+            implemented = geniex,
+            qualification = cpuRetriedOnlyGpuQualified,
+            contextId = context,
+            latestObservation = null,
+            runtimeNote = null,
+            modelReady = true,
+        )
+        assertEquals(listOf(cpu, gpu), noReorderControls.candidates)
+        assertFalse(noReorderControls.whyCpuDetail!!.contains("Move Graphics (GPU) above CPU"))
+        assertTrue(noReorderControls.whyCpuDetail!!.contains("Switch to Automatic to use GPU first"))
+        assertCleanCopy(noReorderControls)
+
+        // When the last dictation actually fell back under Automatic before switching to CPU-first Custom,
+        // the explanation keeps both the observed fallback and the Custom-order guidance.
+        val automaticFallbackThenCpuFirst = processingCardDiagnostics(
+            preference = cpuFirst,
+            implemented = geniex,
+            qualification = ProcessingQualification.of(context, setOf(cpu, gpu)),
+            contextId = context,
+            latestObservation = s1Observation(backend = cpu, failedCodes = "gpu", pref = ProcessingPreference.DEFAULT),
+            runtimeNote = null,
+            modelReady = true,
+        )
+        assertEquals("Why CPU was used", automaticFallbackThenCpuFirst.whyCpuTitle)
+        assertTrue(automaticFallbackThenCpuFirst.whyCpuDetail!!.contains("could not load on your last dictation"))
+        assertTrue(automaticFallbackThenCpuFirst.whyCpuDetail!!.contains("Custom order puts CPU ahead of GPU"))
+        assertCleanCopy(automaticFallbackThenCpuFirst)
     }
 
     @Test fun pathCPostAndroidUpdateSkippedGpuOffersCheckGpuAndSwitchToAutomatic() {
@@ -348,6 +381,27 @@ class ProcessingDiagnosticsTest {
         assertNull(afterCheckPassed.primaryAction)
         assertTrue(afterCheckPassed.whyCpuDetail!!.contains("passed its check"))
         assertCleanCopy(afterCheckPassed)
+
+        // Switching from Custom to Automatic already invalidates the resident CPU fallback in S1LoadedConfiguration.
+        val customFallbackObs = s1Observation(
+            backend = cpu,
+            failedCodes = "gpu",
+            pref = ProcessingPreference.DEFAULT.custom(),
+            loadStamp = ProcessingEvidenceStamp(1, 100),
+        )
+        val switchedToAutomatic = processingCardDiagnostics(
+            preference = ProcessingPreference.DEFAULT,
+            implemented = geniex,
+            qualification = afterFailQual,
+            contextId = context,
+            latestObservation = customFallbackObs,
+            runtimeNote = null,
+            modelReady = true,
+        )
+        assertEquals("Why CPU was used", switchedToAutomatic.whyCpuTitle)
+        assertNull(switchedToAutomatic.primaryAction)
+        assertTrue(switchedToAutomatic.whyCpuDetail!!.contains("will be tried first on your next dictation"))
+        assertCleanCopy(switchedToAutomatic)
     }
 
     @Test fun healthyGpuAndUnrelatedModelObservationsShowNoCpuWarning() {

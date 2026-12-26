@@ -59,7 +59,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.envi.wispr.models.EngineCache
-import com.envi.wispr.models.ModelManifest
 import com.envi.wispr.paste.AutoPasteAvailability
 import com.envi.wispr.paste.BubbleLook
 import com.envi.wispr.polish.EgOneMnnRuntime
@@ -435,8 +434,10 @@ internal fun PermissionsPage(
         modelWorkRefreshTick,
         providerSettings.mode,
         providerSettings.localPolishModel,
+        speechEngine,
         readiness.modelsChecked,
         readiness.speechModelReady,
+        readiness.speechEnginesReady,
         readiness.onboardingPolishModelReady,
         readiness.eg1PolishModelReady,
     )
@@ -450,8 +451,13 @@ internal fun PermissionsPage(
             try {
                 // Measure only the active setup's remaining engine cache without touching
                 // `ModelDeliveryStore`'s download lock, then read free space immediately after.
+                val runnableSpeech = ReadinessDiagnostics.runnableSpeechModel(readiness, speechEngine)
+                val chosenSpeech = speechEngine.descriptor
                 val remainingCache = buildMap {
-                    put(ModelManifest.parakeet.id, EngineCache.remainingBytes(context, ModelManifest.parakeet, MNN_VERSION))
+                    put(chosenSpeech.id, EngineCache.remainingBytes(context, chosenSpeech, MNN_VERSION))
+                    if (runnableSpeech.id != chosenSpeech.id) {
+                        put(runnableSpeech.id, EngineCache.remainingBytes(context, runnableSpeech, MNN_VERSION))
+                    }
                     if (providerSettings.mode == PolishMode.OFFLINE_S1) {
                         val polishModel = providerSettings.localPolishModel.descriptor()
                         val neededCache = if (providerSettings.localPolishModel == LocalPolishModel.EG1_MICRO) {
@@ -479,7 +485,7 @@ internal fun PermissionsPage(
     }
     val speechRow = ReadinessDiagnostics.speechModelRow(readiness, speechEngine)
     val polishRow = ReadinessDiagnostics.polishAndProviderRow(readiness, providerSettings)
-    val storageRow = ReadinessDiagnostics.storageRow(storageReadiness, readiness, providerSettings)
+    val storageRow = ReadinessDiagnostics.storageRow(storageReadiness, readiness, providerSettings, speechEngine)
     val onContinue = {
         when (setupContinue(onboardingComplete, readiness, providerSettings)) {
             SetupContinue.GUIDED_SETUP -> onContinueSetup()

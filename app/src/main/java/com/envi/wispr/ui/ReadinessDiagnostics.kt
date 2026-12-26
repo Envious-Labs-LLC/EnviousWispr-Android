@@ -2,7 +2,6 @@ package com.envi.wispr.ui
 
 import com.envi.wispr.asr.SpeechEngine
 import com.envi.wispr.models.ModelDescriptor
-import com.envi.wispr.models.ModelManifest
 import com.envi.wispr.polish.LocalPolishModel
 import com.envi.wispr.providers.PolishMode
 import com.envi.wispr.providers.capabilities
@@ -82,10 +81,23 @@ internal object ReadinessDiagnostics {
             localPolishSatisfied
     }
 
+    /** The speech model that can run right now, falling back to [chosen] when none is ready. */
+    fun runnableSpeechModel(
+        readiness: AppReadiness,
+        chosen: SpeechEngine = SpeechEngine.DEFAULT,
+    ): ModelDescriptor {
+        val running = SpeechEngine.resolve(chosen) { engine ->
+            engine.descriptor.takeIf { engine in readiness.speechEnginesReady }
+        }
+        return (running?.engine ?: chosen).descriptor
+    }
+
+    private fun chosenSpeechReady(readiness: AppReadiness, chosen: SpeechEngine): Boolean =
+        chosen in readiness.speechEnginesReady || (readiness.speechEnginesReady.isEmpty() && readiness.speechModelReady)
+
     /** Names the engine that runs, else the one the user chose. */
     fun speechModelRow(readiness: AppReadiness, chosen: SpeechEngine = SpeechEngine.DEFAULT): ReadinessRowState {
-        val running = SpeechEngine.resolve(chosen) { engine -> engine.descriptor.takeIf { engine in readiness.speechEnginesReady } }
-        val modelName = (running?.engine ?: chosen).descriptor.displayName
+        val modelName = runnableSpeechModel(readiness, chosen).displayName
         return when {
             !readiness.modelsChecked -> ReadinessRowState(
                 title = "Speech model",
@@ -183,16 +195,22 @@ internal object ReadinessDiagnostics {
         readiness: AppReadiness,
         providerSettings: ProviderSettingsUiState,
         remainingEngineCacheBytesByModelId: Map<String, Long> = emptyMap(),
+        speechEngine: SpeechEngine = SpeechEngine.DEFAULT,
     ): Long? {
         if (!readiness.modelsChecked || providerSettings.loading) return null
         fun remainingCache(model: ModelDescriptor): Long =
             (remainingEngineCacheBytesByModelId[model.id] ?: model.engineCacheBytes).coerceAtLeast(0L)
 
+        val chosenSpeech = speechEngine.descriptor
+        val runnableSpeech = runnableSpeechModel(readiness, speechEngine)
         var needed = LOW_STORAGE_THRESHOLD_BYTES
-        if (!readiness.speechModelReady) {
-            needed += ModelManifest.parakeet.files.sumOf { it.expectedBytes }
+        if (!chosenSpeechReady(readiness, speechEngine)) {
+            needed += chosenSpeech.files.sumOf { it.expectedBytes }
         }
-        needed += remainingCache(ModelManifest.parakeet)
+        needed += remainingCache(chosenSpeech)
+        if (readiness.speechModelReady && runnableSpeech.id != chosenSpeech.id) {
+            needed += remainingCache(runnableSpeech)
+        }
 
         if (providerSettings.mode == PolishMode.OFFLINE_S1) {
             val selectedPolish = providerSettings.localPolishModel.descriptor()
@@ -212,13 +230,14 @@ internal object ReadinessDiagnostics {
         readiness: AppReadiness,
         providerSettings: ProviderSettingsUiState,
         remainingEngineCacheBytesByModelId: Map<String, Long> = emptyMap(),
+        speechEngine: SpeechEngine = SpeechEngine.DEFAULT,
     ): Long {
         fun remainingCache(model: ModelDescriptor): Long =
             (remainingEngineCacheBytesByModelId[model.id] ?: model.engineCacheBytes).coerceAtLeast(0L)
 
         var needed = LOW_STORAGE_THRESHOLD_BYTES
         if (readiness.modelsChecked && readiness.speechModelReady) {
-            needed += remainingCache(ModelManifest.parakeet)
+            needed += remainingCache(runnableSpeechModel(readiness, speechEngine))
         }
         if (!providerSettings.loading &&
             readiness.modelsChecked &&
@@ -234,6 +253,7 @@ internal object ReadinessDiagnostics {
         storage: StorageReadiness,
         readiness: AppReadiness,
         providerSettings: ProviderSettingsUiState,
+        speechEngine: SpeechEngine = SpeechEngine.DEFAULT,
     ): ReadinessRowState = when (storage) {
         StorageReadiness.Checking -> ReadinessRowState(
             title = "Storage",
@@ -248,8 +268,18 @@ internal object ReadinessDiagnostics {
         is StorageReadiness.Measured -> {
             val available = storage.availableBytes.coerceAtLeast(0L)
             val freeText = formatModelBytes(available)
-            val workingRequired = requiredWorkingBytes(readiness, providerSettings, storage.remainingEngineCacheBytesByModelId)
-            val totalRequired = requiredStorageBytes(readiness, providerSettings, storage.remainingEngineCacheBytesByModelId)
+            val workingRequired = requiredWorkingBytes(
+                readiness,
+                providerSettings,
+                storage.remainingEngineCacheBytesByModelId,
+                speechEngine,
+            )
+            val totalRequired = requiredStorageBytes(
+                readiness,
+                providerSettings,
+                storage.remainingEngineCacheBytesByModelId,
+                speechEngine,
+            )
             when {
                 available < LOW_STORAGE_THRESHOLD_BYTES -> ReadinessRowState(
                     title = "Storage",

@@ -17,7 +17,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -189,7 +189,7 @@ class QuickAddWordActivity : ComponentActivity() {
                 dynamicColor = loadedPrefs.dynamicColorEnabled,
                 themeMode = loadedPrefs.themeMode,
             ) {
-                val uiState by viewModel.state.collectAsState()
+                val uiState by viewModel.state.collectAsStateWithLifecycle()
 
                 LaunchedEffect(uiState.savedSpelling) {
                     val saved = uiState.savedSpelling ?: return@LaunchedEffect

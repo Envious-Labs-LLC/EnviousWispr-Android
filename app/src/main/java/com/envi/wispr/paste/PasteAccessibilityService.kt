@@ -402,8 +402,6 @@ class PasteAccessibilityService : AccessibilityService() {
         }
     }
 
-    private val editLanguage by lazy { com.envi.wispr.polish.MlKitLanguageDetector(applicationContext) }
-
     private fun learnDictionaryEdit(claim: FinishedClaim) =
         historyScope.launch(Dispatchers.Main.immediate) {
             val candidate = claim.candidate
@@ -429,7 +427,9 @@ class PasteAccessibilityService : AccessibilityService() {
             val language = withContext(Dispatchers.Default) {
                 val languageStart = android.os.SystemClock.elapsedRealtime()
                 withTimeoutOrNull(EDIT_LANGUAGE_BUDGET_MS) {
-                    com.envi.wispr.cleanup.CleanupLanguagePolicy.resolve(editLanguage.detect(candidate.context))
+                    com.envi.wispr.polish.MlKitLanguageDetector(applicationContext).use { detector ->
+                        com.envi.wispr.cleanup.CleanupLanguagePolicy.resolve(detector.detect(candidate.context))
+                    }
                 }.also { languageMs = android.os.SystemClock.elapsedRealtime() - languageStart }
             }
             // The detector blocks, so the timeout cannot cut it short: the measured time is logged with every outcome.

@@ -1,5 +1,9 @@
 package com.envi.wispr.feedback
 
+import com.envi.wispr.telemetry.Telemetry
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runTest
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Rule
@@ -9,6 +13,7 @@ import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException
 import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.regex.Pattern
 
 /** Product Outcome: invalid or unsaved feedback never disappears, and resending a crash-restored draft cannot duplicate admission. */
@@ -76,10 +81,41 @@ class FeedbackStoreTest {
         assertEquals(draft, store.read().draft)
         assertTrue(store.read().records.isEmpty())
     }
-    @Test fun corruptStateIsPreservedAndNotOverwritten() {
+    @Test fun corruptStateIsQuarantinedPreservingBytesAndUnblockingAdmission() {
+        val cases = listOf(
+            "malformed.json" to "{broken",
+            "wrong-schema.json" to """{"schema":99}""",
+            "wrong-type.json" to """{"schema":"bad"}""",
+            "oversized.json" to "x".repeat(FeedbackStore.MAX_BYTES + 1),
+        )
+        for ((name, raw) in cases) {
+            val file = File(temp.root, name).apply { writeText(raw) }
+            val quarantined = File(temp.root, name + FeedbackStore.CORRUPT_SUFFIX)
+            val recovered = store(file).read()
+            assertEquals("clean document returned for $name", FeedbackDocument(), recovered)
+            assertFalse("corrupt source file moved aside for $name", file.exists())
+            assertTrue("quarantined copy exists for $name", quarantined.exists())
+            assertEquals("original corrupt bytes preserved for $name", raw, quarantined.readText())
+
+            val report = record("after quarantine $name")
+            assertEquals(FeedbackStore.Admission.SAVED, store(file).admit(FeedbackDraft(1, report.message, ""), report))
+            assertEquals(listOf(report), store(file).read().records)
+            assertEquals("subsequent writes leave quarantine intact for $name", raw, quarantined.readText())
+        }
+    }
+    @Test fun corruptStateIsPreservedWhenQuarantineFails() {
         val file = File(temp.root, "state.json").apply { writeText("not-json") }
+        // A non-empty directory at state.json.corrupt blocks Files.move(..., REPLACE_EXISTING).
+        val blocker = File(temp.root, "state.json" + FeedbackStore.CORRUPT_SUFFIX).apply { mkdir() }
+        File(blocker, "occupant").writeText("keep")
         assertThrows(Exception::class.java) { store(file).admit(FeedbackDraft(1, "keep", ""), record()) }
         assertEquals("not-json", file.readText())
+    }
+    @Test fun ioFailureDoesNotQuarantineStateFile() {
+        val dirAsFile = File(temp.root, "unreadable.json").apply { mkdir() }
+        assertThrows(IOException::class.java) { store(dirAsFile).read() }
+        assertTrue("directory was not quarantined on IOException", dirAsFile.isDirectory)
+        assertFalse(File(temp.root, "unreadable.json" + FeedbackStore.CORRUPT_SUFFIX).exists())
     }
     @Test fun successfulResponseRemovesOwnRecordAndCommitsGlobalHoldTogether() {
         val a = record(); val b = record()
@@ -203,6 +239,131 @@ class FeedbackEnvelopeTest {
         assertEquals(FeedbackReply.Kind.CONFIGURATION, FeedbackReply.classify(403, emptyMap(), 1000).kind)
         assertEquals(FeedbackReply.Kind.REJECTED, FeedbackReply.classify(413, emptyMap(), 1000).kind)
         assertEquals(FeedbackReply.Kind.RETRY, FeedbackReply.classify(503, emptyMap(), 1000).kind)
+    }
+}
+
+/** Product Outcome (P2-4): transient storage failures recover on reopen, failed reads after hydration never claim undelivered reports, and corrupt JSON quarantines automatically. */
+class FeedbackControllerTest {
+    @get:Rule val temp = TemporaryFolder()
+    private val validDestination = FeedbackDestination.parse("https://abc123@${FeedbackDestination.HOST}/${FeedbackDestination.PROJECT}")!!
+    private fun controller(
+        file: File,
+        dispatcher: kotlinx.coroutines.CoroutineDispatcher,
+        scheduled: MutableList<String> = CopyOnWriteArrayList(),
+        snapshot: () -> String? = { """{"platform":"android"}""" },
+    ): FeedbackController = FeedbackController(
+        store = FeedbackStore(file),
+        mainDispatcher = dispatcher,
+        ioDispatcher = dispatcher,
+        loadSnapshot = snapshot,
+        defaultConsent = { false },
+        telemetryStatus = { Telemetry.Status(installId = null, sentry = false, postHog = false, environment = "development") },
+        feedbackDestination = { validDestination },
+        scheduleDelivery = { scheduled += it },
+        isOnline = { true },
+        feedbackContext = ::context,
+        graphemeCount = { it.length },
+    )
+
+    @Test fun failedFirstOpenRetriesOnReopenAndRestoresEditingAndSending() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val file = File(temp.root, "state.json").apply { mkdir() } // Triggers IOException on read.
+        val scheduled = CopyOnWriteArrayList<String>()
+        val controller = controller(file, dispatcher, scheduled)
+
+        // First open fails with IOException -> unavailable, edits ignored.
+        val firstToken = controller.open(restoredConsent = false)
+        advanceUntilIdle()
+        assertFalse(controller.state.loaded)
+        assertEquals(FeedbackController.UNAVAILABLE_PROBLEM, controller.state.problem)
+        controller.edit(firstToken, "should be ignored while unloaded", "")
+        assertEquals("", controller.state.draft.message)
+        controller.close(firstToken)
+
+        // Storage recovers with an existing draft -> reopen hydrates and restores editing & sending.
+        assertTrue(file.delete())
+        FeedbackStore(file).saveDraft(FeedbackDraft(3, "saved before glitch", "reply@example.invalid"))
+
+        val secondToken = controller.open(restoredConsent = false)
+        advanceUntilIdle()
+        assertTrue(controller.state.loaded)
+        assertNull(controller.state.problem)
+        assertEquals("saved before glitch", controller.state.draft.message)
+        assertEquals("reply@example.invalid", controller.state.draft.email)
+        assertEquals(4L, controller.state.draft.revision)
+
+        controller.edit(secondToken, "updated report after recovery", "reply@example.invalid")
+        advanceUntilIdle()
+        assertEquals("updated report after recovery", FeedbackStore(file).read().draft.message)
+
+        controller.send(secondToken)
+        advanceUntilIdle()
+        assertEquals(FeedbackPhase.SAVED, controller.state.phase)
+        assertEquals(1, scheduled.size)
+        val persisted = FeedbackStore(file).read()
+        assertEquals(1, persisted.records.size)
+        assertEquals("updated report after recovery", persisted.records.single().message)
+        assertEquals(persisted.records.single().id, scheduled.single())
+    }
+
+    @Test fun failedReadAfterHydrationWithEmptyQueueDoesNotClaimUndeliveredReport() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val file = File(temp.root, "state.json")
+        val controller = controller(file, dispatcher)
+
+        val firstToken = controller.open(restoredConsent = false)
+        advanceUntilIdle()
+        assertTrue(controller.state.loaded)
+        assertNull(controller.state.problem)
+        controller.edit(firstToken, "keep my draft", "")
+        advanceUntilIdle()
+        controller.close(firstToken)
+
+        // Replace state file with a directory to force a transient IOException on the next open().
+        assertTrue(file.delete())
+        assertTrue(file.mkdir())
+
+        controller.open(restoredConsent = false)
+        advanceUntilIdle()
+        assertTrue(controller.state.loaded)
+        assertEquals("keep my draft", controller.state.draft.message)
+        assertNull("failed read must never fabricate an undelivered-report warning", controller.state.problem)
+    }
+
+    @Test fun undeliveredWarningAppearsOnlyWhenReadDocumentEstablishesIt() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val file = File(temp.root, "state.json")
+        val report = FeedbackRecord("a".repeat(32), 1000, "rejected report", null, null, null, context())
+        FeedbackStore(file).admit(FeedbackDraft(1, report.message, ""), report)
+        FeedbackStore(file).settle(report.id, FeedbackReply(FeedbackReply.Kind.REJECTED), "launch1")
+
+        val controller = controller(file, dispatcher)
+        controller.open(restoredConsent = false)
+        advanceUntilIdle()
+
+        assertTrue(controller.state.loaded)
+        assertEquals(FeedbackController.UNDELIVERED_PROBLEM, controller.state.problem)
+    }
+
+    @Test fun corruptStateOnDiskQuarantinesOnOpenAndAllowsFeedback() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val file = File(temp.root, "state.json").apply { writeText("{broken") }
+        val scheduled = CopyOnWriteArrayList<String>()
+        val controller = controller(file, dispatcher, scheduled)
+
+        val token = controller.open(restoredConsent = false)
+        advanceUntilIdle()
+        assertTrue(controller.state.loaded)
+        assertNull(controller.state.problem)
+        assertEquals("{broken", File(temp.root, "state.json" + FeedbackStore.CORRUPT_SUFFIX).readText())
+
+        controller.edit(token, "brand new bug report", "")
+        advanceUntilIdle()
+        controller.send(token)
+        advanceUntilIdle()
+        assertEquals(FeedbackPhase.SAVED, controller.state.phase)
+        assertEquals(1, scheduled.size)
+        assertEquals("brand new bug report", FeedbackStore(file).read().records.single().message)
     }
 }
 

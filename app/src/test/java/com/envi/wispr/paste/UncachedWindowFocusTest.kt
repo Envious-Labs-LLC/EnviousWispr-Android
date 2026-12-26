@@ -206,9 +206,10 @@ class UncachedWindowFocusTest {
 
         val preStage = PasteSources.slice(runner, "override fun pasteTargetReady(", "\n        override fun stageClipboard(")
         assertTrue(preStage.contains("tracker.withPinnedNode(requireWindowFocus = true)"))
-        assertTrue(preStage.contains("val now = snapshotOf(node)"))
-        assertTrue(preStage.contains("now.baseline == expectedBaseline && now.selection == expectedSelection"))
+        assertTrue(preStage.contains("snapshotMatches(node, expectedBaseline, expectedSelection)"))
         assertTrue(preStage.contains("&& tracker.pinnedWindowFocused()"))
+        val snapshotMatch = PasteSources.slice(runner, "private fun snapshotMatches(", "\n    private fun restorePreviousClipboardIfSafe(")
+        assertTrue(snapshotMatch.contains("snapshotOf(node) == AccessibilityInsertionRules.Snapshot(expectedBaseline, expectedSelection)"))
         val writePaste = PasteSources.slice(attempt, "private fun writePaste(", "\n        val record = Verification(")
         val preStageCall = writePaste.indexOf("val ready = pasteTargetReady(baseline, located.selection)")
         val preStageExpired = writePaste.indexOf("if (expired()) return Tick.Expired(false)")

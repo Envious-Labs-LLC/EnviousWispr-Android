@@ -133,7 +133,6 @@ class InsertionAttemptTest {
             draftChangesBeforeStagingOnce?.let { updated ->
                 draftChangesBeforeStagingOnce = null
                 field = updated
-                selection = EditorSelection(updated.length, updated.length)
             }
             if (!present) return false
             val (currentText, currentHint, currentSelection) = if (emptyNodeText != null && field.isNullOrEmpty()) {
@@ -980,21 +979,24 @@ class InsertionAttemptTest {
         assertEquals("and I will ", movedCaret.staged)
         assertEquals("and I will ", movedAttempt.verification?.insertedText)
 
+        // Keep the caret fixed at 8/8 while only the draft changes ("Hi team," -> "Hi team ") so
+        // this independently exercises the baseline comparison without relying on a selection move.
         val changedDraft = FakeEditor(
             field = "Hi team,",
             selection = EditorSelection(8, 8),
-            draftChangesBeforeStagingOnce = "Hi team, ",
+            draftChangesBeforeStagingOnce = "Hi team ",
             clipboardUnreadableAfterFirstStaging = true,
         )
         val draftAttempt = InsertionAttempt(changedDraft, "and I will", smartInsertion = true, deadlineMs = 2_500L)
         assertEquals(InsertionAttempt.Tick.Waiting, draftAttempt.tick())
         assertEquals(0, changedDraft.stagings)
         assertNull(changedDraft.staged)
+        assertEquals(EditorSelection(8, 8), changedDraft.selection)
         assertEquals(InsertionAttempt.Tick.Verified(InsertionRoute.PASTE), draftAttempt.tick())
         assertEquals(1, changedDraft.stagings)
         assertEquals(1, changedDraft.pastes)
         assertEquals("and I will ", changedDraft.staged)
-        assertEquals("Hi team, and I will ", changedDraft.field)
+        assertEquals("Hi team and I will ", changedDraft.field)
 
         val goneBeforeStage = FakeEditor(
             targetGoneBeforeStagingOnce = true,

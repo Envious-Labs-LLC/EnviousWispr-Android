@@ -11,9 +11,9 @@ Detected lanes: `Code` (`app/**`) and `Docs/dev-tooling` (`docs/feature-requests
 
 **PAR rows closed:** none (partial scoped evidence only — passing the Compose tests and §11.1 emulator checks provides scoped AI Polish evidence for `PAR-102` and `PAR-103`; full row closure still requires reduced-motion evidence for `PAR-102` and physical-device visual review for `PAR-103`).
 
-**Hardware UAT:** N — Compose layout, TalkBack semantics, touch-target sizing, and theme-token contrast changes in UI-process files (`PolishScreen.kt` and `PolishCloudRungs.kt`) with zero heart-path, audio, ASR, model-delivery, or insertion changes; verified by JVM unit tests, Compose instrumented tests (`PolishAccessibilityDeviceTest` and `CloudDisclosureAndPrivacyPageDeviceTest`), and API 36 emulator TalkBack, Switch Access, and light/dark 200% portrait/landscape checks.
+**Hardware UAT:** N — Compose layout, TalkBack semantics, touch-target sizing, and theme-token contrast changes in UI-process files (`PolishScreen.kt`, `PolishChoiceTiles.kt`, and `PolishCloudRungs.kt`) with zero heart-path, audio, ASR, model-delivery, or insertion changes; verified by JVM unit tests, Compose instrumented tests (`PolishAccessibilityDeviceTest` and `CloudDisclosureAndPrivacyPageDeviceTest`), and API 36 emulator TalkBack, Switch Access, and light/dark 200% portrait/landscape checks.
 
-Consolidation: `PolishScreen.kt` centralizes `heading()` and `LiveRegionMode.Polite` once inside shared `RungHeader` and `ErrorLine` (covering every AI Polish rung header and error banner without duplicating modifiers at call sites) AND provides one shared `ChoiceTileGroup` layout decision used by both Rung 1 (`Off`, `This phone`, `Cloud`) and Rung 2 (`OpenAI`, `Gemini`, `Claude`); `PolishCloudRungs.kt` preserves the single `Provider.disclosure()` placement from PR #704 and mirrors `SettingsSearchDialog`'s `TextButton("Clear")` pattern rather than inventing custom touch-target wrappers.
+Consolidation: `PolishScreen.kt` centralizes `heading()` and `LiveRegionMode.Polite` once inside shared `RungHeader` and `ErrorLine` (covering every AI Polish rung header and error banner without duplicating modifiers at call sites); `PolishChoiceTiles.kt` extracts one shared `ChoiceTileGroup` layout decision used by both Rung 1 (`Off`, `This phone`, `Cloud`) and Rung 2 (`OpenAI`, `Gemini`, `Claude`) so `PolishScreen.kt` stays well under `PolishScreenLayoutTest`'s 450-line budget even when merged with sibling PR #716; `PolishCloudRungs.kt` preserves the single `Provider.disclosure()` placement from PR #704 and mirrors `SettingsSearchDialog`'s `TextButton("Clear")` pattern rather than inventing custom touch-target wrappers.
 
 ## Preface — User Rubric
 
@@ -37,7 +37,7 @@ Consolidation: `PolishScreen.kt` centralizes `heading()` and `LiveRegionMode.Pol
 ## 0. TL;DR
 
 Fix the AI Polish Rung 1 & Rung 3 subset of `accessibility-ui-audit.md` cleanly stacked on `origin/fix/privacy-cloud-disclosure` (`779ad4d7`, PR #704) while preserving PR #716's `PolishScreen.kt` callbacks:
-1. In `PolishScreen.kt`: add `heading()` on `RungHeader` and `liveRegion = LiveRegionMode.Polite` on `ErrorLine`; add one shared `ChoiceTileGroup` + `LocalChoiceTilesStacked` layout wrapper (backed by `FlowRow` so `Modifier.weight(1f)` and PR #716's `onClick` callbacks at lines 150–169 stay untouched — only line 149 changes from `Row(...)` to `ChoiceTileGroup(...)`) that keeps three-across tiles where labels fit at `labelLarge` and stacks full-width horizontal tiles when `fontScale >= 1.35f` or slot width is too narrow; update `RungOneButton` to `heightIn(min = 72.dp)` (never shrinking `labelLarge` and removing `maxLines = 1` / `TextOverflow.Ellipsis`).
+1. In `PolishScreen.kt` and `PolishChoiceTiles.kt`: add `heading()` on `RungHeader` and `liveRegion = LiveRegionMode.Polite` on `ErrorLine`; extract one shared `ChoiceTileGroup` + `LocalChoiceTilesStacked` layout wrapper into sibling `PolishChoiceTiles.kt` (backed by `FlowRow` so `Modifier.weight(1f)` and PR #716's `onClick` callbacks at lines 150–169 stay untouched — only line 149 changes from `Row(...)` to `ChoiceTileGroup(...)`, keeping `PolishScreen.kt` < 450 lines when merged with PR #716) that keeps three-across tiles where labels fit at `labelLarge` and stacks full-width horizontal tiles when `fontScale >= 1.35f` or slot width is too narrow; update `RungOneButton` to `heightIn(min = 72.dp)` (never shrinking `labelLarge` and removing `maxLines = 1` / `TextOverflow.Ellipsis`).
 2. In `PolishCloudRungs.kt`: use the same `ChoiceTileGroup` for `ProviderTileButton`, replace `ProviderTileButton`'s fixed `height(76.dp)` and `maxLines = 1` with `heightIn(min = 76.dp)` and clean wrapping / stacked horizontal layout; mark the key-field `supportingText` as `LiveRegionMode.Polite` and expose `error(hint)` on `OutlinedTextField` semantics while `failed` is true; replace `ModelRung`'s raw clickable `"Clear"` `Text` with `TextButton` (>= 48 dp + `Role.Button`); merge `"C"`, `"S"`, `"A"` headers into one clear description (`"Cost, speed, accuracy"`) via `clearAndSetSemantics`; keep the active model `Card` `enabled = !saving && row.selectable` with `Role.RadioButton` + `selected = selected` (ignoring re-clicks when `selected`, never announced as `"Disabled"`); remove the `maxLines` cap on `row.id` and use `FlowRow` so full supported model IDs wrap cleanly with `row.tag` flowing below as needed; and resolve selected `row.id`, `row.tag`, and `row.note` colors first with `onSecondaryContainer` on `secondaryContainer` (including when the saved model is `ModelAccess.UNAVAILABLE`, achieving >= 6.07:1 contrast in Light and Dark themes vs 3.43:1 / 3.74:1 / 3.83:1 / 4.44:1 before).
 
 ## 1. Problem
@@ -111,14 +111,14 @@ Verified static/contrast measurements from `accessibility-ui-audit.md` and direc
 
 ## 3. Design
 
-1. **`PolishScreen.kt` (ONLY imports, line 149 wrapper `ChoiceTileGroup`, `RungHeader`, `ErrorLine`, `RungOneButton`, and `ChoiceTileGroup` / `LocalChoiceTilesStacked`):**
+1. **`PolishScreen.kt` (ONLY imports, line 149 wrapper `ChoiceTileGroup`, `RungHeader`, `ErrorLine`, and `RungOneButton`) and `PolishChoiceTiles.kt` (`ChoiceTileGroup` / `LocalChoiceTilesStacked`):**
    - `RungHeader(text: String, error: Boolean = false, modifier: Modifier = Modifier)`: add `modifier.semantics { heading() }` to `Text`.
    - `ErrorLine(text: String)`: add `Modifier.semantics { liveRegion = LiveRegionMode.Polite }` to `Text`.
-   - Shared `ChoiceTileGroup(labels: List<String>, modifier: Modifier = Modifier, content: @Composable FlowRowScope.() -> Unit)` (proposed) + `LocalChoiceTilesStacked`:
+   - Shared `ChoiceTileGroup(labels: List<String>, modifier: Modifier = Modifier, content: @Composable FlowRowScope.() -> Unit)` + `LocalChoiceTilesStacked` in `PolishChoiceTiles.kt`:
      - Uses `BoxWithConstraints(modifier.fillMaxWidth())`, `LocalDensity.current`, and `rememberTextMeasurer()` (external) at `MaterialTheme.typography.labelLarge`.
      - Computes available slot width per item `(maxWidth - 9.dp * (labels.size - 1)) / labels.size` and widest label need (measured label width + `20.dp` horizontal padding budget).
      - Stacks whenever `density.fontScale >= 1.35f` OR any label need exceeds slot width.
-     - Provides `LocalChoiceTilesStacked provides stacked` (proposed) around a `FlowRow` (`FlowRowScope` (external) extends `RowScope` (external), so caller `Modifier.weight(1f)` compiles untouched on both Rung 1 and Rung 2!): apply `Modifier.selectableGroup()` once to that `FlowRow` for both stacked and three-across layouts, with `maxItemsInEachRow = if (stacked) 1 else labels.size`, `horizontalArrangement = Arrangement.spacedBy(9.dp)`, `verticalArrangement = Arrangement.spacedBy(9.dp)`, and `height(IntrinsicSize.Min)` when `!stacked` so non-stacked tiles stay equal height and grow together if needed.
+     - Provides `LocalChoiceTilesStacked provides stacked` around a `FlowRow` (`FlowRowScope` (external) extends `RowScope` (external), so caller `Modifier.weight(1f)` compiles untouched on both Rung 1 and Rung 2!): apply `Modifier.selectableGroup()` once to that `FlowRow` for both stacked and three-across layouts, with `maxItemsInEachRow = if (stacked) 1 else labels.size`, `horizontalArrangement = Arrangement.spacedBy(9.dp)`, `verticalArrangement = Arrangement.spacedBy(9.dp)`, and `height(IntrinsicSize.Min)` when `!stacked` so non-stacked tiles stay equal height and grow together if needed.
    - `RungOneButton`:
      - Replace `.height(72.dp)` with `.heightIn(min = 72.dp)` and when `!LocalChoiceTilesStacked.current`, `.fillMaxHeight()`.
      - Remove `maxLines = 1, overflow = TextOverflow.Ellipsis` and keep `MaterialTheme.typography.labelLarge` at the user's full system-selected scale (never shrinking text).
@@ -126,8 +126,8 @@ Verified static/contrast measurements from `accessibility-ui-audit.md` and direc
 
 2. **`PolishCloudRungs.kt`:**
    - **Rung 2 provider tiles (`CloudRungs` + `ProviderTileButton`):**
-     - Replace the raw `Row` around `CloudProviders` with `ChoiceTileGroup(labels = CloudProviders.map { it.capabilities().displayName })` (proposed) while keeping `Modifier.weight(1f)` on each `ProviderTileButton`.
-     - Inside `ProviderTileButton`: read `val stacked = LocalChoiceTilesStacked.current` (proposed); replace `.height(76.dp)` with `.heightIn(min = 76.dp)` + `.let { if (stacked) it else it.fillMaxHeight() }`; remove `maxLines = 1` and keep full `MaterialTheme.typography.labelLarge`. When `stacked == true`, lay out `ProviderTile`, `Text(name)` (`Modifier.weight(1f)`), and optional `hasKey` dot in a full-width horizontal `Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp), ...)`. When `stacked == false`, keep the centered vertical `Column` + `TopEnd` dot. Preserve `.selectable(selected, enabled, role = Role.RadioButton, onClick)` and `.semantics(mergeDescendants = true) { contentDescription = if (hasKey) "$name, key connected" else name }`.
+     - Replace the raw `Row` around `CloudProviders` with `ChoiceTileGroup(labels = CloudProviders.map { it.capabilities().displayName })` while keeping `Modifier.weight(1f)` on each `ProviderTileButton`.
+     - Inside `ProviderTileButton`: read `val stacked = LocalChoiceTilesStacked.current`; replace `.height(76.dp)` with `.heightIn(min = 76.dp)` + `.let { if (stacked) it else it.fillMaxHeight() }`; remove `maxLines = 1` and keep full `MaterialTheme.typography.labelLarge`. When `stacked == true`, lay out `ProviderTile`, `Text(name)` (`Modifier.weight(1f)`), and optional `hasKey` dot in a full-width horizontal `Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp), ...)`. When `stacked == false`, keep the centered vertical `Column` + `TopEnd` dot. Preserve `.selectable(selected, enabled, role = Role.RadioButton, onClick)` and `.semantics(mergeDescendants = true) { contentDescription = if (hasKey) "$name, key connected" else name }`.
    - **Key field rejection announcement (`KeyRung.FIELD`):**
      - Mark `supportingText`'s `Text(hint, ...)` with `Modifier.semantics { liveRegion = LiveRegionMode.Polite }`.
      - On `OutlinedTextField`'s `modifier`, expose `SemanticsProperties.Error` (external) with the live failure reason (`Modifier.semantics { if (failed) error(hint) }`) so TalkBack announces both the error state on focus and the polite failure update when Check fails or key save fails. (Verify in `CloudDisclosureAndPrivacyPageDeviceTest` that Material `OutlinedTextField` does not clobber the custom `error(hint)` message.)
@@ -146,7 +146,7 @@ Verified static/contrast measurements from `accessibility-ui-audit.md` and direc
 
 ## 3b. MANDATORY for placement-affecting plans — ownership justification
 
-No new file or coordinator is added to production code: shared `ChoiceTileGroup`, `LocalChoiceTilesStacked`, `RungHeader`, and `ErrorLine` live in `PolishScreen.kt` alongside the ladder's existing shared primitives, and cloud-specific changes stay in `PolishCloudRungs.kt`, preserving `PolishScreenLayoutTest` boundaries.
+`ChoiceTileGroup` and `LocalChoiceTilesStacked` live in a small sibling UI helper file (`PolishChoiceTiles.kt`, `com.envi.wispr.ui`) shared by `PolishScreen.kt` and `PolishCloudRungs.kt` so `PolishScreen.kt` stays under `PolishScreenLayoutTest`'s strict `< 450`-line limit even when combined with sibling PR #716 (`origin/fix/cloud-reactivation-disclosure`, which adds 71 lines to `PolishScreen.kt` -> 430 combined lines). `RungHeader`, `ErrorLine`, and `RungOneButton` stay in `PolishScreen.kt`, and cloud-specific changes stay in `PolishCloudRungs.kt`, preserving all `PolishScreenLayoutTest` boundaries.
 
 ## 4. MANDATORY — contract deltas
 
@@ -207,7 +207,8 @@ No new file or coordinator is added to production code: shared `ChoiceTileGroup`
 ## 10. File-by-file changes
 
 Production files:
-- `app/src/main/java/com/envi/wispr/ui/PolishScreen.kt` (ONLY imports, line 149 `Row(...)` -> `ChoiceTileGroup(...)`, `ChoiceTileGroup` / `LocalChoiceTilesStacked`, `RungHeader`, `ErrorLine`, and `RungOneButton` — PR #716's callbacks, `pendingCloudActivationName` (external), and `CloudReactivationDialog` (external) untouched)
+- `app/src/main/java/com/envi/wispr/ui/PolishScreen.kt` (ONLY imports, line 149 `Row(...)` -> `ChoiceTileGroup(...)`, `RungHeader`, `ErrorLine`, and `RungOneButton` — PR #716's callbacks, `pendingCloudActivationName` (external), and `CloudReactivationDialog` (external) untouched)
+- `app/src/main/java/com/envi/wispr/ui/PolishChoiceTiles.kt` (shared `ChoiceTileGroup` and `LocalChoiceTilesStacked` extracted from `PolishScreen.kt` so combined PR #716 + PR #723 stays `< 450` lines)
 - `app/src/main/java/com/envi/wispr/ui/PolishCloudRungs.kt` (`CloudRungs` provider tile `ChoiceTileGroup`, `ProviderTileButton`, `KeyRung.FIELD` polite live region + `error(hint)` semantics, `3 · KEY CONNECTED` / `4 · MODEL` header weights, `ModelRung` `TextButton("Clear")`, merged `"C"/"S"/"A"` semantics, `Card` `enabled`/`selected`/`Role.RadioButton`, unbounded `row.id` + `FlowRow` badge, `onSecondaryContainer` priority contrast fix)
 
 Tests and plan:
@@ -252,7 +253,7 @@ Not required (`Hardware UAT: N` in Preface — no heart path or native runtime c
 
 ## 12. Blast radius & rollback
 
-- **Modules touched:** `:app` only (`PolishScreen.kt`, `PolishCloudRungs.kt`, plus tests and plan).
+- **Modules touched:** `:app` only (`PolishScreen.kt`, `PolishChoiceTiles.kt`, `PolishCloudRungs.kt`, plus tests and plan).
 - **Deliberately NOT touched:** `PolishLocalControls.kt`, `PolishLadder.kt`, `PolishStatusChip.kt`, `AppShell.kt`, `AppNavigation.kt`, `SettingsComponents.kt`, `SettingsPages.kt`, `Provider.kt`, `PrivacyPage.kt`, `:llama-android`, `:mnn-android`, `:accelerator-benchmark`.
 - **Exact rollback:** `git revert <commit-sha>` cleanly restores both UI files and tests.
 

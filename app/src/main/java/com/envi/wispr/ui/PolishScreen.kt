@@ -6,21 +6,14 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.FlowRowScope
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -28,7 +21,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -36,17 +28,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import com.envi.wispr.models.ModelHealth
 import com.envi.wispr.models.ModelUiState
@@ -299,48 +288,6 @@ private fun QuietCard(text: String) {
         border = brandCardBorder(),
     ) {
         Text(text, modifier = Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium)
-    }
-}
-
-internal val LocalChoiceTilesStacked = staticCompositionLocalOf { false }
-
-/**
- * Shared responsive group for the three-option rung tiles: keeps a three-across row when labels fit at
- * standard scale, and stacks full-width tiles when `fontScale >= 1.35f` or slots are too narrow.
- */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-internal fun ChoiceTileGroup(
-    labels: List<String>,
-    modifier: Modifier = Modifier,
-    content: @Composable FlowRowScope.() -> Unit,
-) {
-    val density = LocalDensity.current
-    val labelStyle = MaterialTheme.typography.labelLarge
-    val textMeasurer = rememberTextMeasurer()
-    BoxWithConstraints(modifier.fillMaxWidth()) {
-        val horizontalGap = 9.dp
-        val count = labels.size.coerceAtLeast(1)
-        val slotWidthPx = with(density) { ((maxWidth - horizontalGap * (count - 1)) / count).toPx() }
-        val horizontalPaddingPx = with(density) { 20.dp.toPx() }
-        val widestLabelNeedPx = remember(labels, labelStyle, density.fontScale, density.density) {
-            labels.maxOfOrNull { label ->
-                textMeasurer.measure(label, style = labelStyle).size.width + horizontalPaddingPx
-            } ?: 0f
-        }
-        val stacked = density.fontScale >= 1.35f || widestLabelNeedPx > slotWidthPx
-        CompositionLocalProvider(LocalChoiceTilesStacked provides stacked) {
-            FlowRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .let { if (stacked) it else it.height(IntrinsicSize.Min) }
-                    .selectableGroup(),
-                maxItemsInEachRow = if (stacked) 1 else count,
-                horizontalArrangement = Arrangement.spacedBy(horizontalGap),
-                verticalArrangement = Arrangement.spacedBy(horizontalGap),
-                content = content,
-            )
-        }
     }
 }
 

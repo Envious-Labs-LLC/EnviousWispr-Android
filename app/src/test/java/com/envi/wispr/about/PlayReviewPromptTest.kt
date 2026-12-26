@@ -428,16 +428,11 @@ class PlayReviewPromptTest {
     }
 
     @Test
-    fun autoPasteHelpersClassifyEveryAvailabilityState() {
-        assertEquals(null, autoPasteReviewHold(AutoPasteAvailability.LIVE))
-        assertEquals(ReviewHeldReason.AUTO_PASTE_UNAVAILABLE, autoPasteReviewHold(AutoPasteAvailability.NOT_PERMITTED))
-        assertEquals(ReviewHeldReason.AUTO_PASTE_UNAVAILABLE, autoPasteReviewHold(AutoPasteAvailability.SWITCHED_OFF_UNEXPECTEDLY))
-        assertEquals(ReviewHeldReason.AUTO_PASTE_UNAVAILABLE, autoPasteReviewHold(AutoPasteAvailability.PERMITTED_NOT_RUNNING))
-
-        assertTrue(autoPasteRevoked(AutoPasteAvailability.NOT_PERMITTED))
-        assertTrue(autoPasteRevoked(AutoPasteAvailability.SWITCHED_OFF_UNEXPECTEDLY))
-        assertFalse(autoPasteRevoked(AutoPasteAvailability.PERMITTED_NOT_RUNNING))
-        assertFalse(autoPasteRevoked(AutoPasteAvailability.LIVE))
+    fun autoPasteClassifierCoversEveryAvailabilityState() {
+        assertEquals(RatingAutoPasteState.READY, ratingAutoPasteState(AutoPasteAvailability.LIVE))
+        assertEquals(RatingAutoPasteState.CONNECTING, ratingAutoPasteState(AutoPasteAvailability.PERMITTED_NOT_RUNNING))
+        assertEquals(RatingAutoPasteState.REVOKED, ratingAutoPasteState(AutoPasteAvailability.NOT_PERMITTED))
+        assertEquals(RatingAutoPasteState.REVOKED, ratingAutoPasteState(AutoPasteAvailability.SWITCHED_OFF_UNEXPECTEDLY))
     }
 
     @Test

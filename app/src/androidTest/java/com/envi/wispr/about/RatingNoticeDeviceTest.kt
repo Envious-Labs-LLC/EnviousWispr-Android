@@ -1,6 +1,7 @@
 package com.envi.wispr.about
 
 import android.app.NotificationManager
+import android.app.UiAutomation
 import android.content.Context
 import android.os.ParcelFileDescriptor
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -64,9 +65,16 @@ class RatingNoticeDeviceTest {
     private fun shown() = context.getSystemService(NotificationManager::class.java).activeNotifications
         .filter { it.id == RatingNotice.NOTIFICATION_ID }
 
-    private fun shell(command: String): String = ParcelFileDescriptor.AutoCloseInputStream(
-        InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command),
-    ).use { it.readBytes().toString(Charsets.UTF_8) }
+    private fun shell(command: String): String {
+        val automation = checkNotNull(
+            InstrumentationRegistry.getInstrumentation().getUiAutomation(
+                UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES,
+            ),
+        )
+        return ParcelFileDescriptor.AutoCloseInputStream(
+            automation.executeShellCommand(command),
+        ).use { it.readBytes().toString(Charsets.UTF_8) }
+    }
 
     private fun restoreSecure(key: String, value: String) {
         if (value.isBlank() || value == "null") shell("settings delete secure $key")

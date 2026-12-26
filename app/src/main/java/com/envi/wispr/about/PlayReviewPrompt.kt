@@ -108,26 +108,16 @@ internal fun readAutoPasteAvailability(context: Context): AutoPasteAvailability 
 internal fun reviewLedgerHold(): ReviewHeldReason? =
     if (Telemetry.journal == null) ReviewHeldReason.FAILED_TAKE else ReviewRunLedger.RUN.hold
 
-/** Whether [availability] blocks a rating prompt right now (#671). Exhaustive over [AutoPasteAvailability]. */
-internal fun autoPasteReviewHold(availability: AutoPasteAvailability): ReviewHeldReason? = when (availability) {
-    AutoPasteAvailability.LIVE -> null
-    AutoPasteAvailability.NOT_PERMITTED,
-    AutoPasteAvailability.SWITCHED_OFF_UNEXPECTEDLY,
-    AutoPasteAvailability.PERMITTED_NOT_RUNNING,
-    -> ReviewHeldReason.AUTO_PASTE_UNAVAILABLE
-}
+/** How rating gates classify auto-paste readiness (#671). */
+internal enum class RatingAutoPasteState { READY, CONNECTING, REVOKED }
 
-/**
- * Whether auto-paste permission is off (not merely waiting to bind on cold start), so an in-app visit holds
- * immediately even if toggled back on in-place without pausing (#671).
- */
-internal fun autoPasteRevoked(availability: AutoPasteAvailability): Boolean = when (availability) {
+/** Exhaustive auto-paste classifier shared by [PlayReviewAttempt] and [RatingNoticeCheck] (#671). */
+internal fun ratingAutoPasteState(availability: AutoPasteAvailability): RatingAutoPasteState = when (availability) {
+    AutoPasteAvailability.LIVE -> RatingAutoPasteState.READY
+    AutoPasteAvailability.PERMITTED_NOT_RUNNING -> RatingAutoPasteState.CONNECTING
     AutoPasteAvailability.NOT_PERMITTED,
     AutoPasteAvailability.SWITCHED_OFF_UNEXPECTEDLY,
-    -> true
-    AutoPasteAvailability.PERMITTED_NOT_RUNNING,
-    AutoPasteAvailability.LIVE,
-    -> false
+    -> RatingAutoPasteState.REVOKED
 }
 
 /** How much delivered use each way of asking needs, on that many separate local days. */
@@ -309,7 +299,7 @@ internal class PlayReviewAttempt(
      * History, or the model question): a user who toggles it back on in-place via the Accessibility Shortcut is not
      * asked on that same recovery visit (#671).
      */
-    private val revokedAtStart: Boolean = autoPasteRevoked(autoPaste())
+    private val revokedAtStart: Boolean = ratingAutoPasteState(autoPaste()) == RatingAutoPasteState.REVOKED
 
     /** True from the moment the wait succeeds and Play is asked: from then on a touch or a focus loss ends the attempt instead of postponing it. */
     var asking = false
@@ -318,8 +308,10 @@ internal class PlayReviewAttempt(
     private fun activeBlocker(): ReviewHeldReason? {
         val current = blocker()
         if (current == ReviewHeldReason.OTHER_SERVICE) return current
-        if (revokedAtStart) return ReviewHeldReason.AUTO_PASTE_UNAVAILABLE
-        return autoPasteReviewHold(autoPaste()) ?: current
+        if (revokedAtStart || ratingAutoPasteState(autoPaste()) != RatingAutoPasteState.READY) {
+            return ReviewHeldReason.AUTO_PASTE_UNAVAILABLE
+        }
+        return current
     }
 
     suspend fun run() {
@@ -419,7 +411,7 @@ internal class PlayReviewAttempt(
                     outcome = ReviewHeldReason.MODEL_QUESTION
                     break
                 }
-                if (revokedAtStart || autoPasteRevoked(autoPaste())) {
+                if (revokedAtStart || ratingAutoPasteState(autoPaste()) == RatingAutoPasteState.REVOKED) {
                     outcome = blocker().takeIf { it == ReviewHeldReason.OTHER_SERVICE }
                         ?: ReviewHeldReason.AUTO_PASTE_UNAVAILABLE
                     break

@@ -57,12 +57,10 @@ internal class RatingNoticeCheck(
 ) {
     private enum class NoticeGate { ALLOW, DEFER, BLOCK }
 
-    private fun autoPasteGate(availability: AutoPasteAvailability): NoticeGate = when (availability) {
-        AutoPasteAvailability.LIVE -> NoticeGate.ALLOW
-        AutoPasteAvailability.PERMITTED_NOT_RUNNING -> NoticeGate.DEFER
-        AutoPasteAvailability.NOT_PERMITTED,
-        AutoPasteAvailability.SWITCHED_OFF_UNEXPECTEDLY,
-        -> NoticeGate.BLOCK
+    private fun autoPasteGate(availability: AutoPasteAvailability): NoticeGate = when (ratingAutoPasteState(availability)) {
+        RatingAutoPasteState.READY -> NoticeGate.ALLOW
+        RatingAutoPasteState.CONNECTING -> NoticeGate.DEFER
+        RatingAutoPasteState.REVOKED -> NoticeGate.BLOCK
     }
 
     private fun ledgerGate(hold: ReviewHeldReason?): NoticeGate = when (hold) {

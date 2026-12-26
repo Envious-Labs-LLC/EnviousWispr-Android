@@ -12,14 +12,18 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -39,6 +43,7 @@ import com.envi.wispr.polish.LocalPolishModel
 import com.envi.wispr.polish.S1ControlSettings
 import com.envi.wispr.providers.PolishMode
 import com.envi.wispr.providers.Provider
+import com.envi.wispr.providers.disclosure
 import com.envi.wispr.ui.theme.brandCardBorder
 
 /** Which write the tab is waiting on, so its failure lands under the rung that started it. */
@@ -80,14 +85,28 @@ internal fun PolishScreen(
     // finished and a sequence the new view model can never reach (the setup page's rule from #67).
     var target by rememberSaveable { mutableStateOf<Int?>(null) }
     var targetKindName by rememberSaveable { mutableStateOf<String?>(null) }
+    // Pending provider reactivation confirmation: saveable so rotation keeps the disclosure dialog open,
+    // declared ABOVE the loading gate so process death clears any stale restored prompt.
+    var pendingCloudActivationName by rememberSaveable { mutableStateOf<String?>(null) }
     if (settings.loading) {
-        LaunchedEffect(target) { if (target != null) { target = null; targetKindName = null } }
+        LaunchedEffect(target, pendingCloudActivationName) {
+            if (target != null) { target = null; targetKindName = null }
+            if (pendingCloudActivationName != null) pendingCloudActivationName = null
+        }
         ScreenContainer(subtitle = "Clean up and rewrite your dictation with AI.") {
             Text("Checking polish settings", style = MaterialTheme.typography.bodyMedium)
         }
         return
     }
     val targetKind = targetKindName?.let { name -> WriteKind.entries.firstOrNull { it.name == name } }
+    val pendingCloudProvider = pendingCloudActivationName
+        ?.let { name -> Provider.entries.firstOrNull { it.name == name } }
+        ?.takeIf { pending -> PolishLadder.canConfirmCloudReactivation(pending, settings) }
+    LaunchedEffect(pendingCloudActivationName, pendingCloudProvider) {
+        if (pendingCloudActivationName != null && pendingCloudProvider == null) {
+            pendingCloudActivationName = null
+        }
+    }
     // Navigation state, saveable: none of it can assert a fact the key draft alone supported.
     var cloudSetup by rememberSaveable { mutableStateOf(false) }
     var browsedName by rememberSaveable { mutableStateOf<String?>(null) }
@@ -149,19 +168,20 @@ internal fun PolishScreen(
         Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
             RungOneButton(
                 label = "Off", selected = rungOne == RungOne.OFF, enabled = !saving,
-                onClick = { cloudSetup = false; start(WriteKind.MODE) { onSetMode(PolishMode.OFF) } },
+                onClick = { pendingCloudActivationName = null; cloudSetup = false; start(WriteKind.MODE) { onSetMode(PolishMode.OFF) } },
                 modifier = Modifier.weight(1f),
             ) { OffGlyph(it) }
             RungOneButton(
                 label = "This phone", selected = rungOne == RungOne.THIS_PHONE, enabled = !saving,
-                onClick = { cloudSetup = false; start(WriteKind.MODE) { onSetMode(PolishMode.OFFLINE_S1) } },
+                onClick = { pendingCloudActivationName = null; cloudSetup = false; start(WriteKind.MODE) { onSetMode(PolishMode.OFFLINE_S1) } },
                 modifier = Modifier.weight(1f),
             ) { PhoneGlyph(it) }
             RungOneButton(
                 label = "Cloud", selected = rungOne == RungOne.CLOUD, enabled = !saving,
                 onClick = {
                     when (PolishLadder.cloudTap(settings)) {
-                        CloudTap.ACTIVATE -> start(WriteKind.MODE) { onSetMode(PolishMode.PROVIDER) }
+                        CloudTap.ALREADY_ACTIVE -> Unit
+                        CloudTap.CONFIRM_REACTIVATION -> pendingCloudActivationName = settings.provider.name
                         CloudTap.SETUP -> cloudSetup = true
                     }
                 },
@@ -255,6 +275,57 @@ internal fun PolishScreen(
             }
         }
     }
+
+    if (pendingCloudProvider != null) {
+        CloudReactivationDialog(
+            provider = pendingCloudProvider,
+            endpointLine = PolishLadder.cloudReactivationEndpointLine(pendingCloudProvider, settings.endpoint),
+            confirmEnabled = !saving,
+            onDismiss = { pendingCloudActivationName = null },
+            onConfirm = {
+                if (!saving && PolishLadder.canConfirmCloudReactivation(pendingCloudProvider, settings)) {
+                    pendingCloudActivationName = null
+                    cloudSetup = false
+                    start(WriteKind.MODE) { onSetMode(PolishMode.PROVIDER) }
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun CloudReactivationDialog(
+    provider: Provider,
+    endpointLine: String?,
+    confirmEnabled: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(PolishLadder.CLOUD_REACTIVATION_TITLE) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(provider.disclosure().summary, style = MaterialTheme.typography.bodyMedium)
+                if (endpointLine != null) {
+                    Text(
+                        endpointLine,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(PolishLadder.CLOUD_REACTIVATION_DISMISS) }
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm, enabled = confirmEnabled) { Text(PolishLadder.CLOUD_REACTIVATION_CONFIRM) }
+        },
+    )
 }
 
 @Composable

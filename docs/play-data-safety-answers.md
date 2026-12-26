@@ -7,8 +7,8 @@ Submission is not Google approval.
 
 ## FACT: what-the-app-actually-sends
 
-Audio stays on the phone. Optional cloud polish sends selected text and top saved custom words
-straight to the chosen provider under the user's own key. Optional, user-initiated Contacts import
+Audio stays on the phone. Optional cloud polish sends dictated text and up to 50 saved custom words,
+along with their aliases, directly to the chosen provider or configured self-hosted server. Optional, user-initiated Contacts import
 (`READ_CONTACTS`) reads structured given and family names on-device to build a preview and saves
 them locally only after confirmation; EnviousWispr never uploads the address book or reads contacts
 silently, though saved imported names can travel as spelling hints with cloud polish if the user

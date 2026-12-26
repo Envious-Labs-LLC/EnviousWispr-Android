@@ -16,7 +16,7 @@ class OnboardingWiringTest {
     fun backNeverSkipsSetupAndNeverDismissesIt() {
         val back = screen.substringAfter("BackHandler(").substringBefore("\n    }")
         assertFalse("Back must not dismiss setup", back.contains("onDismiss"))
-        assertTrue(back.contains("enabled = stage != OnboardingStage.WELCOME"))
+        assertTrue(back.contains("enabled = onboardingAllowsStepBack(step, stage)"))
         // One screen back: practice to the demo, the demo to the permissions.
         assertTrue(back.contains("OnboardingStage.PRACTICE -> OnboardingStage.DEMO.ordinal"))
         assertTrue(back.contains("OnboardingStage.DEMO -> OnboardingStage.PERMISSIONS.ordinal"))
@@ -75,5 +75,25 @@ class OnboardingWiringTest {
     fun thePermissionsScreenCarriesNoFakeTextBox() {
         assertFalse(screen.contains("Write a message"))
         assertFalse(screen.contains("HowTheLipsWork"))
+    }
+
+    @Test
+    fun practiceAdmissionUsesStartLifecycleAndMobileDataIsConditional() {
+        val viewModelFile = File("src/main/java/com/envi/wispr/ui/OnboardingViewModel.kt")
+        val stripped = codeOnly(listOf(screenFile, viewModelFile))
+        val screenCode = stripped.getValue(screenFile)
+        val viewModelCode = stripped.getValue(viewModelFile)
+
+        assertFalse("OnboardingScreen must not withdraw Practice on ON_PAUSE", screenCode.contains("LifecycleResumeEffect"))
+        assertTrue(screenCode.contains("LifecycleStartEffect(stage)"))
+        assertTrue(screenCode.contains("if (stage == OnboardingStage.PRACTICE) model.enterPractice()"))
+        assertTrue(screenCode.contains("onStopOrDispose { if (stage == OnboardingStage.PRACTICE) model.leavePractice() }"))
+
+        assertTrue(screenCode.contains("if (activeDownload?.offersMobileData == true)"))
+        assertTrue(screenCode.contains("onClick = model::useMobileData"))
+        assertTrue(viewModelCode.contains("fun useMobileData()"))
+        assertTrue(viewModelCode.contains("ModelDeliveryWorker.reapplyNetwork(context)"))
+        assertTrue(viewModelCode.contains("shouldRestartOnboardingModel("))
+        assertTrue(viewModelCode.contains("registerDefaultNetworkCallback"))
     }
 }

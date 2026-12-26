@@ -26,7 +26,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
-import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -92,9 +91,10 @@ internal fun OnboardingScreen(
         }
         shownStage = stage
     }
-    // Back goes ONE screen back, and at the welcome it is Android's own back (the app closes); it never
-    // skips setup (founder, phone pass of build 121). "Set up later" is the one way to dismiss setup.
-    BackHandler(enabled = stage != OnboardingStage.WELCOME) {
+    // Back goes ONE screen back, and at the welcome (or during a readiness fallback behind the saved step)
+    // it is Android's own back so saved progress is preserved and setup is never skipped (founder, phone pass
+    // of build 121). "Set up later" is the one way to dismiss setup.
+    BackHandler(enabled = onboardingAllowsStepBack(step, stage)) {
         leavePermissions(SetupExit.BACK)
         onStepChange(when (stage) {
             OnboardingStage.PRACTICE -> OnboardingStage.DEMO.ordinal
@@ -110,12 +110,14 @@ internal fun OnboardingScreen(
         if (warming) model.warmEngines()
         onStopOrDispose { if (warming) model.coolEngines() }
     }
-    // The practice box is admitted to the accessibility service only while the practice stage is on
-    // screen AND in front, so the floating lips can appear beside it and nowhere else in the app, and a
-    // take made in another app while setup waits in the background is never counted as practice.
-    LifecycleResumeEffect(stage) {
+    // The practice box is admitted to the accessibility service while the practice stage is started (visible),
+    // not only resumed: launching translucent VoiceInputActivity (side button, Quick Settings tile, or bubble
+    // fallback) pauses SettingsActivity without stopping it, so ON_START/ON_STOP keeps PRACTICE_FIELD_ID
+    // admitted across that handoff while Home/app-switch still withdraws it and EditorTargetTracker's
+    // isInFocusedWindow check plus snapshot.targetFieldId == PRACTICE_FIELD_ID exclude split-screen takes.
+    LifecycleStartEffect(stage) {
         if (stage == OnboardingStage.PRACTICE) model.enterPractice()
-        onPauseOrDispose { if (stage == OnboardingStage.PRACTICE) model.leavePractice() }
+        onStopOrDispose { if (stage == OnboardingStage.PRACTICE) model.leavePractice() }
     }
     // The demo's first scene is a wall of the phone's own app icons; they prefetch on Permissions once
     // required setup permissions are live (#631), stay loaded through the Apps demo scene while started,
@@ -139,6 +141,9 @@ internal fun OnboardingScreen(
                 val pageScroll = rememberScrollState()
                 val bodyScroll = rememberScrollState()
                 val wholePageScroll = shortWindow && stage != OnboardingStage.DEMO
+                // Current-only card health (#108): a previous speech revision mid-update must not hide its card.
+                val activeDownloadIndex = if (downloads.firstOrNull()?.health == ModelHealth.READY) 1 else 0
+                val activeDownload = downloads.getOrNull(activeDownloadIndex)
                 Column(Modifier.fillMaxSize().then(if (wholePageScroll) Modifier.verticalScroll(pageScroll) else Modifier),
                     horizontalAlignment = Alignment.CenterHorizontally) {
                     if (!shortWindow) OnboardingLips(Modifier.size(if (stage == OnboardingStage.PRACTICE || stage == OnboardingStage.DEMO) 84.dp else 140.dp),
@@ -161,9 +166,8 @@ internal fun OnboardingScreen(
                                 if (model.downloadMessage.isNotBlank()) Text(model.downloadMessage, Modifier.padding(top = 12.dp), color = muted, textAlign = TextAlign.Center)
                             }
                             OnboardingStage.DOWNLOADS -> {
-                                // Current-only card health (#108): a previous speech revision mid-update must not hide its card.
-                                val index = if (downloads.firstOrNull()?.health == ModelHealth.READY) 1 else 0
-                                val state = downloads.getOrNull(index)
+                                val index = activeDownloadIndex
+                                val state = activeDownload
                                 val descriptor = if (index == 0) ModelManifest.parakeet else ModelManifest.s1
                                 SetupHeading(if (index == 0) "First, get your\nwords right." else "Less cleanup.\nMore ready to send.",
                                     if (index == 0) "${descriptor.displayName} recognizes your speech in 25 languages, even offline. The foundation for polished text."
@@ -243,12 +247,13 @@ internal fun OnboardingScreen(
                             OnboardingStage.DEMO -> Unit
                             OnboardingStage.WELCOME -> SetupButton("Get Started!", fill, action = model::startSetup)
                             OnboardingStage.DOWNLOADS -> {
-                                val active = downloads.getOrNull(if (downloads.firstOrNull()?.health == ModelHealth.READY) 1 else 0)
-                                val action = active?.action
-                                SetupButton(when (action) { ModelUiAction.PAUSE -> "Pause download"; ModelUiAction.RESUME -> "Resume download"; ModelUiAction.DOWNLOAD, ModelUiAction.RETRY, ModelUiAction.REPAIR, ModelUiAction.REMOVE, ModelUiAction.UPDATE, ModelUiAction.CANCEL, ModelUiAction.NONE, null -> "Retry download" }, fill, active != null) {
+                                val action = activeDownload?.action
+                                SetupButton(when (action) { ModelUiAction.PAUSE -> "Pause download"; ModelUiAction.RESUME -> "Resume download"; ModelUiAction.DOWNLOAD, ModelUiAction.RETRY, ModelUiAction.REPAIR, ModelUiAction.REMOVE, ModelUiAction.UPDATE, ModelUiAction.CANCEL, ModelUiAction.NONE, null -> "Retry download" }, fill, activeDownload != null) {
                                     if (action == ModelUiAction.PAUSE) model.pauseDownloads() else model.resumeDownloads()
                                 }
-                                TextButton(onClick = { model.resumeDownloads(mobileData = true) }, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("Use mobile data", color = accent, fontSize = 12.sp) }
+                                if (activeDownload?.offersMobileData == true) {
+                                    TextButton(onClick = model::useMobileData, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("Use mobile data", color = accent, fontSize = 12.sp) }
+                                }
                             }
                             OnboardingStage.PERMISSIONS -> {
                                 val ready = permissionsReady

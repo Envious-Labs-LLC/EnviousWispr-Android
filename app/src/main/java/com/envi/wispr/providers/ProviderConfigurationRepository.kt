@@ -361,9 +361,10 @@ internal class ProviderConfigurationRepository internal constructor(
         val suppliedKey = apiKey?.trim()?.takeIf(String::isNotEmpty)
         // The previous credential is read BEFORE anything is written (#81), because the Keystore put below
         // happens before the preferences commit and a failed commit must give the old key back. For a
-        // supplied key the snapshot is mandatory: an unreadable store aborts here, before any write, rather
-        // than reading as "no previous key" and deleting one during the compensation.
-        val previousKey: String? = if (suppliedKey != null) secrets.get(provider) else runCatching { secrets.get(provider) }.getOrNull()
+        // supplied key the snapshot is mandatory: transient/ambiguous store failures abort here, before
+        // any write, while a confirmed unreadable blob or lost Keystore alias yields null so the user can
+        // recover by saving a replacement key.
+        val previousKey: String? = if (suppliedKey != null) readPreviousKeyForRollback(provider) else runCatching { secrets.get(provider) }.getOrNull()
         val effectiveApiKey = suppliedKey ?: previousKey
         require(
             ProviderConfigurationValidator.validate(ProviderConfiguration(provider, endpoint), effectiveApiKey)
@@ -444,8 +445,9 @@ internal class ProviderConfigurationRepository internal constructor(
             runCatching { Provider.valueOf(name) }.getOrNull()
         }
         // The key leaves the Keystore before the preferences commit, so a failed commit must put it back
-        // (#81, the mirror of saveProvider): the snapshot is mandatory, an unreadable store aborts here.
-        val previousKey = selectedProvider?.takeIf { it.capabilities().requiresApiKey }?.let(secrets::get)
+        // (#81, the mirror of saveProvider): transient/ambiguous store failures abort here, while a
+        // confirmed unreadable blob or lost Keystore alias yields null so the broken entry can be cleared.
+        val previousKey = selectedProvider?.takeIf { it.capabilities().requiresApiKey }?.let(::readPreviousKeyForRollback)
         selectedProvider?.let { secrets.remove(it) }
         val committed = preferences.edit()
             .putString(KEY_MODE, PolishMode.OFFLINE_S1.name)
@@ -461,6 +463,17 @@ internal class ProviderConfigurationRepository internal constructor(
             }
             error("could not clear provider configuration")
         }
+    }
+
+    /**
+     * Reads an existing secret for `#81` rollback compensation while allowing recovery when the stored
+     * ciphertext or Keystore alias is confirmed permanently unreadable. Transient storage, lock, and
+     * ambiguous/wrapped Keystore backend failures propagate unmodified and abort before any mutation.
+     */
+    private fun readPreviousKeyForRollback(provider: Provider): String? = try {
+        secrets.get(provider)
+    } catch (_: UnreadableProviderSecretException) {
+        null
     }
 
     companion object {

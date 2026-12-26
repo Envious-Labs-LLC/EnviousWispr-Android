@@ -12,7 +12,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertFalse
+import org.junit.Before
 
 /** Product Outcome: supported database upgrades preserve stored words, dictionary and deletion facts. */
 @RunWith(AndroidJUnit4::class)
@@ -345,20 +349,158 @@ class EnviousWisprDatabaseMigrationTest {
         } finally { reopened.close() }
     }
 
-    /** The whole supported chain, 1 through 13, against the exported schemas: what an old install walks. */
+    @Before
+    fun clearDatabasesBefore() {
+        clearDatabases()
+    }
+
+    @After
+    fun clearDatabasesAfter() {
+        clearDatabases()
+    }
+
+    @Test
+    fun migration4To13PreservesSavedCustomTermsViaProductionBuilder() {
+        val targetContext = InstrumentationRegistry.getInstrumentation().targetContext
+        helper.createDatabase(TEST_DATABASE, 4).apply {
+            execSQL(
+                "INSERT INTO custom_terms " +
+                    "(id, spelling, aliases, category, priority, forceReplace, caseSensitive, usageCount, imported, createdAtMs, updatedAtMs) " +
+                    "VALUES (7, 'Kubernetes', 'k8s,kube', 'infrastructure', 3, 1, 1, 9, 0, 1000, 2000)",
+            )
+            close()
+        }
+
+        val database = EnviousWisprDatabase.build(targetContext, TEST_DATABASE)
+        try {
+            runBlocking {
+                val terms = database.customTermDao().list()
+                assertEquals(1, terms.size)
+                val term = terms.single()
+                assertEquals(7L, term.id)
+                assertEquals("Kubernetes", term.spelling)
+                assertEquals("k8s,kube", term.aliases)
+                assertEquals("infrastructure", term.category)
+                assertEquals(3, term.priority)
+                assertTrue(term.forceReplace)
+                assertTrue(term.caseSensitive)
+                assertEquals(9, term.usageCount)
+                assertFalse(term.imported)
+                assertEquals(1000L, term.createdAtMs)
+                assertEquals(2000L, term.updatedAtMs)
+                assertNull(term.minSimilarityOverride)
+            }
+        } finally {
+            database.close()
+        }
+
+        helper.createDatabase(SCHEMA_VALIDATION_DATABASE, 4).apply {
+            execSQL(
+                "INSERT INTO custom_terms " +
+                    "(id, spelling, aliases, category, priority, forceReplace, caseSensitive, usageCount, imported, createdAtMs, updatedAtMs) " +
+                    "VALUES (7, 'Kubernetes', 'k8s,kube', 'infrastructure', 3, 1, 1, 9, 0, 1000, 2000)",
+            )
+            close()
+        }
+        helper.runMigrationsAndValidate(
+            SCHEMA_VALIDATION_DATABASE,
+            13,
+            true,
+            *EnviousWisprDatabase.ALL_MIGRATIONS,
+        ).close()
+    }
+
+    /** The whole supported chain, 1 through 13, via production builder and exported schema validation (#126). */
     @Test
     fun theWholeMigrationChainReachesVersion13() {
-        helper.createDatabase(TEST_DATABASE, 1).close()
+        val targetContext = InstrumentationRegistry.getInstrumentation().targetContext
+        helper.createDatabase(TEST_DATABASE, 1).apply {
+            seedVersion1Rows(this)
+            close()
+        }
+
+        val database = EnviousWisprDatabase.build(targetContext, TEST_DATABASE)
+        try {
+            runBlocking {
+                val rows = database.transcriptDao().observeAll().first()
+                assertEquals(2, rows.size)
+
+                val keptRow = rows[0]
+                assertEquals(101L, keptRow.id)
+                assertEquals("hello cafe naive", keptRow.originalText)
+                assertEquals("Hello, Café — naïve!", keptRow.finalText)
+                assertEquals(5000L, keptRow.createdAtMs)
+                assertEquals(1850L, keptRow.durationMs)
+                assertEquals("moonshine", keptRow.speechEngine)
+                assertEquals("s1-mini", keptRow.polishEngine)
+                assertEquals(95L, keptRow.polishLatencyMs)
+                assertEquals("committed", keptRow.insertionResult)
+                assertTrue(keptRow.kept)
+                assertFalse(keptRow.recovered)
+                assertFalse(keptRow.interrupted)
+                assertEquals("completed", keptRow.status)
+                assertEquals(5000L, keptRow.stateChangedAtMs)
+                assertEquals(0, keptRow.polishStatus)
+                assertEquals("", keptRow.polishReason)
+                assertEquals("", keptRow.polishContext)
+                assertEquals("", keptRow.captureDevice)
+                assertNull(keptRow.takeId)
+                assertNull(keptRow.snippetWordSpacing)
+
+                val recoveredRow = rows[1]
+                assertEquals(102L, recoveredRow.id)
+                assertEquals("partial audio text", recoveredRow.originalText)
+                assertEquals("Partial audio text.", recoveredRow.finalText)
+                assertEquals("clipboard", recoveredRow.insertionResult)
+                assertFalse(recoveredRow.kept)
+                assertTrue(recoveredRow.recovered)
+                assertTrue(recoveredRow.interrupted)
+            }
+
+            val readable = database.openHelper.readableDatabase
+            for (table in listOf("custom_terms", "take_journal", "deleted_takes", "learned_dictionary_pairs")) {
+                readable.query("SELECT COUNT(*) FROM $table").use { cursor ->
+                    assertTrue(cursor.moveToFirst())
+                    assertEquals("Expected empty $table after v1->v13 migration", 0, cursor.getInt(0))
+                }
+            }
+        } finally {
+            database.close()
+        }
+
+        helper.createDatabase(SCHEMA_VALIDATION_DATABASE, 1).apply {
+            seedVersion1Rows(this)
+            close()
+        }
         helper.runMigrationsAndValidate(
-            TEST_DATABASE, 13, true,
-            EnviousWisprDatabase.MIGRATION_1_2, EnviousWisprDatabase.MIGRATION_2_3, EnviousWisprDatabase.MIGRATION_3_4,
-            EnviousWisprDatabase.MIGRATION_4_5, EnviousWisprDatabase.MIGRATION_5_6, EnviousWisprDatabase.MIGRATION_6_7,
-            EnviousWisprDatabase.MIGRATION_7_8, EnviousWisprDatabase.MIGRATION_8_9, EnviousWisprDatabase.MIGRATION_9_10,
-            EnviousWisprDatabase.MIGRATION_10_11, EnviousWisprDatabase.MIGRATION_11_12, EnviousWisprDatabase.MIGRATION_12_13,
+            SCHEMA_VALIDATION_DATABASE,
+            13,
+            true,
+            *EnviousWisprDatabase.ALL_MIGRATIONS,
         ).close()
+    }
+
+    private fun seedVersion1Rows(database: SupportSQLiteDatabase) {
+        database.execSQL(
+            "INSERT INTO transcripts " +
+                "(id, originalText, finalText, createdAtMs, durationMs, speechEngine, polishEngine, polishLatencyMs, insertionResult, kept, recovered, interrupted) " +
+                "VALUES (101, 'hello cafe naive', 'Hello, Café — naïve!', 5000, 1850, 'moonshine', 's1-mini', 95, 'committed', 1, 0, 0)",
+        )
+        database.execSQL(
+            "INSERT INTO transcripts " +
+                "(id, originalText, finalText, createdAtMs, durationMs, speechEngine, polishEngine, polishLatencyMs, insertionResult, kept, recovered, interrupted) " +
+                "VALUES (102, 'partial audio text', 'Partial audio text.', 4000, 920, 'whisper-base', 'deterministic', 12, 'clipboard', 0, 1, 1)",
+        )
+    }
+
+    private fun clearDatabases() {
+        val targetContext = InstrumentationRegistry.getInstrumentation().targetContext
+        targetContext.deleteDatabase(TEST_DATABASE)
+        targetContext.deleteDatabase(SCHEMA_VALIDATION_DATABASE)
     }
 
     private companion object {
         const val TEST_DATABASE = "enviouswispr-migration-test"
+        const val SCHEMA_VALIDATION_DATABASE = "enviouswispr-migration-schema-test"
     }
 }

@@ -86,7 +86,7 @@ class DictationSessionService : Service() {
             val intent = Intent(context, DictationSessionService::class.java).setAction(action)
             if (requestToken != null) intent.putExtra(EXTRA_REQUEST, requestToken)
             if (trigger != null) intent.putExtra(EXTRA_TRIGGER_SOURCE, trigger.wire)
-            if (action == ACTION_START || action == ACTION_TOGGLE) {
+            if (shouldStartSessionForeground(action)) {
                 intent.putExtra(EXTRA_FOREGROUND_COMMAND, true)
                 ContextCompat.startForegroundService(context, intent)
             } else {
@@ -202,10 +202,16 @@ class DictationSessionService : Service() {
     }
 
     private fun promoteToForeground(processing: Boolean): ForegroundPromotion =
-        promoteSessionForeground(AndroidForegroundPlatform(this), processing) { sessionNotification(processing) }
+        promoteSessionForegroundIfNotTimedOut(
+            platform = AndroidForegroundPlatform(this),
+            processing = processing,
+            timedOut = timedOutSessionServices.isTimedOut(this),
+        ) { sessionNotification(processing) }
 
-    private fun updateNotification(processing: Boolean) =
+    private fun updateNotification(processing: Boolean) {
+        if (timedOutSessionServices.isTimedOut(this)) return
         updateSessionNotification(AndroidForegroundPlatform(this)) { sessionNotification(processing) }
+    }
 
     private fun sessionNotification(processing: Boolean): Notification =
         if (processing) {
@@ -353,6 +359,7 @@ class DictationSessionService : Service() {
 
     override fun onTimeout(startId: Int, fgsType: Int) {
         handleSessionForegroundTimeout(
+            instance = this,
             startId = startId,
             fgsType = fgsType,
             demoteForeground = {
@@ -375,6 +382,7 @@ class DictationSessionService : Service() {
         if (::languageDetector.isInitialized) BackgroundCloser.PROCESS.close(languageDetector)
         stopForeground(STOP_FOREGROUND_REMOVE)
         DictationNotificationController.dismiss(this)
+        timedOutSessionServices.clear(this)
         super.onDestroy()
     }
 }

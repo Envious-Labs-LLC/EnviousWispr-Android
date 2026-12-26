@@ -302,6 +302,7 @@ internal object DeterministicCleanup {
                 punctuationFinalFullStop = spokenFinalFullStopPattern.containsMatchIn(value)
                 value = punctuationRows.fold(value) { text, (command, mark) -> command.replace(text, mark) }.trim(' ')
             }
+            var nonEnglishPunctuationAttempted = false
             if (!skipEnglishRewrites) {
                 value = SpokenSlash.apply(value, options.spokenPunctuation)
                 if (keepWordGap) value = value.replace("${SpokenSymbols.WORD_GAP}", "")
@@ -311,12 +312,30 @@ internal object DeterministicCleanup {
                     NeutralAddresses.normalize(value, neutral = true, german = isGerman),
                     english = false,
                 )
+                if (options.spokenPunctuation && language is CleanupLanguage.Known) {
+                    val defaultStartWord = SpokenPunctuationRules.defaultStartWord(language.code)
+                    if (defaultStartWord != null) {
+                        nonEnglishPunctuationAttempted = true
+                        val punctuated = StartWordPunctuation.apply(
+                            text = value,
+                            language = language.code,
+                            startWord = defaultStartWord,
+                        )
+                        // A dictation of nothing but breaks keeps its words, matching English `onlyBreaks`.
+                        if (punctuated.text.isNotBlank()) {
+                            value = punctuated.text
+                            punctuationFinalFullStop = punctuated.spokenFinalFullStop
+                        }
+                    }
+                }
             }
             if (!TextSafety.isDeterministicSafe(lastGood, value, true)) return CleanupResult(lastGood, lastGood != original, true)
             val punctuationChanged = value != beforePunctuation
             lastGood = value
             punctuationCommitted = punctuationFinalFullStop
-            if (options.spokenPunctuation && !skipEnglishRewrites) trace("punctuation", value)
+            if (options.spokenPunctuation && (!skipEnglishRewrites || nonEnglishPunctuationAttempted)) {
+                trace("punctuation", value)
+            }
             if (!skipEnglishRewrites) {
                 value = formatText(value)
                 value = BritishSpelling.convert(value, options.englishSpelling, language, options.spellingProtectedWords)

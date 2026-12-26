@@ -21,7 +21,7 @@ class EarbudGuidanceLinkActivity : Activity() {
                 NotificationManagerCompat.from(this).cancel(DictationNotificationController.EARBUD_REFUSAL_NOTIFICATION_ID)
             }
             val cause = EarbudRefusalCause.fromWire(
-                intent?.getStringExtra(SettingsPageRoute.EXTRA_EARBUD_REFUSAL_CAUSE),
+                runCatching { intent?.getStringExtra(EXTRA_EARBUD_REFUSAL_CAUSE) }.getOrNull(),
             ) ?: EarbudRefusalCause.AUTO_UNAVAILABLE
             Telemetry.capture(
                 AnalyticsEvent.EarbudGuidanceOpened(
@@ -29,15 +29,19 @@ class EarbudGuidanceLinkActivity : Activity() {
                     action = EarbudGuidanceAction.OPEN_MICROPHONE_SETTINGS,
                 ),
             )
-            runCatching { startActivity(SettingsPageRoute.microphoneIntent(this, cause)) }
+            val routeIntent = SettingsPageRoute.microphoneIntent(this, cause)
+            runCatching { startActivity(routeIntent) }
+                .onFailure { SettingsPageRoute.discardPending(routeIntent) }
         }
         finish()
     }
 
     internal companion object {
+        private const val EXTRA_EARBUD_REFUSAL_CAUSE = "com.envi.wispr.extra.EARBUD_REFUSAL_CAUSE"
+
         internal fun intent(context: Context, cause: EarbudRefusalCause): Intent =
             Intent(context, EarbudGuidanceLinkActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                .putExtra(SettingsPageRoute.EXTRA_EARBUD_REFUSAL_CAUSE, cause.wire)
+                .putExtra(EXTRA_EARBUD_REFUSAL_CAUSE, cause.wire)
     }
 }

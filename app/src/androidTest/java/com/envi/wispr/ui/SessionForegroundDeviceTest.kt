@@ -157,11 +157,14 @@ class SessionForegroundDeviceTest {
             val intent = Intent(context, ForegroundProbeService::class.java)
             var requested = false
             try {
-                awaitNotification(expectedTitle) {
+                main {
                     context.startForegroundService(intent)
                     requested = true
                 }
                 val service = ForegroundProbeService.started.get(10, TimeUnit.SECONDS)
+                // Observe exact OS notification state rather than AccessibilityEvent: Android 17 drops
+                // TYPE_NOTIFICATION_STATE_CHANGED for low-priority/alert-once foreground notifications.
+                awaitUpdatedTitle(expectedTitle) {}
                 verifyAfterStart(service)
             } finally {
                 ForegroundProbeService.onCommand = null
@@ -247,10 +250,12 @@ class SessionForegroundDeviceTest {
             }
             val listenDeadline = SystemClock.elapsedRealtime() + 10_000L
             while (com.envi.wispr.shortcuts.DictationSurfaceState.read(context) == com.envi.wispr.shortcuts.DictationSurfaceState.Phase.IDLE) {
-                if (SystemClock.elapsedRealtime() >= listenDeadline) {
+                val remaining = listenDeadline - SystemClock.elapsedRealtime()
+                if (remaining <= 0) {
                     fail("DictationSessionService never entered a non-IDLE surface phase")
                 }
-                Thread.sleep(50L)
+                // deadline-fallback: no listener seam for SharedPreferences phase writes; throttle OS-state reads.
+                Thread.sleep(minOf(50L, remaining))
             }
             var stopAccepted = false
             main {
@@ -259,10 +264,12 @@ class SessionForegroundDeviceTest {
             assertTrue("app instrumentation must stop private DictationSessionService", stopAccepted)
             val idleDeadline = SystemClock.elapsedRealtime() + 10_000L
             while (com.envi.wispr.shortcuts.DictationSurfaceState.read(context) != com.envi.wispr.shortcuts.DictationSurfaceState.Phase.IDLE) {
-                if (SystemClock.elapsedRealtime() >= idleDeadline) {
+                val remaining = idleDeadline - SystemClock.elapsedRealtime()
+                if (remaining <= 0) {
                     fail("DictationSurfaceState never reset to IDLE after service-only stop")
                 }
-                Thread.sleep(50L)
+                // deadline-fallback: no listener seam for service teardown phase reset; throttle OS-state reads.
+                Thread.sleep(minOf(50L, remaining))
             }
             assertEquals("main process PID must stay unchanged across service-only stop", pidBefore, android.os.Process.myPid())
         }

@@ -11,7 +11,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import com.envi.wispr.models.ModelDeliveryWorker
@@ -131,7 +131,7 @@ internal fun StoragePage() {
 private fun ModelDownloadsSetting() {
     val context = LocalContext.current
     val preferences = remember { AppPreferences(context) }
-    val state by preferences.state.collectAsState(initial = null)
+    val state by preferences.state.collectAsStateWithLifecycle(initialValue = null)
     val scope = rememberCoroutineScope()
     val mobileData = state?.modelDownloadsOnMobileData ?: return
     SettingsGroup("Downloads") {

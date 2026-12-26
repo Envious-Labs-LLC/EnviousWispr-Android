@@ -10,6 +10,7 @@ import android.os.Binder
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.os.Process
+import com.envi.wispr.shortcuts.DictationSurfaceState
 import com.envi.wispr.ui.DictationSessionService
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
@@ -90,6 +91,7 @@ internal class DeveloperLogProvider : ContentProvider() {
      * without ever starting or toggling recording.
      */
     private fun dispatchDictationControl(app: Context, action: String): Bundle {
+        val alreadyIdle = DictationSurfaceState.read(app) == DictationSurfaceState.Phase.IDLE
         val dispatched = runCatching {
             DictationSessionService.sendCommand(app, action)
         }.onFailure { error ->
@@ -98,6 +100,7 @@ internal class DeveloperLogProvider : ContentProvider() {
         return Bundle().apply {
             putString("action", action)
             putString("dispatched", dispatched.toString())
+            putString("alreadyIdle", alreadyIdle.toString())
         }
     }
 

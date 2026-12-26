@@ -205,12 +205,12 @@ In `app/src/main/java/com/envi/wispr/shortcuts/DictationTileService.kt`:
   - `Tile.STATE_ACTIVE` with `subtitle == SUBTITLE_PROCESSING` → `PROCESSING`
   - `Tile.STATE_ACTIVE` otherwise → `STOP`
   - `null` or `Tile.STATE_UNAVAILABLE` (external) → `UNAVAILABLE`
-- Consolidate `onClick()` into ONE `internal fun handleDictationTileClick(...)` (proposed) with one exhaustive `when (val phase = readPhase())` (no `else`, no separate action hierarchy):
+- Consolidate `onStartListening()`, `onStopListening()` (external), and `onClick()` via `DictationTileSessionState` + ONE `internal fun handleDictationTileClick(...)` with an exhaustive `when (val phase = readPhase())` (no `else`, single `ACTION_STOP` dispatch):
+  - `onStartListening()` reads the pre-refresh `priorAffordance` BEFORE updating `qsTile`: if `livePhase == IDLE` and `priorAffordance` was `STOP` or `PROCESSING`, it latches that stale affordance for the active listening session so an immediate rebind-for-click `onStartListening() -> onClick()` sequence never turns a Stop/Processing tap into Start (`onStopListening()` clears the latch once a non-click refresh finishes).
   - `PROCESSING` → `syncTile(phase)` (no-op).
-  - `LISTENING` → `runCatching { stopActive() }` (sends `ACTION_STOP` immediately even when locked, never `ACTION_TOGGLE`).
+  - `LISTENING` → `runCatching { stopActive() }` (the single `ACTION_STOP` dispatch; works even when locked, never `ACTION_TOGGLE`).
   - `IDLE` → exhaustive `when (affordance)`:
-    - `STOP` (tile still visibly showed `"Tap to stop"` right as take ended) → `runCatching { stopActive() }` (idempotent `ACTION_STOP`) + `syncTile(IDLE)` — NEVER opens a new recording.
-    - `PROCESSING`, `UNAVAILABLE` → `syncTile(IDLE)` — refreshes tile without starting.
+    - `STOP`, `PROCESSING`, `UNAVAILABLE` → `syncTile(IDLE)` only — refreshes tile without starting or issuing redundant `ACTION_STOP` IPC.
     - `START` → if `isLocked()`, `runCatching { unlockAndRun { if (!isLocked() && readPhase() == IDLE) runCatching { launchStart() } } }`; else `runCatching { launchStart() }`.
 
 ### 3.3 Alternatives rejected
@@ -256,7 +256,7 @@ In `app/src/main/java/com/envi/wispr/shortcuts/DictationTileService.kt`:
 |---|---|---|---|
 | `PROCESSING` | any | `syncTile(PROCESSING)` (no-op) | `syncTile(PROCESSING)` (no-op) |
 | `LISTENING` | any | `runCatching { sendCommand(ACTION_STOP) }` | `runCatching { sendCommand(ACTION_STOP) }` |
-| `IDLE` | `STOP` (stale `"Tap to stop"`) | `runCatching { sendCommand(ACTION_STOP) }` + `syncTile(IDLE)` (zero start) | `runCatching { sendCommand(ACTION_STOP) }` + `syncTile(IDLE)` (zero start) |
+| `IDLE` | `STOP` (stale `"Tap to stop"`) | `syncTile(IDLE)` (zero start, zero redundant stop IPC) | `syncTile(IDLE)` (zero start, zero redundant stop IPC) |
 | `IDLE` | `PROCESSING` or `UNAVAILABLE` | `syncTile(IDLE)` (zero start) | `syncTile(IDLE)` (zero start) |
 | `IDLE` | `START` (`STATE_INACTIVE`) | `runCatching { launchStart() }` (`EXTRA_START`, `TILE`) | `runCatching { unlockAndRun { if (!isLocked && IDLE) launchStart() } }` |
 

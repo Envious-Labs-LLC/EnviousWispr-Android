@@ -2346,7 +2346,8 @@ def _dictation(what):
         raise Blocked("a take is started only by `open_recorder()`, which owns ending it")
     method = {"stop": "stopDictation", "cancel": "cancelDictation"}[what]
     remote, out = _adb(f"content call --uri {shlex.quote(DEVLOG_URI)} --method {method}", check=False)
-    if remote != 0 or "Error" in out or "Exception" in out:
+    failed_live_dispatch = "dispatched=false" in out and "alreadyIdle=true" not in out
+    if remote != 0 or "Error" in out or "Exception" in out or failed_live_dispatch:
         detail = out.strip().splitlines()[-1] if out.strip() else "no message"
         raise Blocked(f"the recorder would not accept {what!r}: {detail}")
     time.sleep(1.5)

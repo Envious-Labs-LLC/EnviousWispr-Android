@@ -40,17 +40,73 @@ internal fun readTileAffordance(tileState: Int?, subtitle: CharSequence?): TileA
 }
 
 /**
+ * Tracks one active-tile listening session across `onStartListening` -> `onClick` -> `onStopListening`.
+ *
+ * With `ACTIVE_TILE = true`, tapping a still-visible "Tap to stop" or "Working locally" tile right after
+ * the take ended causes Android (`TileLifecycleManager`) to rebind and invoke `onStartListening()`
+ * immediately before `onClick()`. Because `onStartListening()` updates `qsTile` to `IDLE` (`START`),
+ * reading `qsTile` alone inside `onClick()` would misinterpret the Stop/Processing tap as Start and open
+ * the microphone again. Capturing the pre-refresh affordance before `renderTile()` preserves what the
+ * user actually tapped for that listening session, while `onStopListening()` clears it once SystemUI
+ * finishes a non-click refresh (`requestListeningState`).
+ */
+internal class DictationTileSessionState {
+    private var staleAffordanceOnRefresh: TileAffordance? = null
+
+    fun onStartListening(
+        priorAffordance: TileAffordance,
+        livePhase: DictationSurfaceState.Phase,
+        syncTile: (DictationSurfaceState.Phase) -> Unit,
+    ) {
+        staleAffordanceOnRefresh = if (
+            livePhase == DictationSurfaceState.Phase.IDLE &&
+            (priorAffordance == TileAffordance.STOP || priorAffordance == TileAffordance.PROCESSING)
+        ) {
+            priorAffordance
+        } else {
+            null
+        }
+        syncTile(livePhase)
+    }
+
+    fun onStopListening() {
+        staleAffordanceOnRefresh = null
+    }
+
+    fun onClick(
+        currentTileAffordance: TileAffordance,
+        readPhase: () -> DictationSurfaceState.Phase,
+        isLocked: () -> Boolean,
+        syncTile: (DictationSurfaceState.Phase) -> Unit,
+        stopActive: () -> Unit,
+        unlockAndRun: (Runnable) -> Unit,
+        launchStart: () -> Unit,
+        onError: (String, Throwable) -> Unit,
+    ) {
+        val effectiveAffordance = staleAffordanceOnRefresh ?: currentTileAffordance
+        staleAffordanceOnRefresh = null
+        handleDictationTileClick(
+            affordance = effectiveAffordance,
+            readPhase = readPhase,
+            isLocked = isLocked,
+            syncTile = syncTile,
+            stopActive = stopActive,
+            unlockAndRun = unlockAndRun,
+            launchStart = launchStart,
+            onError = onError,
+        )
+    }
+}
+
+/**
  * Single exhaustive click policy for [DictationTileService].
  *
  * - Live [DictationSurfaceState.Phase.PROCESSING]: refreshes tile and returns (no-op).
  * - Live [DictationSurfaceState.Phase.LISTENING]: sends [DictationSessionService.ACTION_STOP] inside
  *   `runCatching` (including while locked, so an active mic can always be stopped immediately).
  * - Live [DictationSurfaceState.Phase.IDLE]:
- *   - If the tile still visibly showed [TileAffordance.STOP] ("Tap to stop") right as the take ended,
- *     sends idempotent [DictationSessionService.ACTION_STOP] inside `runCatching` and refreshes the tile
- *     to `IDLE` without ever starting a new recording.
- *   - If the tile showed [TileAffordance.PROCESSING] or [TileAffordance.UNAVAILABLE], refreshes the tile
- *     to `IDLE` without starting.
+ *   - If the clicked affordance was [TileAffordance.STOP], [TileAffordance.PROCESSING], or
+ *     [TileAffordance.UNAVAILABLE], only refreshes the tile to `IDLE` without starting a new take.
  *   - Only [TileAffordance.START] starts dictation, gated behind [isLocked] / [unlockAndRun] with
  *     post-unlock re-validation (`!isLocked && phase == IDLE`).
  */
@@ -73,11 +129,7 @@ internal fun handleDictationTileClick(
                 .onFailure { onError("Unable to stop dictation from Quick Settings tile", it) }
         }
         DictationSurfaceState.Phase.IDLE -> when (affordance) {
-            TileAffordance.STOP -> {
-                runCatching { stopActive() }
-                    .onFailure { onError("Unable to stop dictation from Quick Settings tile", it) }
-                syncTile(DictationSurfaceState.Phase.IDLE)
-            }
+            TileAffordance.STOP,
             TileAffordance.PROCESSING,
             TileAffordance.UNAVAILABLE,
             -> {
@@ -107,16 +159,28 @@ internal fun handleDictationTileClick(
 }
 
 class DictationTileService : TileService() {
+    private val sessionState = DictationTileSessionState()
+
     override fun onStartListening() {
         super.onStartListening()
-        renderTile(DictationSurfaceState.read(this))
+        val tile = qsTile
+        sessionState.onStartListening(
+            priorAffordance = readTileAffordance(tile?.state, tile?.subtitle),
+            livePhase = DictationSurfaceState.read(this),
+            syncTile = ::renderTile,
+        )
+    }
+
+    override fun onStopListening() {
+        sessionState.onStopListening()
+        super.onStopListening()
     }
 
     override fun onClick() {
         super.onClick()
         val tile = qsTile
-        handleDictationTileClick(
-            affordance = readTileAffordance(tile?.state, tile?.subtitle),
+        sessionState.onClick(
+            currentTileAffordance = readTileAffordance(tile?.state, tile?.subtitle),
             readPhase = { DictationSurfaceState.read(this) },
             isLocked = { isLocked },
             syncTile = ::renderTile,

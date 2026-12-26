@@ -14,7 +14,11 @@ adb -s "$D" shell "am start -a android.intent.action.ASSIST -n com.envi.wispr/.u
 sleep 1.5
 adb -s "$D" shell "am start -n com.envi.wispr.test/com.envi.wispr.SpeakerPlaybackActivity" >/dev/null
 sleep "$RECORD_S"
-adb -s "$D" shell "content call --uri content://com.envi.wispr.devlog --method stopDictation" >/dev/null
+STOP_OUT=$(adb -s "$D" shell "content call --uri content://com.envi.wispr.devlog --method stopDictation" 2>&1)
+if echo "$STOP_OUT" | grep -q "dispatched=false" && ! echo "$STOP_OUT" | grep -q "alreadyIdle=true"; then
+  echo "ERROR: stopDictation failed during active take: $STOP_OUT" >&2
+  exit 1
+fi
 LOG=""
 for _ in $(seq 1 80); do
   LOG=$(adb -s "$D" logcat -d -v time -s 'DictationSession:*' 'PolishService:*' 'AsrService:*' 'PasteAccessibility:*' 'ActivityManager:*' 'lmkd:*' 2>/dev/null)

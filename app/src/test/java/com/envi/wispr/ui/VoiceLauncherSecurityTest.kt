@@ -196,5 +196,6 @@ class VoiceLauncherSecurityTest {
         assertFalse("DeveloperLogProvider must never expose ACTION_START", providerSource.contains("ACTION_START"))
         assertFalse("DeveloperLogProvider must never expose ACTION_TOGGLE", providerSource.contains("ACTION_TOGGLE"))
         assertTrue("STATUS must advertise dictationControl", providerSource.contains("\"dictationControl\""))
+        assertTrue("dictation control must report alreadyIdle", providerSource.contains("\"alreadyIdle\""))
     }
 }

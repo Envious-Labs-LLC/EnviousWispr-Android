@@ -11,8 +11,18 @@ public final class SilentAudio {
     static void cancelTake() {
         if (!takeOwed.getAndSet(false)) return;
         try {
-            new ProcessBuilder("content", "call", "--uri", "content://com.envi.wispr.devlog",
-                "--method", "cancelDictation").start().waitFor();
+            java.lang.Process proc = new ProcessBuilder("content", "call", "--uri", "content://com.envi.wispr.devlog",
+                "--method", "cancelDictation").redirectErrorStream(true).start();
+            StringBuilder out = new StringBuilder();
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(proc.getInputStream(), java.nio.charset.StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = reader.readLine()) != null) out.append(line).append(' ');
+            }
+            int rc = proc.waitFor();
+            String text = out.toString().trim();
+            if (rc != 0 || (text.contains("dispatched=false") && !text.contains("alreadyIdle=true"))) {
+                System.err.println("CANCEL_FAILED rc=" + rc + " " + text);
+            }
         } catch (Exception e) { System.err.println("CANCEL_FAILED " + e); }
     }
     static Object call(Object o, String name, Class<?>[] types, Object... args) throws Exception {

@@ -191,7 +191,9 @@ def run():
             eyes._adb(f'input tap {int(focus_point[0])} {int(focus_point[1])}')
             print('SIBLING_PRESSED', flush=True)
             time.sleep(1.0)
-        shell('content call --uri content://com.envi.wispr.devlog --method stopDictation')
+        stop_out = shell('content call --uri content://com.envi.wispr.devlog --method stopDictation')
+        if 'dispatched=false' in stop_out and 'alreadyIdle=true' not in stop_out:
+            raise RuntimeError('stopDictation failed during active take: ' + stop_out.strip())
         outcome = wait(logq, 'insertion api=', 40)
         view = eyes.tree()
         (args.receipt/'editor.json').write_text(__import__('json').dumps(view, indent=2))
@@ -209,7 +211,9 @@ def run():
         print(f'PASS media_volume_before={before_volume} after={after_volume}; {outcome}', flush=True)
     finally:
         if take_started:
-            shell('content call --uri content://com.envi.wispr.devlog --method cancelDictation')
+            cancel_out = shell('content call --uri content://com.envi.wispr.devlog --method cancelDictation')
+            if 'dispatched=false' in cancel_out and 'alreadyIdle=true' not in cancel_out:
+                print('CANCEL_DISPATCH_FAILED ' + cancel_out.strip(), flush=True)
         if helper is not None and helper.poll() is None:
             try: helper.stdin.close(); helper.wait(timeout=8)
             except (BrokenPipeError, subprocess.TimeoutExpired):

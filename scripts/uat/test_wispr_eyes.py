@@ -2330,6 +2330,18 @@ def _run_all_tests():
         check("with nothing recording no intent is sent", world["presses"] == [], world["presses"])
     for name, fn in originals.items():
         setattr(eyes, name, fn)
+    # 5. _dictation raises Blocked when live dispatch reports dispatched=false (not alreadyIdle=true)
+    orig_adb = eyes._adb
+    eyes._adb = lambda command, timeout=60, check=True, serial=None: (0, "Result: Bundle[{dispatched=false, alreadyIdle=false}]\n")
+    try:
+        eyes._dictation("stop")
+        check("_dictation refuses live dispatched=false", False, "no refusal")
+    except eyes.Blocked as refusal:
+        check("_dictation refuses live dispatched=false", "dispatched=false" in str(refusal), refusal)
+    eyes._adb = lambda command, timeout=60, check=True, serial=None: (0, "Result: Bundle[{dispatched=false, alreadyIdle=true}]\n")
+    eyes._dictation("cancel")
+    check("_dictation accepts alreadyIdle=true on post-take cancel", True)
+    eyes._adb = orig_adb
     eyes._STATE["serial"] = None
 
     # ---- freeze / thaw / kill act on ONE verified pid or refuse (#115) ----

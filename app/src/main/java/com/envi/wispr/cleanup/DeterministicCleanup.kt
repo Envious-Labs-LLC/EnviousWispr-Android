@@ -244,12 +244,13 @@ internal object DeterministicCleanup {
         trace: (family: String, text: String) -> Unit = NO_TRACE,
     ): CleanupResult {
         if (raw.isBlank()) return CleanupResult("", raw.isNotEmpty(), false)
-        val original = raw.trim()
         // Every English-shaped rewriting family below is gated on this ONE answer, so a language the app
-        // could not establish takes exactly the path it took before #107. Filler removal is deliberately
-        // NOT gated on it: the shared six are safe in all 25 languages and the English extras are added
-        // by the same policy, which is macOS `FillerRemovalStep` read from the English side.
+        // could not establish takes exactly the path it took before #107. Resolve the route BEFORE trimming:
+        // non-English takes preserve original leading/trailing and French spacing (`formatText` is English-only).
+        // Filler removal is deliberately NOT gated on it: the shared six are safe in all 25 languages and the
+        // English extras are added by the same policy, which is macOS `FillerRemovalStep` read from the English side.
         val skipEnglishRewrites = CleanupLanguagePolicy.skipsEnglishRewrites(language)
+        val original = if (skipEnglishRewrites) raw else raw.trim()
         var lastGood = original
         var punctuationCommitted = false
         return try {
@@ -304,14 +305,22 @@ internal object DeterministicCleanup {
             if (!skipEnglishRewrites) {
                 value = SpokenSlash.apply(value, options.spokenPunctuation)
                 if (keepWordGap) value = value.replace("${SpokenSymbols.WORD_GAP}", "")
-            } else value = SpokenIdentifiers.normalize(NeutralAddresses.normalize(value, neutral = true), english = false)
+            } else {
+                val isGerman = language is CleanupLanguage.Known && language.code.equals("de", ignoreCase = true)
+                value = SpokenIdentifiers.normalize(
+                    NeutralAddresses.normalize(value, neutral = true, german = isGerman),
+                    english = false,
+                )
+            }
             if (!TextSafety.isDeterministicSafe(lastGood, value, true)) return CleanupResult(lastGood, lastGood != original, true)
             val punctuationChanged = value != beforePunctuation
             lastGood = value
             punctuationCommitted = punctuationFinalFullStop
             if (options.spokenPunctuation && !skipEnglishRewrites) trace("punctuation", value)
-            value = formatText(value)
-            value = BritishSpelling.convert(value, options.englishSpelling, language, options.spellingProtectedWords)
+            if (!skipEnglishRewrites) {
+                value = formatText(value)
+                value = BritishSpelling.convert(value, options.englishSpelling, language, options.spellingProtectedWords)
+            }
             // Spoken marks and symbols shorten a take as much as numbers do: "open paren x close paren" is "(x)".
             if (!TextSafety.isDeterministicSafe(original, value, structuredChanged || emojiChanged || punctuationChanged)) {
                 return CleanupResult(lastGood, lastGood != original, true, punctuationCommitted)

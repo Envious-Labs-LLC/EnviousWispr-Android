@@ -1,12 +1,17 @@
 package com.envi.wispr.vocabulary
 
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.SharedPreferences
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.envi.wispr.history.EnviousWisprDatabase
+import java.io.File
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -14,18 +19,34 @@ import org.junit.Before
 import org.junit.Test
 
 class CustomTermRepositoryTest {
+    private lateinit var appContext: Context
     private lateinit var database: EnviousWisprDatabase
     private lateinit var repository: CustomTermRepository
 
     @Before fun setUp() {
+        appContext = ApplicationProvider.getApplicationContext()
+        clearLegacyPrefs()
         database = Room.inMemoryDatabaseBuilder(
-            ApplicationProvider.getApplicationContext(),
+            appContext,
             EnviousWisprDatabase::class.java,
         ).allowMainThreadQueries().build()
         repository = CustomTermRepository(database)
     }
 
-    @After fun tearDown() = database.close()
+    @After fun tearDown() {
+        database.close()
+        clearLegacyPrefs()
+    }
+
+    private fun clearLegacyPrefs() {
+        appContext.getSharedPreferences(LEGACY_PREFERENCES, Context.MODE_PRIVATE).edit().clear().commit()
+    }
+
+    private fun legacyPrefs(): SharedPreferences =
+        appContext.getSharedPreferences(LEGACY_PREFERENCES, Context.MODE_PRIVATE)
+
+    private fun legacyPrefsXml(): File =
+        File(File(appContext.applicationInfo.dataDir, "shared_prefs"), "$LEGACY_PREFERENCES.xml")
 
     @Test fun addEditSearchUsageAndDeleteAreStructured() = runBlocking {
         val created = repository.add(CustomTerm(" EnviousWispr ", listOf("whisper app"), "product", 8, true, true), nowMs = 10L)
@@ -263,5 +284,110 @@ class CustomTermRepositoryTest {
             BlockedLearnedFix(odd.revision, "Ke\u001Frav", "Kai:rav"),
             repository.observeBlockedLearned().first().single { it.revision == odd.revision },
         )
+    }
+
+    @Test fun legacyMigrationImportsWordsAndRemovesLegacyPlaintextFromDisk() = runBlocking {
+        val prefs = legacyPrefs()
+        assertTrue(prefs.edit().putString(LEGACY_CUSTOM_WORDS, "Saurabh, EnviousWispr\nKairav").commit())
+        val xmlBefore = legacyPrefsXml().readText()
+        assertTrue(xmlBefore.contains(LEGACY_CUSTOM_WORDS))
+        assertTrue(xmlBefore.contains("Kairav"))
+
+        val imported = repository.migrateLegacySharedPreferences(appContext, nowMs = 100L)
+
+        assertEquals(3, imported)
+        assertEquals(listOf("Saurabh", "EnviousWispr", "Kairav"), repository.list().map { it.term.spelling })
+        assertTrue(prefs.getBoolean(LEGACY_MIGRATION_MARKER, false))
+        assertFalse(prefs.contains(LEGACY_CUSTOM_WORDS))
+        val xmlAfter = legacyPrefsXml().readText()
+        assertTrue(xmlAfter.contains(LEGACY_MIGRATION_MARKER))
+        assertFalse(xmlAfter.contains(LEGACY_CUSTOM_WORDS))
+        assertFalse(xmlAfter.contains("Kairav"))
+    }
+
+    @Test fun alreadyMigratedCleanupDeletesLingeringLegacyWordsWithoutResurrectingDeletedTerms() = runBlocking {
+        val prefs = legacyPrefs()
+        assertTrue(
+            prefs.edit()
+                .putBoolean(LEGACY_MIGRATION_MARKER, true)
+                .putString(LEGACY_CUSTOM_WORDS, "DeletedContact, SecretAlias")
+                .commit(),
+        )
+        assertTrue(repository.list().isEmpty())
+
+        val imported = repository.migrateLegacySharedPreferences(appContext, nowMs = 100L)
+
+        assertEquals(0, imported)
+        assertTrue("already-migrated cleanup must not re-import deleted words", repository.list().isEmpty())
+        assertTrue(prefs.getBoolean(LEGACY_MIGRATION_MARKER, false))
+        assertFalse(prefs.contains(LEGACY_CUSTOM_WORDS))
+        val xmlAfter = legacyPrefsXml().readText()
+        assertFalse(xmlAfter.contains(LEGACY_CUSTOM_WORDS))
+        assertFalse(xmlAfter.contains("DeletedContact"))
+        assertFalse(xmlAfter.contains("SecretAlias"))
+    }
+
+    @Test fun legacyMigrationPreservesPreferenceWhenRoomWriteFails() = runBlocking {
+        val prefs = legacyPrefs()
+        assertTrue(prefs.edit().putString(LEGACY_CUSTOM_WORDS, "KeepSafe").commit())
+        database.openHelper.writableDatabase.execSQL(
+            "CREATE TRIGGER fail_custom_terms_insert BEFORE INSERT ON custom_terms BEGIN SELECT RAISE(ABORT, 'simulated room write failure'); END",
+        )
+
+        val attempt = runCatching { repository.migrateLegacySharedPreferences(appContext, nowMs = 100L) }
+
+        assertTrue("Room insert failure must abort migration before preference cleanup", attempt.isFailure)
+        assertTrue(repository.list().isEmpty())
+        assertEquals("KeepSafe", prefs.getString(LEGACY_CUSTOM_WORDS, null))
+        assertFalse(prefs.getBoolean(LEGACY_MIGRATION_MARKER, false))
+        assertTrue(legacyPrefsXml().readText().contains("KeepSafe"))
+    }
+
+    @Test fun legacyMigrationPreservesImportCountWhenPreferenceCommitFails() = runBlocking {
+        val prefs = legacyPrefs()
+        assertTrue(prefs.edit().putString(LEGACY_CUSTOM_WORDS, "Alpha\nBeta").commit())
+        val failingContext = FailingCommitContext(appContext, prefs)
+
+        val imported = repository.migrateLegacySharedPreferences(failingContext, nowMs = 200L)
+
+        assertEquals(2, imported)
+        assertEquals(listOf("Alpha", "Beta"), repository.list().map { it.term.spelling })
+        assertTrue(
+            "Simulated commit failure must leave persisted XML untouched for next-process retry",
+            legacyPrefsXml().readText().contains("Alpha"),
+        )
+        assertEquals(0, repository.migrateLegacySharedPreferences(appContext, nowMs = 300L))
+        assertFalse(legacyPrefsXml().readText().contains(LEGACY_CUSTOM_WORDS))
+    }
+
+    private class FailingCommitContext(
+        base: Context,
+        private val realPrefs: SharedPreferences,
+    ) : ContextWrapper(base) {
+        private val failingPrefs = FailingCommitPreferences(realPrefs)
+
+        override fun getApplicationContext(): Context = this
+
+        override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences =
+            if (name == LEGACY_PREFERENCES) failingPrefs else super.getSharedPreferences(name, mode)
+    }
+
+    private class FailingCommitPreferences(
+        private val real: SharedPreferences,
+    ) : SharedPreferences by real {
+        override fun edit(): SharedPreferences.Editor = object : SharedPreferences.Editor by real.edit() {
+            override fun putBoolean(key: String?, value: Boolean): SharedPreferences.Editor = this
+            override fun putString(key: String?, value: String?): SharedPreferences.Editor = this
+            override fun remove(key: String?): SharedPreferences.Editor = this
+            override fun clear(): SharedPreferences.Editor = this
+            override fun commit(): Boolean = false
+            override fun apply() {}
+        }
+    }
+
+    private companion object {
+        const val LEGACY_PREFERENCES = "envious_wispr_settings"
+        const val LEGACY_MIGRATION_MARKER = "custom_terms_migrated_v1"
+        const val LEGACY_CUSTOM_WORDS = "custom_words"
     }
 }

@@ -1,7 +1,5 @@
 package com.envi.wispr.polish
 
-import com.envi.wispr.cleanup.EmojiRestorer
-
 /**
  * Collision-free BMP Private Use Area (`U+E100..U+E18F`) sentinel codec for GenieX (#532 F-07).
  *
@@ -17,7 +15,8 @@ import com.envi.wispr.cleanup.EmojiRestorer
  *    active.
  * 3. Decoding only the visible tail after `</think>` so sentinels echoed inside thinking blocks
  *    cannot satisfy preservation checks, stripping any malformed/hallucinated sentinel bytes, and
- *    verifying multiset preservation for every cluster that `EmojiRestorer` cannot restore.
+ *    verifying multiset preservation for every masked user cluster so a dropped cluster fails open
+ *    for that part alone even when whole-transcript `EmojiRestorer` limits reject restoration.
  */
 internal object GenieXNonBmpSentinel {
     internal const val RESERVED_START: Char = '\uE100'
@@ -43,7 +42,6 @@ internal object GenieXNonBmpSentinel {
     internal class Table internal constructor(
         private val entries: List<Entry>,
         internal val expectedUserCounts: IntArray,
-        internal val strictEmojiPreservation: Boolean,
     ) {
         val size: Int get() = entries.size
         fun isEmpty(): Boolean = entries.isEmpty()
@@ -51,7 +49,7 @@ internal object GenieXNonBmpSentinel {
         operator fun get(index: Int): Entry = entries[index]
 
         internal companion object {
-            val EMPTY = Table(emptyList(), IntArray(0), strictEmojiPreservation = false)
+            val EMPTY = Table(emptyList(), IntArray(0))
         }
     }
 
@@ -77,7 +75,6 @@ internal object GenieXNonBmpSentinel {
         val indexByCluster = LinkedHashMap<String, Int>()
         val entries = mutableListOf<Entry>()
         val expectedUserCounts = IntArray(MAX_TABLE_ENTRIES)
-        var totalUserEmojiClusters = 0
 
         fun maskText(input: String, trackUser: Boolean): String? {
             val matcher = grapheme.toPattern().matcher(input)
@@ -86,9 +83,6 @@ internal object GenieXNonBmpSentinel {
                 val cluster = matcher.group()
                 val hasPua = containsReservedPua(cluster)
                 val hasSurrogate = containsSurrogate(cluster)
-                if (trackUser && !hasPua && isRestorableByEmojiRestorer(cluster)) {
-                    totalUserEmojiClusters++
-                }
                 if (!hasPua && !hasSurrogate) {
                     out.append(cluster)
                     continue
@@ -110,11 +104,9 @@ internal object GenieXNonBmpSentinel {
 
         val maskedSystem = maskText(sanitizedSystem.text, trackUser = false) ?: return MaskResult.Overflow
         val maskedUser = maskText(sanitizedUser.text, trackUser = true) ?: return MaskResult.Overflow
-        val strictEmoji = totalUserEmojiClusters > EmojiRestorer.MAX_EMOJI_CLUSTERS
         val table = Table(
             entries = entries,
             expectedUserCounts = expectedUserCounts.copyOf(entries.size),
-            strictEmojiPreservation = strictEmoji,
         )
         return MaskResult.Ready(maskedSystem, maskedUser, table)
     }
@@ -185,11 +177,9 @@ internal object GenieXNonBmpSentinel {
         }
 
         for (idx in 0 until table.size) {
-            val entry = table[idx]
-            val strict = entry.kind != EntryKind.EMOJI || table.strictEmojiPreservation
-            if (strict && actualCounts[idx] < table.expectedUserCounts[idx]) {
+            if (actualCounts[idx] < table.expectedUserCounts[idx]) {
                 return UnmaskResult.PreservationFailed(
-                    droppedKind = entry.kind,
+                    droppedKind = table[idx].kind,
                     strippedMalformed = strippedMalformed,
                 )
             }
@@ -244,12 +234,12 @@ internal object GenieXNonBmpSentinel {
 
     private fun classify(cluster: String, hasPua: Boolean): EntryKind = when {
         hasPua -> EntryKind.LITERAL_PUA
-        isRestorableByEmojiRestorer(cluster) -> EntryKind.EMOJI
+        isEmojiCluster(cluster) -> EntryKind.EMOJI
         else -> EntryKind.NON_EMOJI_SUPPLEMENTARY
     }
 
-    /** Exact match of `EmojiRestorer.emoji()` so preservation aligns with what can be restored. */
-    private fun isRestorableByEmojiRestorer(cluster: String): Boolean {
+    /** Diagnostic kind label distinguishing emoji clusters from other supplementary text. */
+    private fun isEmojiCluster(cluster: String): Boolean {
         if (cluster.isEmpty()) return false
         val cp = cluster.codePointAt(0)
         return cp in 0x1F000..0x1FAFF ||

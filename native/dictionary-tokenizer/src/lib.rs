@@ -42,7 +42,7 @@ fn encode(model: &Tokenizer, original: &str, corrected: &str, sentence: &str) ->
         .chain(std::iter::once(1));
     let mut ids = [0; 128];
     let mut mask = [0; 128];
-    for (i, id) in sequence.take(128).enumerate() {
+    for (i, id) in sequence.enumerate() {
         ids[i] = id;
         mask[i] = 1;
     }

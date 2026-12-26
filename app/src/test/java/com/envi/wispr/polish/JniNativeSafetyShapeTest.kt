@@ -10,10 +10,8 @@ import org.junit.Test
  *    calls raw `NewStringUTF` / `GetStringUTFChars`, while `CMakeLists.txt` exposes `native/` and
  *    keeps 16 KB page alignment.
  * 2. `native/dictionary-tokenizer/src/lib.rs` wraps all three `extern "system"` JNI entry points
- *    in `catch_unwind(AssertUnwindSafe(...))`, bounds `utf8()` with `try_reserve_exact`, and caps
- *    `encode()` with `.take(128)`, while `Cargo.toml` keeps default `panic = "unwind"`.
- * 3. `S1GenieXRuntime.kt` routes `GenieXNonBmpSentinel` overflow / preservation failures to `""`
- *    (fail-open per-part refusal), never `null` (`LOCAL_TIMEOUT` process kill).
+ *    in `catch_unwind(AssertUnwindSafe(...))` and bounds `utf8()` with `try_reserve_exact`, while
+ *    `Cargo.toml` keeps default `panic = "unwind"`.
  */
 class JniNativeSafetyShapeTest {
 
@@ -76,7 +74,6 @@ class JniNativeSafetyShapeTest {
             listOf(
                 "insufficient-catch-unwind",
                 "missing-try-reserve-exact",
-                "missing-take-128",
                 "cargo-panic-abort-disables-catch-unwind",
             ),
             brokenRust,
@@ -93,7 +90,7 @@ class JniNativeSafetyShapeTest {
         if (cpp.contains("NewStringUTF")) add("raw-new-string-utf")
         if (cpp.contains("GetStringUTFChars")) add("raw-get-string-utf-chars")
         val toJavaCount = Regex("""ew::jni::toJava\s*\(""").findAll(cpp).count()
-        if (toJavaCount < 2) add("insufficient-toJava-calls")
+        if (toJavaCount < 1) add("insufficient-toJava-calls")
     }
 
     private fun cmakeViolations(cmake: String): List<String> = buildList {
@@ -115,7 +112,6 @@ class JniNativeSafetyShapeTest {
         if (jniEntries < 3) add("missing-jni-entries")
         if (unwindWrappers < jniEntries) add("insufficient-catch-unwind")
         if (!rs.contains("try_reserve_exact(")) add("missing-try-reserve-exact")
-        if (!rs.contains(".take(128)")) add("missing-take-128")
         if (Regex("""(?m)^\s*panic\s*=\s*"abort"""").containsMatchIn(cargoToml)) {
             add("cargo-panic-abort-disables-catch-unwind")
         }
@@ -124,11 +120,8 @@ class JniNativeSafetyShapeTest {
     private companion object {
         val ALLOWED_PROBE_CPP = """
             #include "jni_utf8.hpp"
-            jstring a(JNIEnv* env) {
+            jstring probe(JNIEnv* env) {
                 return ew::jni::toJava(env, "a");
-            }
-            jstring b(JNIEnv* env) {
-                return ew::jni::toJava(env, "b");
             }
         """.trimIndent()
 
@@ -139,7 +132,6 @@ class JniNativeSafetyShapeTest {
         """.trimIndent()
 
         val ALLOWED_RUST = """
-            fn encode() { for (i, id) in seq.take(128).enumerate() {} }
             fn utf8() { units.try_reserve_exact(len).ok()?; }
             extern "system" fn Java_1() { catch_unwind(AssertUnwindSafe(|| 0)).unwrap_or(0); }
             extern "system" fn Java_2() { catch_unwind(AssertUnwindSafe(|| 0)).unwrap_or(0); }

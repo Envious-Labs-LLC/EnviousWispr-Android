@@ -20,6 +20,21 @@ Java_com_envi_wispr_polish_CpuFeatures_00024Companion_nativeHwcaps(JNIEnv* env, 
     return result;
 }
 
+namespace {
+
+jstring probeLibrary(JNIEnv* env, const char* library, const char* fallbackError) {
+    (void)dlerror();
+    void* handle = dlopen(library, RTLD_NOW | RTLD_LOCAL);
+    if (handle == nullptr) {
+        const char* error = dlerror();
+        return ew::jni::toJava(env, error != nullptr ? error : fallbackError);
+    }
+    dlclose(handle);
+    return nullptr;
+}
+
+}  // namespace
+
 // Returns null when both libraries opened, otherwise the linker's own error text (library and symbol names only, never
 // user content) so the runtime choice can say why in the local log.
 //
@@ -28,19 +43,8 @@ Java_com_envi_wispr_polish_CpuFeatures_00024Companion_nativeHwcaps(JNIEnv* env, 
 // Each process that reads the runtime choice performs this check.
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_envi_wispr_polish_OpenClProbe_nativeOpenError(JNIEnv* env, jobject) {
-    (void)dlerror();
-    void* handle = dlopen("libOpenCL.so", RTLD_NOW | RTLD_LOCAL);
-    if (handle == nullptr) {
-        const char* error = dlerror();
-        return ew::jni::toJava(env, error != nullptr ? error : "dlopen failed");
+    if (jstring error = probeLibrary(env, "libOpenCL.so", "dlopen failed"); error != nullptr) {
+        return error;
     }
-    dlclose(handle);
-    (void)dlerror();
-    void* plugin = dlopen("libggml-opencl.so", RTLD_NOW | RTLD_LOCAL);
-    if (plugin == nullptr) {
-        const char* error = dlerror();
-        return ew::jni::toJava(env, error != nullptr ? error : "libggml-opencl.so: dlopen failed");
-    }
-    dlclose(plugin);
-    return nullptr;
+    return probeLibrary(env, "libggml-opencl.so", "libggml-opencl.so: dlopen failed");
 }

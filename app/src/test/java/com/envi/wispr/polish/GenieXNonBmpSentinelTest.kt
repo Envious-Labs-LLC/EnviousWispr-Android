@@ -1,6 +1,5 @@
 package com.envi.wispr.polish
 
-import com.envi.wispr.cleanup.EmojiRestorer
 import com.envi.wispr.polish.GenieXNonBmpSentinel.EntryKind
 import com.envi.wispr.polish.GenieXNonBmpSentinel.MaskResult
 import com.envi.wispr.polish.GenieXNonBmpSentinel.UnmaskResult
@@ -180,17 +179,17 @@ class GenieXNonBmpSentinelTest {
         assertEquals(UnmaskResult.Accepted(user), unmasked)
     }
 
-    /** Case 11: Dropped emoji sentinel still accepts so EmojiRestorer re-inserts the exact emoji. */
+    /** Case 11: Dropped emoji sentinel fails preservation so the part falls back without losing skin tone or emoji. */
     @Test
-    fun case11_droppedEmojiSentinelAcceptedForEmojiRestorerRecovery() {
+    fun case11_droppedEmojiSentinelFailsPreservation() {
         val user = "Sounds great 👍🏽"
         val ready = requireReady(user)
         val modelOut = "Sounds great."
 
-        val unmasked = GenieXNonBmpSentinel.unmaskAndValidate(modelOut, ready.table) as UnmaskResult.Accepted
-        assertEquals("Sounds great.", unmasked.text)
-        assertFalse(unmasked.strippedMalformed)
-        assertEquals("Sounds great 👍🏽.", EmojiRestorer.restore(user, unmasked.text))
+        assertEquals(
+            UnmaskResult.PreservationFailed(EntryKind.EMOJI, strippedMalformed = false),
+            GenieXNonBmpSentinel.unmaskAndValidate(modelOut, ready.table),
+        )
     }
 
     /** Case 12: Non-BMP CJK Extension B character echoed by model round-trips cleanly. */
@@ -307,29 +306,24 @@ class GenieXNonBmpSentinelTest {
         assertEquals(MaskResult.Overflow, GenieXNonBmpSentinel.mask(systemPrompt, overflowInput))
     }
 
-    /** Case 19: More than EmojiRestorer.MAX_EMOJI_CLUSTERS (64) promotes emojis to strict preservation. */
+    /** Case 19: Every masked emoji occurrence must survive regardless of count or transcript length. */
     @Test
-    fun case19_moreThanMaxEmojiClustersPromotesStrictPreservation() {
-        val user = "😀".repeat(EmojiRestorer.MAX_EMOJI_CLUSTERS + 1)
-        val ready = requireReady(user)
-
-        assertTrue(ready.table.strictEmojiPreservation)
-        val droppedOne = sentinelFor(0).repeat(EmojiRestorer.MAX_EMOJI_CLUSTERS)
+    fun case19_partialEmojiDropFailsPreservationRegardlessOfCountOrLength() {
+        val repeated = "😀".repeat(65)
+        val repeatedReady = requireReady(repeated)
         assertEquals(
             UnmaskResult.PreservationFailed(EntryKind.EMOJI),
-            GenieXNonBmpSentinel.unmaskAndValidate(droppedOne, ready.table),
+            GenieXNonBmpSentinel.unmaskAndValidate(sentinelFor(0).repeat(64), repeatedReady.table),
         )
 
-        // Exact 64 clusters remains within EmojiRestorer's admission limit (not promoted to strict).
-        val withinLimit = "😀".repeat(EmojiRestorer.MAX_EMOJI_CLUSTERS)
-        val withinReady = requireReady(withinLimit)
-        assertFalse(withinReady.table.strictEmojiPreservation)
+        // Even a single omitted emoji in a long (>200-word) dictation is refused rather than silently
+        // dropped when EmojiRestorer declines whole-transcript restoration.
+        val longPrefix = (1..230).joinToString(" ") { "word$it" }
+        val longDictation = "$longPrefix Thanks for getting that done 👍"
+        val longReady = requireReady(longDictation)
         assertEquals(
-            UnmaskResult.Accepted("😀".repeat(EmojiRestorer.MAX_EMOJI_CLUSTERS - 1)),
-            GenieXNonBmpSentinel.unmaskAndValidate(
-                sentinelFor(0).repeat(EmojiRestorer.MAX_EMOJI_CLUSTERS - 1),
-                withinReady.table,
-            ),
+            UnmaskResult.PreservationFailed(EntryKind.EMOJI),
+            GenieXNonBmpSentinel.unmaskAndValidate("$longPrefix Thanks for getting that done.", longReady.table),
         )
     }
 

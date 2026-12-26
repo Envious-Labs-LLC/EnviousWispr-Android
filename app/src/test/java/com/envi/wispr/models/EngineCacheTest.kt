@@ -93,4 +93,35 @@ class EngineCacheTest {
         assertTrue("a linked folder's contents survive", File(outside, "keep.txt").isFile)
         assertTrue("the folder holding the unexpected entries stays", stale.isDirectory)
     }
+
+    /**
+     * F2 Part 1 (Product Outcome): an interrupted EG-1 cache build leaves partial `.static` files without `*sync.static`.
+     * `clearIncompleteFiles` removes direct regular files entry-by-entry while preserving `prefix/` and refusing links
+     * or unknown subdirectories.
+     * REVERT: skip `.static` files, delete `prefix/`, or follow symlinks.
+     */
+    @Test fun clearingIncompleteFilesRemovesPartialWeightsKeepsPrefixAndRefusesLinks() {
+        val root = temp.newFolder("model-cache-incomplete")
+        val cache = File(EngineCache.modelFolder(root, model), "${model.pinnedRevision}-b6a3216").apply { mkdirs() }
+        val partialWeight = File(cache, "0_0_0_0_0.static").apply { writeBytes(ByteArray(4_096)) }
+        val scratch = File(cache, "0000000102EB50C0.k").apply { writeBytes(ByteArray(128)) }
+        val prefix = File(cache, EngineCache.PREFIX_FOLDER).apply { mkdirs() }
+        val prefixFile = File(prefix, "p0123456789abcdef_0.k").apply { writeBytes(ByteArray(512)) }
+
+        assertTrue(EngineCache.clearIncompleteFiles(cache))
+        assertFalse("partial weight file is deleted", partialWeight.exists())
+        assertFalse("direct scratch file is deleted", scratch.exists())
+        assertTrue("prefix subfolder survives", prefix.isDirectory)
+        assertTrue("prefix entry survives", prefixFile.isFile)
+        assertTrue("absent folder is a clean no-op", EngineCache.clearIncompleteFiles(File(root, "missing")))
+
+        // Unexpected symlink and nested directory are never followed/deleted and report false.
+        val outside = temp.newFolder("outside-data").apply { File(this, "keep.txt").writeText("keep") }
+        val link = File(cache, "link.static")
+        Files.createSymbolicLink(link.toPath(), outside.toPath())
+        val nested = File(cache, "unexpected").apply { mkdirs() }
+        assertFalse("symlink and unknown subdir report false", EngineCache.clearIncompleteFiles(cache))
+        assertTrue("symlink target stays untouched", File(outside, "keep.txt").isFile)
+        assertTrue("unexpected subdir stays untouched", nested.isDirectory)
+    }
 }

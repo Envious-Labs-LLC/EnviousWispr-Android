@@ -51,6 +51,14 @@ internal class EngineWarmUp(private val context: Context, private val scope: Cor
         }
 
         override fun onServiceDisconnected(name: ComponentName?) = Unit
+
+        override fun onBindingDied(name: ComponentName?) {
+            speechBound = false
+        }
+
+        override fun onNullBinding(name: ComponentName?) {
+            speechBound = false
+        }
     }
 
     private val polish = object : ServiceConnection {
@@ -82,18 +90,36 @@ internal class EngineWarmUp(private val context: Context, private val scope: Cor
             }
         }
 
-        override fun onServiceDisconnected(name: ComponentName?) = Unit
-    }
+        override fun onServiceDisconnected(name: ComponentName?) {
+            warming?.cancel()
+            warming = null
+        }
 
-    /** Idempotent: a second call while bound does nothing. */
-    fun start() {
-        if (speechBound || polishBound) return
-        // Refused while a model swap holds the gate (#108); a swap that starts later revokes both.
-        speechBound = EngineBindings.bind(context, EngineBindings.Engine.SPEECH, speech, Context.BIND_AUTO_CREATE) { speechBound = false }
-        polishBound = EngineBindings.bind(context, EngineBindings.Engine.POLISH, polish, Context.BIND_AUTO_CREATE) {
+        override fun onBindingDied(name: ComponentName?) {
             polishBound = false
             warming?.cancel()
             warming = null
+        }
+
+        override fun onNullBinding(name: ComponentName?) {
+            polishBound = false
+            warming?.cancel()
+            warming = null
+        }
+    }
+
+    /** Idempotent: binds only the engine(s) not already bound. */
+    fun start() {
+        // Refused while a model swap holds the gate (#108); a swap that starts later revokes both.
+        if (!speechBound) {
+            speechBound = EngineBindings.bind(context, EngineBindings.Engine.SPEECH, speech, Context.BIND_AUTO_CREATE) { speechBound = false }
+        }
+        if (!polishBound) {
+            polishBound = EngineBindings.bind(context, EngineBindings.Engine.POLISH, polish, Context.BIND_AUTO_CREATE) {
+                polishBound = false
+                warming?.cancel()
+                warming = null
+            }
         }
     }
 

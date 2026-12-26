@@ -63,6 +63,28 @@ internal fun localTimeoutUsage(
 }
 
 /**
+ * Closed set of native prompt-context refusals produced by `mnn_jni.cpp` and `s1_jni.cpp` when a part's tokenized
+ * prompt leaves no room in the context window. These reflect input size rather than an engine defect, so they refuse
+ * only that part (preserving earlier polished parts) and never set `generationFailed = true`.
+ */
+private val PROMPT_CONTEXT_REFUSALS = setOf(
+    "ERROR: prompt exceeds context",
+    "ERROR: S1 prompt exceeds the mobile context limit",
+)
+
+/** Classifies one local runtime output string into an accepted, per-part refused, or failed answer. */
+internal fun classifyLocalGenerationOutput(
+    part: String,
+    output: String,
+    end: GenerationEnd?,
+): PolishParts.Answer {
+    if (output in PROMPT_CONTEXT_REFUSALS) return PolishParts.Answer.Refused("prompt exceeds context")
+    if (output.startsWith("ERROR:")) return PolishParts.Answer.Failed(PolishReason.LOCAL_FAILED)
+    val cleaned = output.substringAfterLast("</think>").trim()
+    return PolishParts.judge(part, cleaned, end)
+}
+
+/**
  * Keeps S1-mini loaded in a separate process so ASR memory can be reclaimed independently.
  *
  * The engine holds no settings. Every request carries its own [PolishPolicy] snapshot and every
@@ -1029,15 +1051,16 @@ class PolishService : Service() {
             log.error("S1 generation threw", exception)
             return PolishParts.Answer.Failed(PolishReason.LOCAL_FAILED)
         }
-        if (output.startsWith("ERROR:")) {
-            log.warn("S1 generation failed")
-            return PolishParts.Answer.Failed(PolishReason.LOCAL_FAILED)
+        if (!output.startsWith("ERROR:")) {
+            log.words("local_output") { output.substringAfterLast("</think>").trim() }
         }
-        val cleaned = output.substringAfterLast("</think>").trim()
-        log.words("local_output") { cleaned }
-        val answer = PolishParts.judge(part, cleaned, runtime.lastGeneration)
+        val answer = classifyLocalGenerationOutput(part, output, runtime.lastGeneration)
         // The refusal names a rule and counts only, never words (PayloadSanitizer stays untouched).
-        if (answer is PolishParts.Answer.Refused) log.warn("Rejected unsafe S1 output: ${answer.why}")
+        when (answer) {
+            is PolishParts.Answer.Failed -> log.warn("S1 generation failed")
+            is PolishParts.Answer.Refused -> log.warn("Rejected unsafe S1 output: ${answer.why}")
+            is PolishParts.Answer.Accepted -> Unit
+        }
         return answer
     }
 }

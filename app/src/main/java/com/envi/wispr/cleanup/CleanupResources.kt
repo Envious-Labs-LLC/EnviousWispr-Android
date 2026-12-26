@@ -101,4 +101,8 @@ internal object CleanupResources {
             }.also { require(it.isNotEmpty()) }
         }
     }
+
+    fun readPhoneMetadataBytes(): ByteArray? = nullableLoad {
+        checkNotNull(reader("phone-number-metadata.json")).use { it.readBytes() }.also { require(it.isNotEmpty()) }
+    }
 }

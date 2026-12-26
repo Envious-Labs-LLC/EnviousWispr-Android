@@ -355,8 +355,15 @@ class LipsBubbleWiringTest {
         val bubble = overlay.substringAfter("private fun buildBubble()").substringBefore("private fun buildPillColumn()")
         assertTrue(bubble.contains("setOnClickListener { onBubbleClick() }"))
         assertTrue(overlay.contains("onBubbleClick = { perform(gestures.accessibilityTap()) },"))
+        assertTrue(overlay.contains("onBubbleHoldToTalk = { perform(gestures.accessibilityHoldToTalk()) },"))
+        assertTrue(overlay.contains("onBubbleHideForField = { perform(gestures.accessibilityHideForField()) },"))
         assertTrue(bubble.contains("contentDescription = RecordingAccessibilityOverlay.BUBBLE_LABEL"))
-        assertTrue(RecordingAccessibilityOverlay.BUBBLE_LABEL.contains("Double tap to dictate"))
+        assertTrue(bubble.contains("AccessibilityDelegateCompat()"))
+        assertTrue(bubble.contains("R.id.action_bubble_hold_to_talk"))
+        assertTrue(bubble.contains("R.id.action_bubble_hide_for_field"))
+        assertEquals("EnviousWispr dictation", RecordingAccessibilityOverlay.BUBBLE_LABEL)
+        assertFalse(RecordingAccessibilityOverlay.BUBBLE_LABEL.contains("Double tap"))
+        assertFalse(RecordingAccessibilityOverlay.BUBBLE_LABEL.contains("Drag to move"))
     }
 
     // ---- #171: the earbud colour ----
@@ -391,11 +398,13 @@ class LipsBubbleWiringTest {
     fun theBubbleTellsAScreenReaderAboutTheEarbudsAndTakesItBack() {
         val set = overlay.substringAfter("fun setEarbuds(earbuds: Boolean) {").substringBefore("\n    }")
         assertTrue(set.contains("bubble.contentDescription = if (earbuds) RecordingAccessibilityOverlay.BUBBLE_LABEL_EARBUDS else RecordingAccessibilityOverlay.BUBBLE_LABEL"))
-        assertTrue(RecordingAccessibilityOverlay.BUBBLE_LABEL_EARBUDS.contains("using your earbuds"))
+        assertTrue(RecordingAccessibilityOverlay.BUBBLE_LABEL_EARBUDS.contains("using earbuds"))
         assertFalse(RecordingAccessibilityOverlay.BUBBLE_LABEL.contains("earbuds"))
-        // The instructions survive in both labels.
+        // Labels stay concise; actions are announced through AccessibilityDelegateCompat instead of hardcoded gesture prose.
         for (label in listOf(RecordingAccessibilityOverlay.BUBBLE_LABEL, RecordingAccessibilityOverlay.BUBBLE_LABEL_EARBUDS)) {
-            assertTrue(label.endsWith("Double tap to dictate. Touch and hold to talk. Drag to move."))
+            assertTrue(label.startsWith("EnviousWispr dictation"))
+            assertFalse(label.contains("Double tap"))
+            assertFalse(label.contains("Drag to move"))
         }
     }
 

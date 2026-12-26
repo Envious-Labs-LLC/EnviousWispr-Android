@@ -40,8 +40,11 @@ internal class RecordingAccessibilityOverlay(
     /** The views, built and painted (#360); every touch and click comes back here. */
     private val views = BubbleViews(
         context = service,
+        canStartDictation = { snapshot.phase == RecordingOverlayState.Phase.IDLE },
         onBubbleTouch = ::onTouch,
         onBubbleClick = { perform(gestures.accessibilityTap()) },
+        onBubbleHoldToTalk = { perform(gestures.accessibilityHoldToTalk()) },
+        onBubbleHideForField = { perform(gestures.accessibilityHideForField()) },
         onCancel = { DictationSessionService.sendCommand(service, DictationSessionService.ACTION_CANCEL) },
         onAccept = { DictationSessionService.sendCommand(service, DictationSessionService.ACTION_STOP) },
         onConfigurationChanged = {
@@ -212,6 +215,7 @@ internal class RecordingAccessibilityOverlay(
         if (!snapshot.visible) {
             lastElapsedSeconds = -1
             lastNotice = null
+            updateNotice(null)
             if (previous.visible != snapshot.visible || previous.phase != snapshot.phase) render()
             return
         }
@@ -226,26 +230,35 @@ internal class RecordingAccessibilityOverlay(
         // Everything past here changes about once a second at most, and one part of it reads the
         // window metrics, which is framework work on the main thread. Doing it on every picture
         // would run it thirty times a second to write the same string back.
+        val line = snapshot.notice?.takeIf { it.isNotBlank() }
         if (attached && previous.visible &&
             snapshot.elapsedSeconds == lastElapsedSeconds &&
-            snapshot.notice == lastNotice
+            line == lastNotice
         ) {
             return
         }
+        val noticeChanged = !previous.visible || line != lastNotice
         lastElapsedSeconds = snapshot.elapsedSeconds
-        lastNotice = snapshot.notice
+        lastNotice = line
 
         timer.text = ElapsedLabels.clock(snapshot.elapsedSeconds)
         timer.contentDescription = ElapsedLabels.spoken(snapshot.elapsedSeconds)
-        val line = snapshot.notice
-        if (line.isNullOrBlank()) {
-            notice.visibility = View.GONE
-        } else {
-            notice.text = line
-            notice.contentDescription = line
-            notice.visibility = View.VISIBLE
-        }
+        if (noticeChanged) updateNotice(line)
         render()
+    }
+
+    /** Updates the live-region notice text through one path; `TextView.text` is its own spoken label. */
+    private fun updateNotice(line: String?) {
+        if (line == null) {
+            if (notice.visibility != View.GONE || notice.text.isNotEmpty()) {
+                notice.visibility = View.GONE
+                notice.text = ""
+            }
+        } else {
+            // Make visible before updating text so an attached polite live region announces once.
+            notice.visibility = View.VISIBLE
+            notice.text = line
+        }
     }
 
     // ---- rendering: one decision, one window ----
@@ -257,6 +270,8 @@ internal class RecordingAccessibilityOverlay(
      */
     private fun render() {
         if (!active) return
+        val fontScale = service.resources.configuration.fontScale
+        views.syncFontScale(fontScale)
         val bounds = runCatching { readBounds() }
             .getOrElse { error ->
                 // A failure HERE returns rather than carrying on. The window starts at one pixel wide,
@@ -274,7 +289,14 @@ internal class RecordingAccessibilityOverlay(
                 // placed above the keyboard rather than hanging over the keys (Play-branch review).
                 val compact = gestures.isHeldTake(snapshot.requestToken)
                 views.layOutPill(compact, mirrored = position.side == BubbleSide.LEFT)
-                val width = if (compact) dp(COMPACT_PILL_DP) else dp(FULL_PILL_DP)
+                val baseWidth = if (compact) dp(COMPACT_PILL_DP) else dp(FULL_PILL_DP)
+                val width = BubblePlacement.pillWidth(
+                    baseWidthPx = baseWidth,
+                    bounds = bounds,
+                    marginPx = dp(MARGIN_DP),
+                    fontScale = fontScale,
+                    scaleWithFont = !compact || notice.visibility == View.VISIBLE,
+                )
                 pillColumn.measure(
                     View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
                     View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
@@ -448,6 +470,7 @@ internal class RecordingAccessibilityOverlay(
 
     private fun showHideTarget(bounds: BubbleBounds) {
         if (hideTargetAttached) return
+        views.syncFontScale(service.resources.configuration.fontScale)
         hideTarget.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
         val box = BubblePlacement.hideTargetBox(bounds, hideTarget.measuredWidth, hideTarget.measuredHeight, dp(HIDE_STRIP_DP))
         hideTargetBox = box
@@ -480,9 +503,13 @@ internal class RecordingAccessibilityOverlay(
         /** Unchanged on purpose: the device harness finds the window by this title. */
         const val WINDOW_TITLE = "EnviousWispr recording controls"
 
-        /** The idle bubble's spoken label, and the same label naming the earbuds while they are the microphone. */
-        const val BUBBLE_LABEL = "EnviousWispr. Double tap to dictate. Touch and hold to talk. Drag to move."
-        const val BUBBLE_LABEL_EARBUDS = "EnviousWispr, using your earbuds. Double tap to dictate. Touch and hold to talk. Drag to move."
+        /** The idle bubble's concise spoken label, and the variant naming the earbuds while they are the microphone. */
+        const val BUBBLE_LABEL = "EnviousWispr dictation"
+        const val BUBBLE_LABEL_EARBUDS = "EnviousWispr dictation, using earbuds"
+        const val BUBBLE_CLICK_ACTION_LABEL = "Start dictation"
+        const val BUBBLE_HOLD_ACTION_LABEL = "Touch and hold to talk"
+        const val BUBBLE_HIDE_ACTION_LABEL = "Hide for this field"
+        const val COMPACT_PILL_LABEL = "Recording. Let go to finish."
 
         const val BUBBLE_DP = 56
         /** The bubble's visible ground sits this far inside the 56 dp touch target: a 48 dp square. */
@@ -491,8 +518,20 @@ internal class RecordingAccessibilityOverlay(
         const val BUBBLE_RADIUS_DP = 14
         /** Both pills are fully rounded at their 60 dp height. */
         const val PILL_RADIUS_DP = 30
-        /** The 40 dp cancel and accept circles. */
+        /** The 48 dp cancel and accept touch targets, inset 4 dp to paint their 40 dp circles. */
+        const val CONTROL_TARGET_DP = 48
+        const val CONTROL_INSET_DP = 4
+        /** The 40 dp cancel and accept circles' corner radius. */
         const val CONTROL_RADIUS_DP = 20
+        const val TIMER_MIN_HEIGHT_DP = 44
+        const val TIMER_TEXT_SP = 15f
+        const val NOTICE_TEXT_SP = 12f
+        const val HIDE_TARGET_TEXT_SP = 13f
+        const val NOTICE_MAX_LINES = 4
+        const val FULL_PILL_START_PADDING_DP = 10
+        const val FULL_PILL_END_PADDING_DP = 6
+        const val FULL_PILL_VERTICAL_PADDING_DP = 6
+        const val FULL_PILL_RAIL_END_MARGIN_DP = 6
         const val CLOCK_INK_EDGE_DP = 1.5f
         const val MARGIN_DP = 12
         const val PILL_HEIGHT_DP = 60

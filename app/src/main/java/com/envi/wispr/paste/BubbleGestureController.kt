@@ -100,6 +100,26 @@ internal class BubbleGestureController(
      */
     fun accessibilityTap(): List<BubbleCommand> = start(held = false).second
 
+    /**
+     * The accessibility action alternative to touch-and-hold. Mints a held-tagged request (so hold
+     * telemetry and onboarding hold practice recognise it), without setting [holdRequest] or
+     * [heldTake]: an accessibility action has no finger release, so the pill stays in full mode
+     * with its Stop and Cancel controls.
+     */
+    fun accessibilityHoldToTalk(): List<BubbleCommand> {
+        val (_, started) = start(held = true)
+        return if (started.isEmpty()) emptyList() else listOf(BubbleCommand.HoldHaptic) + started
+    }
+
+    /**
+     * The accessibility action alternative to dragging onto "Drop to hide". Ends any idle drag in
+     * flight without disturbing a held take, hides the bubble for the current field, and re-renders.
+     */
+    fun accessibilityHideForField(): List<BubbleCommand> {
+        val cleanup = if (dragBox != null) cancel().filterNot { it == BubbleCommand.Render } else emptyList()
+        return cleanup + listOf(BubbleCommand.HideForField, BubbleCommand.Render)
+    }
+
     private fun apply(gesture: BubbleGesture): List<BubbleCommand> = when (gesture) {
         BubbleGesture.Nothing -> emptyList()
         BubbleGesture.Tap -> listOf(BubbleCommand.DisarmHoldTimer) + start(held = false).second

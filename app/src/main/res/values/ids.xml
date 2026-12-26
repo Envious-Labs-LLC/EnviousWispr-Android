@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="action_bubble_hide_for_field" type="id" />
+    <item name="action_bubble_hold_to_talk" type="id" />
+</resources>

@@ -1828,4 +1828,80 @@ class InsertionAttemptTest {
             assertEquals("See you at five Bring it", off.field)
         }
     }
+
+    @Test fun joinBeforeTrailingSpaceVerifiesViaNodeOnBothPasteAndCommit() {
+        // PASTE route: caret sits 1 char before the trailing space Smart Insertion added after Take 1.
+        val pasteBase = FakeEditor(field = "", selection = EditorSelection(0, 0), commitEligible = false).apply {
+            advanceSelectionOnMutate = true
+        }
+        val pasteFirst = InsertionAttempt(pasteBase, "See you at five", smartInsertion = true, deadlineMs = 2_500L)
+        assertEquals(InsertionAttempt.Tick.Verified(InsertionRoute.PASTE), pasteFirst.tick())
+        val pasteStop1 = checkNotNull(PendingFullStop.after('.', pasteFirst.landedWindow, "field"))
+
+        pasteBase.selection = EditorSelection(15, 15)
+        val pasteSplicingEditor = object : EditorWrites by pasteBase {
+            override fun paste(expectedBaseline: String?, expectedSelection: EditorSelection?): PasteOutcome {
+                val sel = checkNotNull(pasteBase.selection)
+                val current = checkNotNull(pasteBase.field)
+                val payload = checkNotNull(pasteBase.staged)
+                pasteBase.pastes += 1
+                pasteBase.written = true
+                pasteBase.field = InsertionText.mergeAtSelection(current, payload, sel.start, sel.end)
+                val newCaret = sel.start + payload.length
+                pasteBase.selection = EditorSelection(newCaret, newCaret)
+                return PasteOutcome.ACCEPTED
+            }
+        }
+        val pasteSecond = InsertionAttempt(
+            pasteSplicingEditor,
+            "bring the charger",
+            smartInsertion = true,
+            deadlineMs = 2_500L,
+            pendingFullStop = pasteStop1,
+        )
+        assertEquals(InsertionAttempt.Tick.Verified(InsertionRoute.PASTE), pasteSecond.tick())
+        assertEquals("See you at five. Bring the charger ", pasteBase.field)
+        assertEquals(0, pasteBase.selectRangeCalls)
+        val pasteStop2 = checkNotNull(PendingFullStop.after('.', pasteSecond.landedWindow, "field"))
+        assertTrue(pasteStop2.recognisable)
+
+        // Take 3 right after preserves the join chain too.
+        val pasteThird = InsertionAttempt(
+            pasteSplicingEditor,
+            "thanks",
+            smartInsertion = true,
+            deadlineMs = 2_500L,
+            pendingFullStop = pasteStop2,
+        )
+        assertEquals(InsertionAttempt.Tick.Verified(InsertionRoute.PASTE), pasteThird.tick())
+        assertEquals("See you at five. Bring the charger. Thanks ", pasteBase.field)
+
+        // COMMIT route with node verification fallback when caret sits 1 char before trailing space.
+        val commitBase = FakeEditor(field = "", selection = EditorSelection(0, 0), commitEligible = true)
+        val commitStop = checkNotNull(firstCasualTake(commitBase))
+        val commitEditor = object : EditorWrites by commitBase {
+            override fun readSurrounding(beforeChars: Int, afterChars: Int): AccessibilityInsertionRules.SurroundingWindow? {
+                if (!commitBase.surroundingAvailable) return null
+                return AccessibilityInsertionRules.SurroundingWindow("See you at five", "", " ", offset = 0)
+            }
+            override fun commitOver(start: Int, end: Int, payload: String): CommitOutcome {
+                val current = checkNotNull(commitBase.field)
+                commitBase.commits += 1
+                commitBase.written = true
+                commitBase.field = InsertionText.mergeAtSelection(current, payload, start, end)
+                commitBase.surroundingAvailable = false
+                return CommitOutcome.SENT
+            }
+        }
+        val commitSecond = InsertionAttempt(
+            commitEditor,
+            "bring the charger",
+            smartInsertion = true,
+            deadlineMs = 2_500L,
+            pendingFullStop = commitStop,
+        )
+        assertEquals(InsertionAttempt.Tick.Verified(InsertionRoute.COMMIT), commitSecond.tick())
+        assertEquals(InsertionAttempt.Evidence.NODE, commitSecond.evidence)
+        assertEquals("See you at five. Bring the charger ", commitBase.field)
+    }
 }

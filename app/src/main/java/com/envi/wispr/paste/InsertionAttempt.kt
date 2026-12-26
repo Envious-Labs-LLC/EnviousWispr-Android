@@ -333,8 +333,7 @@ internal class InsertionAttempt(
                 val selection = window?.let { EditorSelection(it.before.length, it.before.length + it.selected.length) }
                     ?: target.selection
                 // The last Casual take still owes its full stop unless we affirmatively saw the draft or caret move away.
-                val owesFullStop = join != null ||
-                    (activePendingStop != null && joinEval != PendingFullStop.Evaluation.ChangedOrSkipped)
+                val owesFullStop = joinEval?.owesFullStop == true
                 val plan = payloadFor(
                     existing,
                     selection,
@@ -379,8 +378,7 @@ internal class InsertionAttempt(
                         return tick
                     }
                 }
-                val owesFullStop = join != null ||
-                    (activePendingStop != null && joinEval != PendingFullStop.Evaluation.ChangedOrSkipped)
+                val owesFullStop = joinEval?.owesFullStop == true
                 val plan = payloadFor(
                     baseline,
                     target.selection,
@@ -502,7 +500,17 @@ internal class InsertionAttempt(
         var judgement = window?.let { AccessibilityInsertionRules.judgeJoin(join, it) } ?: Judgement.UNREADABLE
         evidence = if (judgement == Judgement.UNREADABLE) Evidence.UNREADABLE else Evidence.SURROUNDING
         if (judgement != Judgement.VERIFIED) {
-            val node = nodeWindow(readNode())
+            val node = nodeWindow(readNode())?.let { whole ->
+                val suffix = record.beforeText?.takeIf { join.end in 0..it.length }?.substring(join.end).orEmpty()
+                if (suffix.isNotEmpty() && suffix.isBlank() && foldSpaces(whole.before).endsWith(foldSpaces(suffix))) {
+                    whole.copy(
+                        before = whole.before.dropLast(suffix.length),
+                        after = whole.before.takeLast(suffix.length),
+                    )
+                } else {
+                    whole
+                }
+            }
             val byNode = node?.let { AccessibilityInsertionRules.judgeJoin(join, it) }
             if (byNode == Judgement.VERIFIED ||
                 (judgement == Judgement.UNREADABLE && byNode != null && byNode != Judgement.UNREADABLE)

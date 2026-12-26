@@ -31,9 +31,20 @@ internal class PendingFullStop private constructor(
     data class Join(val start: Int, val end: Int, val payload: String, val before: String)
 
     sealed interface Evaluation {
-        data class Ready(val join: Join) : Evaluation
-        data object Unprovable : Evaluation
-        data object ChangedOrSkipped : Evaluation
+        /** Whether the earlier Casual take still owes a full stop at this seam. */
+        val owesFullStop: Boolean
+
+        data class Ready(val join: Join) : Evaluation {
+            override val owesFullStop: Boolean get() = true
+        }
+
+        data object Unprovable : Evaluation {
+            override val owesFullStop: Boolean get() = true
+        }
+
+        data object ChangedOrSkipped : Evaluation {
+            override val owesFullStop: Boolean get() = false
+        }
     }
 
     /** Evaluates whether this take should put [mark] back before [text], or explains why not. */

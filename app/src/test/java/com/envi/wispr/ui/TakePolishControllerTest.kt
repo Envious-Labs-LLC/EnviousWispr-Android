@@ -751,7 +751,7 @@ class TakePolishControllerTest {
         assertEquals(com.envi.wispr.cleanup.CasualDelivery('.'), answer.casual)
     }
 
-    @Test fun s1CasualRegisterPreservesQuestionMarkAndDoesNotSynthesizeForTooShortEg1OrCloud() {
+    @Test fun s1CasualRegisterPreservesQuestionMarkWithoutInventingFullStop() {
         val s1CasualPrefs = SessionPreferences(
             cleanup = com.envi.wispr.cleanup.CleanupOptions(casualMode = true),
             policy = PolishPolicy.LocalS1(
@@ -762,24 +762,21 @@ class TakePolishControllerTest {
         link.awaitRequest().onOutcome(link.outcome("are you coming?").copy(languageCode = "en"))
         val question = awaitHandedBack() as PreparedText.Polished
         assertEquals(com.envi.wispr.cleanup.CasualDelivery(null), question.casual)
+    }
 
-        // TOO_SHORT on S1 Casual must not invent a full stop on a short unpunctuated utterance.
-        val shortPrepared = CopyOnWriteArrayList<PreparedText>()
-        val shortDone = CountDownLatch(1)
-        val shortController = TakePolishController(
-            lock = lock, ledger = PolishRequestLedger(), timeout = timeout, scope = scope, link = { link },
-            languageDetector = { null }, log = log, takeId = "take-short", defectSink = { _, _ -> },
-            preferences = { s1CasualPrefs }, transcript = { "see you" }, isProcessing = { true }, isLive = { true },
-            onPrepared = { shortPrepared += it; shortDone.countDown() },
-            mainDispatcher = mainDispatcher, stillPublishable = { true },
+    @Test fun s1CasualRegisterDoesNotSynthesizeFullStopForTooShortOutcome() {
+        val s1CasualPrefs = SessionPreferences(
+            cleanup = com.envi.wispr.cleanup.CleanupOptions(casualMode = true),
+            policy = PolishPolicy.LocalS1(
+                S1ControlSettings.DEFAULT.copy(styling = com.envi.wispr.polish.S1Styling.SEMI_CASUAL),
+            ),
         )
-        shortController.prepare("see you", s1CasualPrefs)
-        val shortListener = link.awaitRequest()
-        shortListener.onOutcome(link.outcome("see you").copy(reason = PolishReason.TOO_SHORT, languageCode = "en"))
-        assertTrue(shortDone.await(10, TimeUnit.SECONDS))
-        assertEquals(com.envi.wispr.cleanup.CasualDelivery(null), shortPrepared.single().casual)
+        controller.prepare("see you", s1CasualPrefs)
+        link.awaitRequest().onOutcome(link.outcome("see you").copy(reason = PolishReason.TOO_SHORT, languageCode = "en"))
+        assertEquals(com.envi.wispr.cleanup.CasualDelivery(null), awaitHandedBack().casual)
+    }
 
-        // EG-1 Micro does not use S1's casual register, even if the persisted S1 styling is CASUAL.
+    @Test fun eg1MicroDoesNotSynthesizeFullStopEvenWhenSavedS1StylingIsCasual() {
         val eg1Prefs = SessionPreferences(
             cleanup = com.envi.wispr.cleanup.CleanupOptions(casualMode = true),
             policy = PolishPolicy.LocalS1(
@@ -789,25 +786,17 @@ class TakePolishControllerTest {
                 model = com.envi.wispr.polish.LocalPolishModel.EG1_MICRO,
             ),
         )
-        val eg1Prepared = CopyOnWriteArrayList<PreparedText>()
-        val eg1Done = CountDownLatch(1)
-        val eg1Controller = TakePolishController(
-            lock = lock, ledger = PolishRequestLedger(), timeout = timeout, scope = scope, link = { link },
-            languageDetector = { null }, log = log, takeId = "take-eg1", defectSink = { _, _ -> },
-            preferences = { eg1Prefs }, transcript = { "see you at five" }, isProcessing = { true }, isLive = { true },
-            onPrepared = { eg1Prepared += it; eg1Done.countDown() },
-            mainDispatcher = mainDispatcher, stillPublishable = { true },
-        )
-        eg1Controller.prepare("see you at five", eg1Prefs)
+        controller.prepare("see you at five", eg1Prefs)
         link.awaitRequest().onOutcome(link.outcome("see you at five").copy(languageCode = "en"))
-        assertTrue(eg1Done.await(10, TimeUnit.SECONDS))
-        assertEquals(com.envi.wispr.cleanup.CasualDelivery(null), eg1Prepared.single().casual)
+        assertEquals(com.envi.wispr.cleanup.CasualDelivery(null), awaitHandedBack().casual)
     }
 
     @Test fun snippetExpansionClearsCasualDeliveryOnPreparedText() {
         val expansion = com.envi.wispr.snippets.SnippetExpansion(
-            masked = "my sig",
-            replacements = mapOf("my sig" to "Best regards."),
+            masked = "EWSNIP_TEST",
+            records = listOf(
+                com.envi.wispr.snippets.SnippetRecord("EWSNIP_TEST", "Best regards.", ownsEnding = true),
+            ),
         )
         val c = newController(matchSnippets = { expansion })
         val casualPrefs = SessionPreferences(
@@ -817,7 +806,7 @@ class TakePolishControllerTest {
             ),
         )
         c.prepare("my sig", casualPrefs)
-        link.awaitRequest().onOutcome(link.outcome("my sig.").copy(languageCode = "en"))
+        link.awaitRequest().onOutcome(link.outcome("${expansion.masked}.").copy(languageCode = "en"))
         val answer = awaitHandedBack() as PreparedText.Polished
         assertEquals("Best regards.", answer.text)
         assertEquals(null, answer.casual)

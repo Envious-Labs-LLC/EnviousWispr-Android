@@ -18,6 +18,7 @@
 #include <string>
 #include <vector>
 
+#include <sys/stat.h>
 #include <sys/statvfs.h>
 
 #include "jni_utf8.hpp"
@@ -226,14 +227,29 @@ bool publishEntry(const std::string& key) {
 }
 
 // Room on the prefix folder's disk for one more entry plus KV scratch, with the app's usual 128 MiB margin.
-bool roomForEntry() {
+// When [reclaimable] > 0, checks whether freeing that many allocated bytes would satisfy the required floor.
+bool roomForEntry(uint64_t reclaimable = 0) {
     struct statvfs st {};
     if (statvfs(g_prefixDir.c_str(), &st) != 0) return false;
     const uint64_t free = static_cast<uint64_t>(st.f_bavail) * st.f_frsize;
-    return free >= ENTRY_BYTES + SCRATCH_BYTES + MARGIN_BYTES;
+    const uint64_t required = ENTRY_BYTES + SCRATCH_BYTES + MARGIN_BYTES;
+    return free >= required || reclaimable >= required - free;
+}
+
+uint64_t reclaimableEntryBytes(const std::string& key) {
+    uint64_t bytes = 0;
+    for (const auto& entry : entryFiles(key)) {
+        const auto path = fs::path(g_prefixDir) / entry.first;
+        struct stat info {};
+        if (lstat(path.c_str(), &info) == 0 && S_ISREG(info.st_mode) && info.st_nlink == 1 && info.st_blocks > 0) {
+            bytes += static_cast<uint64_t>(info.st_blocks) * 512;
+        }
+    }
+    return bytes;
 }
 
 // Keeps at most MAX_PREFIX_ENTRIES complete entries counting the one about to be built; removes incomplete leftovers.
+// Refuses to evict complete entries when freeing them would still leave too little space to build the new entry.
 // False when anything that had to go could not be removed: the caller then builds nothing.
 bool makeRoomFor(const std::string& key) {
     std::error_code ec;
@@ -257,6 +273,12 @@ bool makeRoomFor(const std::string& key) {
     std::vector<std::pair<fs::file_time_type, std::string>> byAge;
     for (const auto& [owner, time] : complete) byAge.emplace_back(time, owner);
     std::sort(byAge.begin(), byAge.end());
+    if (byAge.size() + 1 > MAX_PREFIX_ENTRIES) {
+        const size_t evictCount = byAge.size() + 1 - MAX_PREFIX_ENTRIES;
+        uint64_t reclaimable = 0;
+        for (size_t i = 0; i < evictCount; i++) reclaimable += reclaimableEntryBytes(byAge[i].second);
+        if (!roomForEntry(reclaimable)) return false;
+    }
     while (byAge.size() + 1 > MAX_PREFIX_ENTRIES) {
         if (!removeEntry(byAge.front().second) || !entryFiles(byAge.front().second).empty()) return false;
         byAge.erase(byAge.begin());

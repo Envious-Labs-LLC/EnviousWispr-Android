@@ -126,7 +126,8 @@ class PolishServiceRefusalTest {
 
     /**
      * Drift Guard (F4 & F9): verifies `mnn_jni.cpp` calls `makeRoomFor(key)` BEFORE `roomForEntry()` inside
-     * `prepareEntry()` and clamps `effectiveMaxTokens` to `contextLimit - ids.size()` inside `MnnNative_generate`.
+     * `prepareEntry()`, verifies `makeRoomFor()` checks `roomForEntry(reclaimable)` before evicting any complete
+     * prefix entry, and verifies `MnnNative_generate` clamps `effectiveMaxTokens` to `contextLimit - ids.size()`.
      */
     @Test fun mnnJniEvictsBeforeRoomCheckAndClampsMaxTokensToRemainingContext() {
         val mnnCpp = File("../mnn-android/src/main/cpp/mnn_jni.cpp").readText()
@@ -134,6 +135,12 @@ class PolishServiceRefusalTest {
         val makeRoom = prepare.indexOf("makeRoomFor(key)")
         val roomFor = prepare.indexOf("roomForEntry()")
         assertTrue("makeRoomFor(key) must precede roomForEntry() in prepareEntry()", makeRoom in 0 until roomFor)
+
+        val makeRoomBody = mnnCpp.substringAfter("bool makeRoomFor(const std::string& key)").substringBefore("\n}\n")
+        val reclaimGuard = makeRoomBody.indexOf("roomForEntry(reclaimable)")
+        val evictLoop = makeRoomBody.indexOf("while (byAge.size() + 1 > MAX_PREFIX_ENTRIES)")
+        assertTrue("reclaimable bytes must be checked before evicting complete entries", reclaimGuard in 0 until evictLoop)
+        assertTrue("reclaimableEntryBytes uses lstat regular single-link block accounting", mnnCpp.contains("reclaimableEntryBytes") && mnnCpp.contains("info.st_nlink == 1"))
 
         val generate = mnnCpp.substringAfter("Java_com_envi_wispr_mnn_MnnNative_generate(").substringBefore("\n}\n")
         assertFalse("must not hard-refuse ids.size() + maxTokens > contextLimit", generate.contains("ids.size()) + maxTokens > contextLimit"))

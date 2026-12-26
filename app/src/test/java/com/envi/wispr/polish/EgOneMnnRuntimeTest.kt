@@ -35,7 +35,7 @@ class EgOneMnnRuntimeTest {
         assertEquals("unbuilt cache still requests full engineCacheBytes", ModelManifest.eg1Micro.engineCacheBytes, needed)
     }
 
-    /** REVERT: keep `PREFIX_AND_SCRATCH_BYTES` on `loadRequiredCacheBytes`; cold-start EG-1 fails below 175.7 MB before native eviction runs. */
+    /** REVERT: keep `PREFIX_AND_SCRATCH_BYTES` on `prepareCacheForLoad`; cold-start EG-1 fails below 175.7 MB before native eviction runs. */
     @Test fun builtWeightCacheSurvivesPrepareAndReservesOnlyScratchAtLoadWhileSettingsKeepsPrefixAllowance() {
         val cache = temp.newFolder("eg1-built")
         val weights = File(cache, "0_0_0_0_0.static").apply { writeBytes(ByteArray(2_048)) }

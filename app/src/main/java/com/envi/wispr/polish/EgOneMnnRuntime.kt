@@ -155,19 +155,15 @@ internal class EgOneMnnRuntime(
             if (cacheBuilt(cache)) PREFIX_AND_SCRATCH_BYTES else ModelManifest.eg1Micro.engineCacheBytes
 
         /**
-         * Bytes [load] itself needs free (above [MARGIN_BYTES]) before opening MNN: the full engine cache when weights
-         * are not built yet, otherwise only [KV_SCRATCH_BYTES] so built weights can open and let native `prepareEntry`
-         * reuse trusted prefixes or evict old/incomplete entries before its own free-space check.
+         * Prepares [cache] for [load] and returns the bytes [load] itself needs free (above [MARGIN_BYTES]): when the
+         * weight cache is already built, returns [KV_SCRATCH_BYTES] so MNN opens and native `prepareEntry` can reuse
+         * or evict prefixes; otherwise reclaims incomplete non-prefix files before `StatFs` and returns the full
+         * engine cache allowance.
          */
-        internal fun loadRequiredCacheBytes(cache: File): Long =
-            if (cacheBuilt(cache)) KV_SCRATCH_BYTES else ModelManifest.eg1Micro.engineCacheBytes
-
-        /** Reclaims incomplete non-prefix weight files before the `StatFs` check when `!cacheBuilt(cache)`. */
         internal fun prepareCacheForLoad(cache: File): Long {
-            if (!cacheBuilt(cache)) {
-                check(EngineCache.clearIncompleteFiles(cache)) { "incomplete engine cache could not be cleared" }
-            }
-            return loadRequiredCacheBytes(cache)
+            if (cacheBuilt(cache)) return KV_SCRATCH_BYTES
+            check(EngineCache.clearIncompleteFiles(cache)) { "incomplete engine cache could not be cleared" }
+            return ModelManifest.eg1Micro.engineCacheBytes
         }
     }
 }

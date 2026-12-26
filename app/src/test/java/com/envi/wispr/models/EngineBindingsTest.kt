@@ -142,4 +142,27 @@ class EngineBindingsTest {
         wrapper.onServiceConnected(null, Binder())
         assertEquals("former owner receives no stale callbacks", eventsBefore, owner.events)
     }
+
+    /** A `RELEASING` bind that ends via disconnect or binding death releases silently without notifying or blocking swaps. */
+    @Test fun releasingBindEndsSilentlyOnDisconnectOrBindingDeath() {
+        var revoked = 0
+        assertTrue(EngineBindings.bind(context, EngineBindings.Engine.POLISH, owner, 0) { revoked++ })
+        EngineBindings.unbind(owner)
+        EngineBindings.unbind(owner)
+        assertNull("still releasing before first callback", EngineBindings.revokeAll { it.run() })
+
+        context.bound.single().onServiceDisconnected(null)
+        assertEquals("released on disconnect", context.bound, context.unbound)
+        assertEquals("no callback delivered after unbind", emptyList<String>(), owner.events)
+        assertEquals("no spurious onRevoked after unbind", 0, revoked)
+        assertNotNull("swap unblocked after release", EngineBindings.revokeAll { it.run() })
+
+        assertTrue(EngineBindings.bind(context, EngineBindings.Engine.SPEECH, owner, 0) { revoked++ })
+        EngineBindings.unbind(owner)
+        context.bound.last().onBindingDied(null)
+        assertEquals("released on binding died", context.bound, context.unbound)
+        assertEquals("no terminal callback delivered after unbind", emptyList<String>(), owner.events)
+        assertEquals(0, revoked)
+        assertNotNull(EngineBindings.revokeAll { it.run() })
+    }
 }

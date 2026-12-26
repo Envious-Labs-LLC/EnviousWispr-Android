@@ -102,7 +102,11 @@ internal fun CloudRungs(
         ) {
             Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Self-hosted · ${hostOf(settings.endpoint)}", style = MaterialTheme.typography.titleSmall)
-                Text("Text is sent to your server.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    Provider.SELF_HOSTED_POLISH.disclosure().summary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 OutlinedButton(
                     // The self-hosted card is only drawn when self-hosted is the SELECTED provider, so it
                     // names itself rather than reading `settings.provider` a second time.
@@ -144,9 +148,24 @@ internal fun CloudRungs(
         if (keyWriteCompleted > 0) apiKey = ""
     }
 
+    // Shown once above both FIELD and CONNECTED so the user reads what leaves this phone before
+    // tapping Check (which auto-saves on success) or picking a model on another stored-key tile.
+    Text(
+        displayed.disclosure().summary,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+
     when (PolishLadder.keyRung(displayed, settings)) {
         KeyRung.FIELD -> {
-            RungHeader("3 · YOUR ${name.uppercase()} KEY", error = failed)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                RungHeader("3 · YOUR ${name.uppercase()} KEY", error = failed)
+                Text(
+                    "When an accepted key and a model are saved, cloud polish turns on.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             val pill = PolishLadder.keyPill(draftBlank = apiKey.isBlank(), checking = checking, failed = failed)
             val emptyListing = draftListing?.phase == ProviderDiscoveryUiState.Phase.LISTED && draftListing.models.isEmpty()
             val hint = when {
@@ -337,7 +356,7 @@ private fun ModelRung(
     if (discovery?.usedStoredKey == true && discovery.phase == ProviderDiscoveryUiState.Phase.FAILED && discovery.line != null) ErrorLine(discovery.line)
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
         Text(
-            "C cost · S speed · A accuracy. ${provider.disclosure().summary}",
+            "C cost · S speed · A accuracy.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f),
         )
         TextButton(onClick = onRefresh, enabled = !saving && !refreshing) { Text(if (refreshing) "Refreshing" else "Refresh") }

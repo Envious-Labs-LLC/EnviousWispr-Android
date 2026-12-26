@@ -1,6 +1,7 @@
 # Submitted Play Console declarations
 
-Saved/submitted October12,2026. These are current submitted answers, not Google approval.
+Saved and submitted October 12, 2026. Google approved them with the worldwide release (Publishing overview
+read "Last published on October 18, 2026"), and they remain the current answers.
 [Release status](../maintenance.md) owns availability. Recheck actual form fields and candidate
 permissions before changing declarations.
 
@@ -38,7 +39,7 @@ The live form used task choices and video links, not the old prose-description f
 
 The same reviewed video serves the accessibility and three foreground-service slots:
 https://drive.google.com/file/d/1vOOgHWrk_xMO8Cqq1LSvPGHOIqYl1UZE/view
-The file was replaced in place October12 with current disclosure/refusal/acceptance/native grant,
+The file was replaced in place October 12 with current disclosure/refusal/acceptance/native grant,
 recording/insertion and user-started download continuing after Home. It demonstrates the API features;
 it does not prove speech accuracy or hardware qualification. Do not reuse the old September video.
 
@@ -49,12 +50,13 @@ it does not prove speech accuracy or hardware qualification. Do not reuse the ol
 | App access | All functionality available without special access; no app account |
 | Ads | No |
 | Advertising ID | No; compiled bundle has no advertising-ID permission |
-| IARC | All Other App Types; questionnaire No answers; Everyone/PEGI3 result |
-| Target audience |18 and older; this is audience selection, not a claimed age gate |
+| IARC | All Other App Types; questionnaire No answers; Everyone/PEGI 3 result |
+| Target audience | 18 and older; this is audience selection, not a claimed age gate |
 | Government/financial/health | Not government; no financial features; not a health app |
 | Data Safety | [Current submitted table](../play-data-safety-answers.md) |
 | Device catalogue | [Actual filter and support scope](../device-support-decision.md) |
-| Countries | Worldwide,177 countries/regions plus rest of world |
+| Countries | Worldwide, 177 countries/regions plus rest of world |
 
 The founder accepted IARC and Device Catalog terms at action time. New binding agreements still need
-their own action-time confirmation. Do not infer that saved declarations have been approved.
+their own action-time confirmation. Do not infer that a later saved declaration change is approved until Publishing overview shows it
+published.

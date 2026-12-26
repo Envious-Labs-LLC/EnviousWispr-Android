@@ -9,14 +9,15 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 
 /**
- * One process's log lock (#378 D4): an `fcntl` file lock on `logs/<process>.lock`, honoured across the app's
- * five processes, taken only after an in-process mutex. The mutex is not decoration: a second overlapping
+ * One process's log lock (#378 D4): an `fcntl` file lock on `logs/<process>.lock`, honoured across every
+ * process in [LogFiles.PROCESSES], taken only after an in-process mutex. The mutex is not decoration: a second overlapping
  * `FileChannel` lock in the SAME process throws [OverlappingFileLockException] instead of waiting, and Linux
  * drops a process's record lock when ANY descriptor it holds on the file closes, so every holder in one
  * process must go through one channel and one mutex.
  *
  * Holders: the process's own [LogWriter] (every append batch, rotation and snapshot pin), and in main only,
- * the Detailed log Off barrier, which takes all five. Nothing else.
+ * the Detailed log Off barrier, which takes every process's lock, and the export fallback ([LogExport]), which
+ * takes an unconfirmed process's lock to copy its files. Nothing else.
  */
 internal class ProcessLogLock private constructor(private val file: File) {
     private val mutex = ReentrantLock()

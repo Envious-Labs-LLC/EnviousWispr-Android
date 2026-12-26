@@ -72,6 +72,8 @@ class LanguageNumberAndStyleTest {
             "Sie belegte Platz 12. 10.115 Zuschauer waren im Stadion.",
             "Bitte prüfe die PLZ. 10.115 Adressen sind noch offen.",
             "Die Kosten betragen je Postleitzahl 12.345 Euro.",
+            "Die Kosten betragen je Postleitzahl 12.345 Schweizer Franken.",
+            "Die Kosten betragen je Postleitzahl 12.345 US Dollar.",
             "Wir verwenden das Feld PLZ 10.115. Berlin ist der nächste Standort.",
         )
         for (text in unchanged) {

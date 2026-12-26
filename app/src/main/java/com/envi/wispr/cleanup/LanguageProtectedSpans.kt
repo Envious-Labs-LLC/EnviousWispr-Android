@@ -188,6 +188,8 @@ internal object LanguageProtectedSpans {
         )
     }
 
+    fun isCurrencyUnit(chunk: String): Boolean = core(chunk) in currencies
+
     fun isMeasurementOrCurrencyUnit(chunk: String): Boolean {
         val word = core(chunk)
         return word in units || word in currencies

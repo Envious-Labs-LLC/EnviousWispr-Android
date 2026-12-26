@@ -86,6 +86,11 @@ internal class LanguageNumberStylePass(val rules: LanguageNumberStyleRules) {
         val nextFirstCp = next.core.codePointAt(0)
         if (!Character.isUpperCase(nextFirstCp) || !Character.isLetter(nextFirstCp)) return false
         if (LanguageProtectedSpans.isMeasurementOrCurrencyUnit(chunks[index + 1].text)) return false
+        if (next.trailing.isEmpty() && chunks[index + 1].gapAfterIsHorizontal &&
+            index + 2 < chunks.size && LanguageProtectedSpans.isCurrencyUnit(chunks[index + 2].text)
+        ) {
+            return false
+        }
         if (index < 1 || !chunks[index - 1].gapAfterIsHorizontal) return false
         val prevWord = words[index - 1]
         val previous = LanguageNumberGrammar.fold(prevWord.core)

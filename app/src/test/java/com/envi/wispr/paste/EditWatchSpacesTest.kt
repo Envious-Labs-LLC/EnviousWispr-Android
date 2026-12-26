@@ -59,6 +59,6 @@ class EditWatchSpacesTest {
         assertTrue(noOp > 0)
         assertTrue(noOp < handler.indexOf("if (current.deciding) {"))
         assertTrue(noOp < handler.indexOf("++current.eventRevision"))
-        assertTrue(noOp < handler.indexOf("sourceSlot.tryAcquire("))
+        assertTrue(noOp < handler.indexOf("enqueueTextEvent("))
     }
 }

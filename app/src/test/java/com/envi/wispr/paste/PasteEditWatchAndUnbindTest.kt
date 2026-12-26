@@ -226,6 +226,39 @@ class PasteEditWatchAndUnbindTest {
     }
 
     @Test
+    fun wholeBufferRepeatedWordDeletionRevertsClaimedFixInsteadOfKeepingIt() {
+        // Codex R1 P2 regression: "Use Visprize WisprEyes." -> user corrects first name to
+        // "Use WisprEyes WisprEyes.", starts next dictation, then deletes the first copy in a
+        // whole-buffer editor -> "Use WisprEyes.". Prefix-first diff places the deletion after
+        // the claimed span, while suffix-first diff overlaps it; must fail closed (return null).
+        val dictated = "Use Visprize WisprEyes."
+        val before = "Use WisprEyes WisprEyes."
+        val after = "Use WisprEyes."
+        val claimed = claimedFix(dictated, before)
+        assertEquals(4, claimed.start)
+        assertEquals(13, claimed.end)
+
+        val wholeDelete = checkNotNull(TextChange.fromEvent(before, after, from = 0, added = after.length, removed = before.length))
+        assertNull(shiftPreservedFix(claimed, before, wholeDelete))
+
+        // Control: appending Take 2 at the end of a repeated-name sentence still preserves the fix
+        // because both leftmost and rightmost minimal diffs leave [4, 13) untouched at [4, 13).
+        val appended = "Use WisprEyes WisprEyes and go"
+        val wholeAppend = checkNotNull(TextChange.fromEvent(before, appended, from = 0, added = appended.length, removed = before.length))
+        val preserved = checkNotNull(shiftPreservedFix(claimed, before, wholeAppend))
+        assertEquals(4, preserved.start)
+        assertEquals(13, preserved.end)
+        assertEquals("WisprEyes", appended.substring(preserved.start, preserved.end))
+
+        // Ambiguous whole-buffer duplicate insertion shifting coordinates differently between left/right diffs fails closed.
+        val dupBefore = "WisprEyes WisprEyes."
+        val dupClaimed = claimedFix("Visprize WisprEyes.", dupBefore)
+        val dupAfter = "WisprEyes WisprEyes WisprEyes."
+        val wholeDupInsert = checkNotNull(TextChange.fromEvent(dupBefore, dupAfter, from = 0, added = dupAfter.length, removed = dupBefore.length))
+        assertNull(shiftPreservedFix(dupClaimed, dupBefore, wholeDupInsert))
+    }
+
+    @Test
     fun realEditsTouchingOrJoiningConfirmedFixStillRevertAfterNextTake() {
         val before = "Use WisprEyes."
         val claimed = claimedFix("Use Visprize.", before)
@@ -410,7 +443,8 @@ class PasteEditWatchAndUnbindTest {
         assertTrue(body("fun cancel(").contains("clearSlotWaiter()"))
         assertTrue(body("fun cancel(").contains("current.coalescedEvents.clear()"))
         assertTrue(body("fun onSelection(").contains("if (current.queuedEvents.isNotEmpty()) {"))
-        assertTrue(body("private fun readSource(").contains("val lease = acquiredLease ?: sourceSlot.promoteLegacy(this)"))
+        assertTrue(body("private fun readSource(").contains("val lease = sourceSlot.promoteLegacy(this)"))
+        assertTrue(body("fun onTextChanged(").contains("drainQueuedIfSlotFree(current)"))
 
         // PASTE-3b: guardFix invokes shiftPreservedFix ONLY when nextTake is true.
         val guard = body("private fun guardFix(")

@@ -252,10 +252,10 @@ class EditWatchKeepsWatchingTest {
         assertTrue(accept.contains("read.first != current.text -> \"before_text_mismatch beforeChars="))
         assertFalse(watch.contains("Rebased on the field"))
         assertFalse(watch.contains("bridgesMissedKeystrokes"))
-        // S26 build 358 (Gboard suggestion in WhatsApp): the second quick event waits for the first, bounded, in order.
+        // S26 build 358 (Gboard suggestion in WhatsApp): events wait in arrival order through one queue drain.
         val text = body(watch, "fun onTextChanged(")
         val queued = text.indexOf("if (!enqueueTextEvent(current, revision, snapshot)) { cancel(\"text_events_overflow\"); return }")
-        assertTrue(queued in text.indexOf("if (sourceReadInFlight || current.queuedEvents.isNotEmpty()) {") until text.indexOf("readSource(current, revision, snapshot, lease)"))
+        assertTrue(queued in 0 until text.indexOf("drainQueuedIfSlotFree(current)"))
         val next = body(watch, "private fun readNext(")
         assertTrue(next.contains("if (watch !== current || current.deciding) { current.queuedEvents.clear(); runDrained(current); return }"))
         assertTrue(next.contains("current.queuedEvents.removeFirstOrNull()"))

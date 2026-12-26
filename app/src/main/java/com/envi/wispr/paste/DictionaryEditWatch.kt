@@ -487,21 +487,11 @@ internal class DictionaryEditWatch(
         }
         val revision = ++current.eventRevision
         val snapshot = AccessibilityEvent(event)
-        if (sourceReadInFlight || current.queuedEvents.isNotEmpty()) {
-            // A keyboard suggestion replaces a word in two quick events: the second waits for the first, in order, instead
-            // of ending the watch (S26 build 358: Gboard in WhatsApp). Under a burst while a read stalls, adjacent
-            // single-word/backspace steps coalesce before failing closed on overflow.
-            if (!enqueueTextEvent(current, revision, snapshot)) { cancel("text_events_overflow"); return }
-            if (!sourceReadInFlight) awaitSourceSlot(current)
-            return
-        }
-        val lease = sourceSlot.tryAcquire(this)
-        if (lease == null) {
-            if (!enqueueTextEvent(current, revision, snapshot)) { cancel("text_events_overflow"); return }
-            awaitSourceSlot(current)
-            return
-        }
-        readSource(current, revision, snapshot, lease)
+        // A keyboard suggestion replaces a word in two quick events: events wait in arrival order instead of
+        // ending the watch (S26 build 358: Gboard in WhatsApp). Under a burst while a read stalls, adjacent
+        // single-word/backspace steps coalesce before failing closed on overflow.
+        if (!enqueueTextEvent(current, revision, snapshot)) { cancel("text_events_overflow"); return }
+        drainQueuedIfSlotFree(current)
     }
 
     /** Main only: queues one text event, compacting an adjacent same-word/backspace burst before overflowing. */
@@ -579,13 +569,8 @@ internal class DictionaryEditWatch(
     }
 
     /** Main only, holding [sourceSlot]: resolves one text event's source off main, then hands the answer back to main. */
-    private fun readSource(
-        current: Observation,
-        revision: Int,
-        snapshot: AccessibilityEvent,
-        acquiredLease: SourceSlot.Lease? = null,
-    ) {
-        val lease = acquiredLease ?: sourceSlot.promoteLegacy(this)
+    private fun readSource(current: Observation, revision: Int, snapshot: AccessibilityEvent) {
+        val lease = sourceSlot.promoteLegacy(this)
         val coalesced = current.coalescedEvents.remove(revision)
         sourceReadInFlight = true
         // One answer per read (r17 #1): on main, only this read's lease and the in-flight flag are released together
@@ -1264,6 +1249,7 @@ internal class DictionaryEditWatch(
         current.clearSeen.complete(Unit)
         current.text = ""
         current.queuedEvents.clear()
+        current.coalescedEvents.clear()
         extendDeadline(current, SystemClock.uptimeMillis() + CONFIRMED_HOLD_MS, capped = false)
         note(current, "Finishing: trigger=$SEND via=$via evidence=strong claim=$claim")
         current.job = onFinished(FinishedClaim(candidate, current.takeId, strong = true,
@@ -1749,15 +1735,32 @@ internal fun shiftPreservedFix(
     before: String,
     change: TextChange,
 ): FinishedEditCandidate? {
-    val effective = if (change.start == 0 && change.end == before.length) {
-        TextChange.between(before, change.after)
-    } else {
-        change
+    fun shiftRange(effective: TextChange): Pair<Int, Int>? {
+        if (effective.touches(claimed.start, claimed.end)) return null
+        val shift = if (effective.end <= claimed.start) effective.delta else 0
+        return (claimed.start + shift) to (claimed.end + shift)
     }
-    if (effective.touches(claimed.start, claimed.end)) return null
-    val shift = if (effective.end <= claimed.start) effective.delta else 0
-    val start = claimed.start + shift
-    val end = claimed.end + shift
+    val (start, end) = if (change.start == 0 && change.end == before.length) {
+        // Whole-buffer replacements can be ambiguous around repeated words (e.g. deleting the first
+        // copy of "WisprEyes WisprEyes"): require both prefix-first (rightmost) and suffix-first
+        // (leftmost) minimal diffs to leave the claimed span untouched and map it identically.
+        val rightmost = shiftRange(TextChange.between(before, change.after)) ?: return null
+        val suffix = before.commonSuffixWith(change.after).length
+        val prefix = before.substring(0, before.length - suffix)
+            .commonPrefixWith(change.after.substring(0, change.after.length - suffix)).length
+        val leftChange = TextChange.fromEvent(
+            before,
+            change.after,
+            prefix,
+            added = change.after.length - suffix - prefix,
+            removed = before.length - suffix - prefix,
+        ) ?: return null
+        val leftmost = shiftRange(leftChange) ?: return null
+        if (leftmost != rightmost) return null
+        rightmost
+    } else {
+        shiftRange(change) ?: return null
+    }
     if (start < 0 || end > change.after.length) return null
     if (change.after.substring(start, end) != claimed.replacement) return null
     if (start > 0 && FinishedEditCandidate.wordPart(change.after[start - 1])) return null

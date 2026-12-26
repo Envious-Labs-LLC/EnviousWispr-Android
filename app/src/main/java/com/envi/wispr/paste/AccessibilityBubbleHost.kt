@@ -231,7 +231,7 @@ internal class AccessibilityBubbleHost(
     fun discoverOnInputStart(packageName: String?) {
         if (recordingOverlay == null || !OwnFieldAdmission.searches(service.packageName, packageName)) return
         if (discoveryWindowId != null && discoveryAttempt > 0) cancelDiscoveryRetries()
-        DebugLogger.debug(TAG, "Bubble discovery trigger=input package=$packageName")
+        DebugLogger.debug(TAG) { "Bubble discovery trigger=input package=$packageName" }
         discoverFieldWithRetry()
     }
 

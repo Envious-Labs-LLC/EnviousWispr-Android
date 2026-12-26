@@ -375,22 +375,27 @@ internal class AccessibilityInsertionRunner(
 
     private fun logOutcome(pending: PendingInsertion, outcome: InsertionOutcomeLine.Outcome, target: String?) {
         val attempt = pending.attempt
-        // #378: the take id travels to the local log file as a field; logcat's line is unchanged.
-        DebugLogger.log(
-            TAG,
-            InsertionOutcomeLine.format(
-                api = Build.VERSION.SDK_INT,
-                route = attempt.route,
-                written = attempt.written,
-                returned = attempt.returned,
-                evidence = attempt.evidence,
-                outcome = outcome,
-                attempts = attempt.attempts,
-                elapsedMs = SystemClock.elapsedRealtime() - pending.startedAtMs,
-                overrun = attempt.overrun,
-                targetPackage = target,
-            ),
-            pending.takeId,
+        val elapsedMs = SystemClock.elapsedRealtime() - pending.startedAtMs
+        fun formatLine(includeTargetPackage: Boolean) = InsertionOutcomeLine.format(
+            api = Build.VERSION.SDK_INT,
+            route = attempt.route,
+            written = attempt.written,
+            returned = attempt.returned,
+            evidence = attempt.evidence,
+            outcome = outcome,
+            attempts = attempt.attempts,
+            elapsedMs = elapsedMs,
+            overrun = attempt.overrun,
+            targetPackage = target,
+            includeTargetPackage = includeTargetPackage,
+        )
+        // #378: the take id travels to the local log file as a field; debug logcat and Detailed local logs
+        // keep the target package while release logcat redacts it.
+        DebugLogger.logWithLocalDetail(
+            tag = TAG,
+            takeId = pending.takeId,
+            releaseLogcatMessage = { formatLine(includeTargetPackage = false) },
+            detailedMessage = { formatLine(includeTargetPackage = true) },
         )
     }
 

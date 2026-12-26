@@ -149,6 +149,22 @@ BUNDLED = [
         ),
         "evidence": "The licence file beside each dictionary in the source above, directory Resources/Casing/Licenses.",
     },
+    {
+        "name": "Google libphonenumber",
+        "version": "v9.0.40",
+        "license": "Apache License 2.0",
+        "source": "https://github.com/google/libphonenumber",
+        "note": (
+            "The file app/src/main/assets/cleanup/phone-number-metadata.json (phone-number metadata derived "
+            "from Google libphonenumber v9.0.40 through PhoneNumberKit 5.0.11, unchanged). Guides phone-number "
+            "formatting in deterministic cleanup."
+        ),
+        "evidence": (
+            "Licence read from app/src/main/assets/cleanup/libphonenumber-LICENSE.txt (SHA-256 prefix "
+            "a4cf7d3f606f75a5); metadata SHA-256 prefix 76d69e03de3b98f8. The pinned libphonenumber "
+            "distribution carries no NOTICE file."
+        ),
+    },
 ]
 
 # One canonical Apache-2.0 copy discharges every Apache component, which is what that licence asks

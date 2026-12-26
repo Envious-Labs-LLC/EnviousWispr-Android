@@ -241,9 +241,14 @@ class ThirdPartyNoticesTest {
         // These ship inside the APK without a Maven coordinate, so nothing in the dependency listing can
         // account for them and only a named entry can. ONNX Runtime has been a Maven dependency since #374.
         val text = rootFile.readText()
-        listOf("onnx-asr audio front end", "llama.cpp", "MNN").forEach { component ->
+        listOf("onnx-asr audio front end", "llama.cpp", "MNN", "Google libphonenumber").forEach { component ->
             assertTrue("the root notices must name $component", text.contains(component))
         }
+        val libphonenumberBlock = text.split("\n\n").single { block ->
+            block.lineSequence().any { it.trim() == "Google libphonenumber" }
+        }
+        assertTrue("Google libphonenumber must pin v9.0.40", libphonenumberBlock.contains("Version: v9.0.40"))
+        assertTrue("Google libphonenumber must declare Apache License 2.0", libphonenumberBlock.contains("License: Apache License 2.0"))
         assertTrue(
             "the root notices must pin llama.cpp at the commit this checkout builds",
             text.contains(SUBMODULE_LLAMA_CPP),

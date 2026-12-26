@@ -442,11 +442,10 @@ internal class EditorTargetTracker(
             clearTarget()
             lastTarget = snapshot
             notifyObservedField()
-            DebugLogger.debug(
-                TAG,
+            DebugLogger.debug(TAG) {
                 "Remembered editable target package=${snapshot.packageName} " +
-                    "window=${snapshot.windowId} class=${source.className}",
-            )
+                    "window=${snapshot.windowId} class=${source.className}"
+            }
             adoptRefocus(snapshot)
             return true
         } finally {
@@ -613,7 +612,11 @@ internal class EditorTargetTracker(
             late = role == "refocused",
         )
         editorProbesLogged.clear()
-        DebugLogger.log(TAG, "Pinned $role editor package=${target.packageName} window=${target.windowId}")
+        DebugLogger.logWithLocalDetail(
+            tag = TAG,
+            releaseLogcatMessage = { "Pinned $role editor window=${target.windowId}" },
+            detailedMessage = { "Pinned $role editor package=${target.packageName} window=${target.windowId}" },
+        )
         return DictationTargetPin.PINNED
     }
 

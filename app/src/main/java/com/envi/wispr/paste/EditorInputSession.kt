@@ -101,7 +101,9 @@ internal class EditorInputSession(service: AccessibilityService) : InputMethod(s
             val initial = attribute.getInitialSurroundingText(RECONNECT_TEXT_CHARS, RECONNECT_TEXT_CHARS, 0)
             (initial?.offset ?: -1) to initial?.text?.toString()
         }
-        DebugLogger.debug(TAG, "Input started on the pipe: package=${attribute.packageName} restarting=$restarting generation=$generation")
+        DebugLogger.debug(TAG) {
+            "Input started on the pipe: package=${attribute.packageName} restarting=$restarting generation=$generation"
+        }
         inputStarted(attribute.packageName)
     }
 

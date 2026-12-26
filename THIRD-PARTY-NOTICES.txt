@@ -65,6 +65,15 @@ Word lists for 12 languages
   Read from: The licence file beside each dictionary in the source above, directory Resources/Casing/Licenses.
 --------------------------------------------------------------------------------
 
+--------------------------------------------------------------------------------
+Google libphonenumber
+  Version: v9.0.40
+  License: Apache License 2.0
+  Source:  https://github.com/google/libphonenumber
+  Note:    The file app/src/main/assets/cleanup/phone-number-metadata.json (phone-number metadata derived from Google libphonenumber v9.0.40 through PhoneNumberKit 5.0.11, unchanged). Guides phone-number formatting in deterministic cleanup.
+  Read from: Licence read from app/src/main/assets/cleanup/libphonenumber-LICENSE.txt (SHA-256 prefix a4cf7d3f606f75a5); metadata SHA-256 prefix 76d69e03de3b98f8. The pinned libphonenumber distribution carries no NOTICE file.
+--------------------------------------------------------------------------------
+
 
 PART 2 - MAVEN DEPENDENCIES ON THE RELEASE RUNTIME CLASSPATH
 ===========================================================

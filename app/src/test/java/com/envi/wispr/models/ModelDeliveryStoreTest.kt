@@ -1325,6 +1325,39 @@ class ModelDeliveryStoreTest {
             outside.deleteRecursively()
         }
     }
+
+    /**
+     * Product Outcome (F-06 / Code Review R1 P2): after a download completes into `STAGED` (removing
+     * `.staging-revision` and writing `.verified-receipt`), `stagedBytes` reports the full expected byte count
+     * rather than `0L` so pausing a staged download shows `"667.8 MB of 667.8 MB"` instead of `"0 KB of 667.8 MB"`.
+     * REVERT: remove the `directoryStamp(staging, model) != null` check in `ModelDeliveryStore.stagedBytes`.
+     */
+    @Test fun stagedBytesReportsFullExpectedBytesForVerifiedStagedDownloadAfterRevisionStampRemoval() {
+        val payload = ByteArray(64 * 1024) { (it % 239).toByte() }
+        val model = descriptor(payload, R2)
+        val root = Files.createTempDirectory("f6-staged-bytes").toFile()
+        try {
+            val store = ModelDeliveryStore(root)
+            val staged = store.download(
+                model,
+                ModelTransport { _, _ -> TransportResponse(ByteArrayInputStream(payload), false) },
+                admission = { null },
+            )
+            assertEquals(DownloadState.STAGED, staged.state)
+            assertFalse("STAGED removes .staging-revision", java.io.File(root, ".demo.download/.staging-revision").exists())
+            assertTrue("STAGED writes .verified-receipt", java.io.File(root, ".demo.download/.verified-receipt").isFile)
+            assertEquals(
+                "pausing a STAGED download must report full staged bytes, not 0",
+                payload.size.toLong(),
+                store.stagedBytes(model),
+            )
+            // Corrupting the receipt drops stagedBytes back to 0L (never trusts a mismatched staged receipt).
+            java.io.File(root, ".demo.download/.verified-receipt").writeText("wrong-revision")
+            assertEquals(0L, store.stagedBytes(model))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
 }
 
 /** Pinned revisions in the shape the manifest requires (#284): full 40-character commit hashes. */

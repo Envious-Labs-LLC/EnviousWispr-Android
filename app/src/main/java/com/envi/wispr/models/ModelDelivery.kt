@@ -97,6 +97,10 @@ internal class ModelDeliveryStore(
     fun stagedBytes(model: ModelDescriptor): Long = runCatching {
         if (!model.isAvailable) return@runCatching 0L
         val staging = File(root, ".${model.id}.download")
+        // A complete STAGED download replaces STAGING_REVISION with RECEIPT before waiting for idle admission.
+        if (directoryStamp(staging, model) != null) {
+            return@runCatching model.files.sumOf { it.expectedBytes }
+        }
         if (File(staging, STAGING_REVISION).readText() != model.pinnedRevision) return@runCatching 0L
         model.files.sumOf { entry ->
             val verifiedPart = File(staging, entry.name)

@@ -4,7 +4,6 @@ import java.io.ByteArrayInputStream
 import java.io.File
 import java.nio.file.Files
 import java.security.MessageDigest
-import java.util.UUID
 import kotlin.reflect.full.declaredMemberFunctions
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -394,33 +393,6 @@ class ModelDeliveryWorkerTest {
     }
 
     /**
-     * Product Outcome (F-06): `applyExplicitCancelNotification` posts `CANCELLED` when cancelling an active
-     * transfer (`activeWorkId != null`) and clears `statusId` when cancelling a paused card (`activeWorkId == null`).
-     * REVERT: route active cancel to `clearStatus` or post `CANCELLED` when cancelling a paused card.
-     */
-    @Test fun explicitCancelNotificationHelperBranchesOnActiveVsPausedTransfer() {
-        val workId = UUID.randomUUID()
-        val posted = mutableListOf<UUID>()
-        var cleared = 0
-
-        applyExplicitCancelNotification(
-            activeWorkId = workId,
-            postCancelled = { posted += it },
-            clearStatus = { cleared++ },
-        )
-        assertEquals(listOf(workId), posted)
-        assertEquals(0, cleared)
-
-        applyExplicitCancelNotification(
-            activeWorkId = null,
-            postCancelled = { posted += it },
-            clearStatus = { cleared++ },
-        )
-        assertEquals(listOf(workId), posted)
-        assertEquals(1, cleared)
-    }
-
-    /**
      * Product Outcome (F-09): two concurrent `runDeliveryPreflightAndTransfer` runs sharing a coroutine `Mutex`
      * on tight storage (~950 MiB free with ~668 MiB + ~484 MiB scaled to MiB-equivalent headroom) let Model 1
      * finish cleanly to `READY` while Model 2 fails `InsufficientStorage` with 0 transport opens and 0 bytes
@@ -680,11 +652,10 @@ class ModelDeliveryWorkerTest {
                 .substringBefore("manager.enqueueUniqueWork(")
                 .contains("ModelDeliveryNotification.clearStatus(context, model)"),
         )
+        val cancelBody = worker.substringAfter("internal suspend fun cancel(").substringBefore("internal suspend fun pause(")
         assertTrue(
-            "cancel() must own explicit Cancelled notification posting via applyExplicitCancelNotification",
-            worker.substringAfter("internal suspend fun cancel(")
-                .substringBefore("internal suspend fun pause(")
-                .contains("applyExplicitCancelNotification("),
+            "cancel() must post CANCELLED when cancelling an active transfer and clearStatus when cancelling a paused card",
+            cancelBody.contains("if (activeId != null) {\n                    ModelDeliveryNotification.notify(context, model, 0L, 0L, DownloadState.CANCELLED, workId = activeId)\n                } else {\n                    ModelDeliveryNotification.clearStatus(context, model)\n                }"),
         )
         assertFalse(
             "legacy clearPaused/notifyPaused helpers must be completely retired",

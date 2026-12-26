@@ -810,17 +810,13 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
                 manager.cancelUniqueWork(downloadWorkName(model)).result.get()
                 manager.cancelUniqueWork(adoptionWorkName(model)).result.get()
                 localPolishModel(model)?.let { ProviderConfigurationRepository(context).cancelLocalPolishDownload(it) }
-                val total = model.files.sumOf { it.expectedBytes }
-                val staged = ModelDeliveryStore(root).stagedBytes(model).coerceAtMost(total)
                 // Post Cancelled directly after WorkManager accepts cancellation of an active transfer (works even while
                 // blocked in InputStream.read); clear statusId when Cancel was tapped on a Paused card (F-06).
-                applyExplicitCancelNotification(
-                    activeWorkId = activeId,
-                    postCancelled = { cancelledWorkId ->
-                        ModelDeliveryNotification.notify(context, model, staged, total, DownloadState.CANCELLED, workId = cancelledWorkId)
-                    },
-                    clearStatus = { ModelDeliveryNotification.clearStatus(context, model) },
-                )
+                if (activeId != null) {
+                    ModelDeliveryNotification.notify(context, model, 0L, 0L, DownloadState.CANCELLED, workId = activeId)
+                } else {
+                    ModelDeliveryNotification.clearStatus(context, model)
+                }
             }
         }
 
@@ -891,41 +887,26 @@ internal fun terminalNotificationFor(
     controlState: ModelDeliveryControlState,
 ): TerminalNotification? = when (result.state) {
     DownloadState.READY -> TerminalNotification(DownloadState.READY, totalBytes, totalBytes)
-    DownloadState.PAUSED -> when (controlState) {
-        ModelDeliveryControlState.PAUSED -> TerminalNotification(DownloadState.PAUSED, reportedBytes, totalBytes)
-        ModelDeliveryControlState.ACTIVE, ModelDeliveryControlState.CANCELLED -> null
-    }
-    DownloadState.CANCELLED -> when (controlState) {
-        // A Pause that landed as a WorkManager cancellation keeps its paused card and Resume (review r6 #5).
-        ModelDeliveryControlState.PAUSED -> TerminalNotification(DownloadState.PAUSED, reportedBytes, totalBytes)
-        ModelDeliveryControlState.ACTIVE, ModelDeliveryControlState.CANCELLED -> null
-    }
-    DownloadState.REPAIR_NEEDED -> when (controlState) {
-        ModelDeliveryControlState.ACTIVE -> TerminalNotification(DownloadState.REPAIR_NEEDED, reportedBytes, totalBytes, result.message)
-        ModelDeliveryControlState.PAUSED -> TerminalNotification(DownloadState.PAUSED, reportedBytes, totalBytes)
-        ModelDeliveryControlState.CANCELLED -> null
-    }
-    DownloadState.FAILED -> when (controlState) {
-        ModelDeliveryControlState.ACTIVE -> {
-            val message = if (result.reason == DeliveryFailureReason.DISK_FULL) {
-                "Not enough storage for ${model.displayName}"
-            } else {
-                result.message
-            }
-            TerminalNotification(DownloadState.FAILED, reportedBytes, totalBytes, message)
-        }
-        ModelDeliveryControlState.PAUSED -> TerminalNotification(DownloadState.PAUSED, reportedBytes, totalBytes)
-        ModelDeliveryControlState.CANCELLED -> null
-    }
     DownloadState.DOWNLOADING, DownloadState.VERIFYING, DownloadState.STAGED -> null
-}
-
-internal fun applyExplicitCancelNotification(
-    activeWorkId: java.util.UUID?,
-    postCancelled: (java.util.UUID) -> Unit,
-    clearStatus: () -> Unit,
-) {
-    if (activeWorkId != null) postCancelled(activeWorkId) else clearStatus()
+    DownloadState.PAUSED, DownloadState.CANCELLED, DownloadState.REPAIR_NEEDED, DownloadState.FAILED -> when (controlState) {
+        // Any worker exit while PAUSED keeps the paused card and Resume (review r6 #5).
+        ModelDeliveryControlState.PAUSED -> TerminalNotification(DownloadState.PAUSED, reportedBytes, totalBytes)
+        ModelDeliveryControlState.CANCELLED -> null
+        ModelDeliveryControlState.ACTIVE -> when (result.state) {
+            DownloadState.REPAIR_NEEDED ->
+                TerminalNotification(DownloadState.REPAIR_NEEDED, reportedBytes, totalBytes, result.message)
+            DownloadState.FAILED -> {
+                val message = if (result.reason == DeliveryFailureReason.DISK_FULL) {
+                    "Not enough storage for ${model.displayName}"
+                } else {
+                    result.message
+                }
+                TerminalNotification(DownloadState.FAILED, reportedBytes, totalBytes, message)
+            }
+            DownloadState.PAUSED, DownloadState.CANCELLED, DownloadState.READY,
+            DownloadState.DOWNLOADING, DownloadState.VERIFYING, DownloadState.STAGED -> null
+        }
+    }
 }
 
 /**

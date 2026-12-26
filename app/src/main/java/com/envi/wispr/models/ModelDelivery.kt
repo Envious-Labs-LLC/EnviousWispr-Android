@@ -97,6 +97,10 @@ internal class ModelDeliveryStore(
     fun stagedBytes(model: ModelDescriptor): Long = runCatching {
         if (!model.isAvailable) return@runCatching 0L
         val staging = File(root, ".${model.id}.download")
+        // A complete STAGED download replaces STAGING_REVISION with RECEIPT before waiting for idle admission.
+        if (directoryStamp(staging, model) != null) {
+            return@runCatching model.files.sumOf { it.expectedBytes }
+        }
         if (File(staging, STAGING_REVISION).readText() != model.pinnedRevision) return@runCatching 0L
         model.files.sumOf { entry ->
             val verifiedPart = File(staging, entry.name)
@@ -230,6 +234,11 @@ internal class ModelDeliveryStore(
     /** Removes failed-download quarantines for [model] under the model lock without touching final or staging. */
     fun reclaimQuarantines(model: ModelDescriptor): Boolean = synchronized(lock(model)) {
         cleanupQuarantines(model)
+    }
+
+    /** Removes a prior legacy-adoption scratch folder for [model] under the model lock before retrying a copy. */
+    fun reclaimAdoptionStaging(model: ModelDescriptor): Boolean = synchronized(lock(model)) {
+        ModelTree.delete(File(root, ".${model.id}.adopt"))
     }
 
     private fun reconcileLocked(model: ModelDescriptor, admitFinished: Boolean): Boolean {
@@ -474,10 +483,22 @@ internal class ModelDeliveryStore(
             if (control.isStopped()) return DownloadStatus(DownloadState.STAGED, total, total)
             admitStaged(model, staging, stagedFilesHashed = true, admission)
         } catch (e: IOException) {
-            // Transport and storage interruptions keep the .part file for a later range resume. The
+            val reason = DeliveryFailureReason.of(e)
+            if (reason == DeliveryFailureReason.DISK_FULL) {
+                // Mid-transfer ENOSPC: delete .part files immediately so storage is not left pinned at 0 bytes free (F-09).
+                cleanupPartialsOnDiskFull(model, staging, verifiedBytes)
+                return DownloadStatus(
+                    DownloadState.FAILED,
+                    verifiedBytes,
+                    total,
+                    message = "not enough storage",
+                    reason = DeliveryFailureReason.DISK_FULL,
+                )
+            }
+            // Transport and non-storage interruptions keep the .part file for a later range resume. The
             // reason is read off the exception, which was typed where the cause was decided (#176).
             val partialBytes = activePartial?.takeIf { Files.isRegularFile(it.toPath(), LinkOption.NOFOLLOW_LINKS) }?.length() ?: 0L
-            DownloadStatus(DownloadState.FAILED, verifiedBytes + partialBytes, total, message = "model download interrupted", reason = DeliveryFailureReason.of(e))
+            DownloadStatus(DownloadState.FAILED, verifiedBytes + partialBytes, total, message = "model download interrupted", reason = reason)
         }
     }
 
@@ -647,6 +668,17 @@ internal class ModelDeliveryStore(
         } catch (_: IOException) {
             ModelTree.delete(staging)
             DownloadStatus(DownloadState.FAILED, message = "legacy model adoption failed")
+        }
+    }
+
+    private fun cleanupPartialsOnDiskFull(model: ModelDescriptor, staging: File, verifiedBytes: Long) {
+        verifiedStaging.remove(model.id)
+        if (verifiedBytes == 0L) {
+            ModelTree.delete(staging)
+        } else {
+            model.files.forEach { entry ->
+                ModelTree.delete(File(staging, entry.name + ".part"))
+            }
         }
     }
 

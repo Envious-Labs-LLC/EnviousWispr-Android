@@ -5,7 +5,11 @@ import java.io.File
 import java.nio.file.Files
 import java.security.MessageDigest
 import kotlin.reflect.full.declaredMemberFunctions
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -322,6 +326,340 @@ class ModelDeliveryWorkerTest {
         assertTrue(
             "TranscriptionScreen Pause must dispatch through ModelDeliveryWorker.launch",
             screen.contains("ModelUiAction.PAUSE, ModelUiAction.CANCEL -> ModelDeliveryWorker.launch { ModelDeliveryWorker.pause(context, model) }"),
+        )
+    }
+
+    // ---- F-06 & F-09: terminal notification matrix, explicit cancel, mutex serialization, adoption scratch reclaim
+
+    /**
+     * Product Outcome (F-06): exhaustive `(DownloadState x ModelDeliveryControlState)` worker-exit notification
+     * plan covers `READY`, `PAUSED`, `FAILED`, `DISK_FULL` (`"Not enough storage for ..."`), and `REPAIR_NEEDED`,
+     * never posts `CANCELLED` from worker exit (explicit Cancel is owned by `ModelDeliveryWorker.cancel`, while
+     * WorkManager stops and Remove leave no Cancelled card), and suppresses stale `PAUSED` after Resume.
+     * REVERT: post `CANCELLED` on worker exit or drop `DISK_FULL` notification copy.
+     */
+    @Test fun terminalNotificationPlanCoversAllOutcomesDiskFullAndDeletesWorkerExitCancel() {
+        val model = ModelManifest.parakeet
+        val total = 667_834_754L
+        val partial = 120_000_000L
+
+        // READY always posts READY at totalBytes.
+        assertEquals(
+            TerminalNotification(DownloadState.READY, total, total),
+            terminalNotificationFor(model, DownloadStatus(DownloadState.READY, total, total), total, total, ModelDeliveryControlState.ACTIVE),
+        )
+
+        // PAUSED posts only while control is still PAUSED (never after user resumed or cancelled).
+        assertEquals(
+            TerminalNotification(DownloadState.PAUSED, partial, total),
+            terminalNotificationFor(model, DownloadStatus(DownloadState.PAUSED, partial, total), partial, total, ModelDeliveryControlState.PAUSED),
+        )
+        assertNull(terminalNotificationFor(model, DownloadStatus(DownloadState.PAUSED, partial, total), partial, total, ModelDeliveryControlState.ACTIVE))
+        assertNull(terminalNotificationFor(model, DownloadStatus(DownloadState.PAUSED, partial, total), partial, total, ModelDeliveryControlState.CANCELLED))
+
+        // Worker-exit CANCELLED posts PAUSED when Pause landed as cancellation (review r6 #5), and NEVER posts CANCELLED.
+        assertEquals(
+            TerminalNotification(DownloadState.PAUSED, partial, total),
+            terminalNotificationFor(model, DownloadStatus(DownloadState.CANCELLED, partial, total, reason = DeliveryFailureReason.CANCELLED), partial, total, ModelDeliveryControlState.PAUSED),
+        )
+        assertNull(
+            "WorkManager constraint/Doze stop while ACTIVE must never post a false Cancelled card",
+            terminalNotificationFor(model, DownloadStatus(DownloadState.CANCELLED, partial, total, reason = DeliveryFailureReason.CANCELLED), partial, total, ModelDeliveryControlState.ACTIVE),
+        )
+        assertNull(
+            "explicit Cancelled cards are owned by cancel(), never worker exit",
+            terminalNotificationFor(model, DownloadStatus(DownloadState.CANCELLED, partial, total, reason = DeliveryFailureReason.CANCELLED), partial, total, ModelDeliveryControlState.CANCELLED),
+        )
+
+        // REPAIR_NEEDED and FAILED (including DISK_FULL).
+        assertEquals(
+            TerminalNotification(DownloadState.REPAIR_NEEDED, partial, total, "model integrity check failed"),
+            terminalNotificationFor(model, DownloadStatus(DownloadState.REPAIR_NEEDED, partial, total, "model integrity check failed", DeliveryFailureReason.INTEGRITY_MISMATCH), partial, total, ModelDeliveryControlState.ACTIVE),
+        )
+        assertEquals(
+            TerminalNotification(DownloadState.FAILED, partial, total, "Not enough storage for Parakeet Ultra"),
+            terminalNotificationFor(model, DownloadStatus(DownloadState.FAILED, partial, total, "not enough storage", DeliveryFailureReason.DISK_FULL), partial, total, ModelDeliveryControlState.ACTIVE),
+        )
+        assertEquals(
+            TerminalNotification(DownloadState.FAILED, partial, total, "model download interrupted"),
+            terminalNotificationFor(model, DownloadStatus(DownloadState.FAILED, partial, total, "model download interrupted", DeliveryFailureReason.TRANSPORT), partial, total, ModelDeliveryControlState.ACTIVE),
+        )
+        assertEquals(
+            TerminalNotification(DownloadState.PAUSED, partial, total),
+            terminalNotificationFor(model, DownloadStatus(DownloadState.FAILED, partial, total, "model download interrupted", DeliveryFailureReason.TRANSPORT), partial, total, ModelDeliveryControlState.PAUSED),
+        )
+        assertNull(terminalNotificationFor(model, DownloadStatus(DownloadState.FAILED, partial, total, "model download interrupted", DeliveryFailureReason.TRANSPORT), partial, total, ModelDeliveryControlState.CANCELLED))
+        assertNull(terminalNotificationFor(model, DownloadStatus(DownloadState.STAGED, total, total), total, total, ModelDeliveryControlState.ACTIVE))
+    }
+
+    /**
+     * Product Outcome (F-09): two concurrent `runDeliveryPreflightAndTransfer` runs sharing a coroutine `Mutex`
+     * on tight storage (~950 MiB free with ~668 MiB + ~484 MiB scaled to MiB-equivalent headroom) let Model 1
+     * finish cleanly to `READY` while Model 2 fails `InsufficientStorage` with 0 transport opens and 0 bytes
+     * written; when Model 1 finishes into `STAGED` (waiting on idle admission), the `Mutex` is released BEFORE
+     * `waitUntilIdle` so Model 2 proceeds immediately; a paused waiter exits without opening transport.
+     * REVERT: drop `transferMutex.withLock` or hold `transferMutex` across `waitUntilIdle`.
+     */
+    @Test fun serializedTransferMutexPreventsTightDiskOvercommitAndReleasesBeforeStagedIdleWait() = runBlocking {
+        val payloadA = ByteArray(2 * 1024 * 1024) { 0x11 }
+        val payloadB = ByteArray(2 * 1024 * 1024) { 0x22 }
+        val modelA = descriptor(payloadA, R1).copy(id = "model-a", displayName = "Model A")
+        val modelB = descriptor(payloadB, R2).copy(id = "model-b", displayName = "Model B")
+        val root = Files.createTempDirectory("f9-mutex-tight").toFile()
+        try {
+            val store = ModelDeliveryStore(root)
+            val sharedMutex = Mutex()
+            // Total free capacity = 128 MiB headroom + 3 MiB: fits ONE 2 MiB model (leaving ~129 MiB free -> 1 MiB > headroom),
+            // NOT both (2 + 2 + 128 = 132 MiB > 131 MiB).
+            val capacityBytes = ModelDeliveryWorker.STORAGE_HEADROOM_BYTES + 3L * 1024L * 1024L
+            fun simulatedAvailableBytes(): Long = capacityBytes - ModelFootprint.bytesUnder(root)
+
+            val firstEnteredDownload = CompletableDeferred<Unit>()
+            val releaseFirst = CompletableDeferred<Unit>()
+            var transportOpensA = 0
+            var transportOpensB = 0
+
+            val jobA = async(Dispatchers.IO) {
+                runDeliveryPreflightAndTransfer(
+                    model = modelA,
+                    store = store,
+                    control = object : DownloadControl {},
+                    remainingEngineCacheBytes = 0L,
+                    availableBytes = ::simulatedAvailableBytes,
+                    beforeTransfer = {
+                        BeforeTransfer.Proceed(ModelTransport { _, _ ->
+                            transportOpensA++
+                            firstEnteredDownload.complete(Unit)
+                            runBlocking { releaseFirst.await() }
+                            TransportResponse(ByteArrayInputStream(payloadA), false)
+                        })
+                    },
+                    admission = { it() },
+                    waitUntilIdle = { it() },
+                    transferMutex = sharedMutex,
+                )
+            }
+            firstEnteredDownload.await()
+
+            // Launch B while A holds the transfer mutex: B must wait until A finishes and then see reduced live free space.
+            val jobB = async(Dispatchers.IO) {
+                runDeliveryPreflightAndTransfer(
+                    model = modelB,
+                    store = store,
+                    control = object : DownloadControl {},
+                    remainingEngineCacheBytes = 0L,
+                    availableBytes = ::simulatedAvailableBytes,
+                    beforeTransfer = {
+                        BeforeTransfer.Proceed(ModelTransport { _, _ ->
+                            transportOpensB++
+                            TransportResponse(ByteArrayInputStream(payloadB), false)
+                        })
+                    },
+                    admission = { it() },
+                    waitUntilIdle = { it() },
+                    transferMutex = sharedMutex,
+                )
+            }
+            releaseFirst.complete(Unit)
+
+            val outcomeA = jobA.await()
+            val outcomeB = jobB.await()
+            assertTrue("model A must succeed, got $outcomeA", outcomeA is DeliveryTransferOutcome.Finished && outcomeA.status.state == DownloadState.READY)
+            assertTrue("model B must fail preflight InsufficientStorage after A writes, got $outcomeB", outcomeB is DeliveryTransferOutcome.InsufficientStorage)
+            assertEquals(1, transportOpensA)
+            assertEquals("refused model B must never open transport", 0, transportOpensB)
+            assertFalse("refused model B must leave no staging directory", File(root, ".model-b.download").exists())
+            assertFalse("refused model B must leave no final directory", File(root, "model-b").exists())
+            assertTrue("free space remains strictly above 128 MiB headroom", simulatedAvailableBytes() >= ModelDeliveryWorker.STORAGE_HEADROOM_BYTES)
+
+            // Part 2: When Model C enters STAGED idle wait, transferMutex MUST be released before waitUntilIdle so Model D proceeds.
+            val modelC = descriptor(payloadA, R1).copy(id = "model-c", displayName = "Model C")
+            val modelD = descriptor(payloadB, R2).copy(id = "model-d", displayName = "Model D")
+            val stagedRoot = Files.createTempDirectory("f9-mutex-staged").toFile()
+            try {
+                val stagedStore = ModelDeliveryStore(stagedRoot)
+                val stagedMutex = Mutex()
+                val cInIdleWait = CompletableDeferred<Unit>()
+                val releaseCIdle = CompletableDeferred<Unit>()
+                var admitC = false
+
+                val jobC = async(Dispatchers.IO) {
+                    runDeliveryPreflightAndTransfer(
+                        model = modelC,
+                        store = stagedStore,
+                        control = object : DownloadControl {},
+                        remainingEngineCacheBytes = 0L,
+                        availableBytes = { 512L * 1024L * 1024L },
+                        beforeTransfer = {
+                            BeforeTransfer.Proceed(ModelTransport { _, _ -> TransportResponse(ByteArrayInputStream(payloadA), false) })
+                        },
+                        admission = { mutation -> if (admitC) mutation() else null },
+                        waitUntilIdle = { attempt ->
+                            cInIdleWait.complete(Unit)
+                            releaseCIdle.await()
+                            admitC = true
+                            attempt()
+                        },
+                        transferMutex = stagedMutex,
+                    )
+                }
+                cInIdleWait.await()
+
+                // While C is blocked in waitUntilIdle, D must acquire stagedMutex and finish READY immediately.
+                val outcomeD = runDeliveryPreflightAndTransfer(
+                    model = modelD,
+                    store = stagedStore,
+                    control = object : DownloadControl {},
+                    remainingEngineCacheBytes = 0L,
+                    availableBytes = { 512L * 1024L * 1024L },
+                    beforeTransfer = {
+                        BeforeTransfer.Proceed(ModelTransport { _, _ -> TransportResponse(ByteArrayInputStream(payloadB), false) })
+                    },
+                    admission = { it() },
+                    waitUntilIdle = { it() },
+                    transferMutex = stagedMutex,
+                )
+                assertTrue("D must complete while C is waiting in idle admission", outcomeD is DeliveryTransferOutcome.Finished && outcomeD.status.state == DownloadState.READY)
+
+                releaseCIdle.complete(Unit)
+                val outcomeC = jobC.await()
+                assertTrue("C must complete once idle admission opens", outcomeC is DeliveryTransferOutcome.Finished && outcomeC.status.state == DownloadState.READY)
+            } finally {
+                stagedRoot.deleteRecursively()
+            }
+
+            // Part 3: A paused waiter acquiring transferMutex exits PAUSED without opening transport.
+            val pausedWaiterMutex = Mutex()
+            var pausedOpens = 0
+            val pausedOutcome = runDeliveryPreflightAndTransfer(
+                model = modelB,
+                store = store,
+                control = object : DownloadControl { override fun isPaused() = true },
+                remainingEngineCacheBytes = 0L,
+                availableBytes = { 512L * 1024L * 1024L },
+                beforeTransfer = {
+                    BeforeTransfer.Proceed(ModelTransport { _, _ ->
+                        pausedOpens++
+                        error("paused waiter must not open transport")
+                    })
+                },
+                admission = { it() },
+                waitUntilIdle = { it() },
+                transferMutex = pausedWaiterMutex,
+            )
+            assertTrue(pausedOutcome is DeliveryTransferOutcome.Finished && pausedOutcome.status.state == DownloadState.PAUSED)
+            assertEquals(0, pausedOpens)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    /**
+     * Product Outcome (F-09 / Plan R2-1): on tight storage with room for ONE legacy adoption copy plus headroom,
+     * deferring the first admission leaves `.adopt` on disk; the retry reclaims `.adopt` under the model lock
+     * before measuring free space, releases the mutex before idle wait, and reaches `READY`.
+     * REVERT: skip `reclaimAdoptionStaging` before measuring free space in `runAdoptionWithStorageMutex`.
+     */
+    @Test fun tightStorageAdoptionReclaimsPriorAdoptScratchBeforeRetryAndReachesReady() = runBlocking {
+        val payload = ByteArray(2 * 1024 * 1024) { 0x33 }
+        val model = descriptor(payload, R1)
+        val root = Files.createTempDirectory("f9-adopt-root").toFile()
+        val legacy = Files.createTempDirectory("f9-adopt-legacy").toFile()
+        try {
+            File(legacy, "model.bin").writeBytes(payload)
+            val store = ModelDeliveryStore(root)
+            val adoptMutex = Mutex()
+            // Capacity fits ONE 2 MiB adoption copy + 128 MiB headroom + 512 KiB slack (NOT two copies!).
+            val capacityBytes = ModelDeliveryWorker.STORAGE_HEADROOM_BYTES + payload.size.toLong() + 512L * 1024L
+            fun simulatedAvailableBytes(): Long = capacityBytes - ModelFootprint.bytesUnder(root)
+
+            var attempts = 0
+            var mutexUnlockedBetweenAttempts = false
+            val result = runAdoptionWithStorageMutex(
+                model = model,
+                store = store,
+                legacy = legacy,
+                remainingEngineCacheBytes = 0L,
+                availableBytes = ::simulatedAvailableBytes,
+                admission = { mutation ->
+                    attempts++
+                    if (attempts == 1) null else mutation()
+                },
+                waitUntilIdle = { attempt ->
+                    var done: DownloadStatus? = null
+                    while (done == null) {
+                        done = attempt()
+                        if (done == null) {
+                            mutexUnlockedBetweenAttempts = !adoptMutex.isLocked
+                            assertTrue("prior .adopt scratch must exist after deferred first attempt", File(root, ".demo.adopt").isDirectory)
+                        }
+                    }
+                    done
+                },
+                transferMutex = adoptMutex,
+            )
+            assertTrue("mutex must be released before waiting for idle admission", mutexUnlockedBetweenAttempts)
+            assertEquals(DownloadState.READY, result?.state)
+            assertEquals(2, attempts)
+            assertTrue(store.isVerified(model))
+        } finally {
+            root.deleteRecursively()
+            legacy.deleteRecursively()
+        }
+    }
+
+    /**
+     * Drift Guard (F-06, F-09): verifies `ModelDeliveryWorker.kt` wires `InsufficientStorage` through
+     * `postTerminalNotification`, gates `onProgress` notifications on `isOngoing`, uses `clearForeground` on
+     * `RetryLater`, routes `KEY_ADOPT_ONLY` through `runAdoptionWithStorageMutex`, posts `CANCELLED` from `cancel()`
+     * (not worker exit), and clears `statusId` on `enterForeground`/`submit`/`enqueueRemove`.
+     * REVERT: drop `postTerminalNotification` on `InsufficientStorage`, remove `isOngoing` guard in `onProgress`,
+     * use `clear` in `RetryLater`, or bypass `runAdoptionWithStorageMutex` in `KEY_ADOPT_ONLY`.
+     */
+    @Test fun workerWiresInsufficientStorageNotifyOngoingProgressGateMutexAndCancelOwnership() {
+        val worker = File("src/main/java/com/envi/wispr/models/ModelDeliveryWorker.kt").readText()
+        assertTrue(
+            "InsufficientStorage must route through postTerminalNotification",
+            worker.substringAfter("is DeliveryTransferOutcome.InsufficientStorage ->")
+                .substringBefore("DeliveryTransferOutcome.CompleteSilently ->")
+                .contains("postTerminalNotification(model, status, transferOutcome.partialBytes, totalBytes, controls.read(model))"),
+        )
+        assertTrue(
+            "onProgress must only post notifications for ongoing states",
+            worker.contains("if (ModelDeliveryNotification.isOngoing(status.state)) {\n                            ModelDeliveryNotification.notify("),
+        )
+        assertTrue(
+            "RetryLater must call clearForeground (unless dictionaryOffAtAdmission) so concurrent Pause/Cancel cards survive",
+            worker.substringAfter("DeliveryTransferOutcome.RetryLater ->")
+                .substringBefore("is DeliveryTransferOutcome.Finished ->")
+                .contains("ModelDeliveryNotification.clearForeground(applicationContext, model)"),
+        )
+        assertTrue(
+            "KEY_ADOPT_ONLY must serialize through runAdoptionWithStorageMutex",
+            worker.substringAfter("if (inputData.getBoolean(KEY_ADOPT_ONLY, false))")
+                .substringBefore("val totalBytes =")
+                .contains("runAdoptionWithStorageMutex("),
+        )
+        assertTrue(
+            "enterForeground must clear stale statusId before setForeground",
+            worker.substringAfter("private suspend fun enterForeground(")
+                .substringBefore("setForeground(")
+                .contains("ModelDeliveryNotification.clearStatus(applicationContext, model)"),
+        )
+        assertTrue(
+            "submit must clear stale statusId when starting or replacing work",
+            worker.substringAfter("private suspend fun submit(")
+                .substringBefore("manager.enqueueUniqueWork(")
+                .contains("ModelDeliveryNotification.clearStatus(context, model)"),
+        )
+        val cancelBody = worker.substringAfter("internal suspend fun cancel(").substringBefore("internal suspend fun pause(")
+        assertTrue(
+            "cancel() must post CANCELLED when cancelling an active transfer and clearStatus when cancelling a paused card",
+            cancelBody.contains("if (activeId != null) {\n                    ModelDeliveryNotification.notify(context, model, 0L, 0L, DownloadState.CANCELLED, workId = activeId)\n                } else {\n                    ModelDeliveryNotification.clearStatus(context, model)\n                }"),
+        )
+        assertFalse(
+            "legacy clearPaused/notifyPaused helpers must be completely retired",
+            worker.contains("clearPaused(") || worker.contains("notifyPaused("),
         )
     }
 }

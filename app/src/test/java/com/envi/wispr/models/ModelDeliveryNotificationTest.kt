@@ -100,4 +100,87 @@ class ModelDeliveryNotificationTest {
         assertTrue(src.contains("putExtra(EXTRA_WORK_ID, it.toString())"))
         assertTrue(src.contains("data = android.net.Uri.parse(\"envi-transfer://\$it/\$action\")"))
     }
+
+    /**
+     * Product Outcome (F-06): every model's non-foreground `statusId` is strictly disjoint from every model's
+     * foreground `notificationId`, all non-ongoing states (`READY`, `PAUSED`, `FAILED`, `REPAIR_NEEDED`, `CANCELLED`)
+     * route to `statusId`, ongoing states (`DOWNLOADING`, `VERIFYING`, `STAGED`) stay on `notificationId`, and
+     * terminal/paused notifications render honest titles, no spinners, and Cancel only while active or paused.
+     * REVERT: post terminal states to `notificationId(model)`, restore `+ 5_000` offset, or show spinners/Cancel on terminal states.
+     */
+    @Test fun terminalAndPausedStatesRouteToDisjointStatusIdWithHonestPresentation() {
+        val foregroundIds = ModelManifest.all.map(ModelDeliveryNotification::notificationId)
+        val statusIds = ModelManifest.all.map(ModelDeliveryNotification::statusId)
+        assertEquals(statusIds.size, statusIds.toSet().size)
+        assertTrue(
+            "foreground notificationId and non-foreground statusId ranges must never overlap",
+            foregroundIds.toSet().intersect(statusIds.toSet()).isEmpty(),
+        )
+        assertEquals(93_001, ModelDeliveryNotification.statusId(ModelManifest.parakeet))
+        assertEquals(93_002, ModelDeliveryNotification.statusId(ModelManifest.s1))
+        // Even synthetic worst-case hash-derived ids (offset 0x7fff = 32_767) stay strictly below statusId minimum (93_000).
+        val maxForegroundId = 43_000 + 0x7fff
+        assertTrue(
+            "max possible foreground id ($maxForegroundId) must be strictly below min statusId (${statusIds.min()})",
+            maxForegroundId < statusIds.min(),
+        )
+
+        val ongoingStates = setOf(DownloadState.DOWNLOADING, DownloadState.VERIFYING, DownloadState.STAGED)
+        val nonOngoingStates = setOf(
+            DownloadState.READY,
+            DownloadState.PAUSED,
+            DownloadState.FAILED,
+            DownloadState.REPAIR_NEEDED,
+            DownloadState.CANCELLED,
+        )
+        assertEquals(DownloadState.entries.toSet(), ongoingStates + nonOngoingStates)
+
+        for (model in ModelManifest.all) {
+            for (state in ongoingStates) {
+                assertEquals(
+                    "${model.id} $state must post to foreground notificationId",
+                    ModelDeliveryNotification.notificationId(model),
+                    ModelDeliveryNotification.targetNotificationId(model, state),
+                )
+            }
+            for (state in nonOngoingStates) {
+                assertEquals(
+                    "${model.id} $state must post to non-foreground statusId",
+                    ModelDeliveryNotification.statusId(model),
+                    ModelDeliveryNotification.targetNotificationId(model, state),
+                )
+            }
+        }
+
+        // State-specific titles, zero-total paused text, progress specs (no terminal/paused spinner), and Cancel visibility.
+        val parakeet = ModelManifest.parakeet
+        assertEquals("Downloading Parakeet Ultra", ModelDeliveryNotification.contentTitle(parakeet, DownloadState.DOWNLOADING))
+        assertEquals("Downloading Parakeet Ultra", ModelDeliveryNotification.contentTitle(parakeet, DownloadState.VERIFYING))
+        assertEquals("Downloading Parakeet Ultra", ModelDeliveryNotification.contentTitle(parakeet, DownloadState.STAGED))
+        assertEquals("Parakeet Ultra paused", ModelDeliveryNotification.contentTitle(parakeet, DownloadState.PAUSED))
+        assertEquals("Parakeet Ultra ready", ModelDeliveryNotification.contentTitle(parakeet, DownloadState.READY))
+        assertEquals("Parakeet Ultra download failed", ModelDeliveryNotification.contentTitle(parakeet, DownloadState.FAILED))
+        assertEquals("Parakeet Ultra needs repair", ModelDeliveryNotification.contentTitle(parakeet, DownloadState.REPAIR_NEEDED))
+        assertEquals("Parakeet Ultra cancelled", ModelDeliveryNotification.contentTitle(parakeet, DownloadState.CANCELLED))
+
+        assertEquals("Download paused", ModelDeliveryNotification.contentText(0L, 0L, DownloadState.PAUSED))
+        assertEquals("Not enough storage for Parakeet Ultra", ModelDeliveryNotification.contentText(0L, 100L, DownloadState.FAILED, "Not enough storage for Parakeet Ultra"))
+
+        assertEquals(NotificationProgress(0, 0, true), ModelDeliveryNotification.progressSpec(0L, 0L, DownloadState.DOWNLOADING))
+        assertEquals(NotificationProgress(100, 40, false), ModelDeliveryNotification.progressSpec(40L, 100L, DownloadState.PAUSED))
+        assertEquals(NotificationProgress(0, 0, false), ModelDeliveryNotification.progressSpec(0L, 0L, DownloadState.PAUSED))
+        for (terminal in listOf(DownloadState.READY, DownloadState.FAILED, DownloadState.REPAIR_NEEDED, DownloadState.CANCELLED)) {
+            assertEquals(NotificationProgress(0, 0, false), ModelDeliveryNotification.progressSpec(50L, 100L, terminal))
+            assertFalse("$terminal must not show Cancel action", ModelDeliveryNotification.showCancelAction(terminal))
+        }
+        for (cancellable in listOf(DownloadState.DOWNLOADING, DownloadState.VERIFYING, DownloadState.STAGED, DownloadState.PAUSED)) {
+            assertTrue("$cancellable must keep Cancel action", ModelDeliveryNotification.showCancelAction(cancellable))
+        }
+
+        // Drift guard: notify() routes through targetNotificationId and cancels fallback foreground id on non-ongoing posts.
+        val src = java.io.File("src/main/java/com/envi/wispr/models/ModelDeliveryNotification.kt").readText()
+        assertTrue(src.contains("targetNotificationId(model, state)"))
+        assertTrue(src.contains("if (!isOngoing(state)) manager.cancel(notificationId(model))"))
+        assertFalse("legacy pausedId must be retired in favor of statusId", src.contains("fun pausedId("))
+    }
 }

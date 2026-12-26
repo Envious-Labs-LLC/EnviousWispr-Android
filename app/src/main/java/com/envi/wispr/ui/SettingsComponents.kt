@@ -38,6 +38,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -94,7 +95,12 @@ internal fun ScreenContainer(
 @Composable
 internal fun SettingsGroup(title: String, content: @Composable ColumnScope.() -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+        Text(
+            title,
+            modifier = Modifier.semantics { heading() },
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.primary,
+        )
         Card(
             shape = MaterialTheme.shapes.medium,
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
@@ -153,10 +159,10 @@ internal fun SettingsSliderRow(
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(title, style = MaterialTheme.typography.titleMedium)
+            Text(title, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
             Text(
                 valueLabel,
                 style = MaterialTheme.typography.titleMedium,
@@ -269,9 +275,14 @@ internal fun SettingsActionRow(
 }
 
 @Composable
-internal fun MicrophoneGlyph(modifier: Modifier, color: Color = Color.Unspecified) {
+internal fun MicrophoneGlyph(
+    modifier: Modifier,
+    color: Color = Color.Unspecified,
+    decorative: Boolean = false,
+) {
     val actualColor = if (color == Color.Unspecified) MaterialTheme.colorScheme.onPrimary else color
-    Canvas(modifier = modifier.semantics { contentDescription = "Microphone" }) {
+    val iconModifier = if (decorative) modifier else modifier.semantics { contentDescription = "Microphone" }
+    Canvas(modifier = iconModifier) {
         val strokeWidth = 3.dp.toPx()
         drawRoundRect(
             color = actualColor,
@@ -300,6 +311,7 @@ internal fun MicrophoneGlyph(modifier: Modifier, color: Color = Color.Unspecifie
 @Composable
 internal fun ReadinessChip(label: String, ready: Boolean, description: String? = null) {
     Surface(
+        modifier = Modifier.semantics(mergeDescendants = true) {},
         shape = RoundedCornerShape(100.dp),
         color = if (ready) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.errorContainer,
     ) {

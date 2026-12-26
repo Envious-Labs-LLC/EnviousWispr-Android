@@ -1,5 +1,7 @@
 package com.envi.wispr.ui
 
+import android.content.Context
+import android.view.accessibility.AccessibilityManager
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -7,6 +9,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -25,11 +28,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,7 +58,12 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.hideFromAccessibility
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -69,6 +81,35 @@ import kotlin.math.PI
 import kotlin.math.floor
 import kotlin.math.roundToInt
 import kotlin.math.sin
+
+/** Test hook mirroring [LocalReducedMotionOverride] for touch exploration (TalkBack). */
+internal val LocalTouchExplorationOverride = staticCompositionLocalOf<Boolean?> { null }
+
+/** Returns true when Android touch exploration (for example TalkBack) is currently active. */
+internal fun isTouchExplorationEnabled(context: Context): Boolean =
+    context.getSystemService(AccessibilityManager::class.java)?.isTouchExplorationEnabled == true
+
+/** Live-observed touch-exploration state with [LocalTouchExplorationOverride] for tests. */
+@Composable
+internal fun onboardingTouchExplorationEnabled(): Boolean {
+    val override = LocalTouchExplorationOverride.current
+    val context = LocalContext.current
+    var live by remember(context) { mutableStateOf(isTouchExplorationEnabled(context)) }
+    DisposableEffect(context) {
+        val manager = context.getSystemService(AccessibilityManager::class.java)
+        if (manager == null) {
+            live = false
+            return@DisposableEffect onDispose {}
+        }
+        live = manager.isTouchExplorationEnabled
+        val listener = AccessibilityManager.TouchExplorationStateChangeListener { enabled ->
+            live = enabled
+        }
+        manager.addTouchExplorationStateChangeListener(listener)
+        onDispose { manager.removeTouchExplorationStateChangeListener(listener) }
+    }
+    return override ?: live
+}
 
 /** The onboarding colours the demo paints with, as the screen resolved them for the theme. */
 internal data class DemoPalette(
@@ -110,11 +151,22 @@ internal fun OnboardingDemo(
     onSceneChange: (DemoScene) -> Unit = {},
 ) {
     val reduced = onboardingReducedMotion()
-    var elapsed by remember {
-        mutableFloatStateOf(if (reduced) DemoScript.staticSteps.first() else 0f)
+    val touchExploration = onboardingTouchExplorationEnabled()
+    val autoPaused = reduced || touchExploration
+    var manualPause by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    var lastAutoPaused by rememberSaveable { mutableStateOf(autoPaused) }
+    LaunchedEffect(autoPaused) {
+        if (!lastAutoPaused && autoPaused && manualPause != true) {
+            manualPause = null
+        }
+        lastAutoPaused = autoPaused
     }
-    LaunchedEffect(reduced) {
-        if (reduced) {
+    val paused = manualPause ?: autoPaused
+    var elapsed by rememberSaveable {
+        mutableFloatStateOf(if (autoPaused) DemoScript.staticSteps.first() else 0f)
+    }
+    LaunchedEffect(paused) {
+        if (paused) {
             elapsed = DemoScript.staticStepFor(elapsed)
             return@LaunchedEffect
         }
@@ -136,6 +188,25 @@ internal fun OnboardingDemo(
         onSceneChange(moment.scene)
     }
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+        Row(
+            Modifier.fillMaxWidth().padding(bottom = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            DemoProgress(moment.scene, palette)
+            TextButton(
+                onClick = {
+                    val nextPaused = !paused
+                    if (!nextPaused && elapsed >= DemoScript.total) {
+                        elapsed = 0f
+                    }
+                    manualPause = nextPaused
+                },
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text(if (paused) "Play" else "Pause", color = palette.accent, fontSize = 12.sp)
+            }
+        }
         DemoCaption(moment, palette)
         Box(Modifier.weight(1f).fillMaxWidth().padding(top = 8.dp)) {
             when (moment.scene) {
@@ -146,28 +217,40 @@ internal fun OnboardingDemo(
                 DemoScene.YOURS -> YoursScene(moment.t, look, palette)
             }
         }
-        Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            DemoProgress(moment.scene, palette)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (reduced) {
-                    val steps = DemoScript.staticSteps
-                    val index = DemoScript.staticStepIndex(elapsed)
-                    if (index > 0) {
-                        TextButton(onClick = { elapsed = steps[index - 1] }) {
-                            Text("Back", color = palette.accent, fontSize = 12.sp)
-                        }
+        FlowRow(
+            Modifier.fillMaxWidth().padding(top = 6.dp),
+            horizontalArrangement = Arrangement.End,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            if (paused) {
+                val steps = DemoScript.staticSteps
+                val index = DemoScript.staticStepIndex(elapsed)
+                if (index > 0) {
+                    TextButton(
+                        onClick = { elapsed = steps[index - 1] },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text("Back", color = palette.accent, fontSize = 12.sp)
                     }
-                    TextButton(onClick = {
+                }
+                TextButton(
+                    onClick = {
                         if (index < steps.lastIndex) {
                             elapsed = steps[index + 1]
                         } else {
                             onFinished()
                         }
-                    }) {
-                        Text(if (index < steps.lastIndex) "Next" else "Practice", color = palette.accent, fontSize = 12.sp)
-                    }
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text(if (index < steps.lastIndex) "Next" else "Practice", color = palette.accent, fontSize = 12.sp)
                 }
-                TextButton(onClick = onFinished) { Text("Skip to practice", color = palette.accent, fontSize = 12.sp) }
+            }
+            TextButton(
+                onClick = onFinished,
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text("Skip to practice", color = palette.accent, fontSize = 12.sp)
             }
         }
     }
@@ -211,7 +294,13 @@ private fun DemoCaption(moment: DemoMoment, palette: DemoPalette) {
 
 @Composable
 private fun DemoProgress(scene: DemoScene, palette: DemoPalette) {
-    Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        modifier = Modifier.clearAndSetSemantics {
+            contentDescription = "Scene ${scene.ordinal + 1} of ${DemoScene.entries.size}"
+        },
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         for (s in DemoScene.entries) {
             Box(Modifier.width(if (s == scene) 32.dp else 15.dp).height(3.dp).background(if (s == scene) palette.accent else palette.border, RoundedCornerShape(3.dp)))
         }
@@ -246,7 +335,7 @@ private fun argb(value: Int): Color = Color(value.toLong() and 0xFFFFFFFFL)
 /** The idle bubble: a 56 dp target with the look's 48 dp ground and lips, exactly as the overlay draws it. */
 @Composable
 private fun DemoBubble(look: BubbleLook, modifier: Modifier = Modifier, scale: Float = 1f) {
-    Box(modifier.size(BUBBLE).graphicsLayer { scaleX = scale; scaleY = scale }, contentAlignment = Alignment.Center) {
+    Box(modifier.clearAndSetSemantics {}.size(BUBBLE).graphicsLayer { scaleX = scale; scaleY = scale }, contentAlignment = Alignment.Center) {
         val ground = argb(look.surfaceFill)
         Box(
             Modifier.size(BUBBLE_GROUND)
@@ -268,7 +357,7 @@ private fun DemoPill(look: BubbleLook, held: Boolean, seconds: Int, t: Float, mo
     val ground = argb(look.surfaceFill)
     val shape = RoundedCornerShape(PILL_HEIGHT / 2)
     Row(
-        modifier.width(if (held) COMPACT_PILL else FULL_PILL).height(PILL_HEIGHT)
+        modifier.clearAndSetSemantics {}.width(if (held) COMPACT_PILL else FULL_PILL).height(PILL_HEIGHT)
             .then(if (look.surfaceElevationDp > 0) Modifier.shadow(look.surfaceElevationDp.dp, shape, spotColor = argb(BrandPalette.PILL_BACKGROUND)) else Modifier)
             .background(ground, shape)
             .padding(horizontal = if (held) 16.dp else 10.dp, vertical = 8.dp),
@@ -400,7 +489,7 @@ private fun AppsScene(t: Float, iconWall: ClearableIconWall, wallVersion: Int, l
                 palette.accent.copy(alpha = 0.25f),
             )
         }
-        Canvas(Modifier.fillMaxSize().testTag("onboarding_demo_icon_wall")) {
+        Canvas(Modifier.fillMaxSize().testTag("onboarding_demo_icon_wall").semantics { hideFromAccessibility() }) {
             // Read scalar version inside draw scope so updates to ClearableIconWall invalidate Canvas without retaining ImageBitmaps in Compose slots.
             if (wallVersion < 0) return@Canvas
             val icons = iconWall.snapshot()
@@ -436,8 +525,8 @@ private fun AppsScene(t: Float, iconWall: ClearableIconWall, wallVersion: Int, l
             drawRect(Brush.verticalGradient(0f to bg, .12f to bg.copy(alpha = 0f), .87f to bg.copy(alpha = 0f), 1f to bg))
         }
         // "99+ apps. One button."
-        Box(Modifier.testTag("onboarding_demo_apps_badge").padding(start = 12.dp, top = 12.dp).background(palette.surface.copy(alpha = .92f), RoundedCornerShape(100.dp)).border(1.dp, palette.border, RoundedCornerShape(100.dp)).padding(horizontal = 14.dp, vertical = 7.dp)) {
-            Text("99+ apps. One button.", color = palette.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        Box(Modifier.testTag("onboarding_demo_apps_badge").semantics { hideFromAccessibility() }.padding(start = 12.dp, top = 12.dp).background(palette.surface.copy(alpha = .92f), RoundedCornerShape(100.dp)).border(1.dp, palette.border, RoundedCornerShape(100.dp)).padding(horizontal = 14.dp, vertical = 7.dp)) {
+            Text("99+ apps. One button.", Modifier.semantics { hideFromAccessibility() }, color = palette.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
         }
         // The text box slides in from the left, then the bubble pops in at its right end.
         val slide = DemoScript.between(t, .85f, 1.5f)
@@ -445,10 +534,11 @@ private fun AppsScene(t: Float, iconWall: ClearableIconWall, wallVersion: Int, l
         Box(
             Modifier.align(Alignment.Center).fillMaxWidth(.94f).height(94.dp)
                 .testTag("onboarding_demo_overlay_card")
+                .semantics { hideFromAccessibility() }
                 .graphicsLayer { translationX = (1 - slide) * -1.2f * size.width; alpha = slide }
                 .shadow(12.dp, RoundedCornerShape(18.dp)).background(palette.surface, RoundedCornerShape(18.dp)).border(1.dp, palette.border, RoundedCornerShape(18.dp)),
         ) {
-            Column(Modifier.padding(start = 18.dp, top = 16.dp)) {
+            Column(Modifier.clearAndSetSemantics {}.padding(start = 18.dp, top = 16.dp)) {
                 Text("ANY TEXT BOX", color = palette.muted, fontSize = 10.sp, letterSpacing = 1.sp)
                 Text("Start here", Modifier.padding(top = 6.dp), color = palette.foreground, fontSize = 17.sp)
             }
@@ -481,7 +571,7 @@ private fun BubbleScene(t: Float, palette: DemoPalette) {
             Box(Modifier.size(BUBBLE + 36.dp).offset(-18.dp, -18.dp).alpha(beat1 * .9f).graphicsLayer { scaleX = 1 + .08f * pulse; scaleY = 1 + .08f * pulse }.border(3.dp, palette.accent, CircleShape))
             DemoBubble(look, scale = 1 + .06f * pulse)
         }
-        Row(Modifier.align(Alignment.TopCenter).offset(y = centerY + BUBBLE / 2 + 28.dp).alpha(beat3), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.align(Alignment.TopCenter).offset(y = centerY + BUBBLE / 2 + 28.dp).alpha(beat3).clearAndSetSemantics {}, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for ((i, name) in listOf("Smoke", "Clear", "Bare").withIndex()) {
                 val on = i == DemoScript.bubbleLookIndex(t)
                 Text(
@@ -568,7 +658,7 @@ private fun GmailCard(t: Float, held: Boolean, look: BubbleLook, palette: DemoPa
                 Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFF2E2E2E)))
                 Box(Modifier.fillMaxWidth().padding(start = 13.dp, top = 11.dp, end = 13.dp)) {
                 Row {
-                    if (frame.landed) Text(if (held) DemoScript.HOLD_EMAIL else DemoScript.TAP_EMAIL, color = GMAIL_INK, fontSize = 13.sp, lineHeight = 19.sp)
+                    if (frame.landed) Text(if (held) DemoScript.HOLD_EMAIL else DemoScript.TAP_EMAIL, Modifier.semantics { hideFromAccessibility() }, color = GMAIL_INK, fontSize = 13.sp, lineHeight = 19.sp)
                     // The cursor blinks at the left of the empty body; the landed email replaces it.
                     if (!frame.landed) Box(Modifier.padding(top = 2.dp).size(1.5.dp, 15.dp).alpha(if (floor(t * 3).toInt() % 2 == 0) 1f else 0f).background(GMAIL_INK))
                 }
@@ -608,7 +698,7 @@ private val KEY_FN = Color(0xFF2C3038)
 
 @Composable
 private fun GmailBar() {
-    Row(Modifier.fillMaxWidth().height(34.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().height(34.dp).padding(horizontal = 12.dp).clearAndSetSemantics {}, verticalAlignment = Alignment.CenterVertically) {
         Text("←", color = GMAIL_INK, fontSize = 17.sp)
         Spacer(Modifier.weight(1f))
         for (glyph in listOf("✎", "⊘", "➤", "⋮")) Text(glyph, Modifier.padding(start = 18.dp), color = GMAIL_INK, fontSize = 15.sp)
@@ -617,7 +707,7 @@ private fun GmailBar() {
 
 @Composable
 private fun GmailRow(content: @Composable () -> Unit) {
-    Column(Modifier.fillMaxWidth()) {
+    Column(Modifier.fillMaxWidth().clearAndSetSemantics {}) {
         Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFF2E2E2E)))
         Row(Modifier.fillMaxWidth().height(36.dp).padding(horizontal = 13.dp), verticalAlignment = Alignment.CenterVertically) { content() }
     }
@@ -630,7 +720,7 @@ private fun GmailKeyboard(height: Dp) {
     // Toolbar plus four or five rows, each the same share of what is left after the paddings and gaps.
     val rows = if (numbers) 5 else 4
     val row = (height - 8.dp - 4.dp * rows - 30.dp) / rows
-    Column(Modifier.fillMaxWidth().height(height).background(KEY_GROUND).padding(horizontal = 4.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(Modifier.fillMaxWidth().height(height).background(KEY_GROUND).padding(horizontal = 4.dp, vertical = 4.dp).clearAndSetSemantics {}, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(Modifier.fillMaxWidth().height(30.dp), horizontalArrangement = Arrangement.SpaceAround, verticalAlignment = Alignment.CenterVertically) {
             for (glyph in listOf("▦", "GIF", "✦", "▤", "⚙")) Text(glyph, color = GMAIL_INK, fontSize = if (glyph == "GIF") 9.sp else 13.sp, fontWeight = FontWeight.Bold)
             Box(Modifier.size(26.dp).background(KEY, CircleShape), contentAlignment = Alignment.Center) { Text("🎙", fontSize = 12.sp) }
@@ -665,7 +755,7 @@ private fun YoursScene(t: Float, look: BubbleLook, palette: DemoPalette) {
     var pulse = 0f
     for (at in floatArrayOf(1.7f, 2.4f)) { val v = (t - at) / .6f; if (v in 0f..1f) pulse = sin(v * PI).toFloat() }
     Box(Modifier.fillMaxSize()) {
-        if (gone < 1f) GmailScene(t, held = true, look, palette, Modifier.graphicsLayer { scaleX = 1 - .9f * shrink; scaleY = 1 - .9f * shrink; alpha = 1 - gone }, frozen = true)
+        if (gone < 1f) GmailScene(t, held = true, look, palette, Modifier.clearAndSetSemantics {}.graphicsLayer { scaleX = 1 - .9f * shrink; scaleY = 1 - .9f * shrink; alpha = 1 - gone }, frozen = true)
         Box(Modifier.align(Alignment.Center).alpha(come)) {
             DemoBubble(look, scale = 1 + .1f * pulse)
         }

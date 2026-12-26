@@ -1,7 +1,11 @@
 package com.envi.wispr.ui
 
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.MaterialTheme
@@ -9,30 +13,49 @@ import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.core.graphics.Insets
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.envi.wispr.ui.theme.EnviousWisprTheme
+import com.envi.wispr.ui.theme.brandReadyTextColor
 import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -196,7 +219,7 @@ class SettingsSearchDeviceTest {
     fun narrow360dpTopBarShowsNavigationActions() {
         val currentPage = mutableStateOf<PageChrome?>(null)
         compose.setContent {
-            MaterialTheme {
+            EnviousWisprTheme {
                 Box(Modifier.width(360.dp)) {
                     AppScaffold(
                         destination = AppDestination.Polish,
@@ -228,5 +251,180 @@ class SettingsSearchDeviceTest {
         compose.onNodeWithText(SettingsPage.Licenses.title).assertIsDisplayed()
         compose.onNodeWithContentDescription("Search settings").assertIsDisplayed()
         compose.onNodeWithContentDescription("Send feedback").assertIsDisplayed()
+    }
+
+    @Test
+    fun polishStatusBadge200PercentScaleKeepsAiPolishReadableAndMeetsLightDarkContrast() {
+        var lightGreen = Color.Unspecified
+        var lightSurface = Color.Unspecified
+        var lightError = Color.Unspecified
+        var lightOutline = Color.Unspecified
+        var darkGreen = Color.Unspecified
+        var darkSurface = Color.Unspecified
+        var darkError = Color.Unspecified
+        var darkOutline = Color.Unspecified
+
+        val activeChip = mutableStateOf(
+            PolishStatusChip(
+                kind = PolishStatusKind.LOCAL,
+                label = "EG-1 Micro",
+                dot = PolishStatusDot.GREEN,
+            ),
+        )
+        compose.setContent {
+            EnviousWisprTheme(darkTheme = false) {
+                lightGreen = brandReadyTextColor()
+                lightSurface = MaterialTheme.colorScheme.surfaceVariant
+                lightError = MaterialTheme.colorScheme.error
+                lightOutline = MaterialTheme.colorScheme.outline
+            }
+            EnviousWisprTheme(darkTheme = true) {
+                darkGreen = brandReadyTextColor()
+                darkSurface = MaterialTheme.colorScheme.surfaceVariant
+                darkError = MaterialTheme.colorScheme.error
+                darkOutline = MaterialTheme.colorScheme.outline
+            }
+            EnviousWisprTheme(darkTheme = false) {
+                val baseDensity = LocalDensity.current
+                CompositionLocalProvider(LocalDensity provides Density(baseDensity.density, fontScale = 2.0f)) {
+                    Box(Modifier.width(360.dp)) {
+                        AppScaffold(
+                            destination = AppDestination.Polish,
+                            page = null,
+                            snackbarHostState = SnackbarHostState(),
+                            onOpenDrawer = {},
+                            onBack = {},
+                            onSelectDestination = {},
+                            onStartDictation = {},
+                            onFeedback = {},
+                            topBarBadge = {
+                                PolishStatusBadge(
+                                    activeChip.value,
+                                    modifier = Modifier.testTag("polish_status_badge"),
+                                )
+                            },
+                        ) { modifier ->
+                            Box(modifier) { Text("Body") }
+                        }
+                    }
+                }
+            }
+        }
+
+        assertTrue("Light GREEN contrast must be >= 4.5:1", wcagContrastRatio(lightGreen, lightSurface) >= 4.5f)
+        assertTrue("Light RED contrast must be >= 4.5:1", wcagContrastRatio(lightError, lightSurface) >= 4.5f)
+        assertTrue("Light NEUTRAL outline contrast must be >= 3.0:1", wcagContrastRatio(lightOutline, lightSurface) >= 3.0f)
+        assertTrue("Dark GREEN contrast must be >= 4.5:1", wcagContrastRatio(darkGreen, darkSurface) >= 4.5f)
+        assertTrue("Dark RED contrast must be >= 4.5:1", wcagContrastRatio(darkError, darkSurface) >= 4.5f)
+        assertTrue("Dark NEUTRAL outline contrast must be >= 3.0:1", wcagContrastRatio(darkOutline, darkSurface) >= 3.0f)
+
+        val titleNode = compose.onNode(
+            hasText("AI Polish") and !SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab),
+        )
+        titleNode.assertIsDisplayed()
+        compose.onNodeWithContentDescription("Start dictation").assertIsDisplayed()
+
+        val badgeNode = compose.onNodeWithTag("polish_status_badge")
+        badgeNode.assertIsDisplayed()
+        badgeNode.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Ready"))
+
+        val titleBounds = titleNode.getUnclippedBoundsInRoot()
+        val badgeBounds = badgeNode.getUnclippedBoundsInRoot()
+        assertTrue("Badge must not collide with AI Polish title", badgeBounds.top >= titleBounds.bottom)
+        assertTrue("200%-scale monogram must expand beyond 18dp without clipping", badgeBounds.bottom - badgeBounds.top >= 24.dp)
+
+        compose.runOnUiThread {
+            activeChip.value = PolishStatusChip(PolishStatusKind.OFF, "Polish off", PolishStatusDot.NEUTRAL, "Not active")
+        }
+        compose.waitForIdle()
+        badgeNode.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Not active"))
+
+        compose.runOnUiThread {
+            activeChip.value = PolishStatusChip(PolishStatusKind.OFF, "Cloud, not set up", PolishStatusDot.NEUTRAL, "Not ready")
+        }
+        compose.waitForIdle()
+        badgeNode.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Not ready"))
+
+        compose.runOnUiThread {
+            activeChip.value = PolishStatusChip(PolishStatusKind.OPENAI, "gpt-5.4-mini", PolishStatusDot.RED)
+        }
+        compose.waitForIdle()
+        badgeNode.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Needs setup"))
+    }
+
+    @Test
+    @Suppress("DEPRECATION")
+    fun appScaffoldAppliesImePaddingWithoutDoublePaddingUnderAdjustResize() {
+        var bottomFieldBottomWithoutIme = Float.NaN
+        var bottomFieldBottomWithIme = Float.NaN
+        var scaffoldBottomPx = 0f
+        var rootViewRef: android.view.View? = null
+        val density = compose.density.density
+
+        compose.runOnUiThread {
+            compose.activity.window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        }
+        compose.setContent {
+            rootViewRef = LocalView.current
+            EnviousWisprTheme {
+                AppScaffold(
+                    destination = AppDestination.Dictionary,
+                    page = null,
+                    snackbarHostState = SnackbarHostState(),
+                    onOpenDrawer = {},
+                    onBack = {},
+                    onSelectDestination = {},
+                    onStartDictation = {},
+                    onFeedback = {},
+                ) { contentModifier ->
+                    Box(
+                        modifier = contentModifier
+                            .fillMaxSize()
+                            .onGloballyPositioned { coords ->
+                                scaffoldBottomPx = coords.boundsInRoot().bottom
+                            },
+                    ) {
+                        Text(
+                            "Bottom editor",
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .fillMaxWidth()
+                                .padding(8.dp)
+                                .testTag("ime_bottom_editor"),
+                        )
+                    }
+                }
+            }
+        }
+
+        compose.waitForIdle()
+        val editorNode = compose.onNodeWithTag("ime_bottom_editor")
+        bottomFieldBottomWithoutIme = editorNode.getUnclippedBoundsInRoot().bottom.value * density
+
+        val navBottomPx = (48 * density).toInt()
+        val imeHeightPx = (320 * density).toInt()
+        compose.runOnUiThread {
+            val view = rootViewRef!!
+            val insets = WindowInsetsCompat.Builder()
+                .setInsets(WindowInsetsCompat.Type.navigationBars(), Insets.of(0, 0, 0, navBottomPx))
+                .setInsets(WindowInsetsCompat.Type.ime(), Insets.of(0, 0, 0, imeHeightPx))
+                .build()
+            ViewCompat.dispatchApplyWindowInsets(view.rootView, insets)
+        }
+        compose.waitForIdle()
+        bottomFieldBottomWithIme = editorNode.getUnclippedBoundsInRoot().bottom.value * density
+
+        assertTrue(
+            "imePadding must lift bottom content up when IME opens (before=$bottomFieldBottomWithoutIme, after=$bottomFieldBottomWithIme, scaffoldBottom=$scaffoldBottomPx)",
+            bottomFieldBottomWithIme < bottomFieldBottomWithoutIme - (100f * density),
+        )
+    }
+
+    private fun wcagContrastRatio(a: Color, b: Color): Float {
+        val la = a.luminance()
+        val lb = b.luminance()
+        val lighter = maxOf(la, lb)
+        val darker = minOf(la, lb)
+        return (lighter + 0.05f) / (darker + 0.05f)
     }
 }

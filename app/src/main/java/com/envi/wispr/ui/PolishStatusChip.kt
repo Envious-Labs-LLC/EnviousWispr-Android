@@ -1,21 +1,29 @@
 package com.envi.wispr.ui
 
 import com.envi.wispr.providers.ui.ProviderSettingsUiState
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -24,15 +32,23 @@ import com.envi.wispr.models.ModelUiState
 import com.envi.wispr.providers.PolishMode
 import com.envi.wispr.providers.Provider
 import com.envi.wispr.providers.capabilities
+import com.envi.wispr.ui.theme.brandReadyTextColor
 
 internal enum class PolishStatusKind { OFF, LOCAL, OPENAI, GEMINI, CLAUDE, SELF_HOSTED }
 internal enum class PolishStatusDot { GREEN, RED, NEUTRAL }
+
+internal fun PolishStatusDot.defaultStatusDescription(): String = when (this) {
+    PolishStatusDot.GREEN -> "Ready"
+    PolishStatusDot.RED -> "Needs setup"
+    PolishStatusDot.NEUTRAL -> "Not ready"
+}
 
 /** What the app-bar badge on the AI Polish tab shows. Built only from persisted, saved state. */
 internal data class PolishStatusChip(
     val kind: PolishStatusKind,
     val label: String,
     val dot: PolishStatusDot,
+    val statusDescription: String = dot.defaultStatusDescription(),
 )
 
 /**
@@ -56,7 +72,12 @@ internal data class PolishStatusChip(
  * one.
  */
 internal fun polishStatusChip(settings: ProviderSettingsUiState, s1State: ModelUiState): PolishStatusChip = when (settings.mode) {
-    PolishMode.OFF -> PolishStatusChip(PolishStatusKind.OFF, "Polish off", PolishStatusDot.NEUTRAL)
+    PolishMode.OFF -> PolishStatusChip(
+        PolishStatusKind.OFF,
+        "Polish off",
+        PolishStatusDot.NEUTRAL,
+        statusDescription = "Not active",
+    )
 
     PolishMode.OFFLINE_S1 -> PolishStatusChip(
         kind = PolishStatusKind.LOCAL,
@@ -69,7 +90,12 @@ internal fun polishStatusChip(settings: ProviderSettingsUiState, s1State: ModelU
     )
 
     PolishMode.PROVIDER -> if (!settings.configured) {
-        PolishStatusChip(PolishStatusKind.OFF, "Cloud, not set up", PolishStatusDot.NEUTRAL)
+        PolishStatusChip(
+            PolishStatusKind.OFF,
+            "Cloud, not set up",
+            PolishStatusDot.NEUTRAL,
+            statusDescription = "Not ready",
+        )
     } else {
         // `configured` alone does not mean a key exists — `ProviderConfigurationRepository.load()`
         // can return a saved provider/model with no stored key, and removing a key resets
@@ -100,10 +126,6 @@ private fun kindFor(provider: Provider): PolishStatusKind = when (provider) {
     Provider.SELF_HOSTED_POLISH -> PolishStatusKind.SELF_HOSTED
 }
 
-// The macOS reference uses stToggleOn (#5CC99A) for this exact "working" signal; Android's theme has
-// no equivalent semantic token yet, so it is named here rather than guessed as a MaterialTheme color.
-private val WorkingGreen = Color(0xFF5CC99A)
-
 /**
  * One or two letters standing in for a brand mark. No icon library is a dependency of this app and
  * porting exact provider logos is out of scope for this change; a monogram is the cheapest honest
@@ -119,23 +141,30 @@ private fun PolishStatusKind.monogram(): String = when (this) {
 }
 
 @Composable
-internal fun PolishStatusBadge(chip: PolishStatusChip) {
+internal fun PolishStatusBadge(chip: PolishStatusChip, modifier: Modifier = Modifier) {
     val dotColor = when (chip.dot) {
-        PolishStatusDot.GREEN -> WorkingGreen
+        PolishStatusDot.GREEN -> brandReadyTextColor()
         PolishStatusDot.RED -> MaterialTheme.colorScheme.error
         PolishStatusDot.NEUTRAL -> MaterialTheme.colorScheme.outline
     }
+    val errorInkColor = MaterialTheme.colorScheme.onError
+    val labelMaxWidth = if (LocalDensity.current.fontScale >= 1.3f) 160.dp else 120.dp
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
-        modifier = Modifier
+        modifier = modifier
+            .semantics(mergeDescendants = true) {
+                stateDescription = chip.statusDescription
+            }
             .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(50))
             .padding(horizontal = 8.dp, vertical = 6.dp),
     ) {
         Box(
             modifier = Modifier
-                .size(18.dp)
-                .background(MaterialTheme.colorScheme.secondaryContainer, RoundedCornerShape(6.dp)),
+                .clearAndSetSemantics {}
+                .defaultMinSize(minWidth = 18.dp, minHeight = 18.dp)
+                .background(MaterialTheme.colorScheme.secondaryContainer, RoundedCornerShape(6.dp))
+                .padding(horizontal = 4.dp, vertical = 1.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(
@@ -152,16 +181,61 @@ internal fun PolishStatusBadge(chip: PolishStatusChip) {
             // the mic button or the screen title out of the top bar (caught in code review,
             // 2026-09-01) — `maxLines`/`overflow` alone only trim the text once it already has an
             // unbounded width to grow into.
-            modifier = Modifier.widthIn(max = 120.dp),
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .widthIn(max = labelMaxWidth),
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        Box(
-            modifier = Modifier
-                .size(8.dp)
-                .background(dotColor, CircleShape),
+        PolishStatusIndicator(
+            dot = chip.dot,
+            color = dotColor,
+            errorInkColor = errorInkColor,
         )
+    }
+}
+
+@Composable
+private fun PolishStatusIndicator(
+    dot: PolishStatusDot,
+    color: Color,
+    errorInkColor: Color,
+) {
+    val indicatorSize = if (dot == PolishStatusDot.RED) 12.dp else 8.dp
+    Canvas(
+        modifier = Modifier
+            .size(indicatorSize)
+            .clearAndSetSemantics {},
+    ) {
+        when (dot) {
+            PolishStatusDot.GREEN -> drawCircle(color = color)
+            PolishStatusDot.RED -> {
+                drawCircle(color = color)
+                val cx = size.width / 2f
+                val stroke = (size.minDimension * 0.16f).coerceAtLeast(1.5f)
+                drawLine(
+                    color = errorInkColor,
+                    start = Offset(cx, size.height * 0.24f),
+                    end = Offset(cx, size.height * 0.58f),
+                    strokeWidth = stroke,
+                    cap = StrokeCap.Round,
+                )
+                drawCircle(
+                    color = errorInkColor,
+                    radius = stroke * 0.65f,
+                    center = Offset(cx, size.height * 0.76f),
+                )
+            }
+            PolishStatusDot.NEUTRAL -> {
+                val stroke = 1.5.dp.toPx()
+                drawCircle(
+                    color = color,
+                    radius = (size.minDimension - stroke) / 2f,
+                    style = Stroke(width = stroke),
+                )
+            }
+        }
     }
 }

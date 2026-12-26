@@ -47,6 +47,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.envi.wispr.asr.SpeechEngine
 import com.envi.wispr.paste.AutoPasteAvailability
 import com.envi.wispr.paste.BubbleLook
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -437,6 +438,7 @@ class OnboardingBitmapHygieneDeviceTest {
         val showBaselineOnly = mutableStateOf(true)
         val baseReadiness = AppReadiness(
             speechModelReady = true,
+            speechEnginesReady = setOf(SpeechEngine.PARAKEET),
             polishModelReady = true,
             onboardingPolishModelReady = true,
             microphoneGranted = false,
@@ -587,6 +589,7 @@ class OnboardingBitmapHygieneDeviceTest {
     fun coldStartPracticeRestoreDuringServiceConnectWindowIssuesZeroDemoIconLoads() = withLauncherIconFixture {
         val readyModelsAndMic = AppReadiness(
             speechModelReady = true,
+            speechEnginesReady = setOf(SpeechEngine.PARAKEET),
             polishModelReady = true,
             onboardingPolishModelReady = true,
             microphoneGranted = true,
@@ -1569,7 +1572,12 @@ class OnboardingBitmapHygieneDeviceTest {
         val fixtureBitmap = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply {
             eraseColor(0xFF00E57A.toInt())
         }.asImageBitmap()
-        val readiness = AppReadiness(speechModelReady = true, polishModelReady = true, onboardingPolishModelReady = true)
+        val readiness = AppReadiness(
+            speechModelReady = true,
+            speechEnginesReady = setOf(SpeechEngine.PARAKEET),
+            polishModelReady = true,
+            onboardingPolishModelReady = true,
+        )
         compose.mainClock.autoAdvance = false
         try {
             compose.setContent {

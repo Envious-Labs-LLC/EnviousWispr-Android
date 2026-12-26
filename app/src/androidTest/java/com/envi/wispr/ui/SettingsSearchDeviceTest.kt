@@ -29,21 +29,27 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasScrollToKeyAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.Insets
@@ -213,6 +219,81 @@ class SettingsSearchDeviceTest {
         compose.runOnUiThread { unlocked.value = true }
         compose.waitForIdle()
         compose.onNodeWithText("Detailed log").assertIsDisplayed()
+    }
+
+    @Test
+    fun searchResultsWrapDescriptionAndBreadcrumbWithoutEllipsisAt200PercentScale() {
+        val queryState = mutableStateOf("openai")
+        compose.setContent {
+            EnviousWisprTheme {
+                val baseDensity = LocalDensity.current
+                CompositionLocalProvider(LocalDensity provides Density(baseDensity.density, fontScale = 2.0f)) {
+                    val index = remember { SettingsSearchIndex(SettingsSearchCatalog.entries) }
+                    SettingsSearchDialog(
+                        index = index,
+                        query = queryState.value,
+                        developerUnlocked = false,
+                        onQueryChange = { queryState.value = it },
+                        onSelect = {},
+                        onDismiss = {},
+                    )
+                }
+            }
+        }
+
+        val headerNode = compose.onNode(
+            SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading) and hasText("Search settings"),
+        )
+        val closeNode = compose.onNodeWithText("Close")
+        headerNode.assertIsDisplayed()
+        closeNode.assertIsDisplayed()
+        val headerBounds = headerNode.getUnclippedBoundsInRoot()
+        val closeBounds = closeNode.getUnclippedBoundsInRoot()
+        assertTrue(
+            "Search header must not collide with Close button at 200% font scale (header=$headerBounds, close=$closeBounds)",
+            headerBounds.right <= closeBounds.left,
+        )
+
+        val cloudEntry = SettingsSearchCatalog.entries.first { it.id == "polish-cloud-providers" }
+        compose.onNode(hasScrollToKeyAction()).performScrollToKey(cloudEntry.id)
+        compose.onNodeWithText(cloudEntry.description, useUnmergedTree = true).assertIsDisplayed()
+        val descriptionLayouts = mutableListOf<TextLayoutResult>()
+        val gotDescriptionLayout = compose
+            .onNodeWithText(cloudEntry.description, useUnmergedTree = true)
+            .fetchSemanticsNode()
+            .config[SemanticsActions.GetTextLayoutResult]
+            .action
+            ?.invoke(descriptionLayouts)
+        assertTrue("Expected TextLayoutResult for search result description", gotDescriptionLayout == true && descriptionLayouts.isNotEmpty())
+        val descriptionLayout = descriptionLayouts.first()
+        assertFalse(
+            "Search result description must not truncate at 200% font scale",
+            descriptionLayout.hasVisualOverflow || descriptionLayout.isLineEllipsized(descriptionLayout.lineCount - 1),
+        )
+        assertTrue(
+            "Long search result description should wrap beyond 2 lines at 200% font scale (lines=${descriptionLayout.lineCount})",
+            descriptionLayout.lineCount > 2,
+        )
+
+        val memorySaverEntry = SettingsSearchCatalog.entries.first { it.id == "transcription-memory-saver" }
+        compose.runOnUiThread { queryState.value = "memory saver" }
+        compose.waitForIdle()
+        compose.onNode(hasScrollToKeyAction()).performScrollToKey(memorySaverEntry.id)
+        compose.onAllNodesWithText(memorySaverEntry.breadcrumb, useUnmergedTree = true).onFirst().assertIsDisplayed()
+        val breadcrumbLayouts = mutableListOf<TextLayoutResult>()
+        val gotBreadcrumbLayout = compose
+            .onAllNodesWithText(memorySaverEntry.breadcrumb, useUnmergedTree = true)
+            .onFirst()
+            .fetchSemanticsNode()
+            .config[SemanticsActions.GetTextLayoutResult]
+            .action
+            ?.invoke(breadcrumbLayouts)
+        assertTrue("Expected TextLayoutResult for search result breadcrumb", gotBreadcrumbLayout == true && breadcrumbLayouts.isNotEmpty())
+        val breadcrumbLayout = breadcrumbLayouts.first()
+        assertFalse(
+            "Search result breadcrumb must not truncate at 200% font scale",
+            breadcrumbLayout.hasVisualOverflow || breadcrumbLayout.isLineEllipsized(breadcrumbLayout.lineCount - 1),
+        )
     }
 
     @Test

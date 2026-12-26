@@ -2,6 +2,7 @@ package com.envi.wispr.debug
 
 import android.os.SystemClock
 import android.util.Log
+import com.envi.wispr.BuildConfig
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -92,15 +93,73 @@ internal object DebugLogger {
      * The take-scoped forms (#378): [takeId] travels to the local log file as a FIELD, never inside the
      * message and never read from process state. Logcat output is identical to the plain forms. Only
      * `TakeLog` calls these; a take-scoped owner never calls the plain forms (`DiagnosticsShapeTest`).
+     *
+     * [debug] writes to logcat only in debug builds ([BuildConfig.DEBUG]) so release logcat never
+     * leaks third-party app focus/input metadata, while still forwarding every line to [LocalLog]
+     * when the hidden Detailed log switch is on.
      */
     fun debug(tag: String, message: String, takeId: String?) {
-        Log.d(tag, message)
-        LocalLog.line('D', tag, takeId, message)
+        debug(tag, takeId) { message }
+    }
+
+    /**
+     * Lazy [debug] variant: evaluates [message] only when debug logcat ([BuildConfig.DEBUG]) or the
+     * hidden Detailed log ([LocalLog.isAccepting]) will consume it.
+     */
+    fun debug(tag: String, takeId: String? = null, message: () -> String) {
+        routeWithLocalDetail(
+            debugBuild = BuildConfig.DEBUG,
+            localAccepting = LocalLog.isAccepting,
+            releaseLogcatMessage = null,
+            detailedMessage = message,
+            logcat = { Log.d(tag, it) },
+            local = { LocalLog.line('D', tag, takeId, it) },
+        )
     }
 
     fun log(tag: String, message: String, takeId: String?) {
         Log.i(tag, message)
         LocalLog.line('I', tag, takeId, message)
+    }
+
+    /**
+     * Info-level diagnostic line whose full [detailedMessage] (such as a third-party app package name)
+     * reaches logcat only in debug builds ([BuildConfig.DEBUG]) and [LocalLog] while Detailed log is
+     * enabled. Release logcat receives only [releaseLogcatMessage], keeping third-party app metadata
+     * out of shared logcat while preserving debug UAT and Detailed-log diagnostics.
+     */
+    fun logWithLocalDetail(
+        tag: String,
+        takeId: String? = null,
+        releaseLogcatMessage: () -> String,
+        detailedMessage: () -> String,
+    ) {
+        routeWithLocalDetail(
+            debugBuild = BuildConfig.DEBUG,
+            localAccepting = LocalLog.isAccepting,
+            releaseLogcatMessage = releaseLogcatMessage,
+            detailedMessage = detailedMessage,
+            logcat = { Log.i(tag, it) },
+            local = { LocalLog.line('I', tag, takeId, it) },
+        )
+    }
+
+    internal inline fun routeWithLocalDetail(
+        debugBuild: Boolean,
+        localAccepting: Boolean,
+        noinline releaseLogcatMessage: (() -> String)?,
+        detailedMessage: () -> String,
+        logcat: (String) -> Unit,
+        local: (String) -> Unit,
+    ) {
+        if (debugBuild) {
+            val full = detailedMessage()
+            logcat(full)
+            local(full)
+            return
+        }
+        releaseLogcatMessage?.let { logcat(it()) }
+        if (localAccepting) local(detailedMessage())
     }
 
     fun warn(tag: String, message: String, takeId: String?) {

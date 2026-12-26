@@ -36,6 +36,10 @@ internal object LocalLog {
     private val accepting: Boolean
         get() = writer?.let { it.enabledHint || admissionWindow } ?: false
 
+    /** Visible to [DebugLogger] so release builds skip formatting lines neither logcat nor Detailed log will read. */
+    internal val isAccepting: Boolean
+        get() = accepting
+
     /**
      * Once per process, from `ModelBootstrapApplication.onCreate`. Creates the directories before the watch
      * (a watch on a missing directory reports nothing), starts watching, then rescans flags and the fence so a

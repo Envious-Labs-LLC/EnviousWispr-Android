@@ -106,6 +106,33 @@ class DiagnosticsShapeTest {
         assertEquals(emptyList<String>(), nativeCallbackViolations(jni))
     }
 
+    /** REVERT: reintroduce `Log.d` unguarded on `BuildConfig.DEBUG`, or emit `packageName`/`className`/`targetPackage` via `DebugLogger.log`. */
+    @Test
+    fun noReleaseLogcatLineCarriesThirdPartyPackageOrClassName() {
+        val ownerText = File(owner).readText()
+        assertTrue("DebugLogger must import BuildConfig", ownerText.contains("import com.envi.wispr.BuildConfig"))
+        assertTrue("DebugLogger must gate debug/detail logcat on BuildConfig.DEBUG", ownerText.contains("debugBuild = BuildConfig.DEBUG"))
+        assertTrue("DebugLogger.debug must route through routeWithLocalDetail with null releaseLogcatMessage", ownerText.contains("releaseLogcatMessage = null"))
+        assertTrue("routeWithLocalDetail must emit releaseLogcatMessage only when !debugBuild", ownerText.contains("releaseLogcatMessage?.let { logcat(it()) }"))
+
+        val mainSources = File("src/main/java").walkTopDown().filter { it.isFile && it.extension == "kt" }.toList()
+        val offenders = mainSources.flatMap { file -> releaseLogcatPackageLeaks(file.path, file.readText()) }
+        assertEquals("release logcat must not carry third-party packageName or view className", emptyList<String>(), offenders)
+
+        val outcomeLine = File("src/main/java/com/envi/wispr/paste/InsertionOutcomeLine.kt").readText()
+        assertTrue(
+            "InsertionOutcomeLine.format must require an explicit includeTargetPackage decision",
+            outcomeLine.contains("includeTargetPackage: Boolean,") && !outcomeLine.contains("includeTargetPackage: Boolean ="),
+        )
+        val runner = File("src/main/java/com/envi/wispr/paste/AccessibilityInsertionRunner.kt").readText()
+        assertTrue(
+            "AccessibilityInsertionRunner.logOutcome must route through logWithLocalDetail with release redaction",
+            runner.contains("DebugLogger.logWithLocalDetail(") &&
+                runner.contains("releaseLogcatMessage = { formatLine(includeTargetPackage = false) }") &&
+                runner.contains("detailedMessage = { formatLine(includeTargetPackage = true) }"),
+        )
+    }
+
     // ---- the two-way control -------------------------------------------------------------------------
 
     @Test
@@ -124,8 +151,10 @@ class DiagnosticsShapeTest {
             "span:\${e}", "span:\${error}", "span:\${it}", "span:\${throwable}", "span:\${failure}", "span:\${exception}",
             "span:\${cause}", "span:\${t}",
             "span:this.log", "span:after-a-paren-in-a-string", "span:fully-qualified",
+            "span:trailing-lambda", "span:local-detail",
             "Log.e:3", "Log.w:3", "Environment", "FileWriter",
             "special:text", "special:host", "special:callback-body",
+            "release-pkg:packageName", "release-pkg:className", "release-pkg:package=",
         )
         val missing = expected.filter { shape -> found.none { it.endsWith(" $shape") } }
         assertEquals("the scan must name every planted shape; found=$found", emptyList<String>(), missing)
@@ -151,7 +180,8 @@ class DiagnosticsShapeTest {
 
     private fun scanAll(path: String, text: String): List<String> =
         androidLogUses(path, text) + stackOrChainUses(path, text) + stackTraceReads(path, text) +
-            exceptionTextInDiagnosticSpans(path, text) + threeArgumentLogCalls(path, text) + fileSinkUses(path, text)
+            exceptionTextInDiagnosticSpans(path, text) + threeArgumentLogCalls(path, text) + fileSinkUses(path, text) +
+            releaseLogcatPackageLeaks(path, text)
 
     // ---- the scan --------------------------------------------------------------------------------------
 
@@ -182,23 +212,29 @@ class DiagnosticsShapeTest {
     }
 
     private val diagnosticCallTokens = listOf(
-        "DebugLogger.log(", "DebugLogger.warn(", "DebugLogger.error(", "DebugLogger.debug(",
+        "DebugLogger.log(", "DebugLogger.logWithLocalDetail(", "DebugLogger.warn(", "DebugLogger.error(", "DebugLogger.debug(",
         "log.log(", "log.warn(", "log.error(", "logInfo(", "logWarn(", "failure.report(",
     )
 
+    private val releaseLogcatCallTokens = listOf(
+        "DebugLogger.log(", "DebugLogger.warn(", "DebugLogger.error(",
+    )
+
     /**
-     * The balanced-parenthesis argument text of every diagnostic call; a multi-line call is one span. A
-     * token may follow `.` (`this.log.warn(`, `com.envi.wispr.debug.DebugLogger.log(`) but not a word
-     * character (`catalog.warn(`). Parentheses and commas inside string and character literals are skipped
-     * by [scanArguments].
+     * The balanced-parenthesis argument text of every diagnostic call (plus an attached trailing lambda
+     * when present); a multi-line call is one span. A token may follow `.` (`this.log.warn(`,
+     * `com.envi.wispr.debug.DebugLogger.log(`) but not a word character (`catalog.warn(`). Parentheses,
+     * braces and commas inside string and character literals are skipped by [scanBalanced].
      */
-    private fun diagnosticSpans(text: String): List<String> = buildList {
-        for (token in diagnosticCallTokens) {
+    private fun diagnosticSpans(text: String, tokens: List<String> = diagnosticCallTokens): List<String> = buildList {
+        for (token in tokens) {
             var from = text.indexOf(token)
             while (from >= 0) {
                 val before = if (from == 0) ' ' else text[from - 1]
                 if (!before.isLetterOrDigit() && before != '_') {
-                    add(scanArguments(text, from + token.length - 1).first)
+                    val (args, _, afterClose) = scanBalanced(text, from + token.length - 1, '(', ')')
+                    val trailing = scanTrailingLambda(text, afterClose)
+                    add(if (trailing != null) "$args $trailing" else args)
                 }
                 from = text.indexOf(token, from + 1)
             }
@@ -206,10 +242,10 @@ class DiagnosticsShapeTest {
     }
 
     /**
-     * From the `(` at [open], returns the argument text up to its matching `)` and the count of top-level
-     * commas, treating `"…"` (with `\"` escapes), `"""…"""` and `'…'` (with `\'` escapes) as opaque.
+     * From the [openChar] at [open], returns `(body, topLevelCommas, indexAfterClose)`, treating
+     * `"…"` (with `\"` escapes), `"""…"""` and `'…'` (with `\'` escapes) as opaque.
      */
-    private fun scanArguments(text: String, open: Int): Pair<String, Int> {
+    private fun scanBalanced(text: String, open: Int, openChar: Char, closeChar: Char): Triple<String, Int, Int> {
         var depth = 0
         var commas = 0
         var i = open
@@ -230,13 +266,28 @@ class DiagnosticsShapeTest {
                     i = j + 1
                     continue
                 }
-                c == '(' -> depth++
-                c == ')' -> if (--depth == 0) return text.substring(open + 1, i) to commas
+                c == openChar -> depth++
+                c == closeChar -> if (--depth == 0) return Triple(text.substring(open + 1, i), commas, i + 1)
                 c == ',' -> if (depth == 1) commas++
             }
             i++
         }
-        return text.substring(open + 1) to commas
+        return Triple(text.substring(open + 1), commas, text.length)
+    }
+
+    private fun scanTrailingLambda(text: String, afterClose: Int): String? {
+        var i = afterClose
+        while (i < text.length && (text[i] == ' ' || text[i] == '\t')) i++
+        if (i >= text.length || text[i] != '{') return null
+        return scanBalanced(text, i, '{', '}').first
+    }
+
+    private fun releaseLogcatPackageLeaks(path: String, text: String): List<String> = buildList {
+        for (span in diagnosticSpans(text, releaseLogcatCallTokens)) {
+            if (Regex("""\bpackageName\b""").containsMatchIn(span)) add("$path release-pkg:packageName")
+            if (Regex("""\bclassName\b""").containsMatchIn(span)) add("$path release-pkg:className")
+            if (span.contains("package=")) add("$path release-pkg:package=")
+        }
     }
 
     private val throwableNames = listOf("e", "error", "it", "throwable", "failure", "exception", "cause", "t")
@@ -256,6 +307,8 @@ class DiagnosticsShapeTest {
             if (span.contains("THIS_LOG_MARKER")) add("$path span:this.log")
             if (span.contains("AFTER_PAREN_MARKER")) add("$path span:after-a-paren-in-a-string")
             if (span.contains("FQ_MARKER")) add("$path span:fully-qualified")
+            if (span.contains("TRAILING_LAMBDA_MARKER")) add("$path span:trailing-lambda")
+            if (span.contains("LOCAL_DETAIL_MARKER")) add("$path span:local-detail")
         }
     }
 
@@ -263,7 +316,7 @@ class DiagnosticsShapeTest {
         for (level in listOf("Log.e(", "Log.w(")) {
             var from = text.indexOf(level)
             while (from >= 0) {
-                if (scanArguments(text, from + level.length - 1).second >= 2) add("$path ${level.dropLast(1)}:3")
+                if (scanBalanced(text, from + level.length - 1, '(', ')').second >= 2) add("$path ${level.dropLast(1)}:3")
                 from = text.indexOf(level, from + 1)
             }
         }
@@ -320,6 +373,9 @@ class DiagnosticsShapeTest {
             this.log.warn("THIS_LOG_MARKER")
             DebugLogger.warn(TAG, "shape ) AFTER_PAREN_MARKER")
             com.envi.wispr.debug.DebugLogger.log(TAG, "FQ_MARKER")
+            DebugLogger.debug(TAG) { "TRAILING_LAMBDA_MARKER" }
+            DebugLogger.logWithLocalDetail(TAG, releaseLogcatMessage = { "ok" }, detailedMessage = { "LOCAL_DETAIL_MARKER" })
+            DebugLogger.log(TAG, "Pinned package=${'$'}{target.packageName} class=${'$'}{source.className}")
             Log.e(TAG, "m", e)
             Log.w(TAG, "m", e)
             val dir = Environment.getExternalStorageDirectory()
@@ -332,6 +388,8 @@ class DiagnosticsShapeTest {
             DebugLogger.warn(TAG, "took ${'$'}{elapsed}ms tag=${'$'}tag text=${'$'}textChars items=${'$'}{it.javaClass.simpleName} messageCount=${'$'}{box.messageCount}")
             DebugLogger.error(TAG, "read failed", failure)
             DebugLogger.log(TAG, "left ) alone: ${'$'}{count}")
+            DebugLogger.debug(TAG) { "Remembered package=${'$'}{snapshot.packageName} class=${'$'}{source.className}" }
+            DebugLogger.logWithLocalDetail(TAG, releaseLogcatMessage = { "Pinned window=${'$'}windowId" }, detailedMessage = { "Pinned package=${'$'}{target.packageName}" })
             failure.report(AsrFailureReason.DECODE_FAILED, e.javaClass.simpleName)
             Log.e(TAG, render(message, throwable))
             Log.w(TAG, "a, b, c")

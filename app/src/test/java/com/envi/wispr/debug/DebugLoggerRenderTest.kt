@@ -80,4 +80,126 @@ class DebugLoggerRenderTest {
         )
         assertEquals(4, DebugLogger.MAX_CAUSE_CLASSES)
     }
+
+    /** REVERT: emit debug lines to release logcat or evaluate messages when neither sink is active. */
+    @Test
+    fun debugOnlyRoutingSkipsReleaseLogcatAndInactiveFormattingWhilePreservingLocalLog() {
+        val logcatLines = mutableListOf<String>()
+        val localLines = mutableListOf<String>()
+        var evaluations = 0
+
+        DebugLogger.routeWithLocalDetail(
+            debugBuild = false,
+            localAccepting = false,
+            releaseLogcatMessage = null,
+            detailedMessage = {
+                evaluations++
+                "package=com.bank.app"
+            },
+            logcat = logcatLines::add,
+            local = localLines::add,
+        )
+        assertEquals(0, evaluations)
+        assertEquals(emptyList<String>(), logcatLines)
+        assertEquals(emptyList<String>(), localLines)
+
+        DebugLogger.routeWithLocalDetail(
+            debugBuild = false,
+            localAccepting = true,
+            releaseLogcatMessage = null,
+            detailedMessage = {
+                evaluations++
+                "package=com.bank.app"
+            },
+            logcat = logcatLines::add,
+            local = localLines::add,
+        )
+        assertEquals(1, evaluations)
+        assertEquals(emptyList<String>(), logcatLines)
+        assertEquals(listOf("package=com.bank.app"), localLines)
+
+        DebugLogger.routeWithLocalDetail(
+            debugBuild = true,
+            localAccepting = false,
+            releaseLogcatMessage = null,
+            detailedMessage = {
+                evaluations++
+                "package=com.example.chat"
+            },
+            logcat = logcatLines::add,
+            local = localLines::add,
+        )
+        assertEquals(2, evaluations)
+        assertEquals(listOf("package=com.example.chat"), logcatLines)
+        assertEquals(listOf("package=com.bank.app", "package=com.example.chat"), localLines)
+    }
+
+    /** REVERT: write the detailed package-bearing line to release logcat or drop it from Detailed local logs. */
+    @Test
+    fun logWithLocalDetailRedactsReleaseLogcatWhilePreservingDebugAndLocalLog() {
+        val logcatLines = mutableListOf<String>()
+        val localLines = mutableListOf<String>()
+        var releaseEvaluations = 0
+        var detailedEvaluations = 0
+
+        DebugLogger.routeWithLocalDetail(
+            debugBuild = false,
+            localAccepting = false,
+            releaseLogcatMessage = {
+                releaseEvaluations++
+                "Pinned original editor window=7"
+            },
+            detailedMessage = {
+                detailedEvaluations++
+                "Pinned original editor package=com.bank.app window=7"
+            },
+            logcat = logcatLines::add,
+            local = localLines::add,
+        )
+        assertEquals(1, releaseEvaluations)
+        assertEquals(0, detailedEvaluations)
+        assertEquals(listOf("Pinned original editor window=7"), logcatLines)
+        assertEquals(emptyList<String>(), localLines)
+
+        DebugLogger.routeWithLocalDetail(
+            debugBuild = false,
+            localAccepting = true,
+            releaseLogcatMessage = {
+                releaseEvaluations++
+                "Pinned original editor window=7"
+            },
+            detailedMessage = {
+                detailedEvaluations++
+                "Pinned original editor package=com.bank.app window=7"
+            },
+            logcat = logcatLines::add,
+            local = localLines::add,
+        )
+        assertEquals(2, releaseEvaluations)
+        assertEquals(1, detailedEvaluations)
+        assertEquals(
+            listOf("Pinned original editor window=7", "Pinned original editor window=7"),
+            logcatLines,
+        )
+        assertEquals(listOf("Pinned original editor package=com.bank.app window=7"), localLines)
+
+        DebugLogger.routeWithLocalDetail(
+            debugBuild = true,
+            localAccepting = true,
+            releaseLogcatMessage = {
+                releaseEvaluations++
+                "Pinned original editor window=7"
+            },
+            detailedMessage = {
+                detailedEvaluations++
+                "Pinned original editor package=com.example.chat window=7"
+            },
+            logcat = logcatLines::add,
+            local = localLines::add,
+        )
+        assertEquals(2, releaseEvaluations)
+        assertEquals(2, detailedEvaluations)
+        assertEquals("Pinned original editor package=com.example.chat window=7", logcatLines.last())
+        assertEquals("Pinned original editor package=com.example.chat window=7", localLines.last())
+    }
 }

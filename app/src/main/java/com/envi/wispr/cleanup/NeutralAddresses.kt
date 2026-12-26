@@ -7,7 +7,7 @@ internal object NeutralAddresses {
     private val pairs = CleanupReferenceTables.addressWordPairs
     private val atAlt = SpokenIdentifiers.alt(pairs.keys)
     private val dotAlt = SpokenIdentifiers.alt(pairs.values.flatten().toSet())
-    private val foreignDash = SpokenIdentifiers.alt(CleanupReferenceTables.neutralOnlyDashWords + setOf("strich", "bindestrich", "tiret", "guion", "guión", "trattino", "traço", "hífen", "hifen", "dash", "hyphen"))
+    private val foreignDash = SpokenIdentifiers.alt(CleanupReferenceTables.neutralDashWords)
     private val emailTlds = setOf("com", "org", "io", "co", "dev", "me", "net", "edu", "gov") + CleanupReferenceTables.countryCodeTLDs
     private val neutralEmailTlds = emailTlds + setOf("br", "it", "ру")
     private val lowRiskTlds = setOf("com", "org", "io", "co", "dev", "me", "net")
@@ -76,6 +76,7 @@ internal object NeutralAddresses {
         val dot = if (neutral) neutralDot else "(?:$dotAlt)"
         val separator = "(?:\\.|\\s+$dot\\s+)"
         val endings = if (neutral) neutralEmailTlds else emailTlds
+        val urlSpans = if (neutral) NeutralLinks.writtenUrlSpans(input) else emptyList()
         val re = cleaningRegex("(?<![\\w.@])(?<name>[a-z][a-z0-9_]*(?:$separator[a-z0-9_]+){0,5})\\s+(?<at>$atAlt)\\s+(?<dom>[a-z][a-z0-9-]*(?:$separator[a-z0-9][a-z0-9-]*){0,5})$separator(?<tld>${SpokenIdentifiers.alt(endings)})\\b(?!\\.[a-z0-9])", RegexOption.IGNORE_CASE)
         return re.replace(input) { m ->
             val at = m.groups["at"]!!.value.lowercase(Locale.ROOT)
@@ -85,6 +86,9 @@ internal object NeutralAddresses {
             val allDots = dots.findAll(" ${m.value} ").map { it.groupValues[1].lowercase(Locale.ROOT) }.toList()
             val domainHalf = input.substring(m.groups["at"]!!.range.last + 1, m.range.last + 1)
             val domainDots = dots.findAll(" $domainHalf ").toList()
+            if (neutral && NeutralJoinedAddresses.refusesNeutralCandidate(input, m.range.first, m.range.last + 1, urlSpans)) {
+                return@replace m.value
+            }
             if (startsAfterDot(input, m.range.first) || domainDots.isEmpty() || !allDots.all { it in pairs.getValue(at) }) {
                 return@replace m.value
             }
@@ -92,7 +96,7 @@ internal object NeutralAddresses {
             val domainLabels = domain.split(cleaningRegex(separator, RegexOption.IGNORE_CASE))
             val writtenName = nameLabels.joinToString(".")
             val writtenDomain = (domainLabels + writtenTld(tld)).joinToString(".")
-            if (neutral && NeutralJoinedAddresses.joinsSavedAddress(writtenName, writtenDomain, savedAddresses, input, m.range.first, m.range.last + 1)) {
+            if (neutral && NeutralJoinedAddresses.joinsSavedAddress(writtenName, writtenDomain, savedAddresses, input, m.range.first, m.range.last + 1, urlSpans)) {
                 return@replace "$writtenName@$writtenDomain"
             }
             val before = input.substring(maxOf(0, m.range.first - 24), m.range.first)
@@ -117,6 +121,7 @@ internal object NeutralAddresses {
     }
 
     private fun unicodeEmails(text: String, savedAddresses: Set<String>): String {
+        val urlSpans = NeutralLinks.writtenUrlSpans(text)
         val re = cleaningRegex("(?<![\\p{L}\\p{M}\\p{N}_.@-])(?<name>$label(?:$sep$label){0,5})\\s+(?<at>$atAlt)(?<comma>,)?\\s+(?<dom>$label(?:$sep$label){0,5})$sep(?<tld>${NeutralJoinedAddresses.neutralDottedTldAlt})(?![\\p{L}\\p{M}\\p{N}_-]|\\.[\\p{L}\\p{N}])", RegexOption.IGNORE_CASE)
         return re.replace(text) { m ->
             val at = m.groups["at"]!!.value.lowercase(Locale.ROOT)
@@ -125,10 +130,12 @@ internal object NeutralAddresses {
             val tld = m.groups["tld"]!!.value
             val renderedName = render(rawName)
             val renderedHost = "${render(rawDomain)}.${writtenTld(tld)}"
-            if (NeutralJoinedAddresses.joinsSavedAddress(renderedName, renderedHost, savedAddresses, text, m.range.first, m.range.last + 1)) {
+            if (NeutralJoinedAddresses.refusesNeutralCandidate(text, m.range.first, m.range.last + 1, urlSpans)) {
+                return@replace m.value
+            }
+            if (NeutralJoinedAddresses.joinsSavedAddress(renderedName, renderedHost, savedAddresses, text, m.range.first, m.range.last + 1, urlSpans)) {
                 return@replace "$renderedName@$renderedHost"
             }
-            if (startsInside(text, m.range.first)) return@replace m.value
             val allDots = dots.findAll(" ${m.value} ").map { it.groupValues[1].lowercase(Locale.ROOT) }.toList()
             if (!allDots.all { it in pairs.getValue(at) }) return@replace m.value
             val domainHalf = text.substring(m.groups["at"]!!.range.last + 1, m.range.last + 1)
@@ -183,6 +190,7 @@ internal object NeutralAddresses {
         val dotted = "$label(?:\\.$label){0,5}"
 
         // 1. Dutch glued `apenstaartje`/`apestaartje` (keeps exact #3226 contract).
+        val dutchUrlSpans = NeutralLinks.writtenUrlSpans(input)
         val dutchPattern = cleaningRegex(
             "$begin(?<name>[\\p{L}\\p{N}][\\p{L}\\p{M}\\p{N}_.-]{0,63}?)(?<at>apenstaartje|apestaartje)(?<gap>\\s?)$dutchDomain\\.(?<tld>${SpokenIdentifiers.alt(emailTlds)})(?![\\p{L}\\p{M}\\p{N}_-]|\\.[\\p{L}\\p{N}])",
             RegexOption.IGNORE_CASE,
@@ -192,10 +200,10 @@ internal object NeutralAddresses {
             val dom = m.groups["dom"]!!.value
             val before = input.substring(maxOf(0, m.range.first - 48), m.range.first)
             val pluralS = m.groups["gap"]!!.value.isEmpty() && dom.lowercase(Locale.ROOT).startsWith("s")
-            if (name.isEmpty() || name.endsWith('.') || name.endsWith('-') ||
+            if (NeutralJoinedAddresses.refusesNeutralCandidate(input, m.range.first, m.range.last + 1, dutchUrlSpans) ||
+                name.isEmpty() || name.endsWith('.') || name.endsWith('-') ||
                 name.lowercase(Locale.ROOT) in CleanupReferenceTables.neutralNameRefusedWords ||
-                pluralS || !cue.containsMatchIn(before) || followedBySlash(input, m) ||
-                startsInside(input, m.range.first)
+                pluralS || !cue.containsMatchIn(before) || followedBySlash(input, m)
             ) {
                 m.value
             } else {
@@ -269,6 +277,7 @@ internal object NeutralAddresses {
         hasAtw2Group: Boolean = false,
         savedAddresses: Set<String>,
     ): String {
+        val urlSpans = NeutralLinks.writtenUrlSpans(text)
         val re = cleaningRegex(pattern, RegexOption.IGNORE_CASE)
         return re.replace(text) { m ->
             val name = m.groups["name"]!!.value
@@ -277,7 +286,10 @@ internal object NeutralAddresses {
             val host = "$dom.${writtenTld(tld)}"
             val start = m.range.first
             val end = m.range.last + 1
-            if (NeutralJoinedAddresses.joinsSavedAddress(name, host, savedAddresses, text, start, end)) {
+            if (NeutralJoinedAddresses.refusesNeutralCandidate(text, start, end, urlSpans)) {
+                return@replace m.value
+            }
+            if (NeutralJoinedAddresses.joinsSavedAddress(name, host, savedAddresses, text, start, end, urlSpans)) {
                 return@replace "$name@$host"
             }
             val oneSideGlued = if (hasSideGroups) {

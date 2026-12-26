@@ -15,7 +15,11 @@ internal object CleanupReferenceTables {
     val russianNameRefusedWords = setOf("на", "и", "в", "это", "к", "для")
     val portugueseNameRefusedWords = setOf("ao", "aos", "à", "que", "em", "o", "os", "é")
     val italianNameRefusedWords = setOf("ai", "alla", "allo", "alle", "il", "lo", "di", "della")
+    val foreignDashWords = setOf("strich", "bindestrich", "tiret", "guion", "guión", "trattino", "traço", "hífen", "hifen")
+    val englishDashWords = setOf("dash", "hyphen")
     val neutralOnlyDashWords = setOf("łącznik", "myślnik", "kreska", "streepje", "koppelteken", "koppel teken", "trait d'union", "дефис", "тире")
+    val neutralDashWords: Set<String> = neutralOnlyDashWords + foreignDashWords + englishDashWords
+    val neutralPlusWords = listOf("plus", "más", "mas", "più", "piu", "mais", "плюс", "plusz")
     val neutralUnderscoreWords = listOf(
         "underscore", "unterstrich", "guion bajo", "guión bajo", "barra baja", "sublinhado",
         "underline", "trattino basso", "tiret bas", "laag streepje", "подчёркивание", "подчеркивание",

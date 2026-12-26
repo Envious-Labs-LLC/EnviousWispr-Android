@@ -57,12 +57,9 @@ internal object NeutralJoinedAddresses {
     private val spokenDotSeparator = cleaningRegex("\\s+(?:$dotAlt)\\s+", RegexOption.IGNORE_CASE)
     private val neutralDotSeparator = cleaningRegex("\\s+$neutralAddressDotAlt\\s+", RegexOption.IGNORE_CASE)
     private val startsAfterDotPattern = cleaningRegex("(?:(?:^|\\s)(?:$dotAlt)\\s+|\\.)$", RegexOption.IGNORE_CASE)
-    private val neutralDashAlt = SpokenIdentifiers.alt(
-        CleanupReferenceTables.neutralOnlyDashWords +
-            setOf("strich", "bindestrich", "tiret", "guion", "guión", "trattino", "traço", "hífen", "hifen", "dash", "hyphen"),
-    )
+    private val neutralDashAlt = SpokenIdentifiers.alt(CleanupReferenceTables.neutralDashWords)
     private val startsAfterDashPattern = cleaningRegex(
-        "(?:^|\\s)(?:$neutralDashAlt|${SpokenIdentifiers.alt(CleanupReferenceTables.neutralUnderscoreWords)})\\s+$",
+        "(?:^|\\s)(?:$neutralDashAlt|${SpokenIdentifiers.alt(CleanupReferenceTables.neutralUnderscoreWords)}|${SpokenIdentifiers.alt(CleanupReferenceTables.neutralPlusWords)})\\s+$",
         RegexOption.IGNORE_CASE,
     )
     private val lettersThenDigits = cleaningRegex("\\A\\p{L}+\\d{1,4}\\z")
@@ -129,11 +126,35 @@ internal object NeutralJoinedAddresses {
         return refusesJoinedHost(host, tail) || neutralEmailFollowedBySlash(text, end) || hasFurtherSpokenLabel(text, end)
     }
 
-    fun joinsSavedAddress(name: String, host: String, saved: Set<String>, text: String, start: Int, end: Int): Boolean =
-        saved.isNotEmpty() && "${name}@${host}".lowercase(Locale.ROOT) in saved &&
-            !refusesNeutralJoinedHost(host, text, end) &&
-            !startsAfterSpokenDot(text, start) &&
-            !startsAfterSpokenDash(text, start)
+    /**
+     * Single shared boundary guard for every neutral email pass (including saved-address overrides):
+     * never rewrite inside a written URL span, never consume the suffix of a dotted/dashed/underscored/
+     * plus-tagged mailbox, and never rewrite a refused host shape.
+     */
+    fun refusesNeutralCandidate(
+        text: String,
+        start: Int,
+        end: Int,
+        urlSpans: List<IntRange>,
+        host: String? = null,
+    ): Boolean {
+        if (urlSpans.any { start <= it.last && it.first < end }) return true
+        if (startsAfterSpokenDot(text, start) || startsAfterSpokenDash(text, start)) return true
+        if (host != null && refusesNeutralJoinedHost(host, text, end)) return true
+        return false
+    }
+
+    fun joinsSavedAddress(
+        name: String,
+        host: String,
+        saved: Set<String>,
+        text: String,
+        start: Int,
+        end: Int,
+        urlSpans: List<IntRange>,
+    ): Boolean =
+        saved.isNotEmpty() && "$name@$host".lowercase(Locale.ROOT) in saved &&
+            !refusesNeutralCandidate(text, start, end, urlSpans, host)
 
     fun refusedNames(atWord: String): Set<String> = when (atWord) {
         "arroba" -> CleanupReferenceTables.spanishTalkWords + CleanupReferenceTables.portugueseTalkWords +
@@ -243,10 +264,11 @@ internal object NeutralJoinedAddresses {
     ): String {
         val matches = fullNamePattern.findAll(text).toList()
         if (matches.isEmpty()) return text
+        val urlSpans = NeutralLinks.writtenUrlSpans(text)
         val out = StringBuilder(text.length)
         var copied = 0
         for (m in matches) {
-            when (val reading = readFullName(m, text, german, savedAddresses, words)) {
+            when (val reading = readFullName(m, text, german, savedAddresses, words, urlSpans)) {
                 FullNameReading.NotAName -> continue
                 FullNameReading.Refused -> {
                     val lastEnd = m.groups["last"]!!.range.last + 1
@@ -270,7 +292,11 @@ internal object NeutralJoinedAddresses {
         german: Boolean,
         saved: Set<String>,
         words: OrdinaryEnglishWords?,
+        urlSpans: List<IntRange>,
     ): FullNameReading {
+        if (refusesNeutralCandidate(text, m.range.first, m.range.last + 1, urlSpans)) {
+            return FullNameReading.NotAName
+        }
         val first = m.groups["first"]!!.value
         val last = m.groups["last"]!!.value
         val atWord = m.groups["atw"]!!.value.lowercase(Locale.ROOT)
@@ -291,6 +317,7 @@ internal object NeutralJoinedAddresses {
         if (first.length <= 1 || last.length <= 1 ||
             lastLower in CleanupReferenceTables.nameParticles ||
             firstLower in CleanupReferenceTables.nameParticles ||
+            firstLower in CleanupReferenceTables.neutralPlusWords ||
             (lastLower in CleanupReferenceTables.functionWords && !allowFunctionSurname) ||
             lastLower in CleanupReferenceTables.notMailboxWords ||
             lastLower in CleanupReferenceTables.mailboxWords ||
@@ -324,6 +351,9 @@ internal object NeutralJoinedAddresses {
                 names.add(0, prev.text)
                 previous = wordBeforeName(text, start)
             }
+        }
+        if (start != m.range.first && refusesNeutralCandidate(text, start, m.range.last + 1, urlSpans)) {
+            return FullNameReading.NotAName
         }
 
         val host = fullNameHost(m, text, atWord) ?: return FullNameReading.Refused
@@ -369,38 +399,41 @@ internal object NeutralJoinedAddresses {
         german: Boolean,
         savedAddresses: Set<String>,
         words: OrdinaryEnglishWords? = CleanupResources.ordinaryEnglishWords,
-    ): String = neutralJoinedPattern.replace(text) { m ->
-        val atWord = m.groups["atw"]!!.value.lowercase(Locale.ROOT)
-        if (!german && atWord != "at") return@replace m.value
-        val host = m.groups["host"]!!.value.lowercase(Locale.ROOT)
-        val start = m.range.first
-        val end = m.range.last + 1
-        if (refusesNeutralJoinedHost(host, text, end)) return@replace m.value
-        val spoken = m.groups["name"]!!.value
-        val name = neutralDotSeparator.replace(spoken, ".").lowercase(Locale.ROOT)
-        val address = "$name@$host"
-        if (joinsSavedAddress(name, host, savedAddresses, text, start, end)) return@replace address
-        if (isHalfNeutralName(m, text, name, german) || isFileOrVersionName(name)) return@replace m.value
-        val ordinary = words?.contains(name) ?: true
-        if (german) {
-            if (name in CleanupReferenceTables.germanFunctionWords || name in CleanupReferenceTables.germanCommandWords) {
-                return@replace m.value
+    ): String {
+        val urlSpans = NeutralLinks.writtenUrlSpans(text)
+        return neutralJoinedPattern.replace(text) { m ->
+            val atWord = m.groups["atw"]!!.value.lowercase(Locale.ROOT)
+            if (!german && atWord != "at") return@replace m.value
+            val host = m.groups["host"]!!.value.lowercase(Locale.ROOT)
+            val start = m.range.first
+            val end = m.range.last + 1
+            if (refusesNeutralCandidate(text, start, end, urlSpans, host)) return@replace m.value
+            val spoken = m.groups["name"]!!.value
+            val name = neutralDotSeparator.replace(spoken, ".").lowercase(Locale.ROOT)
+            val address = "$name@$host"
+            if (joinsSavedAddress(name, host, savedAddresses, text, start, end, urlSpans)) return@replace address
+            if (isHalfNeutralName(m, text, name, german) || isFileOrVersionName(name)) return@replace m.value
+            val ordinary = words?.contains(name) ?: true
+            if (german) {
+                if (name in CleanupReferenceTables.germanFunctionWords || name in CleanupReferenceTables.germanCommandWords) {
+                    return@replace m.value
+                }
+                if (germanCueStands(text, start)) return@replace address
+                val previous = wordEndingBefore(text, start)?.let { text.substring(it.first, it.last + 1).lowercase(Locale.ROOT) }.orEmpty()
+                if ((!ordinary || name in CleanupReferenceTables.mailboxWords || name in CleanupReferenceTables.systemMailboxWords) &&
+                    previous !in CleanupReferenceTables.germanDeterminers
+                ) {
+                    return@replace address
+                }
             }
-            if (germanCueStands(text, start)) return@replace address
-            val previous = wordEndingBefore(text, start)?.let { text.substring(it.first, it.last + 1).lowercase(Locale.ROOT) }.orEmpty()
-            if ((!ordinary || name in CleanupReferenceTables.mailboxWords || name in CleanupReferenceTables.systemMailboxWords) &&
-                previous !in CleanupReferenceTables.germanDeterminers
-            ) {
-                return@replace address
+            if ('.' in name || '_' in name || lettersThenDigits.matches(name)) return@replace address
+            val rest = text.substring(end, minOf(text.length, end + 60))
+            val alone = wordEndingBefore(text, start) == null && !anyWordChar.containsMatchIn(rest)
+            if (alone && name !in CleanupReferenceTables.neutralFunctionWords && joinsAlone(name, host, ordinary)) {
+                address
+            } else {
+                m.value
             }
-        }
-        if ('.' in name || '_' in name || lettersThenDigits.matches(name)) return@replace address
-        val rest = text.substring(end, minOf(text.length, end + 60))
-        val alone = wordEndingBefore(text, start) == null && !anyWordChar.containsMatchIn(rest)
-        if (alone && name !in CleanupReferenceTables.neutralFunctionWords && joinsAlone(name, host, ordinary)) {
-            address
-        } else {
-            m.value
         }
     }
 
@@ -440,55 +473,57 @@ internal object NeutralJoinedAddresses {
         german: Boolean,
         savedAddresses: Set<String>,
         words: OrdinaryEnglishWords? = CleanupResources.ordinaryEnglishWords,
-    ): String = lostAtPattern.replace(text) { m ->
-        val token = m.value.lowercase(Locale.ROOT)
-        if (token.toByteArray(Charsets.UTF_8).size > LONGEST_ADDRESS) return@replace m.value
-        val readings = buildList {
-            for (idx in token.indices) {
-                val ch = token[idx]
-                if (ch == '.' || ch == '-') {
-                    val host = token.substring(idx + 1)
-                    if ('.' in host) add(LostAtReading(token.substring(0, idx), host, ch == '.'))
+    ): String {
+        val urlSpans = NeutralLinks.writtenUrlSpans(text)
+        return lostAtPattern.replace(text) { m ->
+            val token = m.value.lowercase(Locale.ROOT)
+            if (token.toByteArray(Charsets.UTF_8).size > LONGEST_ADDRESS) return@replace m.value
+            val readings = buildList {
+                for (idx in token.indices) {
+                    val ch = token[idx]
+                    if (ch == '.' || ch == '-') {
+                        val host = token.substring(idx + 1)
+                        if ('.' in host) add(LostAtReading(token.substring(0, idx), host, ch == '.'))
+                    }
                 }
             }
-        }
-        val start = m.range.first
-        val end = m.range.last + 1
-        if (readings.isEmpty() || refusesNeutralJoinedHost(token, text, end) ||
-            startsAfterSpokenDot(text, start) || startsAfterSpokenDash(text, start) ||
-            startsInsideSpokenLink(text, start) || followsLongAtWord(text, start) ||
-            longAtWords.any { it in token }
-        ) {
-            return@replace m.value
-        }
-        val isSurname = followsFirstName(text, start)
-        val isCued = emailCueStands(text, start, end)
+            val start = m.range.first
+            val end = m.range.last + 1
+            if (readings.isEmpty() || refusesNeutralCandidate(text, start, end, urlSpans, token) ||
+                startsInsideSpokenLink(text, start) || followsLongAtWord(text, start) ||
+                longAtWords.any { it in token }
+            ) {
+                return@replace m.value
+            }
+            val isSurname = followsFirstName(text, start)
+            val isCued = emailCueStands(text, start, end)
 
-        for (reading in readings) {
-            if (isSurname && reading.isOneWord) continue
-            val mailbox = plainLetters(reading.name, german = german)
-            val candidates = listOf(
-                "${reading.name}@${reading.host}",
-                "$mailbox@${reading.host}",
-                "${plainLetters(reading.name, german = false)}@${plainLetters(reading.host, german = false)}",
-            )
-            val known = candidates.firstOrNull { it in savedAddresses }
-            val isEverydayWord = reading.name in CleanupReferenceTables.neutralMailboxWords ||
-                reading.name in CleanupReferenceTables.serviceHostWords
-            if (known != null && (isCued || !isEverydayWord)) return@replace known
-        }
+            for (reading in readings) {
+                if (isSurname && reading.isOneWord) continue
+                val mailbox = plainLetters(reading.name, german = german)
+                val candidates = listOf(
+                    "${reading.name}@${reading.host}",
+                    "$mailbox@${reading.host}",
+                    "${plainLetters(reading.name, german = false)}@${plainLetters(reading.host, german = false)}",
+                )
+                val known = candidates.firstOrNull { it in savedAddresses }
+                val isEverydayWord = reading.name in CleanupReferenceTables.neutralMailboxWords ||
+                    reading.name in CleanupReferenceTables.serviceHostWords
+                if (known != null && (isCued || !isEverydayWord)) return@replace known
+            }
 
-        val serviceMatch = mailServiceReading(readings)
-        val found: LostAtReading? = if (serviceMatch != null) {
-            val (reading, service) = serviceMatch
-            if (isMailbox(reading, service, isCued, words)) reading else null
-        } else if (isCued) {
-            companyReading(readings)
-        } else {
-            null
+            val serviceMatch = mailServiceReading(readings)
+            val found: LostAtReading? = if (serviceMatch != null) {
+                val (reading, service) = serviceMatch
+                if (isMailbox(reading, service, isCued, words)) reading else null
+            } else if (isCued) {
+                companyReading(readings)
+            } else {
+                null
+            }
+            if (found == null || (isSurname && found.isOneWord)) return@replace m.value
+            "${plainLetters(found.name, german = german)}@${found.host}"
         }
-        if (found == null || (isSurname && found.isOneWord)) return@replace m.value
-        "${plainLetters(found.name, german = german)}@${found.host}"
     }
 
     private fun mailServiceReading(readings: List<LostAtReading>): Pair<LostAtReading, MailService>? {

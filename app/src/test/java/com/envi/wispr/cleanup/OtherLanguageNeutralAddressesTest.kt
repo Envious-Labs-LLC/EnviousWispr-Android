@@ -322,4 +322,58 @@ class OtherLanguageNeutralAddressesTest {
         val longDutch = "apenstaartje".repeat(1_700) + ".nl"
         assertEquals(longDutch, route(longDutch, german = false))
     }
+
+    @Test fun writtenUrlSpansAreNeverRewrittenIntoEmailsEvenWithSavedAddresses() {
+        val saved = setOf(
+            "alice@gmail.com",
+            "info@azienda.it",
+            "jan@seznam.cz",
+            "jan@voorbeeld.nl",
+            "info@yandex.ru",
+        )
+        val urls = listOf(
+            "Abre https://example.com?redirect=alice.gmail.com",
+            "Abre https://example.com?redirect=alice.gmail.com.",
+            "Abre https://example.com/u/infochiocciolaazienda.it",
+            "Abre https://example.com?u=janzavináčseznam.cz",
+            "Abre https://example.com?x=info.собака.yandex.ru",
+            "Abre example.com?redirect=alice.gmail.com",
+            "Abre example.com#target=alice.gmail.com",
+            "Mail example.com/p/janapenstaartjevoorbeeld.nl",
+            "Abre www.example.com?redirect=alice.gmail.com",
+        )
+        for (input in urls) {
+            assertEquals("unsaved URL: $input", input, route(input, german = false))
+            assertEquals("saved URL: $input", input, route(input, german = false, saved = saved))
+            assertEquals("apply URL: $input", input, clean(input, CleanupLanguage.Known("es")).text)
+        }
+    }
+
+    @Test fun spokenPlusTaggedMailboxesStayIntactWhileLiteralPlusTagStillConverts() {
+        val saved = setOf("compras@gmail.com", "acquisti@gmail.com", "juanperez@gmail.com")
+        val spokenPlusCases = listOf(
+            "Escribe a maria más compras arroba gmail.com",
+            "Escribe a maria más compras arroba gmail punto com",
+            "Escribe a maría más compras arroba gmail punto com",
+            "Scrivi a maria più acquisti chiocciola gmail.com",
+            "Scrivi a maria più acquistichiocciola gmail.com",
+            "Escribe a Maria Más Compras arroba gmail.com",
+            "Escribe a maria más Juan Pérez arroba gmail.com",
+            "Escribe a maria más compras.gmail.com",
+            "skriv til maria plus compras at northwind.com",
+        )
+        for (input in spokenPlusCases) {
+            assertEquals("unsaved plus-tag: $input", input, route(input, german = false))
+            assertEquals("saved plus-tag: $input", input, route(input, german = false, saved = saved))
+        }
+        // Control: literal '+' subaddress still converts cleanly.
+        assertEquals(
+            "Escribe a maria+compras@gmail.com",
+            route("Escribe a maria+compras arroba gmail.com", german = false),
+        )
+        assertEquals(
+            "Escribe a maria+compras@gmail.com",
+            route("Escribe a maria+compras arroba gmail punto com", german = false),
+        )
+    }
 }

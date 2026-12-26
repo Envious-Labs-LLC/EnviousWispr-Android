@@ -59,9 +59,9 @@ Android's non-English deterministic cleanup is still pinned to macOS 214e5500 (2
 
 ### 2.1 Goals
 
-- **G1 (PR 1):** Match macOS b60e49a3be1d on all neutral/non-English address, link, and code rows (including `InverseTextNormalizerNeutralAddressesTests.swift` (external), `InverseTextNormalizerNeutralAddressesMoreLanguagesTests.swift` (external), `InverseTextNormalizerJoinedNeutralAddressTests.swift` (external), `InverseTextNormalizerFullNameAddressTests.swift` (external) non-English rows, `InverseTextNormalizerLostAtSignTests.swift` (external) non-English rows, and `InverseTextNormalizerSpokenCodesTests.swift` (external) neutral rows).
-- **G2 (PR 1):** Port macOS start-word spoken punctuation for de, fr, es, it, pl, ru, and pt (all 8 marks/breaks + 6 localized symbols, default start words, recognizer-mark handling, repeated-command merge, Portuguese "escreva-" hyphen separation, and `spokenFinalFullStop` propagation to Casual mode).
-- **G3 (PR 1):** Resolve the language route before trimming and skip English `formatText` on known non-English takes so untouched non-English text (including leading indentation and French punctuation spacing) returns byte-for-byte identical, while all 9,390 existing rows in `DeterministicMacParityTest` remain green.
+- **G1 (PR 1a):** Match macOS b60e49a3be1d on all neutral/non-English address, link, and code rows (including `InverseTextNormalizerNeutralAddressesTests.swift` (external), `InverseTextNormalizerNeutralAddressesMoreLanguagesTests.swift` (external), `InverseTextNormalizerJoinedNeutralAddressTests.swift` (external), `InverseTextNormalizerFullNameAddressTests.swift` (external) non-English rows, `InverseTextNormalizerLostAtSignTests.swift` (external) non-English rows, and `InverseTextNormalizerSpokenCodesTests.swift` (external) neutral rows).
+- **G2 (PR 1b):** Port macOS start-word spoken punctuation for de, fr, es, it, pl, ru, and pt (all 8 marks/breaks + 6 localized symbols, default start words, recognizer-mark handling, repeated-command merge, Portuguese "escreva-" hyphen separation, and `spokenFinalFullStop` propagation to Casual mode).
+- **G3 (PR 1a):** Resolve the language route before trimming and skip English `formatText` on known non-English takes so untouched non-English text (including leading indentation and French punctuation spacing) returns byte-for-byte identical, while all 9,390 existing rows in `DeterministicMacParityTest` remain green.
 - **G4 (PR 2):** Port macOS's immutable UTF-16 snapshot/editor/protected-spans engine, consolidated `LanguagePassCatalog` (proposed), German & Dutch number grammar/parser, German number-style pass (percent and dotted postcodes), German & Dutch minute-first clock idiom pass, and French/Spanish/Italian/Portuguese hour-first clock pass.
 - **G5 (PR 3):** Port macOS's international and German domestic phone-prefix pass (de full; fr, es, it, pt, nl, pl, sv, uk signed-only) backed by a pure-Kotlin `LanguagePhoneMetadata` (proposed) reading the exact pinned `phone-number-metadata.json` (proposed) (including domestic trunk-prefix parsing and national `$NP`/`$FG` formatting) with zero new Gradle dependencies.
 
@@ -123,7 +123,7 @@ Verified via `/usr/bin/grep -rn "DeterministicCleanup\|PolishPipeline\|CleanupLa
 | `ordinary-words.txt` (1.15 MB raw / 323 KB gzipped, SCOWL 2020.12.07) and `first-names.txt` (~20 KB raw) stay compact and compliant | Measured with `gzip -c \| wc -c`; SCOWL 2020.12.07 already in `app/src/main/assets/THIRD_PARTY_NOTICES.txt:1692`; `scowl-LICENSE.txt` and `libphonenumber-LICENSE.txt` ship alongside assets in `assets/cleanup/` |
 | Existing `DeterministicCleanupTest` and `DeterministicCleanupLanguageTest` rows stay green with non-English start-word punctuation enabled | Read `DeterministicCleanupTest.kt:183`, `DeterministicCleanupTest.kt:361`, and `DeterministicCleanupLanguageTest.kt:139`: all three test English bare commands under `CleanupLanguage.Known("de")` ("comma", "open paren", "new line"), none carry German start word "Diktiere" |
 | `DeterministicMacParityTest.kt:81` maps "neutral" to `CleanupLanguage.Known("de")` today | Read `DeterministicMacParityTest.kt:81`; verified "Wir sind 300 Leute ... um halb 10" and "Ich arbeite at example dot com" sit in macOS neutral controls and require a non-German neutral code ("fi") once German rules exist |
-| Splitting into 3 stacked PRs keeps every PR well under the 20-file / 1,500-prod-line guardrail | Estimated prod line counts: PR 1 ~800 lines (8 prod files), PR 2 ~900 lines (9 prod files), PR 3 ~750 lines (5 prod files) |
+| Splitting into 4 stacked PRs keeps every PR well under the 20-file / 1,500-prod-line guardrail | Measured/estimated prod line counts: PR 1a ~1,250 lines (6 prod files), PR 1b ~850 lines (3 prod files), PR 2 ~900 lines (9 prod files), PR 3 ~750 lines (5 prod files) |
 
 ## 3. Design
 
@@ -133,26 +133,34 @@ Every word list in this port (start-word forms, per-language refused email names
 
 ### Stacked PR structure
 
-#### PR 1 (`feat/other-language-cleanup-p1`): Neutral Addresses Parity + Start-Word Spoken Punctuation
+#### PR 1a (`feat/other-language-cleanup-p1`): Neutral Addresses Parity + Route-First Whitespace Preservation
 
 1. **Bundled reference lists (`app/src/main/assets/cleanup/`):**
    - Add `ordinary-words.txt` (proposed) + `scowl-LICENSE.txt` (proposed) (exact copy from macOS b60e49a3be1d, binary-searchable sorted ASCII list loaded lazily in `CleanupResources` as `OrdinaryEnglishWords` (proposed) with fail-open `null` → treats words as ordinary so nothing falsely joins).
    - Add `first-names.txt` (proposed) (the exact 2,826 lowercase names from macOS `InverseTextNormalizer+FirstNames.swift` (external), loaded lazily as `firstNames` (proposed) in `CleanupResources`).
    - Update `app/src/main/assets/cleanup/reference.json` with SHA-256 hashes and provenance for the new files.
 2. **Neutral & other-language email/address parity (`CleanupReferenceTables.kt`, `NeutralAddresses.kt`, `NeutralLinks.kt`, `NeutralJoinedAddresses.kt` (proposed)):**
-   - Port macOS `neutralSubset` (external) exact pass ordering for non-English takes (`language is CleanupLanguage.Known && language.code != "en"`, passing `german = language.code == "de"`):
+   - Port macOS `neutralSubset` (external) exact pass ordering for non-English takes (`language is CleanupLanguage.Known && language.code != "en"`, passing `german = language.code == "de"`), with one shared candidate-boundary guard rejecting written URL spans (schemes, `www.`, or scheme-less hosts with path/query/fragment) and spoken dot/dash/underscore/plus-tag prefixes across all email passes including saved-address overrides:
      1. `NeutralJoinedAddresses.fullNameAddresses` (proposed) (non-English full names like "Escribe a Juan Pérez arroba gmail.com" → "Escribe a juanperez@gmail.com", "Schreib mir an Lena Weber at birkwald.de" → "Schreib mir an lenaweber@birkwald.de", with sentinel `\u0001` protecting refused full names like "Mario di Rossi chiocciola verbena.it" and "Das Team Berlin at birkwald.de").
-     2. `emails(..., neutral = true)` (updated with Czech/Slovak "zavináč", Ukrainian "собачка" + "точка", per-language talk-word refusals, and spoken dash/underscore prefix refusal).
+     2. `emails(..., neutral = true)` (updated with Czech/Slovak "zavináč", Ukrainian "собачка" + "точка", per-language talk-word refusals, and spoken dash/underscore/plus prefix refusal).
      3. `unicodeEmails` (updated with non-website at-words, wider joined TLD list on ready-dotted hosts, joined-host refusal, single-char/digit tail guard, full-name ending guard, and Portuguese "é" refusal).
      4. `gluedEmails` (updated with one-side-glued "chiocciola" without cue, Czech "zavináč" glued on one/both sides without cue, Polish "małpa"/"malpa" + Russian "sobaka" glued to dotted names, Italian "scrivimi" cue, and full-name ending check).
      5. `NeutralJoinedAddresses.joinedNeutralAddresses` (proposed) ("name at host.tld" on non-English takes + German "at"/"ät" with German cues/determiners/function/command refusals).
      6. Strip `\u0001` full-name sentinel marks.
      7. `NeutralLinks.normalizeSchemes` (proposed) (runs before lost-at-sign recovery so spoken protocol links win).
-     8. `NeutralJoinedAddresses.lostAtSignAddresses` (proposed) (restores "@" written as "." or "-" for personal mail hosts or cued company hosts, never websites like "mail.google.com", "info.verbena.es" without cue, or "marie-claire.fr").
+     8. `NeutralJoinedAddresses.lostAtSignAddresses` (proposed) (restores "@" written as "." or "-" for personal mail hosts or cued company hosts, never websites like "mail.google.com", "info.verbena.es" without cue, "marie-claire.fr", or query/path substrings of written URLs).
      9. `NeutralLinks.normalizeRest` (proposed) (paths, www hosts, and localhost ports).
      10. `SpokenIdentifiers.normalize(text, english = false)`.
    - Keep English `NeutralAddresses.normalize(text, neutral = false)` unchanged so all English rows retain exact parity.
-3. **Start-word spoken punctuation (`SpokenPunctuationRules.kt` (proposed), `StartWordPunctuation.kt` (proposed)):**
+3. **Route-first whitespace preservation in `DeterministicCleanup.kt`:**
+   - Resolve `skipEnglishRewrites = CleanupLanguagePolicy.skipsEnglishRewrites(language)` BEFORE trimming `raw`.
+   - Keep the current initial `raw.trim()` and final `formatText` on the English route (`!skipEnglishRewrites`).
+   - On the known non-English route (`skipEnglishRewrites`), start with `val original = raw` and preserve its whitespace outside matched edits (no initial trim and no `formatText`, so `"\tVous êtes là ?"` stays byte-for-byte identical with fillers and Spoken punctuation off; if fillers removed a trailing token leaving a trailing space only where a filler sat, filler removal already consumes adjacent whitespace).
+   - Run neutral subset (passing `german = language.code == "de"`).
+
+#### PR 1b (`feat/other-language-cleanup-p1b`, stacked on PR 1a): Start-Word Spoken Punctuation
+
+1. **Start-word spoken punctuation (`SpokenPunctuationRules.kt` (proposed), `StartWordPunctuation.kt` (proposed)):**
    - Port `SpokenPunctuationCommand` (proposed), `SpokenPunctuationRole` (proposed), `SpokenSymbolSpacing` (proposed), `SpokenPunctuationRule` (proposed), and the 7 language tables (de, fr, es, it, pl, ru, pt) + default start words ("Diktiere", "Place", "Añade", "Metti", "Dyktuj", "Вставить", "Escreva").
    - Port `StartWordPunctuation.apply` (proposed) faithfully:
      - Portuguese default start-word hyphen separation ("escreva-vírgula", "escreva-ponto", U+2010, standalone bounds).
@@ -163,14 +171,11 @@ Every word list in this port (start-word forms, per-language refused email names
      - French guillemet no-break space before marks (excluding Russian bare `«`).
      - Post-rewrite sentence capitalization skipping whitespace, opening punctuation (`¿`, `¡`, `«`, `<`, `#`, `~`, Unicode Ps/Pi), and protected sentinels.
      - Returns `StartWordPunctuationResult` (proposed) carrying `text`, `rulesFired` (proposed), and `spokenFinalFullStop`.
-4. **Wiring & whitespace preservation in `DeterministicCleanup.kt`:**
-   - Resolve `skipEnglishRewrites = CleanupLanguagePolicy.skipsEnglishRewrites(language)` BEFORE trimming `raw`.
-   - Keep the current initial `raw.trim()` and final `formatText` on the English route (`!skipEnglishRewrites`).
-   - On the known non-English route (`skipEnglishRewrites`), start with `val original = raw` and preserve its whitespace outside matched edits (no initial trim and no `formatText`, so `"\tVous êtes là ?"` stays byte-for-byte identical with fillers and Spoken punctuation off; if fillers removed a trailing token leaving a trailing space only where a filler sat, filler removal already consumes adjacent whitespace).
-   - Run neutral subset (passing `german = language.code == "de"`), then when `options.spokenPunctuation` is `true` and `SpokenPunctuationRules.defaultStartWord(language.code)` (proposed) is non-null, run `StartWordPunctuation.apply` (proposed) with the language's default start word, propagate `spokenFinalFullStop` into `punctuationFinalFullStop` (so Casual mode preserves spoken final periods), and emit `trace("punctuation", value)`.
+2. **Wiring in `DeterministicCleanup.kt`:**
+   - After the neutral subset on `skipEnglishRewrites`, when `options.spokenPunctuation` is `true` and `SpokenPunctuationRules.defaultStartWord(language.code)` (proposed) is non-null, run `StartWordPunctuation.apply` (proposed) with the language's default start word, propagate `spokenFinalFullStop` into `punctuationFinalFullStop` (so Casual mode preserves spoken final periods), and emit `trace("punctuation", value)`.
    - Keep `TextSafety.isDeterministicSafe` enforcing non-blank output (so a lone "Diktiere neue Zeile" safely retains its words, matching Android's English "new line" behaviour).
 
-#### PR 2 (`feat/other-language-cleanup-p2`, stacked on PR 1): Language-Pass Foundation + Number Style + Clocks
+#### PR 2 (`feat/other-language-cleanup-p2`, stacked on PR 1b): Language-Pass Foundation + Number Style + Clocks
 
 1. **Shared immutable pass engine (consolidated owner):**
    - `LanguagePassCatalog.kt` (proposed): consolidates macOS's `LanguageRuleRegistry` (external) and `LanguagePassCatalog` (external) into one immutable owner mapping canonical non-English base language code to ordered passes (`passes(forBaseCode)` and `apply(text, baseCode, homeRegion)`). In PR 2 it registers `de`, `nl`, `fr`, `es`, `it`, `pt` (the 6 languages with active PR 2 passes); PR 3 adds `pl`, `sv`, `uk` when phone passes arrive. Builds passes lazily once and fails closed if any rule table fails validation.
@@ -271,19 +276,23 @@ No new user-facing error copy is introduced.
 
 All production Kotlin paths are under `app/src/main/java/com/envi/wispr/cleanup/`; assets under `app/src/main/assets/cleanup/`; tests under `app/src/test/java/com/envi/wispr/cleanup/` and `app/src/test/resources/cleanup/`.
 
-**PR 1 (`feat/other-language-cleanup-p1`):**
+**PR 1a (`feat/other-language-cleanup-p1`):**
 - `app/src/main/assets/cleanup/ordinary-words.txt` (proposed), `scowl-LICENSE.txt` (proposed), `first-names.txt` (proposed), `reference.json`
 - `app/src/main/java/com/envi/wispr/cleanup/CleanupResources.kt`
 - `app/src/main/java/com/envi/wispr/cleanup/CleanupReferenceTables.kt`
 - `app/src/main/java/com/envi/wispr/cleanup/NeutralLinks.kt`
 - `app/src/main/java/com/envi/wispr/cleanup/NeutralAddresses.kt`
 - `app/src/main/java/com/envi/wispr/cleanup/NeutralJoinedAddresses.kt` (proposed)
+- `app/src/main/java/com/envi/wispr/cleanup/DeterministicCleanup.kt`
+- Tests: `DeterministicMacParityTest.kt`, `OtherLanguageNeutralAddressesTest.kt` (proposed)
+
+**PR 1b (`feat/other-language-cleanup-p1b`, stacked on PR 1a):**
 - `app/src/main/java/com/envi/wispr/cleanup/SpokenPunctuationRules.kt` (proposed)
 - `app/src/main/java/com/envi/wispr/cleanup/StartWordPunctuation.kt` (proposed)
 - `app/src/main/java/com/envi/wispr/cleanup/DeterministicCleanup.kt`
-- Tests & fixtures: `DeterministicMacParityTest.kt`, `OtherLanguageNeutralAddressesTest.kt` (proposed), `StartWordPunctuationTest.kt` (proposed), `app/src/test/resources/cleanup/current-mac-features.jsonl`, `app/src/test/resources/cleanup/current-mac-reference.json`
+- Tests: `StartWordPunctuationTest.kt` (proposed)
 
-**PR 2 (`feat/other-language-cleanup-p2`, stacked on PR 1):**
+**PR 2 (`feat/other-language-cleanup-p2`, stacked on PR 1b):**
 - `app/src/main/java/com/envi/wispr/cleanup/CleanupLanguage.kt` (canonical "nb"/"nn" → "no", "cmn"/"yue" → "zh")
 - `app/src/main/java/com/envi/wispr/cleanup/LanguagePassCatalog.kt` (proposed)
 - `app/src/main/java/com/envi/wispr/cleanup/LanguageProtectedSpans.kt` (proposed)
@@ -316,7 +325,8 @@ All production Kotlin paths are under `app/src/main/java/com/envi/wispr/cleanup/
 
 - **Subsystem:** limb (deterministic text cleanup).
 - **Recipe:** Hand off each reviewed PR branch to `@uat-verifier` for Phase 3 + emulator verification; founder phone pass runs with **AI polish off** and Detailed local take log enabled, comparing the local `raw_arrived` transcript (`DictationSessionCoordinator.kt:1038-1041`), cleanup output, and exact text inserted in the target editor:
-  - **PR 1:** Spanish ready-dotted email ("Escribe a ventas arroba verbena.com") and a German spoken period on a sentence ending in a word, with Spoken punctuation on and off; with Casual mode on, "Wir treffen uns morgen Diktiere Punkt" lands as "Wir treffen uns morgen." and recognizer-only "Wir treffen uns morgen." lands as "Wir treffen uns morgen".
+  - **PR 1a:** Spanish ready-dotted email ("Escribe a ventas arroba verbena.com") and French whitespace control ("Comment ça va ?") with AI polish off.
+  - **PR 1b:** German spoken period on a sentence ending in a word, with Spoken punctuation on and off; with Casual mode on, "Wir treffen uns morgen Diktiere Punkt" lands as "Wir treffen uns morgen." and recognizer-only "Wir treffen uns morgen." lands as "Wir treffen uns morgen".
   - **PR 2:** German postcode ("Meine Adresse ist Hauptstraße 12 10.115 Berlin."), German and Spanish clock idioms ("Wir treffen uns um halb sieben", "La reunión empieza a las 8 y cuarto"), including the combined German clock + spoken punctuation case ("Wir treffen uns um halb sieben Diktiere Punkt" → "Wir treffen uns um 6:30.").
   - **PR 3:** French international number ("Vous pouvez me joindre au plus 33 612 34 56 78.") and German domestic number ("030 86 0800" in a natural German sentence) with device region DE.
   - If `raw_arrived` already contains the expected target formatting from ASR, record that trial as inconclusive for cleanup and re-run with a natural utterance whose raw transcript still carries the spoken words. Use a longer natural utterance if language detection abstains.

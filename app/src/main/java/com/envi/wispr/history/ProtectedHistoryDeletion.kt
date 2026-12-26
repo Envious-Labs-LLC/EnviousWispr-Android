@@ -2,6 +2,7 @@ package com.envi.wispr.history
 
 import android.content.Context
 import com.envi.wispr.recovery.*
+import com.envi.wispr.ui.HistoryInsertionRecovery
 import com.envi.wispr.ui.RecordingProtectionOwner
 import com.envi.wispr.ui.RescuedWords
 import kotlinx.coroutines.Dispatchers
@@ -20,6 +21,7 @@ internal class ProtectedHistoryDeletion(
 
     suspend fun delete(row: TranscriptEntity) = withContext(Dispatchers.IO) {
         words.deleting(row.takeId) { repository.delete(row) }
+        HistoryInsertionRecovery.clearPersistedUncertain(appContext, row.id)
         row.takeId?.let { id -> canonical(id)?.let { committed(setOf(it)) } }
     }
 
@@ -40,6 +42,8 @@ internal class ProtectedHistoryDeletion(
             }
         }
         committed(deleted.mapNotNull(::canonical).toSet())
+        HistoryInsertionRecovery.clearAllPersistedUncertain(appContext)
+        reclaimDeletedStorage()
     }
 
     private fun verifiedIdentities(): Set<String> {
@@ -86,6 +90,11 @@ internal class ProtectedHistoryDeletion(
     private fun canonical(value: String): UUID? = runCatching {
         UUID.fromString(value).takeIf { it.toString() == value }
     }.getOrNull()
+
+    private val appContext = context.applicationContext
+
+    @Volatile
+    internal var reclaimDeletedStorage: () -> Unit = { EnviousWisprDatabase.reclaimDeletedSpace(appContext) }
 }
 
 internal class HistoryDeletionUnavailable : IllegalStateException("Couldn't delete history. Please try again.")

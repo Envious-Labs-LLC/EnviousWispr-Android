@@ -1,9 +1,11 @@
 package com.envi.wispr.ui
 
+import com.envi.wispr.paste.AccessibilityPermissionCheck
 import com.envi.wispr.paste.AutoPasteAvailability
 import com.envi.wispr.providers.PolishMode
 import com.envi.wispr.providers.ui.ProviderSettingsUiState
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Test
 
 /**
@@ -57,8 +59,10 @@ class PermissionsPageCopyTest {
     }
 
     /**
-     * #475: with an accessibility shortcut assigned to us, the switched-off card names it as a fact, and only that
-     * card changes. REVERT: drop the `shortcutOn` branch, or stop `calmAutoPasteNotice` passing the readiness fact.
+     * #475: with an accessibility shortcut assigned to us, the switched-off card names it as a fact, while
+     * PERMITTED_NOT_RUNNING, LIVE, and first-time NOT_PERMITTED (`stoppedCleanly = false`) ignore it
+     * (clean-stop NOT_PERMITTED is covered in `cleanStopOnReturningInstallShowsCalmRecoveryCardAndActionableRow`).
+     * REVERT: drop the `shortcutOn` branch, or stop `calmAutoPasteNotice` passing the readiness fact.
      */
     @Test
     fun anAssignedShortcutIsNamedOnlyOnTheSwitchedOffCard() {
@@ -194,6 +198,180 @@ class PermissionsPageCopyTest {
         assertEquals(SetupContinue.entries.toSet(), cases.map { it.third }.toSet())
         cases.forEach { (complete, readiness, expected) ->
             assertEquals("complete=$complete $readiness", expected, setupContinue(complete, readiness))
+        }
+    }
+
+    /**
+     * #622 Part 2: an already-connected install returning with `NOT_PERMITTED` after a clean stop
+     * (`autoPasteStoppedCleanly = true`) gets a calm, non-accusatory recovery card and actionable row
+     * subtitle, including shortcut guidance, Android's "full device access" notice explanation, and the
+     * conditional Unrestricted battery step / App info flag only on a read `false`. First-time setup
+     * (`stoppedCleanly = false`) stays untouched, and `stoppedCleanly = true` never alters LIVE,
+     * PERMITTED_NOT_RUNNING, or SWITCHED_OFF_UNEXPECTEDLY copy.
+     */
+    @Test
+    fun cleanStopOnReturningInstallShowsCalmRecoveryCardAndActionableRow() {
+        val noShortcut = AutoPasteNotice(
+            "Auto-paste is off",
+            "Your words will not go into the field until auto-paste is back on.",
+            listOf(
+                "Turn EnviousWispr back on in Accessibility settings.",
+                "Leave the EnviousWispr shortcut off.",
+                "After you turn EnviousWispr back on, Android may show a “full device access” notice. That is normal for accessibility apps.",
+            ),
+        )
+        val withShortcut = AutoPasteNotice(
+            "Auto-paste is off",
+            "The EnviousWispr accessibility shortcut is on, and using it can turn auto-paste off.",
+            listOf(
+                "Turn the EnviousWispr shortcut off.",
+                "Turn EnviousWispr back on in Accessibility settings.",
+                "After you turn EnviousWispr back on, Android may show a “full device access” notice. That is normal for accessibility apps.",
+            ),
+        )
+        val batteryHelp = "To help keep auto-paste on, set battery use to Unrestricted in App info."
+
+        assertEquals(noShortcut, autoPasteNotice(AutoPasteAvailability.NOT_PERMITTED, shortcutOn = false, batteryUnrestricted = null, stoppedCleanly = true))
+        assertEquals(noShortcut, autoPasteNotice(AutoPasteAvailability.NOT_PERMITTED, shortcutOn = false, batteryUnrestricted = true, stoppedCleanly = true))
+        assertEquals(
+            AutoPasteNotice(noShortcut.title, noShortcut.lead, noShortcut.steps + batteryHelp, batteryHelp = true),
+            autoPasteNotice(AutoPasteAvailability.NOT_PERMITTED, shortcutOn = false, batteryUnrestricted = false, stoppedCleanly = true),
+        )
+        assertEquals(withShortcut, autoPasteNotice(AutoPasteAvailability.NOT_PERMITTED, shortcutOn = true, batteryUnrestricted = null, stoppedCleanly = true))
+        assertEquals(withShortcut, autoPasteNotice(AutoPasteAvailability.NOT_PERMITTED, shortcutOn = true, batteryUnrestricted = true, stoppedCleanly = true))
+        assertEquals(
+            AutoPasteNotice(withShortcut.title, withShortcut.lead, withShortcut.steps + batteryHelp, batteryHelp = true),
+            autoPasteNotice(AutoPasteAvailability.NOT_PERMITTED, shortcutOn = true, batteryUnrestricted = false, stoppedCleanly = true),
+        )
+
+        // First-time setup (NEVER / stoppedCleanly = false) stays null regardless of shortcut or battery.
+        for (shortcut in listOf(false, true)) {
+            for (battery in listOf(false, true, null)) {
+                assertEquals(
+                    "first-time setup stays null ($shortcut/$battery)",
+                    null,
+                    autoPasteNotice(AutoPasteAvailability.NOT_PERMITTED, shortcut, battery, stoppedCleanly = false),
+                )
+            }
+        }
+
+        // Other availability states ignore stoppedCleanly for both cards and row subtitles.
+        AutoPasteAvailability.entries.filter { it != AutoPasteAvailability.NOT_PERMITTED }.forEach { state ->
+            for (shortcut in listOf(false, true)) {
+                for (battery in listOf(false, true, null)) {
+                    assertEquals(
+                        "$state card ignores stoppedCleanly",
+                        autoPasteNotice(state, shortcut, battery, stoppedCleanly = false),
+                        autoPasteNotice(state, shortcut, battery, stoppedCleanly = true),
+                    )
+                }
+            }
+            assertEquals(
+                "$state row ignores stoppedCleanly",
+                autoPasteRowSubtitle(state, stoppedCleanly = false),
+                autoPasteRowSubtitle(state, stoppedCleanly = true),
+            )
+        }
+
+        assertEquals(
+            "Off. Turn it back on in Accessibility settings.",
+            autoPasteRowSubtitle(AutoPasteAvailability.NOT_PERMITTED, stoppedCleanly = true),
+        )
+        assertEquals(
+            "Needs accessibility permission",
+            autoPasteRowSubtitle(AutoPasteAvailability.NOT_PERMITTED, stoppedCleanly = false),
+        )
+
+        // Page-path wiring: 2-arg and 3-arg calmAutoPasteNotice and setupCardShows honor autoPasteStoppedCleanly.
+        val readyClean = AppReadiness(
+            microphoneGranted = true,
+            speechModelReady = true,
+            polishModelReady = true,
+            modelsChecked = true,
+            autoPasteStoppedCleanly = true,
+        )
+        val offline = ProviderSettingsUiState(loading = false, mode = PolishMode.OFF)
+        for (shortcut in listOf(false, true)) {
+            for (battery in listOf(false, true, null)) {
+                val refreshed = readyClean.withPermissionFacts(
+                    microphoneGranted = true,
+                    notificationsGranted = false,
+                    accessibility = AccessibilityPermissionCheck.REVOKED,
+                    accessibilityShortcutOn = shortcut,
+                    batteryUnrestricted = battery,
+                )
+                val expected = autoPasteNotice(AutoPasteAvailability.NOT_PERMITTED, shortcut, battery, stoppedCleanly = true)
+                assertEquals("2-arg setupCardShows ($shortcut/$battery)", false, setupCardShows(refreshed, AutoPasteAvailability.NOT_PERMITTED))
+                assertEquals("3-arg setupCardShows ($shortcut/$battery)", false, setupCardShows(refreshed, AutoPasteAvailability.NOT_PERMITTED, offline))
+                assertEquals("2-arg calmAutoPasteNotice ($shortcut/$battery)", expected, calmAutoPasteNotice(refreshed, AutoPasteAvailability.NOT_PERMITTED))
+                assertEquals("3-arg calmAutoPasteNotice ($shortcut/$battery)", expected, calmAutoPasteNotice(refreshed, AutoPasteAvailability.NOT_PERMITTED, offline))
+            }
+        }
+    }
+
+    /**
+     * #622 Part 2: when core setup is unfinished, a clean stop still shows ONLY the red setup card (never two
+     * cards); when models are not checked yet, neither card flashes (matching #403 and SWITCHED_OFF_UNEXPECTEDLY).
+     */
+    @Test
+    fun cleanStopRespectsCoreSetupMutualExclusionAndUncheckedModels() {
+        val readyClean = AppReadiness(
+            microphoneGranted = true,
+            speechModelReady = true,
+            polishModelReady = true,
+            modelsChecked = true,
+            autoPasteStoppedCleanly = true,
+        )
+        val offline = ProviderSettingsUiState(loading = false, mode = PolishMode.OFF)
+        listOf(
+            readyClean.copy(microphoneGranted = false),
+            readyClean.copy(speechModelReady = false),
+        ).forEach { unfinished ->
+            assertEquals(true, setupCardShows(unfinished, AutoPasteAvailability.NOT_PERMITTED))
+            assertEquals(true, setupCardShows(unfinished, AutoPasteAvailability.NOT_PERMITTED, offline))
+            assertEquals(null, calmAutoPasteNotice(unfinished, AutoPasteAvailability.NOT_PERMITTED))
+            assertEquals(null, calmAutoPasteNotice(unfinished, AutoPasteAvailability.NOT_PERMITTED, offline))
+        }
+        val polishMissing = readyClean.copy(polishModelReady = false)
+        assertEquals(true, setupCardShows(polishMissing, AutoPasteAvailability.NOT_PERMITTED))
+        assertEquals(null, calmAutoPasteNotice(polishMissing, AutoPasteAvailability.NOT_PERMITTED))
+
+        val modelsUnchecked = AppReadiness(microphoneGranted = true, autoPasteStoppedCleanly = true)
+        assertEquals(false, setupCardShows(modelsUnchecked, AutoPasteAvailability.NOT_PERMITTED))
+        assertEquals(false, setupCardShows(modelsUnchecked, AutoPasteAvailability.NOT_PERMITTED, offline))
+        assertEquals(null, calmAutoPasteNotice(modelsUnchecked, AutoPasteAvailability.NOT_PERMITTED))
+        assertEquals(null, calmAutoPasteNotice(modelsUnchecked, AutoPasteAvailability.NOT_PERMITTED, offline))
+
+        // Control: first-time setup (autoPasteStoppedCleanly = false) still raises the red setup card.
+        val firstTime = readyClean.copy(autoPasteStoppedCleanly = false)
+        assertEquals(true, setupCardShows(firstTime, AutoPasteAvailability.NOT_PERMITTED))
+        assertEquals(true, setupCardShows(firstTime, AutoPasteAvailability.NOT_PERMITTED, offline))
+        assertEquals(null, calmAutoPasteNotice(firstTime, AutoPasteAvailability.NOT_PERMITTED))
+        assertEquals(null, calmAutoPasteNotice(firstTime, AutoPasteAvailability.NOT_PERMITTED, offline))
+    }
+
+    /** GR-NO-DASHES: no em-dash or en-dash in any Permissions auto-paste notice or row subtitle. */
+    @Test
+    fun autoPasteCopyContainsNoEmOrEnDashes() {
+        val strings = buildList {
+            for (state in AutoPasteAvailability.entries) {
+                for (stoppedCleanly in listOf(false, true)) {
+                    add(autoPasteRowSubtitle(state, stoppedCleanly))
+                    for (shortcut in listOf(false, true)) {
+                        for (battery in listOf(false, true, null)) {
+                            autoPasteNotice(state, shortcut, battery, stoppedCleanly)?.let { notice ->
+                                add(notice.title)
+                                add(notice.lead)
+                                addAll(notice.steps)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        strings.forEach { text ->
+            assertFalse("Unexpected em-dash in: $text", text.contains('\u2014'))
+            assertFalse("Unexpected en-dash in: $text", text.contains('\u2013'))
         }
     }
 }

@@ -18,7 +18,7 @@ import org.junit.Test
 /** Product Outcome: a live setting/dictionary change must not change an already admitted take. */
 class CleaningSnapshotTest {
     @Test fun speechProcessingSurvivesAdmissionAndLaterUiChanges() = runBlocking {
-        val selected = com.envi.wispr.processing.ProcessingPreference.DEFAULT.custom(listOf(com.envi.wispr.processing.ProcessingBackend.CPU)).retry()
+        val selected = com.envi.wispr.processing.ProcessingPreference.DEFAULT.custom().retry()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val preferences = MutableStateFlow(AppPreferencesState(speechProcessing = selected))
         val source = SessionPreferencesSource(preferences, MutableStateFlow(emptyList()), {}, DictationSessionRig.FakeLog())

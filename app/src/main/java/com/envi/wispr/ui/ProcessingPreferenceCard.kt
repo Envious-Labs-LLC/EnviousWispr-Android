@@ -31,36 +31,29 @@ internal fun ProcessingPreferenceCard(
     onCloseChecks: () -> Unit = {},
     modelReady: Boolean = true,
     inline: Boolean = false,
-    failedBackends: Set<ProcessingBackend> = emptySet(),
-    failedAtRevision: Map<ProcessingBackend, Long> = emptyMap(),
-    attemptedFailedBackends: Set<ProcessingBackend> = emptySet(),
-    gpuEvidenceStamp: ProcessingEvidenceStamp? = null,
+    qualification: ProcessingQualification = ProcessingQualification.NONE,
+    contextId: String = "",
     latestObservation: ProcessingObservation? = null,
     runtimeNote: String? = null,
     modelId: String = "s1-mini",
-    contextId: String? = null,
 ) {
     var open by remember { mutableStateOf(false) }
     DisposableEffect(Unit) { onDispose { onCloseChecks() } }
     val order = (preference.customOrder ?: BackendOrder.DEFAULT).backends
     val available = order.filter { modelReady && it in implemented && it in qualified }
-    val effectiveFailedAtRevision = if (failedAtRevision.isNotEmpty()) {
-        failedAtRevision
-    } else {
-        failedBackends.associateWith { preference.retryRevision }
-    }
+    val activeQualification = qualification.takeIf { contextId.isNotEmpty() && it.contextId == contextId }
+    val failedAtRevision = activeQualification?.failedAtRevision ?: emptyMap()
+    val attemptedFailedBackends = activeQualification?.let { it.evidenceStamps.keys - it.backends } ?: emptySet()
     val diagnostics = processingCardDiagnostics(
         preference = preference,
         implemented = implemented,
-        qualified = qualified,
-        failedAtRevision = effectiveFailedAtRevision,
-        attemptedFailedBackends = attemptedFailedBackends,
-        gpuEvidenceStamp = gpuEvidenceStamp,
+        qualification = qualification,
+        contextId = contextId,
         latestObservation = latestObservation,
         runtimeNote = runtimeNote,
         modelReady = modelReady,
         modelId = modelId,
-        contextId = contextId,
+        fallbackQualified = qualified,
     )
     val options: @Composable () -> Unit = options@{
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -68,7 +61,7 @@ internal fun ProcessingPreferenceCard(
                 onClick = { onSave(preference.copy(automatic = true)) }, label = { Text("Automatic") },
                 modifier = Modifier.semantics { contentDescription = "Use Automatic" })
             FilterChip(selected = !preference.automatic, enabled = enabled && (available.isNotEmpty() || preference.customOrder != null),
-                onClick = { onSave(preference.custom(available)) }, label = { Text("Custom order") },
+                onClick = { onSave(preference.custom()) }, label = { Text("Custom order") },
                 modifier = Modifier.semantics { contentDescription = "Use Custom order" })
         }
         WhyCpuDiagnosticsSection(
@@ -107,28 +100,21 @@ internal fun ProcessingPreferenceCard(
             Text("Other choices", style = MaterialTheme.typography.titleSmall)
             order.filter { !modelReady || it !in qualified || it !in implemented }.forEach { backend ->
                 val status = checks[backend]
-                val failedRevision = effectiveFailedAtRevision[backend]
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("${backend.label} (${backend.shortLabel})", style = MaterialTheme.typography.bodyMedium)
-                        val message = when {
-                            backend !in implemented && backend == ProcessingBackend.GPU && diagnostics.gpuUnavailableReason != null ->
-                                diagnostics.gpuUnavailableReason
-                            backend !in implemented -> "Not supported for this model in this version."
-                            !modelReady -> "Download and verify the model first."
-                            checks.containsKey(backend) && status == null -> "Checking on this device"
-                            status == ProcessingCheckStatus.RUNTIME_FAILED -> "Local model software could not start."
-                            status == ProcessingCheckStatus.MODEL_MISSING -> "Download the model first."
-                            status == ProcessingCheckStatus.EXPIRED -> "The check did not finish. Try again."
-                            status != null -> "This option did not pass its model check."
-                            failedRevision != null && preference.retryRevision > failedRevision ->
-                                "Failed earlier. Will be tried again on your next dictation."
-                            failedRevision != null ->
-                                "Failed on an earlier dictation. Retry or check to try again."
-                            backend in attemptedFailedBackends ->
-                                "Failed on this version of Android. Tap Check ${backend.shortLabel} to try again."
-                            else -> "Not checked on this phone yet."
-                        }
+                        val message = otherChoiceBackendMessage(
+                            backend = backend,
+                            implemented = implemented,
+                            modelReady = modelReady,
+                            checking = checks.containsKey(backend) && status == null,
+                            checkStatus = status,
+                            preference = preference,
+                            failedRevision = failedAtRevision[backend],
+                            attemptedFailed = backend in attemptedFailedBackends,
+                            candidates = diagnostics.candidates,
+                            gpuUnavailableReason = diagnostics.gpuUnavailableReason,
+                        )
                         Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     if (backend in implemented && onCheck != null) {

@@ -223,14 +223,11 @@ internal fun PolishScreen(
                                 } else null,
                                 onCloseChecks = onCancelProcessingChecks,
                                 inline = true,
-                                failedBackends = selectedQualification?.failedAtRevision?.keys ?: emptySet(),
-                                failedAtRevision = selectedQualification?.failedAtRevision ?: emptyMap(),
-                                attemptedFailedBackends = selectedQualification?.let { it.evidenceStamps.keys - it.backends } ?: emptySet(),
-                                gpuEvidenceStamp = selectedQualification?.evidenceStamps?.get(com.envi.wispr.processing.ProcessingBackend.GPU),
+                                qualification = settings.s1Qualification,
+                                contextId = selectedContextId,
                                 latestObservation = settings.latestProcessingResult,
                                 runtimeNote = if (selectedRuntime == com.envi.wispr.polish.S1RuntimeKind.PORTABLE_CPU) com.envi.wispr.polish.S1RuntimeKind.reason else null,
                                 modelId = selectedLocalModel.wire,
-                                contextId = selectedContextId,
                             )
                         }
                         LocalPolishModel.EG1_MICRO -> Eg1Strengths()

@@ -71,7 +71,7 @@ internal class S1GenieXRuntime(private val context: Context) : S1Runtime {
             loadFirstS1Backend(
                 units = computeUnits,
                 onFailed = { unit, failure ->
-                    DebugLogger.warn(TAG, "GenieX backend $unit failed: ${s1BackendFailureClassSummary(failure)}")
+                    DebugLogger.warn(TAG, "GenieX backend $unit failed: ${DebugLogger.classChain(failure)}")
                 },
             ) { computeUnit ->
                 runBlocking {

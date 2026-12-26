@@ -174,7 +174,7 @@ class PolishServiceDeviceTest {
         val result = checkNotNull(qualification)
         val available = result.status == com.envi.wispr.processing.ProcessingCheckStatus.AVAILABLE
         val evidence = com.envi.wispr.processing.ProcessingQualification.of(result.contextId, if (available) setOf(backend) else emptySet())
-        val preference = com.envi.wispr.processing.ProcessingPreference.DEFAULT.custom(listOf(backend))
+        val preference = com.envi.wispr.processing.ProcessingPreference.DEFAULT.custom()
         val policy = PolishPolicy.LocalS1(S1ControlSettings.DEFAULT, preference, evidence)
         checkNotNull(service).warmUpWithPolicy(policy)
         val received = CountDownLatch(1)

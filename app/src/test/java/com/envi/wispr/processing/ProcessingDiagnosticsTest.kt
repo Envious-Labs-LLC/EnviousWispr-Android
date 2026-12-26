@@ -10,8 +10,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Product Outcome: whenever S1-mini runs on CPU instead of GPU, the processing card explains why in plain
- * English (no em/en dashes, no raw stack traces or linker paths) and surfaces working recovery actions.
+ * Product Outcome: whenever S1-mini uses or will use CPU instead of GPU, the processing card explains why in plain
+ * English (no em/en dashes, no raw stack traces or linker paths) using `S1LoadConfiguration.candidates` as the single
+ * route-selection authority, and never contradicts a GPU result or promises a false retry.
  */
 class ProcessingDiagnosticsTest {
     private val context = "a".repeat(64)
@@ -46,9 +47,8 @@ class ProcessingDiagnosticsTest {
         takeAcceptedAtMs = 500L,
     )
 
-    private fun assertCleanCopy(diagnostics: ProcessingCardDiagnostics) {
-        val strings = listOfNotNull(diagnostics.whyCpuTitle, diagnostics.whyCpuDetail, diagnostics.gpuUnavailableReason)
-        for (text in strings) {
+    private fun assertCleanCopy(vararg strings: String?) {
+        for (text in strings.filterNotNull()) {
             assertFalse("Em dash forbidden in UI copy: $text", text.contains('\u2014'))
             assertFalse("En dash forbidden in UI copy: $text", text.contains('\u2013'))
             assertFalse("Raw stack frame forbidden in UI copy: $text", text.contains("at com."))
@@ -59,22 +59,22 @@ class ProcessingDiagnosticsTest {
         }
     }
 
+    private fun assertCleanCopy(diagnostics: ProcessingCardDiagnostics) =
+        assertCleanCopy(diagnostics.whyCpuTitle, diagnostics.whyCpuDetail, diagnostics.gpuUnavailableReason)
+
     @Test fun pathASidelinedGpuInCustomOrderSurfacesRetryGpuAndSwitchToAutomatic() {
-        val pref = ProcessingPreference.DEFAULT.custom(listOf(gpu, cpu))
+        val pref = ProcessingPreference.DEFAULT.custom()
         val qual = ProcessingQualification.of(context, setOf(gpu, cpu))
             .observed(setOf(cpu), setOf(gpu), false, 0, ProcessingEvidenceStamp(1, 100))
 
         val diagnostics = processingCardDiagnostics(
             preference = pref,
             implemented = geniex,
-            qualified = qual.backends,
-            failedAtRevision = qual.failedAtRevision,
-            attemptedFailedBackends = qual.evidenceStamps.keys - qual.backends,
-            gpuEvidenceStamp = qual.evidenceStamps[gpu],
+            qualification = qual,
+            contextId = context,
             latestObservation = s1Observation(backend = cpu, failedCodes = "", pref = pref),
             runtimeNote = null,
             modelReady = true,
-            contextId = context,
         )
 
         assertEquals("Why CPU was used", diagnostics.whyCpuTitle)
@@ -82,72 +82,113 @@ class ProcessingDiagnosticsTest {
         assertEquals(gpu, diagnostics.sidelinedBackend)
         assertEquals(ProcessingRecoveryAction.RETRY_PREFERRED, diagnostics.primaryAction)
         assertTrue(diagnostics.offerSwitchToAutomatic)
+        assertEquals(listOf(cpu), diagnostics.candidates)
         assertCleanCopy(diagnostics)
 
-        // After tapping Retry GPU, retryRevision advances past the failure revision so GPU is queued.
+        // After tapping Retry GPU, retryRevision advances past the failure revision so candidates puts GPU first.
         val retried = processingCardDiagnostics(
             preference = pref.retry(),
             implemented = geniex,
-            qualified = qual.backends,
-            failedAtRevision = qual.failedAtRevision,
-            attemptedFailedBackends = qual.evidenceStamps.keys - qual.backends,
-            gpuEvidenceStamp = qual.evidenceStamps[gpu],
+            qualification = qual,
+            contextId = context,
             latestObservation = s1Observation(backend = cpu, failedCodes = "", pref = pref),
             runtimeNote = null,
             modelReady = true,
-            contextId = context,
         )
         assertEquals("Why CPU was used", retried.whyCpuTitle)
-        assertTrue(retried.whyCpuDetail!!.contains("will be tried again on your next dictation"))
+        assertTrue(retried.whyCpuDetail!!.contains("will be tried first on your next dictation"))
         assertNull(retried.primaryAction)
         assertTrue(retried.offerSwitchToAutomatic)
+        assertEquals(listOf(gpu, cpu), retried.candidates)
         assertCleanCopy(retried)
     }
 
-    @Test fun pathBExistingCpuFirstCustomOrderExplainsAndOffersSwitchToAutomatic() {
+    @Test fun pathBExistingCpuFirstCustomOrderRespectsQualifiedGpuAndHonestRecoveryCopy() {
         val cpuFirst = ProcessingPreference(false, BackendOrder.of(listOf(cpu, gpu, ProcessingBackend.NPU)), 0)
 
+        // Codex R1 counterexample: after an Android update, if only GPU is checked, candidates=[GPU].
+        // The card must NOT show a "Why CPU was used" warning alongside a GPU dictation.
+        val onlyGpuQualified = processingCardDiagnostics(
+            preference = cpuFirst,
+            implemented = geniex,
+            qualification = ProcessingQualification.of(context, setOf(gpu)),
+            contextId = context,
+            latestObservation = s1Observation(backend = gpu, pref = cpuFirst),
+            runtimeNote = null,
+            modelReady = true,
+        )
+        assertEquals(listOf(gpu), onlyGpuQualified.candidates)
+        assertNull(onlyGpuQualified.whyCpuTitle)
+        assertNull(onlyGpuQualified.whyCpuDetail)
+
+        // When CPU is qualified and GPU is not, candidates=[CPU]: Check GPU leaves CPU first until moved.
         val unqualifiedGpu = processingCardDiagnostics(
             preference = cpuFirst,
             implemented = geniex,
-            qualified = setOf(cpu),
-            failedAtRevision = emptyMap(),
-            attemptedFailedBackends = emptySet(),
-            gpuEvidenceStamp = null,
+            qualification = ProcessingQualification.of(context, setOf(cpu)),
+            contextId = context,
             latestObservation = s1Observation(backend = cpu, pref = cpuFirst),
             runtimeNote = null,
             modelReady = true,
-            contextId = context,
         )
         assertEquals("Why CPU was used", unqualifiedGpu.whyCpuTitle)
-        assertTrue(unqualifiedGpu.whyCpuDetail!!.contains("Custom order puts CPU ahead of GPU"))
+        assertTrue(unqualifiedGpu.whyCpuDetail!!.contains("Check GPU, then move it above CPU"))
         assertEquals(gpu, unqualifiedGpu.sidelinedBackend)
         assertEquals(ProcessingRecoveryAction.CHECK_PREFERRED, unqualifiedGpu.primaryAction)
         assertTrue(unqualifiedGpu.offerSwitchToAutomatic)
         assertCleanCopy(unqualifiedGpu)
 
-        val bothQualified = processingCardDiagnostics(
-            preference = cpuFirst,
+        // When CPU is qualified and GPU failed earlier, advancing retryRevision puts GPU as fallback (not first).
+        val cpuFirstGpuFailed = ProcessingQualification.of(context, setOf(cpu, gpu))
+            .observed(setOf(cpu), setOf(gpu), false, 0, ProcessingEvidenceStamp(1, 100))
+        val cpuFirstRetried = processingCardDiagnostics(
+            preference = cpuFirst.retry(),
             implemented = geniex,
-            qualified = setOf(cpu, gpu),
-            failedAtRevision = emptyMap(),
-            attemptedFailedBackends = emptySet(),
-            gpuEvidenceStamp = ProcessingEvidenceStamp(1, 100),
+            qualification = cpuFirstGpuFailed,
+            contextId = context,
             latestObservation = s1Observation(backend = cpu, pref = cpuFirst),
             runtimeNote = null,
             modelReady = true,
-            contextId = context,
         )
-        assertEquals("Why CPU was used", bothQualified.whyCpuTitle)
-        assertTrue(bothQualified.whyCpuDetail!!.contains("Move Graphics (GPU) up"))
-        assertNull(bothQualified.primaryAction)
-        assertTrue(bothQualified.offerSwitchToAutomatic)
-        assertCleanCopy(bothQualified)
+        assertEquals(listOf(cpu, gpu), cpuFirstRetried.candidates)
+        assertTrue(cpuFirstRetried.whyCpuDetail!!.contains("GPU is available as a fallback"))
+        assertTrue(cpuFirstRetried.whyCpuDetail!!.contains("Check GPU, then move it above CPU"))
+        assertCleanCopy(cpuFirstRetried)
+
+        val fallbackRowMsg = otherChoiceBackendMessage(
+            backend = gpu,
+            implemented = geniex,
+            modelReady = true,
+            checking = false,
+            checkStatus = null,
+            preference = cpuFirst.retry(),
+            failedRevision = cpuFirstGpuFailed.failedAtRevision[gpu],
+            attemptedFailed = true,
+            candidates = cpuFirstRetried.candidates,
+            gpuUnavailableReason = null,
+        )
+        assertEquals("Failed earlier. GPU is available as a fallback on your next dictation.", fallbackRowMsg)
+        assertCleanCopy(fallbackRowMsg)
+
+        // When no CPU dictation is recorded yet, title uses future tense ("Why CPU will be used").
+        val bothQualifiedNoDictation = processingCardDiagnostics(
+            preference = cpuFirst,
+            implemented = geniex,
+            qualification = ProcessingQualification.of(context, setOf(cpu, gpu)),
+            contextId = context,
+            latestObservation = s1Observation(backend = gpu, pref = ProcessingPreference.DEFAULT),
+            runtimeNote = null,
+            modelReady = true,
+        )
+        assertEquals("Why CPU will be used", bothQualifiedNoDictation.whyCpuTitle)
+        assertTrue(bothQualifiedNoDictation.whyCpuDetail!!.contains("Move Graphics (GPU) above CPU"))
+        assertNull(bothQualifiedNoDictation.primaryAction)
+        assertTrue(bothQualifiedNoDictation.offerSwitchToAutomatic)
+        assertCleanCopy(bothQualifiedNoDictation)
     }
 
     @Test fun pathCPostAndroidUpdateSkippedGpuOffersCheckGpuAndSwitchToAutomatic() {
-        val pref = ProcessingPreference.DEFAULT.custom(listOf(cpu))
-        // After an Android update, GPU failed once on the new contextId while CPU succeeded.
+        val pref = ProcessingPreference.DEFAULT.custom()
         val afterUpdateFailure = ProcessingQualification.of(context, emptySet())
             .observed(emptySet(), setOf(gpu), false, 0, ProcessingEvidenceStamp(2, 100))
             .observed(setOf(cpu), emptySet(), false, 0, ProcessingEvidenceStamp(2, 120))
@@ -155,14 +196,11 @@ class ProcessingDiagnosticsTest {
         val failedAfterUpdate = processingCardDiagnostics(
             preference = pref,
             implemented = geniex,
-            qualified = afterUpdateFailure.backends,
-            failedAtRevision = afterUpdateFailure.failedAtRevision,
-            attemptedFailedBackends = afterUpdateFailure.evidenceStamps.keys - afterUpdateFailure.backends,
-            gpuEvidenceStamp = afterUpdateFailure.evidenceStamps[gpu],
+            qualification = afterUpdateFailure,
+            contextId = context,
             latestObservation = s1Observation(backend = cpu, failedCodes = "gpu", pref = pref),
             runtimeNote = null,
             modelReady = true,
-            contextId = context,
         )
         assertEquals("Why CPU was used", failedAfterUpdate.whyCpuTitle)
         assertTrue(failedAfterUpdate.whyCpuDetail!!.contains("failed on this version of Android"))
@@ -171,20 +209,16 @@ class ProcessingDiagnosticsTest {
         assertTrue(failedAfterUpdate.offerSwitchToAutomatic)
         assertCleanCopy(failedAfterUpdate)
 
-        // When CPU was checked first and GPU has not been checked on this Android build yet.
         val uncheckedGpu = processingCardDiagnostics(
             preference = pref,
             implemented = geniex,
-            qualified = setOf(cpu),
-            failedAtRevision = emptyMap(),
-            attemptedFailedBackends = emptySet(),
-            gpuEvidenceStamp = null,
+            qualification = ProcessingQualification.of(context, setOf(cpu)),
+            contextId = context,
             latestObservation = null,
             runtimeNote = null,
             modelReady = true,
-            contextId = context,
         )
-        assertEquals("Why CPU was used", uncheckedGpu.whyCpuTitle)
+        assertEquals("Why CPU will be used", uncheckedGpu.whyCpuTitle)
         assertTrue(uncheckedGpu.whyCpuDetail!!.contains("not checked on this version of Android yet"))
         assertEquals(ProcessingRecoveryAction.CHECK_PREFERRED, uncheckedGpu.primaryAction)
         assertTrue(uncheckedGpu.offerSwitchToAutomatic)
@@ -202,24 +236,33 @@ class ProcessingDiagnosticsTest {
             "unexpected RuntimeException at com.example.Foo.bar:42",
         )
         for (reason in reasons) {
-            val diagnostics = processingCardDiagnostics(
+            val withCpuTake = processingCardDiagnostics(
                 preference = ProcessingPreference.DEFAULT,
                 implemented = portable,
-                qualified = setOf(cpu),
-                failedAtRevision = emptyMap(),
-                attemptedFailedBackends = emptySet(),
-                gpuEvidenceStamp = null,
+                qualification = ProcessingQualification.of(context, setOf(cpu)),
+                contextId = context,
+                latestObservation = s1Observation(backend = cpu),
+                runtimeNote = reason,
+                modelReady = true,
+            )
+            assertEquals("Why CPU was used", withCpuTake.whyCpuTitle)
+            assertNotNull(withCpuTake.whyCpuDetail)
+            assertEquals(withCpuTake.whyCpuDetail, withCpuTake.gpuUnavailableReason)
+            assertNull(withCpuTake.primaryAction)
+            assertFalse(withCpuTake.offerSwitchToAutomatic)
+            assertCleanCopy(withCpuTake)
+
+            val beforeDictation = processingCardDiagnostics(
+                preference = ProcessingPreference.DEFAULT,
+                implemented = portable,
+                qualification = ProcessingQualification.of(context, setOf(cpu)),
+                contextId = context,
                 latestObservation = null,
                 runtimeNote = reason,
                 modelReady = true,
-                contextId = context,
             )
-            assertEquals("Why CPU was used", diagnostics.whyCpuTitle)
-            assertNotNull(diagnostics.whyCpuDetail)
-            assertEquals(diagnostics.whyCpuDetail, diagnostics.gpuUnavailableReason)
-            assertNull(diagnostics.primaryAction)
-            assertFalse(diagnostics.offerSwitchToAutomatic)
-            assertCleanCopy(diagnostics)
+            assertEquals("Why CPU will be used", beforeDictation.whyCpuTitle)
+            assertCleanCopy(beforeDictation)
         }
         assertTrue(plainEnglishRuntimeReason(reasons[0]).contains("bind"))
         assertTrue(plainEnglishRuntimeReason(reasons[1]).contains("expose"))
@@ -229,18 +272,18 @@ class ProcessingDiagnosticsTest {
     @Test fun pathEAutomaticFallbackOffersRetryGpuUntilRetriedOrRequalified() {
         val pref = ProcessingPreference.DEFAULT
         val obs = s1Observation(backend = cpu, failedCodes = "gpu", pref = pref, loadStamp = ProcessingEvidenceStamp(1, 100))
+        val afterFailQual = ProcessingQualification.of(context, emptySet())
+            .observed(emptySet(), setOf(gpu), false, 0, ProcessingEvidenceStamp(1, 100))
+            .observed(setOf(cpu), emptySet(), false, 0, ProcessingEvidenceStamp(1, 120))
 
         val initial = processingCardDiagnostics(
             preference = pref,
             implemented = geniex,
-            qualified = setOf(cpu),
-            failedAtRevision = emptyMap(),
-            attemptedFailedBackends = setOf(gpu),
-            gpuEvidenceStamp = ProcessingEvidenceStamp(1, 100),
+            qualification = afterFailQual,
+            contextId = context,
             latestObservation = obs,
             runtimeNote = null,
             modelReady = true,
-            contextId = context,
         )
         assertEquals("Why CPU was used", initial.whyCpuTitle)
         assertEquals(gpu, initial.sidelinedBackend)
@@ -251,30 +294,24 @@ class ProcessingDiagnosticsTest {
         val afterRetry = processingCardDiagnostics(
             preference = pref.retry(),
             implemented = geniex,
-            qualified = setOf(cpu),
-            failedAtRevision = emptyMap(),
-            attemptedFailedBackends = setOf(gpu),
-            gpuEvidenceStamp = ProcessingEvidenceStamp(1, 100),
+            qualification = afterFailQual,
+            contextId = context,
             latestObservation = obs,
             runtimeNote = null,
             modelReady = true,
-            contextId = context,
         )
         assertNull(afterRetry.primaryAction)
-        assertTrue(afterRetry.whyCpuDetail!!.contains("will be tried again"))
+        assertTrue(afterRetry.whyCpuDetail!!.contains("will be tried first on your next dictation"))
         assertCleanCopy(afterRetry)
 
         val afterCheckPassed = processingCardDiagnostics(
             preference = pref,
             implemented = geniex,
-            qualified = setOf(cpu, gpu),
-            failedAtRevision = emptyMap(),
-            attemptedFailedBackends = emptySet(),
-            gpuEvidenceStamp = ProcessingEvidenceStamp(1, 200),
+            qualification = afterFailQual.observed(setOf(gpu), emptySet(), false, 0, ProcessingEvidenceStamp(1, 200)),
+            contextId = context,
             latestObservation = obs,
             runtimeNote = null,
             modelReady = true,
-            contextId = context,
         )
         assertNull(afterCheckPassed.primaryAction)
         assertTrue(afterCheckPassed.whyCpuDetail!!.contains("passed its check"))
@@ -282,47 +319,75 @@ class ProcessingDiagnosticsTest {
     }
 
     @Test fun healthyGpuAndUnrelatedModelObservationsShowNoCpuWarning() {
+        val healthyQual = ProcessingQualification.of(context, geniex)
         val healthyGpu = processingCardDiagnostics(
             preference = ProcessingPreference.DEFAULT,
             implemented = geniex,
-            qualified = geniex,
-            failedAtRevision = emptyMap(),
-            attemptedFailedBackends = emptySet(),
-            gpuEvidenceStamp = ProcessingEvidenceStamp(1, 100),
+            qualification = healthyQual,
+            contextId = context,
             latestObservation = s1Observation(backend = gpu),
             runtimeNote = null,
             modelReady = true,
-            contextId = context,
         )
         assertNull(healthyGpu.whyCpuTitle)
         assertNull(healthyGpu.whyCpuDetail)
 
-        // An EG-1 Micro CPU dictation does not trigger an S1-mini CPU warning.
         val eg1Cpu = processingCardDiagnostics(
             preference = ProcessingPreference.DEFAULT,
             implemented = geniex,
-            qualified = geniex,
-            failedAtRevision = emptyMap(),
-            attemptedFailedBackends = emptySet(),
-            gpuEvidenceStamp = ProcessingEvidenceStamp(1, 100),
+            qualification = healthyQual,
+            contextId = context,
             latestObservation = s1Observation(backend = cpu, modelId = "eg1-micro"),
             runtimeNote = null,
             modelReady = true,
-            contextId = context,
         )
         assertNull(eg1Cpu.whyCpuTitle)
         assertNull(eg1Cpu.whyCpuDetail)
     }
 
+    @Test fun otherChoiceMessagesReflectCandidatesAndNeverPromiseFalseFirstTry() {
+        val gpuFirst = ProcessingPreference.DEFAULT.custom()
+        val gpuFirstRow = otherChoiceBackendMessage(
+            backend = gpu,
+            implemented = geniex,
+            modelReady = true,
+            checking = false,
+            checkStatus = null,
+            preference = gpuFirst.retry(),
+            failedRevision = 0L,
+            attemptedFailed = true,
+            candidates = listOf(gpu, cpu),
+            gpuUnavailableReason = null,
+        )
+        assertEquals("Failed earlier. GPU will be tried first on your next dictation.", gpuFirstRow)
+        assertCleanCopy(gpuFirstRow)
+
+        val sidelinedRow = otherChoiceBackendMessage(
+            backend = gpu,
+            implemented = geniex,
+            modelReady = true,
+            checking = false,
+            checkStatus = null,
+            preference = gpuFirst,
+            failedRevision = 0L,
+            attemptedFailed = true,
+            candidates = listOf(cpu),
+            gpuUnavailableReason = null,
+        )
+        assertEquals("Failed on an earlier dictation. Retry or check to try again.", sidelinedRow)
+        assertCleanCopy(sidelinedRow)
+    }
+
     @Test fun polishScreenAndCardWireDiagnosticsWithoutEmOrEnDashes() {
         val screen = File("src/main/java/com/envi/wispr/ui/PolishScreen.kt").readText()
-        assertTrue(screen.contains("failedBackends ="))
-        assertTrue(screen.contains("failedAtRevision ="))
+        assertTrue(screen.contains("qualification = settings.s1Qualification"))
+        assertTrue(screen.contains("contextId = selectedContextId"))
         assertTrue(screen.contains("runtimeNote ="))
         assertTrue(screen.contains("latestObservation = settings.latestProcessingResult"))
 
         val card = File("src/main/java/com/envi/wispr/ui/ProcessingPreferenceCard.kt").readText()
         assertTrue(card.contains("WhyCpuDiagnosticsSection("))
+        assertTrue(card.contains("otherChoiceBackendMessage("))
         assertTrue(card.contains("Switch to Automatic"))
         assertFalse("ProcessingPreferenceCard must not contain em dashes", card.contains('\u2014'))
         assertFalse("ProcessingPreferenceCard must not contain en dashes", card.contains('\u2013'))

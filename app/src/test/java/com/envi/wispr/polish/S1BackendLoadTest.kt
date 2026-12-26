@@ -1,5 +1,6 @@
 package com.envi.wispr.polish
 
+import com.envi.wispr.debug.DebugLogger
 import java.io.File
 import org.junit.Assert.*
 import org.junit.Test
@@ -12,7 +13,7 @@ class S1BackendLoadTest {
         val native = Any()
         val loaded = loadFirstS1Backend(
             units = listOf("gpu", "cpu"),
-            onFailed = { unit, error -> failedCallbacks += unit to s1BackendFailureClassSummary(error) },
+            onFailed = { unit, error -> failedCallbacks += unit to DebugLogger.classChain(error) },
         ) { unit ->
             calls += unit
             if (unit == "gpu") throw IllegalStateException("secret user prompt must never appear")
@@ -51,38 +52,6 @@ class S1BackendLoadTest {
         assertEquals("gpu", loaded.failedCodes)
     }
 
-    @Test fun failureClassSummaryNeverIncludesExceptionTextAndBoundsCauseChains() {
-        val inner = UnsatisfiedLinkError("secret/path/libOpenCL.so")
-        val outer = IllegalStateException("secret prompt text", inner)
-        val summary = s1BackendFailureClassSummary(outer)
-        assertEquals("IllegalStateException caused by UnsatisfiedLinkError", summary)
-        assertFalse(summary.contains("secret"))
-        assertFalse(summary.contains("libOpenCL"))
-
-        // Anonymous subclass falls back to outer class name rather than blank.
-        val anon = object : RuntimeException("secret anon") {}
-        assertTrue(s1BackendFailureClassSummary(anon).isNotBlank())
-        assertFalse(s1BackendFailureClassSummary(anon).contains("secret"))
-
-        // Cyclic cause chain terminates cleanly.
-        val a = IllegalStateException("a")
-        val b = IllegalArgumentException("b", a)
-        a.initCause(b)
-        assertEquals("IllegalStateException caused by IllegalArgumentException caused by ...", s1BackendFailureClassSummary(a))
-
-        // Deep cause chain caps at maxCauses.
-        val c5 = RuntimeException("5")
-        val c4 = IllegalStateException("4", c5)
-        val c3 = IllegalArgumentException("3", c4)
-        val c2 = UnsupportedOperationException("2", c3)
-        val c1 = SecurityException("1", c2)
-        val root = IndexOutOfBoundsException("0").apply { initCause(c1) }
-        assertEquals(
-            "IndexOutOfBoundsException caused by SecurityException caused by UnsupportedOperationException caused by IllegalArgumentException caused by IllegalStateException caused by ...",
-            s1BackendFailureClassSummary(root, maxCauses = 4),
-        )
-    }
-
     @Test fun loadedLogLineIncludesCandidatesAndFailedBackends() {
         val withFailure = formatS1LoadedLogLine(
             modelName = "S1-mini",
@@ -114,6 +83,6 @@ class S1BackendLoadTest {
     @Test fun genieXRuntimeLogsFailedBackendClassNameThroughOnFailed() {
         val source = File("src/main/java/com/envi/wispr/polish/S1GenieXRuntime.kt").readText()
         assertTrue(source.contains("onFailed = { unit, failure ->"))
-        assertTrue(source.contains("DebugLogger.warn(TAG, \"GenieX backend \$unit failed: \${s1BackendFailureClassSummary(failure)}\")"))
+        assertTrue(source.contains("DebugLogger.warn(TAG, \"GenieX backend \$unit failed: \${DebugLogger.classChain(failure)}\")"))
     }
 }

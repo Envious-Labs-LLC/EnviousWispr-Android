@@ -1,8 +1,5 @@
 package com.envi.wispr.polish
 
-import java.util.Collections
-import java.util.IdentityHashMap
-
 /** A successful native construction and the candidates that failed before it, captured together. */
 internal data class S1BackendLoad<T>(val runtime: T, val backend: String, val failedCodes: String)
 
@@ -28,27 +25,6 @@ internal fun <T> loadFirstS1Backend(
         }
     }
     throw S1BackendLoadException(failed.joinToString(","), lastFailure)
-}
-
-/**
- * Content-free class name chain for a failed backend load: class names only, never exception text or stack frames.
- */
-internal fun s1BackendFailureClassSummary(error: Throwable, maxCauses: Int = 4): String {
-    val names = mutableListOf<String>()
-    val seen = Collections.newSetFromMap(IdentityHashMap<Throwable, Boolean>())
-    var current: Throwable? = error
-    var causes = 0
-    while (current != null && seen.add(current)) {
-        names += current.javaClass.simpleName.ifEmpty { current.javaClass.name.substringAfterLast('.') }
-        val next = current.cause ?: break
-        if (next in seen || causes >= maxCauses) {
-            names += "..."
-            break
-        }
-        causes++
-        current = next
-    }
-    return names.joinToString(" caused by ")
 }
 
 /** Content-free loaded log line with candidate order and any failed backends before the winner. */

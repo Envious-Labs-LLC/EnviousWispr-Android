@@ -39,7 +39,7 @@ internal data class ProcessingPreference(
         val possible = (if (automatic) BackendOrder.DEFAULT else checkNotNull(customOrder)).backends.filter { it in implemented }
         return if (automatic) possible else possible.filter { it in qualified }.ifEmpty { possible }
     }
-    fun custom(@Suppress("UNUSED_PARAMETER") available: List<ProcessingBackend> = emptyList()): ProcessingPreference = copy(
+    fun custom(): ProcessingPreference = copy(
         automatic = false,
         customOrder = customOrder ?: BackendOrder.DEFAULT,
     )

@@ -16,8 +16,8 @@ class ProcessingPreferenceTest {
         ui.reverse()
         assertEquals(listOf(ProcessingBackend.CPU, ProcessingBackend.GPU, ProcessingBackend.NPU), snapshot.backends)
     }
-    @Test fun firstCustomOnCpuOnlyKeepsDefaultGpuFirstOrder() {
-        val selected = ProcessingPreference.DEFAULT.custom(listOf(ProcessingBackend.CPU))
+    @Test fun firstCustomStartsWithDefaultGpuFirstOrder() {
+        val selected = ProcessingPreference.DEFAULT.custom()
         assertEquals(listOf(ProcessingBackend.GPU, ProcessingBackend.CPU, ProcessingBackend.NPU), selected.customOrder!!.backends)
         assertEquals(
             listOf(ProcessingBackend.GPU, ProcessingBackend.CPU),
@@ -31,7 +31,7 @@ class ProcessingPreferenceTest {
     @Test fun autoAndCustomRoundTripKeepTheEarlierExplicitOrder() {
         val chosen = ProcessingPreference(false, BackendOrder.of(listOf(ProcessingBackend.CPU, ProcessingBackend.GPU, ProcessingBackend.NPU)), 0)
         val automatic = ProcessingPreference.decode(chosen.copy(automatic = true).encode())
-        assertEquals(listOf(ProcessingBackend.CPU, ProcessingBackend.GPU, ProcessingBackend.NPU), automatic.custom(emptyList()).customOrder!!.backends)
+        assertEquals(listOf(ProcessingBackend.CPU, ProcessingBackend.GPU, ProcessingBackend.NPU), automatic.custom().customOrder!!.backends)
     }
     @Test fun invalidStoredPreferencesFailRatherThanClaimingAutomatic() {
         listOf("", "2;auto;unset;0", "1;other;unset;0", "1;custom;unset;0", "1;custom;cpu,cpu,npu;0", "1;custom;cpu,tpu,npu;0", "1;auto;unset;-1").forEach { text ->

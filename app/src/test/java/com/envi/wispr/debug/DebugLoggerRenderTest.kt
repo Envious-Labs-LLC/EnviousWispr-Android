@@ -80,4 +80,35 @@ class DebugLoggerRenderTest {
         )
         assertEquals(4, DebugLogger.MAX_CAUSE_CLASSES)
     }
+
+    @Test(timeout = 5_000)
+    fun classChainEmitsOnlyClassNamesAndBoundsCyclesAndDepth() {
+        val inner = UnsatisfiedLinkError("secret/path/libOpenCL.so")
+        val outer = IllegalStateException("secret prompt text", inner)
+        val chain = DebugLogger.classChain(outer)
+        assertEquals("IllegalStateException caused by UnsatisfiedLinkError", chain)
+        assertFalse(chain.contains("secret"))
+        assertFalse(chain.contains("libOpenCL"))
+
+        val single = IllegalArgumentException("secret single")
+        assertEquals("IllegalArgumentException", DebugLogger.classChain(single))
+
+        val anon = object : RuntimeException("secret anon") {}
+        assertTrue(DebugLogger.classChain(anon).isNotBlank())
+        assertFalse(DebugLogger.classChain(anon).contains("secret"))
+
+        val a = RuntimeException("a")
+        val b = IllegalStateException("b", a)
+        a.initCause(b)
+        assertEquals("RuntimeException caused by IllegalStateException, …", DebugLogger.classChain(a))
+
+        var deep: Throwable = IllegalArgumentException("6")
+        for (i in 5 downTo 1) deep = IllegalArgumentException("$i", deep)
+        val top = RuntimeException("0", deep)
+        assertEquals(
+            "RuntimeException caused by IllegalArgumentException, IllegalArgumentException, " +
+                "IllegalArgumentException, IllegalArgumentException, …",
+            DebugLogger.classChain(top),
+        )
+    }
 }

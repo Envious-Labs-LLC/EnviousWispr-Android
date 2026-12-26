@@ -87,6 +87,19 @@ internal object HistoryInsertionRecovery {
         }
     }
 
+    /** Clears all persisted in-flight uncertain markers under [persistenceLock] when all History rows are deleted. */
+    fun clearAllPersistedUncertain(context: Context) {
+        synchronized(persistenceLock) {
+            unverifiedIdsState.value = emptySet()
+            writePersistedIdsLocked(context, emptySet())
+        }
+    }
+
+    /** Removes [id] from in-memory unverified state immediately without touching disk. */
+    fun clearSessionUnverified(id: Long) {
+        if (id > 0L) unverifiedIdsState.update { it - id }
+    }
+
     fun markSessionRecovered(id: Long) {
         if (id > 0L) {
             recoveredIdsState.update { it + id }
@@ -175,4 +188,108 @@ internal object HistoryInsertionRecovery {
             .putStringSet(KEY_UNCERTAIN_IDS, ids.map { it.toString() }.toSet())
             .commit()
     }.getOrDefault(false)
+}
+
+/**
+ * Coordinates off-main recovery marker persistence before handing a History retry to the insertion
+ * runner (#17), so `SharedPreferences.commit()` never blocks the AccessibilityService main thread and
+ * any marker written before a teardown or refused handoff is cleaned up off-main.
+ */
+internal class HistoryRecoveryLaunchCoordinator(
+    private val persist: (Long) -> HistoryInsertionRecovery.RecoveryStartMark,
+    private val clearOffMain: (Long) -> Unit,
+    private val launchIo: (() -> Unit) -> Unit,
+    private val postMain: (() -> Unit) -> Boolean,
+    private val isStillValid: () -> Boolean,
+    private val isSessionRecovered: (Long) -> Boolean,
+    private val clearPinnedTargetIfIdle: () -> Unit,
+    private val onPersistFailed: () -> Unit,
+) {
+    private var inFlightId: Long? = null
+    private var inFlightOnResult: ((InsertionHandoff) -> Unit)? = null
+    private var generation: Long = 0L
+
+    val hasInFlight: Boolean get() = inFlightId != null
+
+    /** Main thread: starts off-main marker persistence for [transcriptId]. Returns false if one is already pending. */
+    fun begin(
+        transcriptId: Long,
+        onResult: (InsertionHandoff) -> Unit,
+        requestInsertion: (hadPriorUncertain: Boolean) -> InsertionHandoff,
+    ): Boolean {
+        if (inFlightId != null) return false
+        inFlightId = transcriptId
+        inFlightOnResult = onResult
+        val expectedGeneration = ++generation
+        launchIo {
+            val mark = persist(transcriptId)
+            val posted = postMain {
+                completeOnMain(
+                    expectedGeneration = expectedGeneration,
+                    transcriptId = transcriptId,
+                    mark = mark,
+                    requestInsertion = requestInsertion,
+                )
+            }
+            if (!posted && mark.persisted && !mark.hadPriorUncertain) {
+                clearOffMain(transcriptId)
+            }
+        }
+        return true
+    }
+
+    /** Main thread: invalidates any in-flight persistence and notifies the waiting caller with [handoff]. */
+    fun cancel(handoff: InsertionHandoff = InsertionHandoff.SERVICE_DID_NOT_ANSWER) {
+        val pendingCallback = inFlightOnResult
+        inFlightId = null
+        inFlightOnResult = null
+        generation++
+        pendingCallback?.invoke(handoff)
+    }
+
+    private fun completeOnMain(
+        expectedGeneration: Long,
+        transcriptId: Long,
+        mark: HistoryInsertionRecovery.RecoveryStartMark,
+        requestInsertion: (hadPriorUncertain: Boolean) -> InsertionHandoff,
+    ) {
+        if (inFlightId != transcriptId || generation != expectedGeneration) {
+            if (mark.persisted && !mark.hadPriorUncertain) {
+                clearOffMain(transcriptId)
+            }
+            return
+        }
+        val callback = inFlightOnResult
+        inFlightId = null
+        inFlightOnResult = null
+        if (!isStillValid()) {
+            if (mark.persisted && !mark.hadPriorUncertain) {
+                clearOffMain(transcriptId)
+            }
+            callback?.invoke(InsertionHandoff.SERVICE_NOT_RUNNING)
+            return
+        }
+        if (!mark.persisted) {
+            onPersistFailed()
+            clearPinnedTargetIfIdle()
+            callback?.invoke(InsertionHandoff.SERVICE_DID_NOT_ANSWER)
+            return
+        }
+        if (isSessionRecovered(transcriptId)) {
+            if (!mark.hadPriorUncertain) {
+                clearOffMain(transcriptId)
+            }
+            clearPinnedTargetIfIdle()
+            callback?.invoke(InsertionHandoff.INSERTION_ALREADY_PENDING)
+            return
+        }
+        val handoff = requestInsertion(mark.hadPriorUncertain)
+        if (handoff != InsertionHandoff.SCHEDULED) {
+            if (!mark.hadPriorUncertain) {
+                clearOffMain(transcriptId)
+            }
+            clearPinnedTargetIfIdle()
+        }
+        callback?.invoke(handoff)
+    }
 }

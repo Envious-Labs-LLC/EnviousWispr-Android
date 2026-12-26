@@ -9,10 +9,13 @@ import com.envi.wispr.history.TranscriptRepository
 import com.envi.wispr.ui.RescuedWords
 import com.envi.wispr.telemetry.Telemetry
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -34,6 +37,7 @@ internal class HistoryViewModel(
     /** The start-up History recovery's one owner (#346), shared with the session owner. */
     private val recovery: HistoryRecoveryCoordinator,
     private val protectedDeletion: com.envi.wispr.history.ProtectedHistoryDeletion? = null,
+    private val filterDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : ViewModel() {
     constructor(repository: TranscriptRepository, rescuedWords: RescuedWords, recovery: HistoryRecoveryCoordinator) :
         this(repository, rescuedWords, recovery, null)
@@ -47,19 +51,24 @@ internal class HistoryViewModel(
     ) { transcripts, search, error ->
         HistoryUiState(
             loaded = true,
-            transcripts = transcripts.filter {
-                search.isBlank() || it.finalText.contains(search, ignoreCase = true) ||
-                    it.originalText.contains(search, ignoreCase = true)
-            },
+            transcripts = filterTranscripts(transcripts, search),
             totalCount = transcripts.size,
             search = search,
             error = error,
         )
-    }.stateIn(
+    }.flowOn(filterDispatcher).stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = HistoryUiState(),
     )
+
+    private fun filterTranscripts(transcripts: List<TranscriptEntity>, search: String): List<TranscriptEntity> {
+        if (search.isBlank()) return transcripts
+        return transcripts.filter {
+            it.finalText.contains(search, ignoreCase = true) ||
+                it.originalText.contains(search, ignoreCase = true)
+        }
+    }
 
     init {
         viewModelScope.launch {

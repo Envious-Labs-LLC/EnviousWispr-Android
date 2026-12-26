@@ -1,6 +1,7 @@
 package com.envi.wispr.paste
 
 import android.content.Context
+import android.os.Looper
 import com.envi.wispr.debug.DebugLogger
 import com.envi.wispr.history.Enqueued
 import com.envi.wispr.history.HistoryRow
@@ -14,6 +15,9 @@ import com.envi.wispr.telemetry.AnalyticsEvent
 import com.envi.wispr.telemetry.InsertionResultKind
 import com.envi.wispr.telemetry.InsertionRouteKind
 import com.envi.wispr.telemetry.Telemetry
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 /**
  * One accepted insertion's ending, frozen when its attempt ends (#359): everything the History row and the
@@ -64,26 +68,38 @@ internal class InsertionOutcomeRecorder(
                 val admitted = enqueue("recovery insertion outcome", WriteKind.TERMINAL) { repository ->
                     val updated = runCatching { repository.markRecoveredInsertion(recoveryId, ending.result) }
                         .onFailure { error -> warn("Unable to update recovered transcript result: ${error.javaClass.simpleName}") }
-                        .getOrDefault(0)
-                    // Clear the persisted uncertain marker only after Room confirms the row was updated.
-                    if (updated > 0) {
+                        .getOrNull()
+                    // Clear the persisted uncertain marker once Room confirms the row was updated or deleted (0 rows).
+                    if (updated != null) {
                         onRecoveryUncertainCleared(recoveryId)
-                        runCatching(onDeliverySaved)
+                        if (updated > 0) runCatching(onDeliverySaved)
                     }
                 }
                 if (admitted == Enqueued.REJECTED) {
                     warn("History write queue rejected recovered transcript update for id=$recoveryId")
                 }
-            } else if (ending.result == InsertionResults.COPY_ONLY && !ending.recoveryHadPriorUncertain) {
-                // Known-unwritten fallback with no prior warning: safe to clear the newly added in-flight marker.
-                onRecoveryUncertainCleared(recoveryId)
+            } else if ((ending.result == InsertionResults.COPY_ONLY ||
+                    ending.result == InsertionResults.INSERTION_FAILED) &&
+                !ending.recoveryHadPriorUncertain
+            ) {
+                // Known-unwritten fallback with no prior warning: clear the newly added in-flight marker off-main.
+                val admitted = enqueue("clear recovery uncertain marker", WriteKind.TERMINAL) { _ ->
+                    onRecoveryUncertainCleared(recoveryId)
+                }
+                if (admitted == Enqueued.REJECTED) {
+                    onRecoveryUncertainCleared(recoveryId)
+                }
             } else if (ending.result == InsertionResults.COPY_ONLY_UNVERIFIED ||
                 ending.result == InsertionResults.UNVERIFIED_NOT_COPIED
             ) {
                 com.envi.wispr.ui.HistoryInsertionRecovery.markSessionUnverified(recoveryId)
                 val admitted = enqueue("recovery unverified outcome", WriteKind.TERMINAL) { repository ->
-                    runCatching { repository.markRecoveryUnverified(recoveryId, ending.result) }
+                    val updated = runCatching { repository.markRecoveryUnverified(recoveryId, ending.result) }
                         .onFailure { error -> warn("Unable to update unverified recovery result: ${error.javaClass.simpleName}") }
+                        .getOrNull()
+                    if (updated == 0) {
+                        onRecoveryUncertainCleared(recoveryId)
+                    }
                 }
                 if (admitted == Enqueued.REJECTED) {
                     warn("History write queue rejected unverified recovery update for id=$recoveryId")
@@ -150,7 +166,15 @@ internal class InsertionOutcomeRecorder(
             outcomeTrail = { data -> Telemetry.breadcrumb("insertion", "outcome", data) },
             warn = { DebugLogger.warn(TAG, it) },
             onRecoveryUncertainCleared = { id ->
-                com.envi.wispr.ui.HistoryInsertionRecovery.clearPersistedUncertain(context.applicationContext, id)
+                val appContext = context.applicationContext
+                if (Looper.getMainLooper()?.isCurrentThread == true) {
+                    com.envi.wispr.ui.HistoryInsertionRecovery.clearSessionUnverified(id)
+                    CoroutineScope(Dispatchers.IO).launch {
+                        com.envi.wispr.ui.HistoryInsertionRecovery.clearPersistedUncertain(appContext, id)
+                    }
+                } else {
+                    com.envi.wispr.ui.HistoryInsertionRecovery.clearPersistedUncertain(appContext, id)
+                }
             },
             onTerminal = { takeId, result ->
                 ModelBootstrapApplication.takeDelivery(context.applicationContext).onTerminal(takeId, result)

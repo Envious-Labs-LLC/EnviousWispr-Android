@@ -711,6 +711,146 @@ class RecoveryStorageDeviceTest {
         }
     }
 
+    @Test fun hIntermediateOrphanRespectsLivePeerLockAndReclaimsSlotAfterPeerDeath() {
+        assertNondebug()
+        val nonce = checkNotNull(InstrumentationRegistry.getArguments().getString("recoveryProbeNonce")) {
+            "Stage recoveryProbeNonce before running qualification"
+        }
+        UUID.fromString(nonce)
+        val gotPeer = CountDownLatch(1)
+        val died = CountDownLatch(1)
+        var peer: IBinder? = null
+        var peerPid = -1
+        val stoppingPeer = AtomicBoolean()
+        val peerFailure = AtomicReference<Throwable?>()
+        val executor = Executors.newFixedThreadPool(2)
+        val connection = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName, service: IBinder) {
+                if (stoppingPeer.get()) return
+                executor.execute {
+                    try {
+                        check(peer == null) { "Multiple qualification peers; refusing to choose" }
+                        call(service, nonce, RecoveryQualificationPeer.HELLO, {}) {
+                            check(readInt() == Process.myUid()) { "Peer must execute as the target application's UID" }
+                            peerPid = readInt()
+                            check(peerPid > 0 && peerPid != Process.myPid()) { "Peer must have a distinct actual PID" }
+                            check(readString() == context.packageName + ":audio") { "Wrong target process" }
+                        }
+                        service.linkToDeath({ died.countDown() }, 0)
+                        peer = service
+                    } catch (failure: Throwable) {
+                        peerFailure.set(failure)
+                    } finally {
+                        gotPeer.countDown()
+                    }
+                }
+            }
+            override fun onServiceDisconnected(name: ComponentName) = Unit
+        }
+        var bound = false
+        var second: RecoveryAudioStore.Reservation? = null
+        var replacement: RecoveryAudioStore.Reservation? = null
+        var old: RecoveryRecordRef? = null
+        var bodyFailure: Throwable? = null
+        var witnessState = WitnessState.NOT_REQUESTED
+        try {
+            val intent = Intent(context, RecoveryQualificationService::class.java)
+                .setIdentifier(nonce).putExtra("nonce", nonce)
+            bound = context.bindService(intent, connection, Context.BIND_AUTO_CREATE)
+            assertTrue("Private qualification service binding refused", bound)
+            assertTrue("Private audio peer did not complete HELLO", gotPeer.await(15, TimeUnit.SECONDS))
+            peerFailure.get()?.let { throw AssertionError("Qualification peer identity handshake failed", it) }
+            val remote = checkNotNull(peer)
+            val take = UUID.randomUUID()
+            old = executor.submit<RecoveryRecordRef> {
+                call(remote, nonce, RecoveryQualificationPeer.RESERVE_ONLY, { writeLong(take.mostSignificantBits); writeLong(take.leastSignificantBits) }) {
+                    val storeId = UUID(readLong(), readLong())
+                    val slot = readInt()
+                    val generation = readLong()
+                    val digest = RecoveryContextDigest.of(checkNotNull(createByteArray()))
+                    RecoveryRecordRef(storeId, slot, RecoveryRecordIdentity(take, generation, digest))
+                }
+            }.get(30, TimeUnit.SECONDS)
+            val orphan = checkNotNull(old)
+            assertEquals(0, orphan.slot)
+            val store = RecoveryAudioStore(context)
+            val snapshotBeforeKill = ready(store.snapshotOnWorker())
+            assertEquals(RecoveryRecordPhase.RESERVED, snapshotBeforeKill.ledger.slots[orphan.slot]?.phase)
+
+            second = ready(store.reserveOnWorker(RecoveryQualificationPeer.fixture(UUID.randomUUID())))
+            ready(checkNotNull(second).prepareOnWorker())
+
+            // While :audio owns MAIN_0, reserveOnWorker must NOT reclaim slot 0 or mutate its ledger occupant.
+            val refused = store.reserveOnWorker(RecoveryQualificationPeer.fixture(UUID.randomUUID()))
+            assertEquals(RecoveryStoreFailure.CAPACITY, (refused as RecoveryStoreResult.Unavailable).reason)
+            assertEquals(orphan.identity, ready(store.snapshotOnWorker()).ledger.slots[orphan.slot]?.identity)
+
+            stoppingPeer.set(true)
+            try {
+                executor.submit {
+                    call(remote, nonce, RecoveryQualificationPeer.KILL_SELF, { writeInt(peerPid) }) { Unit }
+                }.get(10, TimeUnit.SECONDS)
+            } catch (_: java.util.concurrent.ExecutionException) {
+                // Binder death is expected; the kernel lock witness below supplies release proof.
+            }
+            assertTrue("Creator peer did not die", died.await(10, TimeUnit.SECONDS))
+            witnessState = WitnessState.UNCONFIRMED
+            remoteWitness(0, orphan.slot, setOf(peerPid))
+            witnessState = WitnessState.CLOSED
+
+            // First reserveOnWorker after peer death reclaims the abandoned RESERVED slot automatically.
+            replacement = ready(store.reserveOnWorker(RecoveryQualificationPeer.fixture(UUID.randomUUID())))
+            val current = checkNotNull(replacement)
+            ready(current.prepareOnWorker())
+            assertEquals(orphan.slot, current.ref.slot)
+            assertTrue(current.ref.identity.generation > orphan.identity.generation)
+            assertContext(current.ref)
+            assertEquals(
+                RecoveryStoreFailure.STALE_IDENTITY,
+                (store.markTerminalOnWorker(orphan, RecoveryDisposition.DISCARDED) as RecoveryStoreResult.Unavailable).reason,
+            )
+        } catch (failure: Throwable) {
+            bodyFailure = failure
+            throw failure
+        } finally {
+            val failures = ArrayList<Throwable>()
+            fun attempt(action: () -> Unit) { try { action() } catch (failure: Throwable) { failures.add(failure) } }
+            attempt {
+                stoppingPeer.set(true)
+                val remaining = peer
+                if (remaining?.isBinderAlive == true) {
+                    try {
+                        executor.submit { call(remaining, nonce, RecoveryQualificationPeer.KILL_SELF, { writeInt(peerPid) }) { Unit } }.get(10, TimeUnit.SECONDS)
+                    } catch (_: java.util.concurrent.ExecutionException) { /* Expected death reply. */ }
+                    assertTrue("Owned qualification peer must exit during failure cleanup", died.await(10, TimeUnit.SECONDS))
+                }
+            }
+            val canRetireOrphan = witnessState != WitnessState.UNCONFIRMED
+            attempt { assertTrue("Remote witness unconfirmed; preserve disposable MAIN0 state", canRetireOrphan) }
+            attempt { if (canRetireOrphan) replacement?.let { assertEquals(RecoveryReservationClose.RELEASED, it.closeOnWorker()) } }
+            attempt { second?.let { assertEquals(RecoveryReservationClose.RELEASED, it.closeOnWorker()) } }
+            val store = RecoveryAudioStore(context)
+            listOfNotNull(old, second?.ref, replacement?.ref).forEach { ref ->
+                if (!canRetireOrphan && ref.slot == 0) return@forEach
+                attempt {
+                    when (val marked = store.markTerminalOnWorker(ref, RecoveryDisposition.DISCARDED)) {
+                        is RecoveryStoreResult.Ready -> ready(store.cleanupOnWorker(ref))
+                        RecoveryStoreResult.Busy -> error("Qualification cleanup metadata still busy")
+                        is RecoveryStoreResult.Unavailable -> assertEquals(RecoveryStoreFailure.STALE_IDENTITY, marked.reason)
+                    }
+                }
+            }
+            attempt { if (canRetireOrphan) assertEquals(listOf(null, null), ready(store.snapshotOnWorker()).ledger.slots) }
+            attempt { if (bound) context.unbindService(connection) }
+            attempt { executor.shutdownNow() }
+            if (failures.isNotEmpty()) {
+                val original = bodyFailure
+                if (original != null) failures.forEach(original::addSuppressed)
+                else throw AssertionError("Qualification cleanup failed").also { error -> failures.forEach(error::addSuppressed) }
+            }
+        }
+    }
+
     @Test fun zUnknownCreationConsumesCapacityAndPositiveAnomalyPermanentlyBlocksAllocation() {
         assertNondebug()
         val store = RecoveryAudioStore(context)

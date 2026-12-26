@@ -23,6 +23,7 @@ internal object RecoveryQualificationPeer {
     const val KILL_SELF = 3
     const val HELLO = 4
     const val WITNESS_RELEASE = 5
+    const val RESERVE_ONLY = 6
 
     internal fun fixture(take: UUID): FrozenRecoveryContext = FrozenRecoveryContext.freeze(
         take, 1L, "qualification-recipe-v1", "qualification-pcm-v1",
@@ -49,7 +50,7 @@ class RecoveryQualificationService : Service() {
         var held: RecoveryAudioStore.Reservation? = null
         val peer = object : Binder() {
             override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
-                if (code !in RecoveryQualificationPeer.CREATE..RecoveryQualificationPeer.WITNESS_RELEASE) return super.onTransact(code, data, reply, flags)
+                if (code !in RecoveryQualificationPeer.CREATE..RecoveryQualificationPeer.RESERVE_ONLY) return super.onTransact(code, data, reply, flags)
                 check(Binder.getCallingUid() == Process.myUid()) { "Qualification caller UID mismatch" }
                 data.enforceInterface(RecoveryQualificationPeer.DESCRIPTOR)
                 check(data.readString() == nonce) { "Qualification nonce mismatch" }
@@ -105,6 +106,19 @@ class RecoveryQualificationService : Service() {
                             held?.closeOnWorker()
                             held = null
                             checkNotNull(reply).writeNoException()
+                        }
+                        RecoveryQualificationPeer.RESERVE_ONLY -> {
+                            check(held == null) { "Qualification peer already owns a reservation" }
+                            val take = UUID(data.readLong(), data.readLong())
+                            val reservation = RecoveryQualificationPeer.requireReady(store.reserveOnWorker(RecoveryQualificationPeer.fixture(take)))
+                            held = reservation
+                            val ref = reservation.ref
+                            checkNotNull(reply).writeNoException()
+                            reply.writeLong(ref.storeId.mostSignificantBits)
+                            reply.writeLong(ref.storeId.leastSignificantBits)
+                            reply.writeInt(ref.slot)
+                            reply.writeLong(ref.identity.generation)
+                            reply.writeByteArray(ref.identity.context.copyBytes())
                         }
                     }
                 }

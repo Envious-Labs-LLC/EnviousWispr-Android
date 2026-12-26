@@ -57,8 +57,6 @@ internal class PipelineBindings(
 
     private var listener: PipelineController.Listener? = null
     private var audioBound = false
-    private var asrBound = false
-    private var polishBound = false
     @Volatile private var bindMemorySaver = false
 
     private val audioConnection = object : ServiceConnection {
@@ -149,40 +147,36 @@ internal class PipelineBindings(
             speechEngine = engine,
             revokeColdPolishHold = memorySaver,
             onDeferredBound = {
-                asrBound = true
                 this.listener?.onSpeechBindSucceeded()
             },
             onBindFailed = {
-                asrBound = false
                 clearSpeech()
                 EngineBindings.unbind(polishConnection)
                 this.listener?.onSpeechBindFailed()
             },
             onRevoked = {
-                asrBound = false
                 clearSpeech()
             },
         )
         if (speechDisp == EngineBindings.BindDisposition.REFUSED) {
             return PipelineController.BindOutcome(PipelineController.BindResult.ASR_BIND_FAILED, polishBound = false)
         }
-        asrBound = speechDisp == EngineBindings.BindDisposition.BOUND_IMMEDIATE
 
+        var deferredPolishBound = false
         val polishDisp = EngineBindings.bindForResult(
             context = appContext,
             engine = EngineBindings.Engine.POLISH,
             connection = polishConnection,
             flags = Context.BIND_AUTO_CREATE,
             revokeColdPolishHold = false,
-            onDeferredBound = { polishBound = true },
+            onDeferredBound = { deferredPolishBound = true },
             onBindFailed = {
-                polishBound = false
                 polish = null
                 this.listener?.onPolishBindFailed()
             },
-            onRevoked = { polishBound = false },
+            onRevoked = {},
         )
-        polishBound = polishDisp == EngineBindings.BindDisposition.BOUND_IMMEDIATE
+        val polishBound = polishDisp == EngineBindings.BindDisposition.BOUND_IMMEDIATE || deferredPolishBound
 
         val deferred = speechDisp == EngineBindings.BindDisposition.DEFERRED ||
             polishDisp == EngineBindings.BindDisposition.DEFERRED
@@ -206,8 +200,6 @@ internal class PipelineBindings(
         EngineBindings.unbind(asrConnection)
         EngineBindings.unbind(polishConnection)
         audioBound = false
-        asrBound = false
-        polishBound = false
         capture = null
         polish = null
     }
@@ -215,7 +207,6 @@ internal class PipelineBindings(
     override fun releaseSpeech() {
         clearSpeech()
         EngineBindings.unbind(asrConnection)
-        asrBound = false
     }
 
     private fun clearSpeech() {

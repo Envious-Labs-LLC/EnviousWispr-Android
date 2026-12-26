@@ -262,7 +262,7 @@ class EngineBindingsTest {
             assertTrue(EngineBindings.hasColdHoldForTest())
 
             // Cache build finishes naturally -> unbinds wrapper immediately AND starts retiring until onOrderlyRuntimeClosed!
-            observer.onColdCacheLoadFinished(true)
+            observer.onColdCacheLoadFinished()
             assertEquals(1, context.unbound.size)
             assertFalse(EngineBindings.hasColdHoldForTest())
             assertTrue(EngineBindings.isRetiringForTest())
@@ -301,7 +301,7 @@ class EngineBindingsTest {
             assertTrue(EngineBindings.armColdCacheBuild(owner, memorySaver = true))
 
             // Load finishes BEFORE Take 1 unbinds.
-            observer.onColdCacheLoadFinished(true)
+            observer.onColdCacheLoadFinished()
             EngineBindings.unbind(owner)
             assertFalse(EngineBindings.hasColdHoldForTest())
             assertEquals("unbound immediately", 1, context.unbound.size)
@@ -472,6 +472,74 @@ class EngineBindingsTest {
             assertFalse(EngineBindings.isRetiringForTest())
             assertEquals("cancelled deferred connections never call bindService", bindsBeforeCancel, context.bound.size)
             assertEquals(0, boundCount)
+        } finally {
+            worker.shutdownNow()
+        }
+    }
+
+    /** REVERT: keep `deferred = true` after `drainPending()` submits `bindService()`; cancelling before connect leaks services and unblocks swaps. */
+    @Test fun cancellingDeferredTakeAfterDrainSubmitStillTracksConnectingAndUnbindsOnArrival() {
+        val alive = mutableSetOf<IBinder>()
+        val deaths = mutableMapOf<IBinder, IBinder.DeathRecipient>()
+        val worker = setupControlledHarness(alive, deaths)
+        try {
+            val b1 = Binder()
+            alive += b1
+            assertTrue(EngineBindings.bind(context, EngineBindings.Engine.POLISH, owner, 0))
+            context.bound.single().onServiceConnected(null, b1)
+            EngineBindings.armColdCacheBuild(owner, memorySaver = true)
+            EngineBindings.unbind(owner)
+
+            val s2 = Owner()
+            val p2 = Owner()
+            assertEquals(EngineBindings.BindDisposition.DEFERRED, EngineBindings.bindForResult(context, EngineBindings.Engine.SPEECH, s2, 0, revokeColdPolishHold = true))
+            assertEquals(EngineBindings.BindDisposition.DEFERRED, EngineBindings.bindForResult(context, EngineBindings.Engine.POLISH, p2, 0))
+            assertEquals(1, context.bound.size)
+
+            // Barrier opens -> drainPending() transitions QUEUED -> CONNECTING and calls bindService() BEFORE callbacks arrive.
+            alive.remove(b1)
+            deaths.getValue(b1).binderDied()
+            assertEquals("both deferred engines submitted to Android", 3, context.bound.size)
+
+            // Cancel Take 2 before onServiceConnected arrives: swap MUST stay blocked and wrappers MUST unbind on arrival!
+            EngineBindings.unbind(s2)
+            EngineBindings.unbind(p2)
+            assertEquals("must not unbind before first callback", 1, context.unbound.size)
+            assertNull("swap blocked while post-drain CONNECTING/RELEASING binds await first callback", EngineBindings.revokeAll { it.run() })
+
+            context.bound[1].onServiceConnected(null, Binder())
+            context.bound[2].onServiceConnected(null, Binder())
+            assertEquals("released both wrappers on arrival", 3, context.unbound.size)
+            assertEquals(emptyList<String>(), s2.events)
+            assertEquals(emptyList<String>(), p2.events)
+            assertNotNull("swap unblocked once callbacks arrived", EngineBindings.revokeAll { it.run() })
+        } finally {
+            worker.shutdownNow()
+        }
+    }
+
+    /** REVERT: call `held.remove(connection, record)` before checking `remainingMs > 0L`; expired teardown drops record without `unbindService`. */
+    @Test fun unbindingAfterHoldDeadlineExpiredStillCallsUnbindService() {
+        val alive = mutableSetOf<IBinder>()
+        val deaths = mutableMapOf<IBinder, IBinder.DeathRecipient>()
+        var now = 1_000L
+        val worker = setupControlledHarness(alive, deaths, nowMs = { now })
+        try {
+            val polishBinder = Binder()
+            alive += polishBinder
+            assertTrue(EngineBindings.bind(context, EngineBindings.Engine.POLISH, owner, 0))
+            context.bound.single().onServiceConnected(null, polishBinder)
+            assertTrue(EngineBindings.armColdCacheBuild(owner, memorySaver = false))
+
+            // Advance clock past MODEL_LOAD_DEADLINE_MS before Take 1 unbinds.
+            now = 1_000L + PolishService.MODEL_LOAD_DEADLINE_MS
+            EngineBindings.unbind(owner)
+
+            assertFalse("expired deadline must not arm coldHold", EngineBindings.hasColdHoldForTest())
+            assertTrue("expired tracked POLISH unbind transitions cleanly into retiring", EngineBindings.isRetiringForTest())
+            assertEquals("unbindService must be called on expired teardown", 1, context.unbound.size)
+            alive.remove(polishBinder)
+            deaths.getValue(polishBinder).binderDied()
         } finally {
             worker.shutdownNow()
         }

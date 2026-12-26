@@ -46,9 +46,11 @@ internal object EngineBindings {
     internal enum class BindDisposition { BOUND_IMMEDIATE, DEFERRED, REFUSED }
 
     private enum class State {
-        /** Awaiting the first connection callback; the owner still holds the binding. */
+        /** Queued behind an active `:polish` retirement; `bindService` has NOT been called yet. */
+        QUEUED,
+        /** `bindService` was called and awaiting the first connection callback; the owner still holds the binding. */
         CONNECTING,
-        /** The owner unbound before the first callback arrived; release on arrival without notifying. */
+        /** The owner unbound before the first callback arrived (or swap cancelled a queued bind); release on arrival without notifying. */
         RELEASING,
         /** First callback arrived (connected or disconnected); safe to unbind and forget immediately. */
         SETTLED,
@@ -61,9 +63,9 @@ internal object EngineBindings {
         val onRevoked: () -> Unit,
         val onBindFailed: () -> Unit,
         val onDeferredBound: () -> Unit,
-        val deferred: Boolean = false,
+        initialState: State,
     ) {
-        @Volatile var state: State = State.CONNECTING
+        @Volatile var state: State = initialState
         @Volatile var binder: IBinder? = null
         @Volatile var coldBuildStartedAtMs: Long? = null
         @Volatile var coldBuildMemorySaver: Boolean = false
@@ -264,7 +266,7 @@ internal object EngineBindings {
                             onRevoked = onRevoked,
                             onBindFailed = failCallback,
                             onDeferredBound = onDeferredBound,
-                            deferred = true,
+                            initialState = State.QUEUED,
                         )
                         held[connection] = record
                         activeRetiring.pending += PendingBind(connection, record, intent, flags)
@@ -290,7 +292,7 @@ internal object EngineBindings {
                 onRevoked = onRevoked,
                 onBindFailed = failCallback,
                 onDeferredBound = onDeferredBound,
-                deferred = false,
+                initialState = State.CONNECTING,
             )
             held[connection] = record
             val bound = runCatching { bindEngineFn(context, engine, intent, wrapper, flags) }.getOrDefault(false)
@@ -311,7 +313,7 @@ internal object EngineBindings {
     fun createColdCacheObserver(connection: ServiceConnection): IPolishLoadObserver? {
         val targetRecord = held[connection] ?: return null
         return object : IPolishLoadObserver.Stub() {
-            override fun onColdCacheLoadFinished(cacheBuilt: Boolean) = onColdBuildEndedFor(targetRecord)
+            override fun onColdCacheLoadFinished() = onColdBuildEndedFor(targetRecord)
             override fun onOrderlyRuntimeClosed() = confirmRetiredForBinder(targetRecord.binder)
         }
     }
@@ -369,80 +371,74 @@ internal object EngineBindings {
     /** The owner's own unbind; a binding a swap already revoked is a no-op. */
     fun unbind(connection: ServiceConnection) {
         val record = held[connection] ?: return
-        var cancelledDeferred = false
-        val defer = synchronized(record) {
-            when (record.state) {
-                State.CONNECTING -> {
-                    if (record.deferred) {
-                        cancelledDeferred = true
+        var handled = false
+        val promoted = synchronized(holdLock) {
+            val stateOutcome = synchronized(record) {
+                when (record.state) {
+                    State.QUEUED -> {
                         record.state = State.RELEASING
-                        true
-                    } else {
-                        // Unbinding now would not stop Android creating the service; release it when the connection arrives.
-                        record.state = State.RELEASING
+                        retiring?.pending?.removeIf { it.connection === connection && it.record === record }
+                        held.remove(connection, record)
+                        handled = true
                         true
                     }
+                    State.CONNECTING -> {
+                        // Unbinding now would not stop Android creating the service; release it when the connection arrives.
+                        record.state = State.RELEASING
+                        handled = true
+                        true
+                    }
+                    State.RELEASING -> {
+                        handled = true
+                        true
+                    }
+                    State.SETTLED -> false
                 }
-                State.RELEASING -> true
-                State.SETTLED -> false
             }
-        }
-        if (cancelledDeferred) {
-            synchronized(holdLock) {
-                retiring?.pending?.removeIf { it.connection === connection && it.record === record }
-                held.remove(connection, record)
-            }
-            return
-        }
-        if (defer) return
+            if (stateOutcome) return@synchronized false
 
-        val promoted = synchronized(holdLock) {
             val activeRecordBinder = record.binder
             val onlyPolishBinding = held.values.none { it !== record && it.engine == Engine.POLISH }
             val startedAtMs = record.coldBuildStartedAtMs
+            val remainingMs = if (startedAtMs != null) startedAtMs + PolishService.MODEL_LOAD_DEADLINE_MS - clock() else 0L
             val finished = record.coldBuildFinished
             val existingRetiring = retiring
             if (record.engine == Engine.POLISH &&
                 onlyPolishBinding &&
                 !finished &&
-                startedAtMs != null &&
+                remainingMs > 0L &&
                 coldHold == null &&
                 (existingRetiring == null || existingRetiring.released) &&
                 activeRecordBinder != null &&
                 binderAlive(activeRecordBinder) &&
                 held.remove(connection, record)
             ) {
-                val remainingMs = startedAtMs + PolishService.MODEL_LOAD_DEADLINE_MS - clock()
-                if (remainingMs > 0L) {
-                    lateinit var hold: ColdHold
-                    val cancelTimer = scheduleHoldTimeout(remainingMs, Runnable {
-                        val expired = synchronized(holdLock) {
-                            if (coldHold === hold) extractColdHoldLocked() else null
-                        }
-                        if (expired != null) {
-                            DebugLogger.warn(TAG, "Cold EG-1 cache hold hit deadline (${PolishService.MODEL_LOAD_DEADLINE_MS}ms); releasing")
-                            runCatching { expired.context.unbindService(expired.wrapper) }
-                        }
-                    })
-                    hold = ColdHold(
-                        origin = record,
-                        context = record.context,
-                        wrapper = record.wrapper,
-                        binder = activeRecordBinder,
-                        memorySaver = record.coldBuildMemorySaver,
-                        cancelTimer = cancelTimer,
-                    )
-                    coldHold = hold
-                    true
-                } else {
-                    // Expired before teardown: fall through to normal forget() which retires outside holdLock.
-                    false
-                }
+                lateinit var hold: ColdHold
+                val cancelTimer = scheduleHoldTimeout(remainingMs, Runnable {
+                    val expired = synchronized(holdLock) {
+                        if (coldHold === hold) extractColdHoldLocked() else null
+                    }
+                    if (expired != null) {
+                        DebugLogger.warn(TAG, "Cold EG-1 cache hold hit deadline (${PolishService.MODEL_LOAD_DEADLINE_MS}ms); releasing")
+                        runCatching { expired.context.unbindService(expired.wrapper) }
+                    }
+                })
+                hold = ColdHold(
+                    origin = record,
+                    context = record.context,
+                    wrapper = record.wrapper,
+                    binder = activeRecordBinder,
+                    memorySaver = record.coldBuildMemorySaver,
+                    cancelTimer = cancelTimer,
+                )
+                coldHold = hold
+                true
             } else {
                 false
             }
         }
-        if (!promoted) forget(connection, record)
+        if (handled || promoted) return
+        forget(connection, record)
     }
 
     private fun forget(connection: ServiceConnection, record: Held): Boolean {
@@ -572,27 +568,28 @@ internal object EngineBindings {
 
     private fun drainPending(items: List<PendingBind>, expired: Boolean) {
         items.forEach { item ->
-            val skip = synchronized(item.record) {
-                if (item.record.state != State.CONNECTING) true
-                else {
-                    if (expired) item.record.state = State.RELEASING
-                    false
-                }
-            }
-            if (skip || held[item.connection] !== item.record) {
-                held.remove(item.connection, item.record)
-                return@forEach
-            }
             if (expired) {
-                held.remove(item.connection, item.record)
-                runCatching { item.record.onBindFailed() }
+                val shouldFail = synchronized(item.record) {
+                    if (item.record.state == State.QUEUED) {
+                        item.record.state = State.RELEASING
+                        true
+                    } else false
+                }
+                if (held.remove(item.connection, item.record) && shouldFail) {
+                    runCatching { item.record.onBindFailed() }
+                }
                 return@forEach
             }
             val bound = ModelSwapGate.main.ifOpen {
-                val stillWanted = synchronized(item.record) {
-                    item.record.state == State.CONNECTING
-                } && held[item.connection] === item.record
-                if (!stillWanted) return@ifOpen null
+                val admitted = synchronized(item.record) {
+                    if (item.record.state != State.QUEUED || held[item.connection] !== item.record) {
+                        false
+                    } else {
+                        item.record.state = State.CONNECTING
+                        true
+                    }
+                }
+                if (!admitted) return@ifOpen null
                 val ok = runCatching {
                     bindEngineFn(item.record.context, item.record.engine, item.intent, item.record.wrapper, item.flags)
                 }.getOrDefault(false)
@@ -610,7 +607,7 @@ internal object EngineBindings {
                 false -> runCatching { item.record.onBindFailed() }
                 null -> {
                     val shouldFail = synchronized(item.record) {
-                        if (item.record.state == State.CONNECTING) {
+                        if (item.record.state == State.QUEUED) {
                             item.record.state = State.RELEASING
                             true
                         } else false
@@ -625,28 +622,28 @@ internal object EngineBindings {
 
     /**
      * The swap, with the gate closed: unbinds every holder, posts each owner's [Held.onRevoked], and returns every engine
-     * binder still alive, for the death acknowledgement the swap waits on. Null, revoking nothing, while any non-deferred
+     * binder still alive, for the death acknowledgement the swap waits on. Null, revoking nothing, while any submitted
      * bind is still awaiting its first callback: its process cannot be identified yet, so the swap waits for the next
      * idle moment. Active `retiring` tracking remains attached across timed-out swaps until confirmed death or close.
      */
     fun revokeAll(post: (Runnable) -> Unit): List<IBinder>? {
-        if (held.values.any { !it.deferred && it.state != State.SETTLED }) return null
+        if (held.values.any { it.state == State.CONNECTING || it.state == State.RELEASING }) return null
         val holdToUnbind = synchronized(holdLock) { extractColdHoldLocked() }
         holdToUnbind?.let { runCatching { it.context.unbindService(it.wrapper) } }
 
-        val deferredEntries = held.entries.filter { it.value.deferred }.toList()
-        deferredEntries.forEach { (conn, record) ->
-            val notified = synchronized(holdLock) {
+        val queuedEntries = held.entries.filter { it.value.state == State.QUEUED }.toList()
+        queuedEntries.forEach { (conn, record) ->
+            val cancelled = synchronized(holdLock) {
+                retiring?.pending?.removeIf { it.connection === conn && it.record === record }
                 val moved = synchronized(record) {
-                    if (record.state == State.CONNECTING) {
+                    if (record.state == State.QUEUED) {
                         record.state = State.RELEASING
                         true
                     } else false
                 }
-                retiring?.pending?.removeIf { it.connection === conn }
                 held.remove(conn, record) && moved
             }
-            if (notified) post(Runnable { record.onRevoked() })
+            if (cancelled) post(Runnable { record.onRevoked() })
         }
 
         val records = held.keys.toList().mapNotNull { conn -> held.remove(conn) }

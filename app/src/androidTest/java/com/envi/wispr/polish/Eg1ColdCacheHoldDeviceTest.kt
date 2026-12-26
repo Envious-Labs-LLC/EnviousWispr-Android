@@ -141,10 +141,29 @@ class Eg1ColdCacheHoldDeviceTest {
         }
         assertTrue("*sync.static cache file must exist after completed cold hold", cacheSyncFilePresent())
 
-        // Follow-up take sees built cache and must NOT arm another cold hold.
+        // Follow-up take sees built cache, does NOT arm another cold hold, and actually polishes with EG-1.
         val (conn2, proxy2) = bindPolishImmediate()
         val observer2 = checkNotNull(EngineBindings.createColdCacheObserver(conn2))
         assertFalse("Built EG-1 cache must return false from warmUpAndObserveColdCache", proxy2.warmUpAndObserveColdCache(eg1Policy, observer2))
+        val polishedLatch = CountDownLatch(1)
+        var outcome2: PolishOutcome? = null
+        proxy2.polishRequestForTake(
+            1L,
+            "uh can you push that PR after standup",
+            true,
+            true,
+            false,
+            eg1Policy,
+            "uat-711-cache-reuse",
+            object : IPolishCallback.Stub() {
+                override fun onOutcome(delivered: PolishOutcome?) {
+                    outcome2 = delivered
+                    polishedLatch.countDown()
+                }
+            },
+        )
+        assertTrue("Cached EG-1 follow-up polish request timed out", polishedLatch.await(30, TimeUnit.SECONDS))
+        assertEquals(PolishReason.POLISHED, checkNotNull(outcome2).reason)
         EngineBindings.unbind(conn2)
         activeConnections.remove(conn2)
         assertFalse("Built EG-1 cache teardown must never acquire coldHold", EngineBindings.hasColdHoldForTest())

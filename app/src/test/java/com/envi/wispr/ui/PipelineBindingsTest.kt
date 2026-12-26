@@ -155,7 +155,7 @@ class PipelineBindingsTest {
         return checkNotNull(warmObserver)
     }
 
-    /** REVERT: keep `if (asrBound)` / `if (polishBound)` in `PipelineBindings.unbind`; cancelling Take 2 skips `unbind`, and opening the barrier calls `bindService`. */
+    /** REVERT: guard `EngineBindings.unbind` in `PipelineBindings.unbind` behind a local bound flag; cancelling Take 2 skips `unbind`, and opening the barrier calls `bindService`. */
     @Test
     fun cancellingDeferredTakeUnconditionallyCancelsQueuedBindingsBeforeBindService() {
         val context = MultiServiceContext()

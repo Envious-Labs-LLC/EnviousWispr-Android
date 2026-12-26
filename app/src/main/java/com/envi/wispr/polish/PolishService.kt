@@ -852,10 +852,7 @@ class PolishService : Service() {
             modelLoading = activeModelLoads.decrementAndGet() > 0
             if (modelLoading) emptyList() else coldCacheObservers.toList()
         }
-        if (finishedObservers.isNotEmpty()) {
-            val built = eg1CacheBuilt()
-            finishedObservers.forEach { observer -> runCatching { observer.onColdCacheLoadFinished(built) } }
-        }
+        finishedObservers.forEach { observer -> runCatching { observer.onColdCacheLoadFinished() } }
     }
 
     private fun eg1CacheBuilt(): Boolean =
@@ -869,7 +866,7 @@ class PolishService : Service() {
             level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
         ) {
             val observers = synchronized(loadLock) { coldCacheObservers.toList() }
-            observers.forEach { observer -> runCatching { observer.onColdCacheLoadFinished(false) } }
+            observers.forEach { observer -> runCatching { observer.onColdCacheLoadFinished() } }
         }
     }
 

@@ -105,7 +105,8 @@ internal object ContinuationCasing {
 
         val locale = Locale.forLanguageTag(language)
         val word = bare.lowercase(locale).replace('’', '\'')
-        if (language == "en" && (word.split(*joiners).first() == "i" || word in englishDates)) return keep(Outcome.ENGLISH, language)
+        val head = word.split(*joiners).first()
+        if (language == "en" && (head == "i" || head in englishDates)) return keep(Outcome.ENGLISH, language)
         if (word in polite[language].orEmpty()) return keep(Outcome.POLITE, language)
 
         val keepFrom = when (entry(word, resources.words(language))) {

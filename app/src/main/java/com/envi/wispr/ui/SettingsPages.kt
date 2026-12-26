@@ -105,21 +105,42 @@ internal fun WhatsNewPage(onSeen: () -> Unit = {}, onRatedOnPlay: (opened: Boole
         ReleaseNotes.entries.forEach { note ->
             ElevatedCard {
                 Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            "Version ${note.version}",
-                            style = MaterialTheme.typography.titleMedium,
-                            modifier = Modifier.semantics { heading() },
-                        )
-                        Text(
-                            note.date,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                    val stackHeader = LocalDensity.current.fontScale >= 1.35f
+                    if (stackHeader) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                "Version ${note.version}",
+                                style = MaterialTheme.typography.titleMedium,
+                                modifier = Modifier.semantics { heading() },
+                            )
+                            Text(
+                                note.date,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "Version ${note.version}",
+                                style = MaterialTheme.typography.titleMedium,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .semantics { heading() },
+                            )
+                            Text(
+                                note.date,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                     note.lines.forEach { line ->
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -272,34 +293,80 @@ private fun ThemeModeOption(
     }
 }
 
+internal const val BUBBLE_LOOK_STACK_FONT_SCALE = 1.35f
+internal const val BUBBLE_LOOK_MIN_SLOT_WIDTH_DP = 110f
+
+internal fun shouldStackBubbleLookPicker(fontScale: Float, slotWidthDp: Float): Boolean =
+    fontScale >= BUBBLE_LOOK_STACK_FONT_SCALE || slotWidthDp < BUBBLE_LOOK_MIN_SLOT_WIDTH_DP
+
 /**
  * Three equal tiles, one per [BubbleLook], each carrying a preview: the look's ground with the brand
  * lips on it, drawn over a half-white, half-dark strip so the user sees how it reads on both kinds
- * of page before choosing. A radio group to a screen reader.
+ * of page before choosing. Stacks vertically at large font scales or narrow slot widths so titles
+ * and descriptions never truncate. A radio group to a screen reader.
  */
 @Composable
 private fun BubbleLookPicker(selected: BubbleLook, onSelect: (BubbleLook) -> Unit) {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp).selectableGroup(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    val density = LocalDensity.current
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
     ) {
-        BubbleLook.entries.forEach { look ->
-            BubbleLookTile(
-                look = look,
-                selected = look == selected,
-                onClick = { onSelect(look) },
-                modifier = Modifier.weight(1f),
-            )
+        val gap = 10.dp
+        val slotWidth = (maxWidth - gap * (BubbleLook.entries.size - 1)) / BubbleLook.entries.size
+        val stack = shouldStackBubbleLookPicker(
+            fontScale = density.fontScale,
+            slotWidthDp = slotWidth.value,
+        )
+        if (stack) {
+            Column(
+                modifier = Modifier.fillMaxWidth().selectableGroup(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                BubbleLook.entries.forEach { look ->
+                    BubbleLookTile(
+                        look = look,
+                        selected = look == selected,
+                        stacked = true,
+                        onClick = { onSelect(look) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth().selectableGroup(),
+                horizontalArrangement = Arrangement.spacedBy(gap),
+            ) {
+                BubbleLook.entries.forEach { look ->
+                    BubbleLookTile(
+                        look = look,
+                        selected = look == selected,
+                        stacked = false,
+                        onClick = { onSelect(look) },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun BubbleLookTile(look: BubbleLook, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+private fun BubbleLookTile(
+    look: BubbleLook,
+    selected: Boolean,
+    stacked: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val fg = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
-    val muted = if (selected) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.8f) else MaterialTheme.colorScheme.onSurfaceVariant
+    // Full-opacity onPrimary clears WCAG 4.5:1 on both light (#7C3AED -> 5.70:1) and dark (#A78BFA -> 4.97:1) fills.
+    val muted = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
     Surface(
         modifier = modifier
+            .heightIn(min = 48.dp)
             .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
             .semantics(mergeDescendants = true) { contentDescription = "${look.title}. ${look.description}" },
         shape = RoundedCornerShape(14.dp),
@@ -308,8 +375,21 @@ private fun BubbleLookTile(look: BubbleLook, selected: Boolean, onClick: () -> U
     ) {
         Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             BubbleLookPreview(look)
-            Text(look.title, style = MaterialTheme.typography.labelLarge, color = fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(look.description, style = MaterialTheme.typography.bodySmall, color = muted, minLines = 4, maxLines = 4, overflow = TextOverflow.Ellipsis)
+            Text(
+                look.title,
+                style = MaterialTheme.typography.labelLarge,
+                color = fg,
+                maxLines = if (stacked) Int.MAX_VALUE else 1,
+                overflow = if (stacked) TextOverflow.Clip else TextOverflow.Ellipsis,
+            )
+            Text(
+                look.description,
+                style = MaterialTheme.typography.bodySmall,
+                color = muted,
+                minLines = if (stacked) 1 else 4,
+                maxLines = if (stacked) Int.MAX_VALUE else 4,
+                overflow = if (stacked) TextOverflow.Clip else TextOverflow.Ellipsis,
+            )
         }
     }
 }
@@ -505,18 +585,25 @@ internal fun PermissionsPage(
                         .fillMaxWidth()
                         .padding(18.dp),
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalAlignment = Alignment.Top,
                 ) {
-                    StatusDot(ready = false)
-                    Column(Modifier.weight(1f)) {
+                    StatusDot(
+                        ready = false,
+                        notReadyColor = MaterialTheme.colorScheme.onErrorContainer,
+                        decorative = true,
+                    )
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text("Setup needs attention", style = MaterialTheme.typography.titleMedium)
                         Text(
                             "Complete the guided checks so dictation can start and insert text where you type.",
                             style = MaterialTheme.typography.bodyMedium,
                         )
-                    }
-                    FilledTonalButton(onClick = onContinue) {
-                        Text("Continue")
+                        FilledTonalButton(
+                            onClick = onContinue,
+                            modifier = Modifier.padding(top = 8.dp),
+                        ) {
+                            Text("Continue")
+                        }
                     }
                 }
             }
@@ -887,7 +974,11 @@ private fun AutoPasteNoticeCard(
             horizontalArrangement = Arrangement.spacedBy(14.dp),
             verticalAlignment = Alignment.Top,
         ) {
-            StatusDot(ready = false, description = autoPaste.statusDescription())
+            StatusDot(
+                ready = false,
+                description = autoPaste.statusDescription(),
+                notReadyColor = MaterialTheme.colorScheme.onTertiaryContainer,
+            )
             // The button sits UNDER the words, not beside them: beside them, its label took most of the
             // row on the S26 and the title wrapped mid-word ("Auto-pas te", build 244, 2026-10-01).
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {

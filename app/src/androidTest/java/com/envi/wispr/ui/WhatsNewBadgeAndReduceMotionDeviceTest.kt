@@ -238,18 +238,22 @@ class WhatsNewBadgeAndReduceMotionDeviceTest {
             val pauseBounds = pauseNode.getUnclippedBoundsInRoot()
             assertTrue("Pause target height must be >= 48dp", pauseBounds.bottom - pauseBounds.top >= 48.dp)
             pauseNode.performClick()
+            compose.mainClock.advanceTimeByFrame()
             compose.waitForIdle()
 
             compose.mainClock.advanceTimeBy(30_000L)
+            compose.mainClock.advanceTimeByFrame()
             compose.waitForIdle()
             assertEquals("Paused demo must never auto-advance to Practice", 0, finished)
 
             compose.onNodeWithText("Play").assertIsDisplayed()
             repeat(DemoScript.staticSteps.lastIndex) {
                 compose.onNodeWithText("Next").performClick()
+                compose.mainClock.advanceTimeByFrame()
                 compose.waitForIdle()
             }
             compose.onNodeWithText("Practice").performClick()
+            compose.mainClock.advanceTimeByFrame()
             compose.waitForIdle()
             assertEquals(1, finished)
         } finally {

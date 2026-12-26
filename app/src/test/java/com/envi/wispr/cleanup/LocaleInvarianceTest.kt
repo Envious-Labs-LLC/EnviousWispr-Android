@@ -56,7 +56,7 @@ class LocaleInvarianceTest {
         for (locale in adversarialLocales) {
             withDefaultLocale(locale) {
                 // Dates and ordinals with uppercase 'I' previously threw NoSuchElementException in getValue().
-                val date = DeterministicCleanup.apply("APRIL 5, 2026")
+                val date = DeterministicCleanup.apply("APRIL fifth, twenty twenty six")
                 assertFalse("[$locale] date recovered", date.recovered)
                 assertEquals("[$locale] date", "April 5, 2026", date.text)
 
@@ -85,9 +85,11 @@ class LocaleInvarianceTest {
                 )
                 assertEquals("[$locale] BritishSpelling Itemize", "Itemise the list.", uk)
 
-                // ListMarkers and StreetAddresses must stay invariant for 'I' and count nouns.
-                assertEquals("[$locale] ListMarkers", "one A two B", ListMarkers.apply("one A two B"))
-                assertEquals("[$locale] NeutralLinks .ai guard", "example point ai/docs", NeutralLinks.normalize("example point ai/docs"))
+                // ListMarkers and NeutralLinks must stay invariant for 'I', count nouns, and .ai under tr-TR.
+                assertEquals("[$locale] ListMarkers I blocked", "one I 2B", ListMarkers.apply("one I two B"))
+                assertEquals("[$locale] ListMarkers FIVE", "5A 6B", ListMarkers.apply("FIVE A SIX B"))
+                assertEquals("[$locale] ListMarkers INCHES guard", "one A INCHES", ListMarkers.apply("one A INCHES"))
+                assertEquals("[$locale] NeutralLinks .ai guard", "example point AI barre oblique docs", NeutralLinks.normalize("example point AI barre oblique docs"))
 
                 // TextSafety question and count checks on all-caps 'I' words.
                 assertTrue("[$locale] IS IT READY", TextSafety.looksLikeQuestion("IS IT READY"))
@@ -133,7 +135,7 @@ class LocaleInvarianceTest {
                 assertEquals("[$locale] domain .IO", "EnviousWispr.io", StructuredTermRestorer.restore("enviousvisper.IO", terms))
                 assertEquals("[$locale] EMOJI reserved", "EMOJI", StructuredTermRestorer.restore("EMOJI", terms))
                 assertEquals("[$locale] Greek final sigma", "ΟΔΥΣΣΕΑΣ", StructuredTermRestorer.restore("ΟΔΥΣΣΕΑΣ", terms))
-                assertEquals("[$locale] Turkish ı vs i", "ılık", StructuredTermRestorer.restore("Ilik", terms))
+                assertEquals("[$locale] Turkish ı vs i", "Ilık", StructuredTermRestorer.restore("Ilik", terms))
             }
         }
     }

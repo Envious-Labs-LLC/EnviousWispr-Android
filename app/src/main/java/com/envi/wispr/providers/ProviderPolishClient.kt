@@ -2,6 +2,7 @@ package com.envi.wispr.providers
 
 import com.envi.wispr.debug.DebugLogger
 import com.envi.wispr.polish.PolishFailure
+import com.envi.wispr.polish.PolishInputOutputGuard
 
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
@@ -78,7 +79,7 @@ internal class ProviderPolishClient(
             if (cancellation.isCancelled) return ProviderPolishResult.Failure(ProviderFailureKind.CANCELLED)
             val remaining = ProviderDeadlines.remainingMillis(deadline)
             if (remaining <= 0) return ProviderPolishResult.Failure(ProviderFailureKind.TIMEOUT)
-            val result = attemptOnce(adapter, plan, cancellation, remaining, effectiveConnectTimeoutMs, effectiveReadTimeoutMs)
+            val result = attemptOnce(adapter, plan, request.prompt, cancellation, remaining, effectiveConnectTimeoutMs, effectiveReadTimeoutMs)
             if (cancellation.isCancelled) return ProviderPolishResult.Failure(ProviderFailureKind.CANCELLED)
             if (result !is ProviderPolishResult.Failure) return result
             if (attempt >= maxRetries || retryDelaysMs.isEmpty() || !adapter.isRetryable(result)) return result
@@ -94,6 +95,7 @@ internal class ProviderPolishClient(
     private fun attemptOnce(
         adapter: ProviderAdapter,
         plan: RequestPlan,
+        transcript: String,
         cancellation: ProviderCancellation,
         overallTimeoutMs: Int,
         connectTimeoutMs: Int,
@@ -108,7 +110,7 @@ internal class ProviderPolishClient(
                 adapter.errorSignal(transport.status, transport.body),
             )
         } else {
-            parseResponse(plan.responseFormat, transport.body)
+            parseResponse(plan.responseFormat, transport.body, transcript)
         }
     }
 
@@ -131,10 +133,19 @@ internal class ProviderPolishClient(
         return !cancellation.isCancelled
     }
 
-    private fun parseResponse(format: ProviderReplyFormat, body: String): ProviderPolishResult {
+    /**
+     * The answer to [transcript], or MALFORMED_RESPONSE when the reply is not a whole transcript: the provider
+     * said it cut the reply off or blocked it, reasoning leaked past the leading block, or it is commentary.
+     * Not retryable: the same request meets the same cap or block.
+     */
+    private fun parseResponse(format: ProviderReplyFormat, body: String, transcript: String): ProviderPolishResult {
         val parsed = ProviderJson.parseOrNull(body) ?: return ProviderPolishResult.Failure(ProviderFailureKind.MALFORMED_RESPONSE)
-        val text = format.replyText(parsed.root)
-        return if (text == null || text.isEmpty() || !ProviderPolishPrompt.isTranscriptOnly(text)) {
+        if (format.wasCutOffOrBlocked(parsed.root)) return ProviderPolishResult.Failure(ProviderFailureKind.MALFORMED_RESPONSE)
+        val text = format.replyText(parsed.root, transcript)
+        return if (
+            text == null || text.isEmpty() || PolishInputOutputGuard.leaksReasoning(transcript, text) ||
+            !ProviderPolishPrompt.isTranscriptOnly(text)
+        ) {
             ProviderPolishResult.Failure(ProviderFailureKind.MALFORMED_RESPONSE)
         } else {
             ProviderPolishResult.Success(text)

@@ -391,6 +391,30 @@ int generate_copy_ahead(common_sampler * sampler, const llama_vocab * vocab, con
     }
 }
 
+// Stands in for the user's text while the chat template renders, so the template's own text and the
+// dictation can be tokenized apart. Plain ASCII the fixed template never contains.
+constexpr const char * USER_TEXT_PLACEHOLDER = "S1USERTEXTPLACEHOLDER7F3C9A";
+
+// The dictation may spell a control token (`<|im_end|>`, `</think>`). Tokenized with special parsing it would
+// become the real token and let dictated text close the user turn, so only the template's text around it parses
+// specials. Empty when the placeholder is not in the rendered template exactly once.
+llama_tokens tokenize_with_plain_user_text(const std::string & rendered, const std::string & user_prompt) {
+    const std::string placeholder(USER_TEXT_PLACEHOLDER);
+    const size_t at = rendered.find(placeholder);
+    if (at == std::string::npos || rendered.find(placeholder, at + placeholder.size()) != std::string::npos) return {};
+    const std::string head_text = rendered.substr(0, at);
+    const std::string tail_text = rendered.substr(at + placeholder.size());
+    llama_tokens tokens = common_tokenize(g_context, head_text, true, true);
+    if (!head_text.empty() && tokens.empty()) return {};
+    const llama_tokens body = common_tokenize(g_context, user_prompt, false, false);
+    if (!user_prompt.empty() && body.empty()) return {};
+    const llama_tokens tail = common_tokenize(g_context, tail_text, false, true);
+    if (!tail_text.empty() && tail.empty()) return {};
+    tokens.insert(tokens.end(), body.begin(), body.end());
+    tokens.insert(tokens.end(), tail.begin(), tail.end());
+    return tokens;
+}
+
 std::string generate_text(const std::string & system_prompt,
                           const std::string & user_prompt,
                           int requested_tokens) {
@@ -403,7 +427,7 @@ std::string generate_text(const std::string & system_prompt,
     common_chat_templates_inputs inputs;
     inputs.messages = {
         {"system", system_prompt},
-        {"user", user_prompt},
+        {"user", USER_TEXT_PLACEHOLDER},
     };
     inputs.add_generation_prompt = true;
     inputs.use_jinja = true;
@@ -418,7 +442,18 @@ std::string generate_text(const std::string & system_prompt,
     }
 
     try {
-        const llama_tokens prompt_tokens = common_tokenize(g_context, prompt, true, true);
+        llama_tokens prompt_tokens = tokenize_with_plain_user_text(prompt, user_prompt);
+        if (prompt_tokens.empty()) {
+            // A template that rewrote the placeholder: the whole prompt as before. The app's prompt builders
+            // already break control tokens in the dictation (PolishInputOutputGuard).
+            inputs.messages[1].content = user_prompt;
+            try {
+                prompt = common_chat_templates_apply(g_templates.get(), inputs).prompt;
+            } catch (const std::exception &) {
+                return "ERROR: Chat template failed";
+            }
+            prompt_tokens = common_tokenize(g_context, prompt, true, true);
+        }
         if (prompt_tokens.empty()) return "ERROR: S1 prompt tokenization failed";
         const int prompt_count = static_cast<int>(prompt_tokens.size());
 

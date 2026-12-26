@@ -99,17 +99,16 @@ internal class CohereModel private constructor(
 
     /**
      * One part's decoder state: the cross-attention cache, and the last step's result, which owns the self-attention cache.
-     * [inputs] is the decoder's input map, updated in place each step. One-token steps rewrite the native-order direct
-     * buffers behind [stepIds] and [stepPositions], which ONNX Runtime reads without a copy, so they allocate no tensor or map.
+     * [inputs] keeps the single-token input tensors in place and updates `past_key_values.*` in place each step. One-token
+     * steps rewrite the native-order direct buffers behind [stepId] and [stepPosition], which ONNX Runtime reads without a
+     * copy, so they allocate no tensor, buffer or map.
      */
     private inner class Part(private val cross: OrtSession.Result, validFrames: Int) : CohereEncoded {
         private val inputs = HashMap<String, OnnxTensor>()
         private val owned = ArrayList<AutoCloseable>()
         private var previous: OrtSession.Result? = null
-        private val stepId = directLongs()
-        private val stepPosition = directLongs()
-        private lateinit var stepIds: OnnxTensor
-        private lateinit var stepPositions: OnnxTensor
+        private lateinit var stepId: LongBuffer
+        private lateinit var stepPosition: LongBuffer
         /** `present.*` output name to the `past_key_values.*` input it feeds, built once per name. */
         private val pastNames = HashMap<String, String>()
 
@@ -124,10 +123,10 @@ internal class CohereModel private constructor(
                     inputs["past_key_values.$layer.decoder.$kind"] =
                         OnnxTensor.createTensor(environment, direct(FloatArray(0)), longArrayOf(1, HEADS, 0, HEAD_SIZE)).also { owned += it }
                 }
-                stepIds = OnnxTensor.createTensor(environment, stepId, longArrayOf(1, 1)).also { owned += it }
-                stepPositions = OnnxTensor.createTensor(environment, stepPosition, longArrayOf(1, 1)).also { owned += it }
-                inputs["input_ids"] = stepIds
-                inputs["position_ids"] = stepPositions
+                stepId = directLongs()
+                stepPosition = directLongs()
+                inputs["input_ids"] = OnnxTensor.createTensor(environment, stepId, longArrayOf(1, 1)).also { owned += it }
+                inputs["position_ids"] = OnnxTensor.createTensor(environment, stepPosition, longArrayOf(1, 1)).also { owned += it }
             } catch (failure: Throwable) {
                 useAsrNative { throw failure }
             }
@@ -137,17 +136,18 @@ internal class CohereModel private constructor(
             val result = if (tokens.size == 1) {
                 stepId.put(0, tokens[0])
                 stepPosition.put(0, position.toLong())
-                run(AsrObserver.Stage.DECODER, decoder, inputs)
+                adopt(run(AsrObserver.Stage.DECODER, decoder, inputs))
             } else {
-                prompt(tokens, position)
-            }
-            // The new result is owned before the one whose cache it read is released, and that release happens even when
-            // adopting the new cache fails, so the spent result can never be orphaned.
-            val spent = previous
-            previous = result
-            retireAfter(spent) {
-                for (entry in result) if (entry.key.startsWith("present.")) {
-                    inputs[pastNames.getOrPut(entry.key) { "past_key_values." + entry.key.removePrefix("present.") }] = entry.value as OnnxTensor
+                val shape = longArrayOf(1, tokens.size.toLong())
+                OnnxTensor.createTensor(environment, LongBuffer.wrap(tokens), shape).useAsrNative { ids ->
+                    OnnxTensor.createTensor(environment, LongBuffer.wrap(LongArray(tokens.size) { (position + it).toLong() }), shape).useAsrNative { positions ->
+                        // One multi-token prompt per part: leave the reusable step map untouched and adopt before closing ids/positions.
+                        val promptInputs = HashMap(inputs).apply {
+                            put("input_ids", ids)
+                            put("position_ids", positions)
+                        }
+                        adopt(run(AsrObserver.Stage.DECODER, decoder, promptInputs))
+                    }
                 }
             }
             // A fresh heap copy at position 0, scanned in place over the last position's scores only.
@@ -157,20 +157,17 @@ internal class CohereModel private constructor(
             return lastTokenArgmax(logits, VOCABULARY) { if (it % 256 == 0) activeCancellation.check() }
         }
 
-        /** A multi-token feed (the prompt) uses its own tensors for that one run, then the step tensors return. */
-        private fun prompt(tokens: LongArray, position: Int): OrtSession.Result {
-            val shape = longArrayOf(1, tokens.size.toLong())
-            return OnnxTensor.createTensor(environment, LongBuffer.wrap(tokens), shape).useAsrNative { ids ->
-                OnnxTensor.createTensor(environment, LongBuffer.wrap(LongArray(tokens.size) { (position + it).toLong() }), shape).useAsrNative { positions ->
-                    inputs["input_ids"] = ids
-                    inputs["position_ids"] = positions
-                    try { run(AsrObserver.Stage.DECODER, decoder, inputs) }
-                    finally {
-                        inputs["input_ids"] = stepIds
-                        inputs["position_ids"] = stepPositions
-                    }
+        private fun adopt(result: OrtSession.Result): OrtSession.Result {
+            // The new result is owned before the one whose cache it read is released, and that release happens even when
+            // adopting the new cache fails, so the spent result can never be orphaned.
+            val spent = previous
+            previous = result
+            retireAfter(spent) {
+                for (entry in result) if (entry.key.startsWith("present.")) {
+                    inputs[pastNames.getOrPut(entry.key) { "past_key_values." + entry.key.removePrefix("present.") }] = entry.value as OnnxTensor
                 }
             }
+            return result
         }
 
         override fun close() = closeAsrNative(listOfNotNull(previous) + owned.asReversed())

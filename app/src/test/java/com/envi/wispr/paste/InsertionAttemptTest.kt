@@ -36,7 +36,15 @@ class InsertionAttemptTest {
         var windowFocusLostBeforeStagingOnce: Boolean = false,
         /** Cached window focus is stale at Tick 1 locate, so uncached locate rejects Tick 1 (#592). */
         var locateUnfocusedOnce: Boolean = false,
-        /** The caret moves between the composing read and the paste call, once. */
+        /** The caret moves between locateTarget and pre-stage validation, once. */
+        var caretMovesBeforeStagingOnce: Boolean = false,
+        /** The draft text changes between locateTarget and pre-stage validation, once. */
+        var draftChangesBeforeStagingOnce: String? = null,
+        /** The pinned node vanishes between locateTarget and pre-stage validation, once. */
+        var targetGoneBeforeStagingOnce: Boolean = false,
+        /** The pre-stage node read throws once before staging. */
+        var pasteTargetReadyThrowsOnce: Boolean = false,
+        /** The caret moves after staging, at the paste write boundary, once. */
         var caretMovesBeforePasteOnce: Boolean = false,
         /** A standard EditText advertises paste only once the clipboard holds something. */
         var pasteAdvertisedOnlyAfterStaging: Boolean = false,
@@ -101,12 +109,45 @@ class InsertionAttemptTest {
 
         override fun commitEligible(): Boolean = commitEligible
 
-        override fun targetWindowFocused(): Boolean {
+        override fun pasteTargetReady(
+            expectedBaseline: String?,
+            expectedSelection: EditorSelection?,
+        ): Boolean {
+            clock += readCostMs
+            if (pasteTargetReadyThrowsOnce) {
+                pasteTargetReadyThrowsOnce = false
+                throw IllegalStateException("node read failed before staging")
+            }
             if (windowFocusLostBeforeStagingOnce) {
                 windowFocusLostBeforeStagingOnce = false
                 return false
             }
-            return true
+            if (targetGoneBeforeStagingOnce) {
+                targetGoneBeforeStagingOnce = false
+                return false
+            }
+            if (caretMovesBeforeStagingOnce) {
+                caretMovesBeforeStagingOnce = false
+                selection = EditorSelection(3, 3)
+            }
+            draftChangesBeforeStagingOnce?.let { updated ->
+                draftChangesBeforeStagingOnce = null
+                field = updated
+                selection = EditorSelection(updated.length, updated.length)
+            }
+            if (!present) return false
+            val (currentText, currentHint, currentSelection) = if (emptyNodeText != null && field.isNullOrEmpty()) {
+                Triple(emptyNodeText, false, emptyNodeCaret)
+            } else {
+                Triple(field, hint, selection)
+            }
+            val now = AccessibilityInsertionRules.snapshot(
+                currentText,
+                currentHint,
+                currentSelection?.start ?: -1,
+                currentSelection?.end ?: -1,
+            )
+            return now.baseline == expectedBaseline && now.selection == expectedSelection
         }
 
         /**
@@ -885,6 +926,110 @@ class InsertionAttemptTest {
         val attempt = attempt(editor)
         assertEquals(InsertionAttempt.Tick.Waiting, attempt.tick())
         assertEquals(InsertionAttempt.Tick.StagingFailed, attempt.tick())
+        assertEquals(0, editor.pastes)
+        assertEquals(0, attempt.writeCount)
+    }
+
+    /**
+     * Round 8 negative control for CONTEXT_CHANGED after staging: once Tick 1 already overwrote the
+     * clipboard, a caret move at the post-stage paste boundary still cannot re-stage or paste on
+     * Tick 2 when Android 10+ denies primaryClip read-back.
+     */
+    @Test
+    fun caretMovedAfterStagingWithUnreadableClipboardNeverPastes() {
+        val editor = FakeEditor(
+            field = "Hi team,",
+            selection = EditorSelection(8, 8),
+            caretMovesBeforePasteOnce = true,
+            clipboardUnreadableAfterFirstStaging = true,
+        )
+        val attempt = InsertionAttempt(editor, "and I will", smartInsertion = true, deadlineMs = 2_500L)
+        assertEquals(InsertionAttempt.Tick.Waiting, attempt.tick())
+        assertEquals(1, editor.stagings)
+        assertEquals(0, editor.pastes)
+        assertNull(attempt.verification)
+        assertEquals(InsertionAttempt.Tick.StagingFailed, attempt.tick())
+        assertEquals(0, editor.pastes)
+        assertEquals(0, attempt.writeCount)
+    }
+
+    /**
+     * PASTE-1 regression: when the caret moves, the draft text changes, or the pinned node goes
+     * away/throws between locateTarget and staging, pre-stage validation waits without touching the
+     * clipboard so Tick 2 still gets the first staging under Android 10+ clipboard read denial and
+     * delivers the freshly composed payload instead of aborting or stranding smart-spaced text.
+     */
+    @Test
+    fun targetChangeBeforeStagingWithUnreadableClipboardWaitsWithoutStagingAndDeliversOnRetry() {
+        val movedCaret = FakeEditor(
+            field = "Hi team,",
+            selection = EditorSelection(8, 8),
+            caretMovesBeforeStagingOnce = true,
+            clipboardUnreadableAfterFirstStaging = true,
+        )
+        val movedAttempt = InsertionAttempt(movedCaret, "and I will", smartInsertion = true, deadlineMs = 2_500L)
+        assertEquals(InsertionAttempt.Tick.Waiting, movedAttempt.tick())
+        assertEquals(0, movedCaret.stagings)
+        assertNull(movedCaret.staged)
+        assertEquals(0, movedCaret.pastes)
+        assertEquals(0, movedAttempt.writeCount)
+        assertNull(movedAttempt.verification)
+        assertEquals(InsertionAttempt.Tick.Verified(InsertionRoute.PASTE), movedAttempt.tick())
+        assertEquals(1, movedCaret.stagings)
+        assertEquals(1, movedCaret.pastes)
+        assertEquals("and I will ", movedCaret.staged)
+        assertEquals("and I will ", movedAttempt.verification?.insertedText)
+
+        val changedDraft = FakeEditor(
+            field = "Hi team,",
+            selection = EditorSelection(8, 8),
+            draftChangesBeforeStagingOnce = "Hi team, ",
+            clipboardUnreadableAfterFirstStaging = true,
+        )
+        val draftAttempt = InsertionAttempt(changedDraft, "and I will", smartInsertion = true, deadlineMs = 2_500L)
+        assertEquals(InsertionAttempt.Tick.Waiting, draftAttempt.tick())
+        assertEquals(0, changedDraft.stagings)
+        assertNull(changedDraft.staged)
+        assertEquals(InsertionAttempt.Tick.Verified(InsertionRoute.PASTE), draftAttempt.tick())
+        assertEquals(1, changedDraft.stagings)
+        assertEquals(1, changedDraft.pastes)
+        assertEquals("and I will ", changedDraft.staged)
+        assertEquals("Hi team, and I will ", changedDraft.field)
+
+        val goneBeforeStage = FakeEditor(
+            targetGoneBeforeStagingOnce = true,
+            clipboardUnreadableAfterFirstStaging = true,
+        )
+        val goneAttempt = attempt(goneBeforeStage)
+        assertEquals(InsertionAttempt.Tick.Waiting, goneAttempt.tick())
+        assertEquals(0, goneBeforeStage.stagings)
+        assertNull(goneBeforeStage.staged)
+        assertEquals(InsertionAttempt.Tick.Verified(InsertionRoute.PASTE), goneAttempt.tick())
+        assertEquals(1, goneBeforeStage.stagings)
+        assertEquals(1, goneBeforeStage.pastes)
+        assertEquals("Hi team, and I will", goneBeforeStage.field)
+
+        val threwBeforeStage = FakeEditor(
+            pasteTargetReadyThrowsOnce = true,
+            clipboardUnreadableAfterFirstStaging = true,
+        )
+        val threwAttempt = attempt(threwBeforeStage)
+        assertEquals(InsertionAttempt.Tick.Waiting, threwAttempt.tick())
+        assertEquals(0, threwBeforeStage.stagings)
+        assertNull(threwBeforeStage.staged)
+        assertEquals(InsertionAttempt.Tick.Verified(InsertionRoute.PASTE), threwAttempt.tick())
+        assertEquals(1, threwBeforeStage.stagings)
+        assertEquals(1, threwBeforeStage.pastes)
+        assertEquals("Hi team, and I will", threwBeforeStage.field)
+    }
+
+    @Test
+    fun preStageReadConsumingTheDeadlineExpiresWithoutTouchingClipboard() {
+        val editor = FakeEditor(readCostMs = 200L)
+        val attempt = attempt(editor, deadline = 300L)
+        assertEquals(InsertionAttempt.Tick.Expired(written = false), attempt.tick())
+        assertEquals(0, editor.stagings)
+        assertNull(editor.staged)
         assertEquals(0, editor.pastes)
         assertEquals(0, attempt.writeCount)
     }

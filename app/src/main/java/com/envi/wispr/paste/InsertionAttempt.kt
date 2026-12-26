@@ -77,11 +77,17 @@ internal interface EditorWrites {
     fun readSurrounding(beforeChars: Int, afterChars: Int): SurroundingWindow?
 
     /**
-     * Whether the pinned editor's window holds input focus right now, read uncached (#592). Checked
-     * immediately before [stageClipboard] so focus lost after [locateTarget] returns [Tick.Waiting]
-     * without burning the attempt's one unread-safe clipboard staging.
+     * Whether the pinned editor is still present with the exact text and selection snapshot the paste
+     * payload was composed against ([expectedBaseline], [expectedSelection]) AND its window holds
+     * uncached input focus right now (#592). Checked immediately before [stageClipboard] so focus
+     * loss, a vanished node, or a moved caret/changed draft after [locateTarget] returns
+     * [Tick.Waiting] without overwriting the user's clipboard or burning the attempt's one
+     * unread-safe staging.
      */
-    fun targetWindowFocused(): Boolean
+    fun pasteTargetReady(
+        expectedBaseline: String?,
+        expectedSelection: EditorSelection?,
+    ): Boolean
 
     /**
      * Puts [payload] on the clipboard for the paste route, taking the restore snapshot immediately
@@ -377,10 +383,13 @@ internal class InsertionAttempt(
         baseline: String?,
         plan: InsertionText.SmartPayloadPlan,
     ): Tick {
-        // Re-check before staging (#592): if window focus left after locateTarget (for instance during
-        // commitEligible), wait without touching the clipboard so returning on a later tick still gets
-        // the first staging rather than failing Android 10+ primaryClip ownership read-back.
-        if (!targetWindowFocused()) return Tick.Waiting
+        // Re-check before staging (#592): if the pinned node vanished, its text or selection moved
+        // since locateTarget, or its window lost uncached input focus (for instance during
+        // commitEligible), wait without touching the clipboard so returning on a later tick still
+        // gets the first staging rather than failing Android 10+ primaryClip ownership read-back.
+        val ready = pasteTargetReady(baseline, located.selection)
+        if (expired()) return Tick.Expired(false)
+        if (!ready) return Tick.Waiting
         // The first staging of the attempt writes without a read; a staging on a later tick (after
         // TARGET_GONE or CONTEXT_CHANGED) needs confirmed ownership inside the port, and refuses
         // otherwise, so ACTION_PASTE can never deliver a clip that is not ours.
@@ -711,8 +720,11 @@ internal class InsertionAttempt(
         true
     }
 
-    private fun targetWindowFocused(): Boolean = try {
-        editor.targetWindowFocused()
+    private fun pasteTargetReady(
+        expectedBaseline: String?,
+        expectedSelection: EditorSelection?,
+    ): Boolean = try {
+        editor.pasteTargetReady(expectedBaseline, expectedSelection)
     } catch (error: Exception) {
         false
     }

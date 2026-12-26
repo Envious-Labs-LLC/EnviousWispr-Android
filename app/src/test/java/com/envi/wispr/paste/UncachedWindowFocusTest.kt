@@ -204,10 +204,19 @@ class UncachedWindowFocusTest {
         assertTrue(generalUncached > commitEligible.indexOf("tracker.withPinnedNode(requireWindowFocus = true)") &&
             generalUncached < commitEligible.indexOf("pending.commitSession = captured"))
 
-        assertTrue(runner.contains("override fun targetWindowFocused(): Boolean = tracker.pinnedWindowFocused()"))
+        val preStage = PasteSources.slice(runner, "override fun pasteTargetReady(", "\n        override fun stageClipboard(")
+        assertTrue(preStage.contains("tracker.withPinnedNode(requireWindowFocus = true)"))
+        assertTrue(preStage.contains("val now = snapshotOf(node)"))
+        assertTrue(preStage.contains("now.baseline == expectedBaseline && now.selection == expectedSelection"))
+        assertTrue(preStage.contains("&& tracker.pinnedWindowFocused()"))
         val writePaste = PasteSources.slice(attempt, "private fun writePaste(", "\n        val record = Verification(")
-        val preStageCheck = writePaste.indexOf("if (!targetWindowFocused()) return Tick.Waiting")
-        assertTrue(preStageCheck in 0 until writePaste.indexOf("if (!stage(plan.text)) return Tick.StagingFailed"))
+        val preStageCall = writePaste.indexOf("val ready = pasteTargetReady(baseline, located.selection)")
+        val preStageExpired = writePaste.indexOf("if (expired()) return Tick.Expired(false)")
+        val preStageWait = writePaste.indexOf("if (!ready) return Tick.Waiting")
+        val stageCall = writePaste.indexOf("if (!stage(plan.text)) return Tick.StagingFailed")
+        assertTrue(preStageCall in 0 until preStageExpired)
+        assertTrue(preStageExpired in (preStageCall + 1) until preStageWait)
+        assertTrue(preStageWait in (preStageExpired + 1) until stageCall)
 
         val commit = PasteSources.slice(runner, "private fun send(write: (AccessibilityInputConnection) -> Unit): CommitOutcome {", "\n        }\n")
         val commitGate = commit.indexOf("if (if (requiresVerifiedCommit) !tracker.beginSessionCommit(captured) else !tracker.pinnedWindowFocused())")

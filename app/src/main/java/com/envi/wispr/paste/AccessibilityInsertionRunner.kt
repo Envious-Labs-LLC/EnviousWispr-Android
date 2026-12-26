@@ -578,7 +578,14 @@ internal class AccessibilityInsertionRunner(
 
         override fun commitSessionLive(): Boolean = liveCommitSession() != null
 
-        override fun targetWindowFocused(): Boolean = tracker.pinnedWindowFocused()
+        override fun pasteTargetReady(
+            expectedBaseline: String?,
+            expectedSelection: AccessibilityInsertionRules.EditorSelection?,
+        ): Boolean =
+            tracker.withPinnedNode(requireWindowFocus = true) { node ->
+                val now = snapshotOf(node)
+                now.baseline == expectedBaseline && now.selection == expectedSelection
+            } == true && tracker.pinnedWindowFocused()
 
         override fun stageClipboard(payload: String): Boolean {
             val clipboard = service.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager

@@ -104,14 +104,24 @@ internal object CleanupLanguagePolicy {
         return CleanupLanguage.Known(base)
     }
 
+    /** Canonical language aliases ported from macOS `LanguageNormalizer`. */
+    private val canonicalAliases: Map<String, String> = mapOf(
+        "nb" to "no",
+        "nn" to "no",
+        "cmn" to "zh",
+        "yue" to "zh",
+    )
+
     /**
-     * `pt-BR` to `pt`, `zh-Latn` to `zh`. Null for the ML Kit "undetermined" sentinel and for anything
-     * that is not a language tag, so a sentinel can never become a `Known` language named "und".
+     * `pt-BR` to `pt`, `zh-Latn` to `zh`, `nb-NO`/`nn` to `no`, `cmn`/`yue` to `zh`. Null for the
+     * ML Kit "undetermined" sentinel and for anything that is not a language tag, so a sentinel can
+     * never become a `Known` language named "und".
      */
     fun baseCode(tag: String?): String? {
         val base = tag?.trim()?.lowercase()?.substringBefore('-')?.substringBefore('_') ?: return null
         if (base.isEmpty() || base == "und") return null
-        return base.takeIf { it.all(Char::isLetter) }
+        if (!base.all(Char::isLetter)) return null
+        return canonicalAliases[base] ?: base
     }
 
     /** Tokens added to the shared filler set at this language state. */

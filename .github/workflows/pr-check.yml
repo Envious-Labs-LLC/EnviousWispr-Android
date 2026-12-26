@@ -46,9 +46,15 @@ jobs:
       - name: Install pinned Android dependencies
         if: steps.classify.outputs.class == 'build'
         run: bash scripts/ci/setup-android-deps.sh
+      # The Play release build does not use this: it compiles every file from source.
+      - if: steps.classify.outputs.class == 'build'
+        uses: ./.github/actions/native-ccache
       - name: Debug unit tests and assemble
         if: steps.classify.outputs.class == 'build'
         run: bash scripts/ci/check.sh
+      - name: Compiler cache result
+        if: steps.classify.outputs.class == 'build'
+        run: ccache --show-stats
       - name: Notices match the dependency set and Cargo.lock
         if: steps.classify.outputs.class == 'build'
         run: |

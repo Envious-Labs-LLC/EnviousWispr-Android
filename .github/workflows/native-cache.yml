@@ -1,0 +1,41 @@
+name: Native cache
+# Compiles MNN and llama.cpp once on main and saves the result, so the PR check can reuse it (.github/actions/native-ccache).
+# It gates nothing: if it fails, PR checks compile the C++ themselves, as they did before.
+on:
+  push:
+    branches: [main]
+    paths:
+      - third_party/**
+      - mnn-android/**
+      - llama-android/**
+      - scripts/ci/setup-android-deps.sh
+      - .github/actions/native-ccache/**
+      - .github/workflows/native-cache.yml
+  # GitHub deletes a cache that no run has read for 7 days. Run this by hand after a quiet week.
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: native-cache
+  cancel-in-progress: true
+jobs:
+  fill:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install pinned Android dependencies
+        run: bash scripts/ci/setup-android-deps.sh
+      - uses: ./.github/actions/native-ccache
+      - name: Compile the C++
+        run: ./gradlew ':mnn-android:buildCMakeRelease[arm64-v8a]' ':llama-android:buildCMakeRelease[arm64-v8a]' --console=plain
+      - name: Compiler cache result
+        run: ccache --show-stats

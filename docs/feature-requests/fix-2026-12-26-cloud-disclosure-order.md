@@ -105,7 +105,7 @@ Two verified, reproducible defects from `privacy-app-audit.md`:
 - **UI process only:** All edited files run in the main UI process (`SettingsActivity`). No AIDL, `:audio`, `:asr`, `:polish`, Room, or Keystore persistence paths change.
 - **Configuration change / rotation (`PolishCloudRungs.kt` vs `PrivacyPage.kt`):**
   - `displayed.disclosure().summary` is derived purely from `displayed: Provider`, which derives from `rememberSaveable` `browsedName` and persisted `settings`; it survives rotation automatically with zero new state.
-  - `policyUnavailable` in `PrivacyPage.kt` uses `rememberSaveable { mutableStateOf(false) }` (single independent boolean, no paired non-saveable state), so rotating the phone while reading `enviouswispr.com/privacy-policy` keeps the hint visible, and leaving `PrivacyPage` disposes it cleanly.
+  - `policyUnavailableCount` in `PrivacyPage.kt` uses `rememberSaveable { mutableIntStateOf(0) }` (single independent counter, no paired non-saveable state), so rotating the phone while reading `enviouswispr.com/privacy-policy` keeps the hint visible, repeated failed taps re-trigger `BringIntoViewRequester`, and leaving `PrivacyPage` disposes it cleanly.
 - **Activation ordering across cloud paths:** Placing `displayed.disclosure().summary` ONCE directly above `when (PolishLadder.keyRung(displayed, settings))` ensures the user sees the destination and data scope BEFORE tapping `Check` in `KeyRung.FIELD` AND BEFORE tapping any model card to switch/activate another stored-key provider in `KeyRung.CONNECTED`.
 
 ### 5. Prove the high-risk premises
@@ -145,9 +145,9 @@ Two verified, reproducible defects from `privacy-app-audit.md`:
 
 4. **`app/src/main/java/com/envi/wispr/ui/PrivacyPage.kt`:**
    - Inside `PrivacyPage(showDetailedLog: Boolean)`:
-     - Hold `var policyUnavailable by rememberSaveable { mutableStateOf(false) }`.
-     - In `FilledTonalButton`'s `onClick`: `policyUnavailable = runCatching { uriHandler.openUri(PrivacyDisclosures.POLICY_URL) }.isFailure`.
-     - Below the button, when `policyUnavailable` is true, render `Text(PrivacyDisclosures.POLICY_UNAVAILABLE_HINT, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)`.
+     - Hold `var policyUnavailableCount by rememberSaveable { mutableIntStateOf(0) }`.
+     - In `FilledTonalButton`'s `onClick`: `val opened = runCatching { uriHandler.openUri(PrivacyDisclosures.POLICY_URL) }.isSuccess; policyUnavailableCount = if (opened) 0 else policyUnavailableCount + 1`.
+     - Below the button, when `policyUnavailableCount > 0`, attach a `BringIntoViewRequester` and call `bringIntoView()` after `withFrameNanos { }` inside `LaunchedEffect(policyUnavailableCount)` on `Text(PrivacyDisclosures.POLICY_UNAVAILABLE_HINT, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)` so a failed tap at the bottom of a narrow screen scrolls the full address into view without requiring an extra user scroll.
      - **Alternatives rejected:** (a) adding a separate wrapper helper and duplicate JVM test (unneeded indirection; testing the real `PrivacyPage` button via `LocalUriHandler` exercises the real composable click path directly); (b) using `Toast.makeText` alone (disappears before the user can read or type `enviouswispr.com/privacy-policy`, unlike `WhatsNewPage`'s inline `bodySmall` hint).
 
 ## 3b. MANDATORY for placement-affecting plans — ownership justification
@@ -160,13 +160,13 @@ No new placement, helper class, or coordinator is introduced: disclosure text st
 - `PrivacyDisclosures.ON_DEVICE_SUMMARY`: now discloses dictated text plus up to 50 saved custom words and any aliases for those words, covering both cloud AI providers and legacy self-hosted servers without implying every destination requires an API key.
 - `PrivacyDisclosures.POLICY_UNAVAILABLE_HINT`: new constant holding the calm fallback text naming `enviouswispr.com/privacy-policy`.
 - `CloudRungs`: renders `displayed.disclosure().summary` once above the `KeyRung` split (removing it from `ModelRung`'s footer) and renders `Provider.SELF_HOSTED_POLISH.disclosure().summary` on the legacy self-hosted card.
-- `PrivacyPage`: catches any throw from `uriHandler.openUri(PrivacyDisclosures.POLICY_URL)` and toggles `policyUnavailable` to show or clear `PrivacyDisclosures.POLICY_UNAVAILABLE_HINT`.
+- `PrivacyPage`: catches any throw from `uriHandler.openUri(PrivacyDisclosures.POLICY_URL)` and updates `policyUnavailableCount` to show (and bring into view via `BringIntoViewRequester`) or clear `PrivacyDisclosures.POLICY_UNAVAILABLE_HINT`.
 
 ## 5. MANDATORY — end-to-end state and lifecycle audit
 
 - **Providers in `Provider.entries` (`Provider.kt:4-9`):** enumerated all 4 (`OPENAI`, `GEMINI`, `CLAUDE`, `SELF_HOSTED_POLISH`); all 4 updated in exhaustive `when (this)` and all 4 rendered via `disclosure().summary` in `PolishCloudRungs.kt`.
 - **Cloud rung states (`KeyRung` in `PolishLadder.kt:58`):** enumerated both (`FIELD`, `CONNECTED`): one shared `Text(displayed.disclosure().summary, ...)` directly above the `when` covers both `FIELD` (above `Check`) and `CONNECTED` (above `ModelRung`). Self-hosted configured card renders `Provider.SELF_HOSTED_POLISH.disclosure().summary`.
-- **Policy link states (`PrivacyPage.kt`):** enumerated both (`policyUnavailable == false` initial / after successful open; `policyUnavailable == true` after throwing `openUri`). Survives rotation via `rememberSaveable`, clears when leaving `PrivacyPage` or upon a subsequent successful tap.
+- **Policy link states (`PrivacyPage.kt`):** enumerated both (`policyUnavailableCount == 0` initial / after successful open; `policyUnavailableCount > 0` after throwing `openUri`). Survives rotation via `rememberSaveable`, brings the hint fully into view after placement via `BringIntoViewRequester`, and clears when leaving `PrivacyPage` or upon a subsequent successful tap.
 - **Process death / background / async boundaries:** enumerated, none found (pure synchronous Compose rendering and click handler on the UI process; no coroutines, binders, or background I/O added).
 
 ## 6. MANDATORY — downstream consumer matrix
@@ -190,7 +190,7 @@ No new placement, helper class, or coordinator is introduced: disclosure text st
 
 ## 8. MANDATORY — caller-visible signals audit
 
-- `policyUnavailable` (`PrivacyPage.kt`): `false` means either the button has not been tapped or the most recent tap opened a handler without throwing; `true` means the most recent tap threw and the fallback URL hint must remain visible.
+- `policyUnavailableCount` (`PrivacyPage.kt`): `0` means either the button has not been tapped or the most recent tap opened a handler without throwing; `> 0` means the most recent tap threw, the fallback URL hint stays visible, and each new failure re-triggers `BringIntoViewRequester`.
 - `displayed` (`CloudRungs`): null hides Rung 3 and its disclosure; non-null selects the exact `Provider.disclosure().summary` rendered above the `KeyRung` split.
 
 ## 9. MANDATORY — fallback source-of-truth audit
@@ -205,7 +205,7 @@ Production files (exclusive ownership):
 - `app/src/main/java/com/envi/wispr/providers/Provider.kt` (update `disclosure()` summary arms only)
 - `app/src/main/java/com/envi/wispr/privacy/PrivacyDisclosure.kt` (update `ON_DEVICE_SUMMARY`, add `POLICY_UNAVAILABLE_HINT`)
 - `app/src/main/java/com/envi/wispr/ui/PolishCloudRungs.kt` (render `displayed.disclosure().summary` once above the `KeyRung` split; explain `"When an accepted key and a model are saved, cloud polish turns on."` above the key field inside `KeyRung.FIELD`; remove duplicate disclosure from `ModelRung` footer; use `Provider.SELF_HOSTED_POLISH.disclosure().summary` on self-hosted card)
-- `app/src/main/java/com/envi/wispr/ui/PrivacyPage.kt` (wrap `uriHandler.openUri(PrivacyDisclosures.POLICY_URL)` in `runCatching`, track `policyUnavailable` with `rememberSaveable`, render `PrivacyDisclosures.POLICY_UNAVAILABLE_HINT` when unavailable)
+- `app/src/main/java/com/envi/wispr/ui/PrivacyPage.kt` (wrap `uriHandler.openUri(PrivacyDisclosures.POLICY_URL)` in `runCatching`, track `policyUnavailableCount` with `rememberSaveable`, render `PrivacyDisclosures.POLICY_UNAVAILABLE_HINT` with `BringIntoViewRequester` when unavailable)
 
 Tests and plan:
 - `app/src/test/java/com/envi/wispr/providers/ProviderDisclosureTest.kt` (update literal summaries, bind to `CustomVocabularyFormatter.MAX_WORDS`, assert zero em/en dashes)

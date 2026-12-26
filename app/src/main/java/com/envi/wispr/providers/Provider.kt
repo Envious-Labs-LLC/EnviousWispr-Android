@@ -42,13 +42,16 @@ internal data class ProviderDisclosure(
     val apiKeyStoredEncrypted: Boolean,
 )
 
+private const val CLOUD_DATA_SENT =
+    "Your dictated text and up to 50 saved custom words, along with any aliases for those words, are sent to"
+
 internal fun Provider.disclosure(): ProviderDisclosure = ProviderDisclosure(
     provider = this,
     summary = when (this) {
-        Provider.OPENAI -> "Your dictated text and up to 50 saved custom words, along with any aliases for those words, are sent to OpenAI when this provider is used."
-        Provider.GEMINI -> "Your dictated text and up to 50 saved custom words, along with any aliases for those words, are sent to Google Gemini when this provider is used."
-        Provider.CLAUDE -> "Your dictated text and up to 50 saved custom words, along with any aliases for those words, are sent to Anthropic Claude when this provider is used."
-        Provider.SELF_HOSTED_POLISH -> "Your dictated text and up to 50 saved custom words, along with any aliases for those words, are sent to the configured self-hosted endpoint when used."
+        Provider.OPENAI -> "$CLOUD_DATA_SENT OpenAI when this provider is used."
+        Provider.GEMINI -> "$CLOUD_DATA_SENT Google Gemini when this provider is used."
+        Provider.CLAUDE -> "$CLOUD_DATA_SENT Anthropic Claude when this provider is used."
+        Provider.SELF_HOSTED_POLISH -> "$CLOUD_DATA_SENT the configured self-hosted endpoint when used."
     },
     networkRequired = true,
     apiKeyStoredEncrypted = capabilities().requiresApiKey,

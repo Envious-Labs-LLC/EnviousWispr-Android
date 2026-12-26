@@ -1,10 +1,14 @@
 package com.envi.wispr.ui
 
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
@@ -16,10 +20,12 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.envi.wispr.models.ModelHealth
 import com.envi.wispr.models.ModelUiAction
@@ -301,8 +307,12 @@ class CloudDisclosureAndPrivacyPageDeviceTest {
 
         compose.setContent {
             EnviousWisprTheme {
-                CompositionLocalProvider(LocalUriHandler provides controllableHandler) {
-                    PrivacyPage(showDetailedLog = false)
+                // Constrained narrow viewport forces scrolling to the bottom button so the fallback hint
+                // must scroll itself into full view without requiring an extra user scroll.
+                Box(Modifier.size(width = 360.dp, height = 500.dp).testTag("privacyViewport")) {
+                    CompositionLocalProvider(LocalUriHandler provides controllableHandler) {
+                        PrivacyPage(showDetailedLog = false)
+                    }
                 }
             }
         }
@@ -310,10 +320,18 @@ class CloudDisclosureAndPrivacyPageDeviceTest {
         compose.onNodeWithText(PrivacyDisclosures.ON_DEVICE_SUMMARY).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText(PrivacyDisclosures.POLICY_UNAVAILABLE_HINT).assertDoesNotExist()
 
-        // First tap fails (no browser): does not crash, shows calm fallback hint naming the URL.
+        // First tap fails (no browser): does not crash, scrolls the full calm fallback hint into view
+        // without any additional test scroll.
         compose.onNodeWithText("Read the privacy policy").performScrollTo().performClick()
         compose.waitForIdle()
-        compose.onNodeWithText(PrivacyDisclosures.POLICY_UNAVAILABLE_HINT).performScrollTo().assertIsDisplayed()
+        val hintNode = compose.onNodeWithText(PrivacyDisclosures.POLICY_UNAVAILABLE_HINT).assertIsDisplayed()
+        val viewportBounds = compose.onNodeWithTag("privacyViewport").fetchSemanticsNode().boundsInRoot
+        val hintBounds = hintNode.fetchSemanticsNode().boundsInRoot
+        assertTrue(
+            "Fallback policy hint must be fully inside viewport without extra scroll " +
+                "(hint=${hintBounds.top}..${hintBounds.bottom}, viewport=${viewportBounds.top}..${viewportBounds.bottom})",
+            hintBounds.top >= viewportBounds.top && hintBounds.bottom <= viewportBounds.bottom,
+        )
         assertTrue(openedUris.isEmpty())
 
         // Subsequent tap succeeds: opens POLICY_URL and clears the unavailable hint.

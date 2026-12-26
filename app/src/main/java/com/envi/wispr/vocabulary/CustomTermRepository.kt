@@ -1,14 +1,17 @@
 package com.envi.wispr.vocabulary
 
 import android.content.Context
+import android.content.SharedPreferences
 import com.envi.wispr.debug.DebugLogger
 import androidx.room.withTransaction
 import com.envi.wispr.history.EnviousWisprDatabase
 import com.envi.wispr.settings.CustomWordsStore
 import java.security.MessageDigest
 import java.util.UUID
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 
 internal class DuplicateCustomTermException(spelling: String) : IllegalArgumentException("A custom term already exists for '$spelling'")
 
@@ -270,30 +273,47 @@ internal class CustomTermRepository(private val database: EnviousWisprDatabase) 
         )
     }
 
-    /** Imports old newline/comma vocabulary once, retaining it as imported terms. */
-    suspend fun migrateLegacySharedPreferences(context: Context, nowMs: Long = System.currentTimeMillis()): Int {
-        val preferences = context.applicationContext.getSharedPreferences(LEGACY_PREFERENCES, Context.MODE_PRIVATE)
-        if (preferences.getBoolean(LEGACY_MIGRATION_MARKER, false)) return 0
-        val legacyWords = CustomWordsStore(context).load()
-        val imported = withVocabularyWrite {
-            var remaining = (MAX_TERMS - dao.count()).coerceAtLeast(0)
-            val occupiedSpellings = dao.list().mapTo(mutableListOf()) { it.spelling }
-            legacyWords.count { word ->
-                if (remaining == 0) return@count false
-                val normalized = normalizeForStorage(CustomTerm(word, imported = true))
-                if (occupiedSpellings.any { it.equals(normalized.spelling, ignoreCase = true) }) {
-                    false
-                } else {
-                    dao.insert(CustomTermEntity.fromCustomTerm(normalized, nowMs))
-                    occupiedSpellings += normalized.spelling
-                    remaining--
-                    true
+    /** Imports old newline/comma vocabulary once and removes the legacy plaintext key. */
+    suspend fun migrateLegacySharedPreferences(context: Context, nowMs: Long = System.currentTimeMillis()): Int =
+        withContext(Dispatchers.IO) {
+            val appContext = context.applicationContext ?: context
+            val preferences = appContext.getSharedPreferences(LEGACY_PREFERENCES, Context.MODE_PRIVATE)
+            if (preferences.getBoolean(LEGACY_MIGRATION_MARKER, false)) {
+                if (preferences.contains(LEGACY_CUSTOM_WORDS)) {
+                    commitLegacyPreferenceUpdate(preferences, markMigrated = false)
+                }
+                return@withContext 0
+            }
+            val legacyWords = CustomWordsStore(appContext).load()
+            val imported = withVocabularyWrite {
+                var remaining = (MAX_TERMS - dao.count()).coerceAtLeast(0)
+                val occupiedSpellings = dao.list().mapTo(mutableListOf()) { it.spelling }
+                legacyWords.count { word ->
+                    if (remaining == 0) return@count false
+                    val normalized = normalizeForStorage(CustomTerm(word, imported = true))
+                    if (occupiedSpellings.any { it.equals(normalized.spelling, ignoreCase = true) }) {
+                        false
+                    } else {
+                        dao.insert(CustomTermEntity.fromCustomTerm(normalized, nowMs))
+                        occupiedSpellings += normalized.spelling
+                        remaining--
+                        true
+                    }
                 }
             }
+            // A crash before marker write is safe: rerun sees the inserted rows and skips them.
+            commitLegacyPreferenceUpdate(preferences, markMigrated = true)
+            imported
         }
-        // A crash before marker write is safe: rerun sees the inserted rows and skips them.
-        preferences.edit().putBoolean(LEGACY_MIGRATION_MARKER, true).commit()
-        return imported
+
+    private fun commitLegacyPreferenceUpdate(preferences: SharedPreferences, markMigrated: Boolean) {
+        val editor = preferences.edit().remove(LEGACY_CUSTOM_WORDS)
+        if (markMigrated) {
+            editor.putBoolean(LEGACY_MIGRATION_MARKER, true)
+        }
+        if (!editor.commit()) {
+            DebugLogger.warn(LEARN_TAG, "Legacy custom-words cleanup commit failed")
+        }
     }
 
     private suspend fun ensureNoCollision(term: CustomTerm, excludedId: Long = 0L) {
@@ -348,5 +368,6 @@ internal class CustomTermRepository(private val database: EnviousWisprDatabase) 
         const val MAX_ALIASES_PER_TERM = 256
         const val LEGACY_PREFERENCES = "envious_wispr_settings"
         const val LEGACY_MIGRATION_MARKER = "custom_terms_migrated_v1"
+        const val LEGACY_CUSTOM_WORDS = "custom_words"
     }
 }

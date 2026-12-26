@@ -8,7 +8,12 @@ import com.envi.wispr.settings.AppPreferencesState
 import com.envi.wispr.vocabulary.CustomTerm
 import com.envi.wispr.vocabulary.StructuredTermRestorer
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -152,6 +157,10 @@ class TakePreparationBoundTest {
      * Row 7. A cancel while the take is starting and its preparation is held: the take leaves STARTING, both
      * jobs are cancelled (the held policy read sees it), and nothing is reported or bound. MUTATION m7: the fallbacks
      * taken before the STARTING check; MUTATION m8: the cancel does not cancel the jobs.
+     *
+     * No elapsed time is the oracle: the row waits on the jobs' own completion. The held policy read finishing is the
+     * cancel reaching it, and the start coroutine finishing is the moment it has decided, after which nothing can
+     * report or bind any more. The real 3 s bound still runs, because m7 is only visible once the bound expires.
      */
     @Test fun aCancelDuringThePreparationWaitReportsNothingAndStopsBothJobs() {
         val entered = CountDownLatch(1)
@@ -159,18 +168,31 @@ class TakePreparationBoundTest {
         // A long bound, so the cancel alone (never the bound's own clean-up) can stop the held read in time.
         val coordinator = rig.coordinator(preferences = withTerm, preparationBoundMs = 3_000L, compileMatcher = { terms -> entered.countDown(); released.await(); StructuredTermRestorer.compile(terms) })
         coordinator.onCreated()
+        val session = checkNotNull(rig.scope.coroutineContext[Job]) { "the rig's session scope carries no Job" }
+        val alreadyRunning = session.children.toSet()
         rig.command(coordinator, DictationSessionService.ACTION_START)
         assertTrue(entered.await(10, TimeUnit.SECONDS))
         assertTrue("the policy read is in its held read", rig.policyEntered.await(10, TimeUnit.SECONDS))
+        // What this START added to the session scope: the take's start coroutine (a launch) and its two preparation
+        // jobs (the matcher and the policy read, each an async). Named, so a change in that shape fails here, loudly.
+        val added = session.children.toSet() - alreadyRunning
+        val (preparationJobs, starts) = added.partition { it is Deferred<*> }
+        assertEquals("the START added one start coroutine and two preparation jobs: $added", 1 to 2, starts.size to preparationJobs.size)
         rig.command(coordinator, DictationSessionService.ACTION_CANCEL)
         // The cancel waits for the capture's own ending, which the rig's bound-from-the-start capture never sends
         // (as the #258 rows note), so the take's terminal is not awaited here; the cancel reaching the jobs is.
-        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(1_500L)
-        while (!rig.policyCancelled) {
-            check(System.nanoTime() < deadline) { "the held policy read was not cancelled by the cancel, well before the 3 s bound" }
-            Thread.sleep(5)
-        }
-        Thread.sleep(3_500) // past the preparation bound: a surviving start coroutine would have decided by now
+        // The matcher is blocked on [released] until tear-down, so the held policy read is the only preparation job
+        // that can finish, and it finishes only by being cancelled. The bound only fails the row: without the cancel,
+        // the read would be stopped by the start coroutine's own clean-up after the 3 s bound, never before.
+        assertTrue(
+            "the held policy read was not cancelled by the cancel, well before the 3 s bound",
+            anyFinishesWithin(preparationJobs, 1_500L) && rig.policyCancelled,
+        )
+        // The start coroutine finishing is the signal it has decided: past this point it can report or bind nothing.
+        assertTrue(
+            "the start coroutine never finished, so whether it would report or bind is still open",
+            anyFinishesWithin(starts, 10_000L),
+        )
         assertTrue("no preparation defect for a cancelled take", preparationDefects().isEmpty())
         assertTrue("no policy defect for a cancelled take", policyDefects().isEmpty())
         assertTrue("no bind", "bind" !in rig.pipeline.events)
@@ -217,4 +239,8 @@ class TakePreparationBoundTest {
         assertEquals(listOf("polish_policy_unreadable"), policyDefects())
     }
 
+    /** Whether any of [jobs] finished within [boundMs]: the jobs' own completion is the signal; the bound only fails the row. */
+    private fun anyFinishesWithin(jobs: Collection<Job>, boundMs: Long): Boolean = runBlocking {
+        withTimeoutOrNull(boundMs) { select<Unit> { jobs.forEach { job -> job.onJoin {} } } } != null
+    }
 }

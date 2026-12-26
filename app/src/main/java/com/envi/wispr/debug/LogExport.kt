@@ -10,7 +10,7 @@ import java.util.zip.ZipOutputStream
  * Builds a log ZIP (#378 D6), in main, on the one log worker only (the caller's job: the Developer page and
  * the adb door both submit to that worker, so no two exports ever interleave).
  *
- * It fences all five writers: it writes a new fence id, every writer drains what it holds, pins an
+ * It fences every writer in [LogFiles.PROCESSES]: it writes a new fence id, every writer drains what it holds, pins an
  * immutable snapshot of its own files (hard links plus the recorded length) under its own lock and
  * acknowledges with a status. The ZIP reads only those pins, never the live files, and reports each
  * process's status and drop count. It never calls itself complete: rotation can evict a line between the
@@ -67,7 +67,7 @@ internal class LogExport(
     /**
      * Every snapshot directory except [keep]. Pins are never written after creation, so removing them
      * corrupts nothing; a pin a writer makes just after this scan is an orphan the next export or start
-     * removes (at most one per writer, 50 MB in all, #378 D6).
+     * removes (at most one per writer, 10 MB each, #378 D6).
      */
     fun removeOtherSnapshots(keep: String?) {
         files.snapshots.listFiles()?.forEach { dir -> if (dir.name != keep) dir.deleteRecursively() }

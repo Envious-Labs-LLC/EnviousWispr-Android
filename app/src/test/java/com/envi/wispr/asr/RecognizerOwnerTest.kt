@@ -352,9 +352,116 @@ class RecognizerOwnerTest {
         close(owner)
         worker.awaitTerminatedOrFail()
         assertEquals(listOf("open", "use", "delivered", "free"), events.toList())
-        assertEquals(listOf(5L, 6L, 1_000L, 7L), context.scheduler.queue.map { it.first })
+        assertEquals(listOf(5L, 6L, 7L), context.scheduler.queue.map { it.first })
         context.scheduler.fireAll()
         assertFalse(context.watchdog.wedged)
+    }
+
+    @Test
+    fun closeDuringColdLoadOrSlowReleaseDoesNotArmOneSecondGraceAheadOfLoadOrRelease() {
+        val worker = worker()
+        val context = context(worker)
+        val insideLoad = CountDownLatch(1)
+        val finishLoad = CountDownLatch(1)
+        val insideFree = CountDownLatch(1)
+        val releaseFree = CountDownLatch(1)
+        val owner = RecognizerOwner<Recognizer>(
+            context.lane, context.watchdog, context.control,
+            free = {
+                insideFree.countDown()
+                releaseFree.awaitOnWorker("the slow release")
+                events += "free"
+            },
+            discarded = { events += "discarded" },
+            releaseBoundMs = 10_000L,
+        )
+        owner.load(60_000L) {
+            insideLoad.countDown()
+            finishLoad.awaitOnWorker("the cold load")
+            Recognizer("parakeet")
+        }
+        insideLoad.awaitOrFail("the cold load entry")
+        close(owner)
+        assertEquals("close() must not arm 1_000 ms ahead of an in-flight load", listOf(60_000L), context.scheduler.queue.map { it.first })
+        finishLoad.countDown()
+
+        insideFree.awaitOrFail("the slow release entry")
+        assertEquals("release must not arm 1_000 ms ahead of releaseBoundMs", listOf(60_000L, 10_000L), context.scheduler.queue.map { it.first })
+        val second = RecognizerOwner<Recognizer>(context.lane, context.watchdog, context.control, free = {}, discarded = {}, releaseBoundMs = 10_000L)
+        val secondLoaded = CountDownLatch(1)
+        second.load(60_000L) { secondLoaded.countDown(); Recognizer("replacement") }
+        releaseFree.countDown()
+        secondLoaded.awaitOrFail("replacement generation load")
+        close(second)
+        worker.awaitTerminatedOrFail()
+        assertEquals(listOf("free"), events.toList())
+        assertEquals(listOf(60_000L, 10_000L, 60_000L, 10_000L), context.scheduler.queue.map { it.first })
+        context.scheduler.fireAll()
+        assertFalse(context.watchdog.wedged)
+    }
+
+    @Test
+    fun postFreePendingRegistrationStillArmsOneSecondCloseGraceAndBoundsStuckRegistration() {
+        val worker = QueueWorker()
+        val scheduler = com.envi.wispr.process.ManualDeadlineScheduler()
+        val endings = mutableListOf<String>()
+        val watchdog = AsrWatchdog(com.envi.wispr.process.EngineDeadline(scheduler)) { endings += it }
+        val lane = RecognizerLane(worker, watchdog)
+        val first = RecognizerOwner<Recognizer>(lane, watchdog, worker, free = { events += "free old" }, discarded = {}, releaseBoundMs = 7L)
+        first.load(5L) { Recognizer("old") }
+        worker.runAll()
+        first.request(cleanup = {}, retired = {}, controlFailed = { throw it }) // Remains in Preparing.
+        first.close { error("A wedged Preparing registration must not retire") }
+        val second = RecognizerOwner<Recognizer>(lane, watchdog, worker, free = {}, discarded = {}, releaseBoundMs = 7L)
+        second.load(5L) { events += "unsafe new"; Recognizer("new") }
+        worker.runAll()
+        assertEquals(listOf(5L, 7L, AsrBounds.RETIREMENT_GRACE_MS), scheduler.queue.map { it.first })
+        scheduler.queue.last().second.run()
+        assertTrue(watchdog.wedged)
+        assertEquals(listOf("speech owner close outlived its ${AsrBounds.RETIREMENT_GRACE_MS} ms bound"), endings)
+        assertEquals(listOf("free old"), events.toList())
+        assertFalse(second.isReady)
+    }
+
+    @Test
+    fun cancelledRequestSkipsFitsProbeAndCancellingDuringProbeKeepsWarmFallback() {
+        val worker = worker()
+        val owner = loaded(worker)
+        val gate = worker.park()
+        var skippedProbeCalled = false
+        val skipped = request(owner)
+        val skippedLoader = RecognizerOwner.Loader<Recognizer>(60_000L, fits = { skippedProbeCalled = true; false }) {
+            events += "skipped open"
+            Recognizer("cohere")
+        }
+        owner.use(10_000L, skipped, demand = skippedLoader) { _ -> events += "skipped work"; return@use {} }
+        skipped.cancel()
+        gate.countDown()
+
+        val probeEntered = CountDownLatch(1)
+        val releaseProbe = CountDownLatch(1)
+        lateinit var midProbe: AsrRequest
+        midProbe = request(owner)
+        val slowProbeLoader = RecognizerOwner.Loader<Recognizer>(60_000L, fits = {
+            probeEntered.countDown()
+            releaseProbe.awaitOnWorker("slow probe release")
+            false
+        }) {
+            events += "should not open after cancel"
+            Recognizer("cohere")
+        }
+        owner.use(10_000L, midProbe, demand = slowProbeLoader) { _ -> events += "midProbe work"; return@use {} }
+        probeEntered.awaitOrFail("the guarded fits probe")
+        midProbe.cancel()
+        releaseProbe.countDown()
+
+        owner.settle()
+        assertFalse("Cancelled request must skip loader.fits", skippedProbeCalled)
+        assertTrue("Warm fallback must stay loaded when cancelled mid-probe", owner.isReady)
+        assertEquals("Warm fallback must not be freed mid-probe", 0, freed.get())
+        assertFalse(events.contains("should not open after cancel"))
+        close(owner)
+        worker.awaitTerminatedOrFail()
     }
 
     /** Harness Contract: queued executor, matching PolishFallbackLaneTest's controlled worker. */
@@ -671,7 +778,7 @@ class RecognizerOwnerTest {
         assertTrue(rig.request.claim(325_000))
         rig.request.cancel()
         rig.request.cancel()
-        assertEquals(listOf(325_000L, 1_000L), rig.scheduler.queue.map { it.first })
+        assertEquals(listOf(325_000L, AsrBounds.CANCEL_GRACE_MS), rig.scheduler.queue.map { it.first })
         assertEquals(1, rig.control.queued.size)
         assertTrue("Logical cancellation must be visible before its queued JNI control", rig.request.cancellation.isCancelled)
         org.junit.Assert.assertThrows(AsrCancelled::class.java) { rig.request.check() }
@@ -699,6 +806,24 @@ class RecognizerOwnerTest {
         rig.request.finish()
         assertEquals(listOf("callback entered"), events.toList())
         assertEquals(listOf(AsrRequest.Retirement.BODY_COMPLETED), rig.retirements)
+    }
+
+    @Test fun hungNativeCancellationEndsAtCancelGraceOrShorterTaskBound() {
+        val longRig = RequestRig()
+        longRig.ready()
+        assertTrue(longRig.request.claim(325_000L))
+        longRig.request.cancel()
+        longRig.scheduler.queue.last().second.run()
+        assertTrue(longRig.watchdog.wedged)
+        assertEquals(listOf("cancelled transcription retirement outlived its ${AsrBounds.CANCEL_GRACE_MS} ms bound"), longRig.endings)
+
+        val shortRig = RequestRig()
+        shortRig.ready()
+        assertTrue(shortRig.request.claim(2_000L))
+        shortRig.request.cancel()
+        shortRig.scheduler.queue.first().second.run()
+        assertTrue(shortRig.watchdog.wedged)
+        assertEquals(listOf("a transcription outlived its 2000 ms bound"), shortRig.endings)
     }
 
     @Test fun expiryDuringRetirementCleanupCannotBeReportedAsSuccessfulRetirement() {

@@ -94,7 +94,7 @@ internal class AsrRequest(
                 Work.Queued -> { cancellation.requestCancellation(); work = Work.CleaningQueued; true }
                 is Work.Active -> {
                     cancellation.requestCancellation()
-                    work = Work.Cancelling(current.task, watchdog.begin(AsrBounds.RETIREMENT_GRACE_MS, "cancelled transcription retirement"))
+                    work = Work.Cancelling(current.task, watchdog.begin(AsrBounds.CANCEL_GRACE_MS, "cancelled transcription retirement"))
                     terminate = true
                     false
                 }

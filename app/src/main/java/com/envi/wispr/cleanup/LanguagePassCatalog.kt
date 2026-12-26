@@ -10,12 +10,37 @@ package com.envi.wispr.cleanup
 internal object LanguagePassCatalog {
     internal data class Passes(
         val numberStyle: LanguageNumberStylePass?,
+        val clock: LanguageClockIdiomPass?,
+        val hourFirstClock: LanguageHourFirstClockPass?,
     )
 
     private val byLanguage: Map<String, Passes> = buildMap {
-        val numberStyle = runCatching { LanguageNumberStylePass(LanguageNumberStyleRules.german()) }.getOrNull()
-        if (numberStyle != null) {
-            put("de", Passes(numberStyle = numberStyle))
+        val germanGrammar = runCatching { LanguageNumberGrammar.german() }.getOrNull()
+        if (germanGrammar != null) {
+            put(
+                "de",
+                Passes(
+                    numberStyle = runCatching { LanguageNumberStylePass(LanguageNumberStyleRules.german()) }.getOrNull(),
+                    clock = runCatching { LanguageClockIdiomRules.forLanguage("de") }.getOrNull()
+                        ?.let { LanguageClockIdiomPass(germanGrammar, it) },
+                    hourFirstClock = null,
+                ),
+            )
+        }
+        val otherCodes = (LanguageClockData.HourFirstClocks.languages.keys + LanguageClockIdiomRules.languages) - "de"
+        for (code in otherCodes) {
+            val grammar = runCatching { LanguageNumberGrammar.forLanguage(code) }.getOrNull()
+            val clock = if (grammar != null) {
+                runCatching { LanguageClockIdiomRules.forLanguage(code) }.getOrNull()
+                    ?.let { LanguageClockIdiomPass(grammar, it) }
+            } else {
+                null
+            }
+            val hourFirstClock = LanguageHourFirstClockRules.forLanguage(code)
+                ?.let { LanguageHourFirstClockPass(it) }
+            if (clock != null || hourFirstClock != null) {
+                put(code, Passes(numberStyle = null, clock = clock, hourFirstClock = hourFirstClock))
+            }
         }
     }
 
@@ -25,6 +50,19 @@ internal object LanguagePassCatalog {
         val passes = passes(baseCode) ?: return text
         var output = text
         passes.numberStyle?.let { pass ->
+            val snapshot = LanguageTextSnapshot(output)
+            val outcome = LanguageTextEditor.apply(pass.propose(snapshot), snapshot)
+            if (outcome is LanguageEditOutcome.Applied) output = outcome.text
+        }
+        passes.clock?.let { pass ->
+            val snapshot = LanguageTextSnapshot(output)
+            val proposed = pass.propose(snapshot)
+            if (proposed is LanguageClockIdiomPass.Outcome.Ran) {
+                val outcome = LanguageTextEditor.apply(proposed.run.edits, snapshot)
+                if (outcome is LanguageEditOutcome.Applied) output = outcome.text
+            }
+        }
+        passes.hourFirstClock?.let { pass ->
             val snapshot = LanguageTextSnapshot(output)
             val outcome = LanguageTextEditor.apply(pass.propose(snapshot), snapshot)
             if (outcome is LanguageEditOutcome.Applied) output = outcome.text

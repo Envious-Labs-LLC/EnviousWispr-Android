@@ -1,10 +1,12 @@
 package com.envi.wispr
 
+import android.app.UiAutomation
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.os.IBinder
+import android.os.SystemClock
 import androidx.test.platform.app.InstrumentationRegistry
 import com.envi.wispr.audio.AudioCaptureService
 import com.envi.wispr.audio.CaptureFiles
@@ -15,6 +17,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.FileInputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -72,9 +75,50 @@ class CaptureWithSilenceStopDeviceTest {
         return service!! to connection
     }
 
-    /** The speaker finishes itself when the fixture ends. Overlapping runs measure the wrong audio. */
+    /**
+     * The speaker finishes itself when the fixture ends: `SpeakerPlaybackActivity` finishes on its clip's own length
+     * plus a margin and releases its track as it goes. So its activity leaving the activity manager's task list is
+     * the signal that the audio is over, and the next run waits for that, never for a guessed length. Overlapping
+     * runs measure the wrong audio.
+     *
+     * The speaker must be SEEN first. The take this follows ended on the fixture's own trailing silence, which the
+     * speaker is still playing, so a listing without it means this probe no longer matches the phone's format and
+     * the wait below would pass on nothing.
+     */
     private fun waitForTheSpeakerToFinish() {
-        Thread.sleep(20_000)
+        assertTrue(
+            "the speaker must still be playing the fixture's trailing silence when the take ends on it; " +
+                "not finding $SPEAKER_COMPONENT means this probe cannot see the speaker at all",
+            speakerListed(),
+        )
+        val deadline = SystemClock.uptimeMillis() + SPEAKER_FINISH_BOUND_MS
+        while (speakerListed()) {
+            assertTrue(
+                "the speaker was still listed ${SPEAKER_FINISH_BOUND_MS / 1_000} s after the take ended; it finishes itself when the fixture ends",
+                SystemClock.uptimeMillis() < deadline,
+            )
+            // deadline-fallback: the poll interval for the activity manager's own task list; the deadline only fails the row
+            Thread.sleep(250)
+        }
+    }
+
+    /** Whether the speaker's activity is still in a task: a `Hist` row naming its component. */
+    private fun speakerListed(): Boolean =
+        shell("dumpsys activity activities").lineSequence().any { "Hist" in it && SPEAKER_COMPONENT in it }
+
+    /** Shell through UiAutomation WITHOUT suppressing accessibility services, so a later class finds them as it left them. */
+    private fun shell(command: String): String {
+        val descriptor = InstrumentationRegistry.getInstrumentation()
+            .getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+            .executeShellCommand(command)
+        return FileInputStream(descriptor.fileDescriptor).bufferedReader().use { it.readText() }
+            .also { descriptor.close() }
+    }
+
+    private companion object {
+        const val SPEAKER_COMPONENT = "com.envi.wispr.test/com.envi.wispr.SpeakerPlaybackActivity"
+        /** Fail-fast only: the 18 s fixture's speaker finishes well inside it after any take that ended on its silence. */
+        const val SPEAKER_FINISH_BOUND_MS = 30_000L
     }
 
     /** Plays whatever fixture is in this package's cache, through the speaker, over the lock screen. */
@@ -265,7 +309,9 @@ class CaptureWithSilenceStopDeviceTest {
             DeviceNotRun.requireMicrophone(context, "withTheSwitchOffNoDetectorIsAskedForAtAll")
             val started = capture.startCaptureWithSilenceStop(false, 0f)
             assertTrue("capture must start (last start failure ${capture.lastStartFailure})", started)
-            Thread.sleep(1_500)
+            // The status is decided inside the start call, before it returns: with the switch off the take builds no
+            // detector, and a detector built by mistake reads PREPARING from its first instant. So the read right
+            // after the start is the verdict, and no pause is needed to guess when one would have appeared.
             assertEquals(
                 "off must mean off: no detector, no status to report",
                 AudioCaptureService.SILENCE_STATUS_DISABLED,
@@ -285,7 +331,8 @@ class CaptureWithSilenceStopDeviceTest {
             DeviceNotRun.requireMicrophone(context, "anOutOfRangePauseRefusesAutoStopButStillRecords")
             val started = capture.startCaptureWithSilenceStop(true, 99f)
             assertTrue("capture must start (last start failure ${capture.lastStartFailure})", started)
-            Thread.sleep(500)
+            // Decided inside the start call, before it returns: the refusal is marked as the take is built, and a
+            // pause substituted for the refused one would build a detector that reads PREPARING at once. No pause.
             assertEquals(
                 "a value nobody could have chosen refuses auto-stop rather than substituting one",
                 AudioCaptureService.SILENCE_STATUS_UNAVAILABLE,
@@ -342,12 +389,14 @@ class CaptureWithSilenceStopDeviceTest {
             var quiet = false
             val settleDeadline = System.currentTimeMillis() + 2_000
             while (System.currentTimeMillis() < settleDeadline) {
+                // settle: the in-flight push may still land; the count must hold still for one interval
                 Thread.sleep(200)
                 val now = delivered.get()
                 if (now == settled) { quiet = true; break }
                 settled = now
             }
             assertTrue("pictures kept arriving for two seconds after the listener unregistered", quiet)
+            // test-fixture-timer: an absence has no signal of its own; this fixed window IS the instrument
             Thread.sleep(1_500)
             assertTrue("the take must still be open while the absence is measured", capture.isCapturing)
             assertEquals(

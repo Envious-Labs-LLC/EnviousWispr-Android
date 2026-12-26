@@ -67,11 +67,33 @@ class BubbleVisibilityDeviceTest {
         // executeShellCommand has no shell, so quotes would be literal: delete instead of putting "".
         shell("settings delete secure enabled_accessibility_services")
         shell("settings put secure accessibility_enabled 0")
-        Thread.sleep(1_500)
+        awaitServiceSwitchedOff()
         shell("settings put secure enabled_accessibility_services $SERVICE")
         shell("settings put secure accessibility_enabled 1")
         val bound = runBlocking { withTimeoutOrNull(30_000) { PasteAccessibilityService.isBound.first { it } } }
         assertTrue("staging: the paste service never bound, so no bubble can be judged", bound == true)
+    }
+
+    /**
+     * The clear above has LANDED: this process's service is unbound, and the accessibility manager itself no longer
+     * lists the service as enabled. Putting the setting back before the manager has seen the clear can read as no
+     * change at all, which is the very rebind failure the clear exists to avoid; so the put waits for these two
+     * signals rather than for a guessed pause. A listing with no `Enabled services` line is "could not tell", which
+     * fails here instead of passing as "off".
+     */
+    private fun awaitServiceSwitchedOff() {
+        val unbound = runBlocking { withTimeoutOrNull(10_000) { PasteAccessibilityService.isBound.first { !it } } }
+        assertTrue("staging: the paste service was still bound 10 s after its setting was cleared", unbound == false)
+        val deadline = System.currentTimeMillis() + 10_000
+        var enabledLine: String? = null
+        while (System.currentTimeMillis() < deadline) {
+            enabledLine = shell("dumpsys accessibility").lineSequence().map { it.trim() }.firstOrNull { it.startsWith("Enabled services:") }
+            checkNotNull(enabledLine) { "staging: `dumpsys accessibility` printed no 'Enabled services:' line, so the clear cannot be confirmed" }
+            if ("PasteAccessibilityService" !in enabledLine) return
+            // deadline-fallback: the poll interval for the accessibility manager's own listing; the deadline only fails the row
+            Thread.sleep(100)
+        }
+        throw AssertionError("staging: the accessibility manager still listed the paste service 10 s after its setting was cleared: $enabledLine")
     }
 
     /**
@@ -200,6 +222,7 @@ class BubbleVisibilityDeviceTest {
             last = bubbleWindowPresent()
             if (last == shown) {
                 // Held, not merely passed through: the decision must still stand a moment later.
+                // test-fixture-timer: a flip back has no signal of its own; holding for this window IS the check
                 Thread.sleep(1_500)
                 last = bubbleWindowPresent()
                 if (last == shown) return

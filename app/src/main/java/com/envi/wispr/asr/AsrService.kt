@@ -201,7 +201,9 @@ class AsrService : Service() {
 
     /** What [chosen] needs open: itself, or whichever engine is already open while [chosen] cannot run, so a download never reloads it. */
     private fun demand(chosen: SpeechEngine) = RecognizerOwner.Loader<LoadedRecognizer>(
-        AsrBounds.LOAD_BOUND_MS, fits = { opener.fits(it.engine, chosen) },
+        AsrBounds.LOAD_BOUND_MS,
+        fits = { opener.fits(it.engine, chosen) },
+        demandKey = chosen,
     ) { openEngine(chosen) }
 
     private val entriesLock = Any()
@@ -407,7 +409,8 @@ class AsrService : Service() {
         val entry = Entry(takeId, callback).also { it.register() }
         owner.use(transcriptionBoundMs(RecordingLimits.MAX_AUDIO_BYTES), entry.request, demand = chosen?.let(::demand)) { rec ->
             entry.active()
-            val facts = rec?.serve(chosen, opener.fallbackFor(chosen)) ?: SpeechRunFacts.NONE.copy(fallback = opener.fallbackFor(chosen))
+            val refusal = opener.fallbackFor(chosen)
+            val facts = rec?.serve(chosen, refusal) ?: SpeechRunFacts.NONE.copy(fallback = refusal)
             (failure as? EngineReporter)?.facts = facts
             entry.request.check()
             val file = File(audioFilePath)

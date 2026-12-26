@@ -53,32 +53,22 @@ internal class SpeechEngineOpener<R : Any>(
     fun openEngine(chosen: SpeechEngine): Opened<R>? {
         val switched = lastFreed != null
         lastFreed = null
-        val failed = HashMap<SpeechEngine, SpeechRunFacts.Fallback>()
-        for (engine in listOf(chosen) + SpeechEngine.entries.filter { it != chosen }) {
-            val opened = open(engine, failed, switched)
-            if (opened != null) {
-                refused.clear()
-                refused.putAll(failed)
-                return opened
-            }
-        }
         refused.clear()
-        refused.putAll(failed)
+        for (engine in listOf(chosen) + SpeechEngine.entries.filter { it != chosen }) {
+            val opened = open(engine, switched)
+            if (opened != null) return opened
+        }
         return null
     }
 
-    private fun open(
-        engine: SpeechEngine,
-        failed: MutableMap<SpeechEngine, SpeechRunFacts.Fallback>,
-        switched: Boolean,
-    ): Opened<R>? {
+    private fun open(engine: SpeechEngine, switched: Boolean): Opened<R>? {
         return try {
             val t0 = elapsedMs()
             val descriptor = verified?.takeIf { it.first == engine }?.second ?: usable(engine)
             verified = null
             if (descriptor == null) {
                 onNotInstalled(engine)
-                failed[engine] = SpeechRunFacts.Fallback.NOT_INSTALLED
+                refused[engine] = SpeechRunFacts.Fallback.NOT_INSTALLED
                 return null
             }
             val recognizer = openRecognizer(engine, descriptor)
@@ -88,7 +78,7 @@ internal class SpeechEngineOpener<R : Any>(
             throw cleanup
         } catch (e: Throwable) {
             onOpenFailed(engine, e)
-            failed[engine] = SpeechRunFacts.Fallback.OPEN_FAILED
+            refused[engine] = SpeechRunFacts.Fallback.OPEN_FAILED
             null
         }
     }

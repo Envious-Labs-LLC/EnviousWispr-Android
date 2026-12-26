@@ -11,10 +11,11 @@ internal class RecognizerOwner<R : Any>(
     private val discarded: () -> Unit,
     private val releaseBoundMs: Long,
 ) {
-    private class Close(val grace: AsrWatchdog.Scope, val after: () -> Unit)
+    private class Close(val grace: AsrWatchdog.Scope?, val after: () -> Unit)
+    private class CompletedAttempt(val seq: Long, val key: Any?)
     private sealed interface Life {
         data object Open : Life
-        data class Closing(val after: () -> Unit) : Life
+        data object Closing : Life
         data class FreedAwaitingRequests(val close: Close) : Life
         data object Retired : Life
         data object Incomplete : Life
@@ -26,12 +27,17 @@ internal class RecognizerOwner<R : Any>(
     @Volatile private var ready = false
     /** Native worker only. No global model singleton and no owner-owned executor shutdown. */
     private var recognizer: R? = null
-    /** How to open a model, and which open model already answers the demand (#644). */
-    class Loader<T>(val boundMs: Long, val fits: (T) -> Boolean = { true }, val open: () -> T?)
+    /** How to open a model, which open model already answers the demand (#644), and a coalescing key for queued demands. */
+    class Loader<T>(
+        val boundMs: Long,
+        val fits: (T) -> Boolean = { true },
+        val demandKey: Any? = null,
+        val open: () -> T?,
+    )
     /** The open the service handed [load]; a [use] that finds no model retries through it (#562). */
     @Volatile private var loader: Loader<R>? = null
-    /** Finished load attempts. Written by the worker alone; read at demand time to coalesce attempts. */
-    @Volatile private var loadsFinished = 0L
+    /** Latest finished load attempt. Written by the worker alone; read at demand time to coalesce queued attempts. */
+    @Volatile private var completedAttempt = CompletedAttempt(0L, null)
 
     val isReady: Boolean get() = life == Life.Open && ready && !watchdog.wedged
     val generationIdentity: Long get() = generation.identity
@@ -78,10 +84,13 @@ internal class RecognizerOwner<R : Any>(
      * A model that does not fit the demand is freed BEFORE the next one opens, so two are never in memory together (#644).
      */
     private fun attempt(loader: Loader<R>, mayOpen: () -> Boolean = { true }) {
-        val asked = loadsFinished
+        val asked = completedAttempt.seq
         generation.enqueue {
             val current = recognizer
-            if (life != Life.Open || (current == null && loadsFinished != asked)) return@enqueue
+            val latest = completedAttempt
+            val coalesced = latest.seq != asked &&
+                (current == null || (loader.demandKey != null && loader.demandKey == latest.key))
+            if (life != Life.Open || coalesced) return@enqueue
             var opened = false
             try {
                 watchdog.guard(loader.boundMs, "the model load") {
@@ -101,7 +110,7 @@ internal class RecognizerOwner<R : Any>(
             } catch (_: Exception) {
                 // A throwing open is a failed attempt like a null one: nothing was handed over, so nothing to free.
             } finally {
-                if (opened) loadsFinished++
+                if (opened) completedAttempt = CompletedAttempt(completedAttempt.seq + 1, loader.demandKey)
             }
         }
     }
@@ -139,7 +148,7 @@ internal class RecognizerOwner<R : Any>(
     fun close(after: () -> Unit = {}) {
         val pending = synchronized(lock) {
             if (life != Life.Open) return
-            life = Life.Closing(after)
+            life = Life.Closing
             ready = false
             generation.seal { release(after) }
             requests.toList()
@@ -160,38 +169,35 @@ internal class RecognizerOwner<R : Any>(
             watchdog.poison("Speech model release")
             false
         }
-        val retireNow = synchronized(lock) {
+        val incomplete = synchronized(lock) {
             if (!released || watchdog.wedged) {
                 life = Life.Incomplete
-                false
-            } else if (requests.isEmpty()) {
-                life = Life.Retired
                 true
             } else {
                 // Only pending registrations that outlive `free(current)` enter the post-release close grace.
-                val grace = try {
+                val grace = if (requests.isEmpty()) null else try {
                     watchdog.begin(AsrBounds.RETIREMENT_GRACE_MS, "speech owner close")
                 } catch (failure: Throwable) {
                     life = Life.Incomplete
                     throw failure
                 }
-                if (grace == null) {
+                if (requests.isNotEmpty() && grace == null) {
                     life = Life.Incomplete
-                    false
+                    true
                 } else {
                     life = Life.FreedAwaitingRequests(Close(grace, after))
                     false
                 }
             }
         }
-        if (retireNow && generation.completeRetirement()) after()
+        if (!incomplete) finishCloseIfReady()
     }
 
     private fun finishCloseIfReady() {
         val completed = synchronized(lock) {
             val freed = life as? Life.FreedAwaitingRequests ?: return
             if (requests.isNotEmpty()) return
-            if (freed.close.grace.complete() && !watchdog.wedged) {
+            if ((freed.close.grace?.complete() ?: true) && !watchdog.wedged) {
                 life = Life.Retired
                 freed.close
             } else {

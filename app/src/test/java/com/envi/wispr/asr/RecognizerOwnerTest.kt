@@ -464,6 +464,91 @@ class RecognizerOwnerTest {
         worker.awaitTerminatedOrFail()
     }
 
+    @Test
+    fun queuedSameKeyAttemptReusesWarmupFallbackWithoutRedundantSwitch() {
+        val worker = worker()
+        val owner = owner(worker)
+        val insideWarmup = CountDownLatch(1)
+        val finishWarmup = CountDownLatch(1)
+        var failCohere = true
+        var queuedFitsCalled = false
+        var switchFitsCalled = false
+        fun keyedCohere(onFits: () -> Unit = {}): RecognizerOwner.Loader<Recognizer> =
+            RecognizerOwner.Loader(
+                60_000L,
+                fits = { loaded -> onFits(); loaded.name == "cohere" },
+                demandKey = "cohere",
+            ) {
+                if (!failCohere) {
+                    events += "open cohere"
+                    Recognizer("cohere")
+                } else {
+                    events += "fallback parakeet"
+                    Recognizer("parakeet")
+                }
+            }
+
+        val warmupGate = worker.park()
+        owner.load(
+            RecognizerOwner.Loader(60_000L, fits = { it.name == "cohere" }, demandKey = "cohere") {
+                insideWarmup.countDown()
+                finishWarmup.awaitOnWorker("the warmup load")
+                events += "warmup fallback parakeet"
+                Recognizer("parakeet")
+            },
+        )
+        // Queue a foreground take with the same demandKey behind the still-pending warm-up, plus an opposite-key take later.
+        owner.use(10_000L, request(owner), demand = keyedCohere { queuedFitsCalled = true }) { rec ->
+            events += "queued decode ${rec?.name}"
+            return@use { events += "queued delivered" }
+        }
+        warmupGate.countDown()
+        insideWarmup.awaitOrFail("warmup entry")
+        finishWarmup.countDown()
+
+        // Wait for the queued take to run cleanly before queueing a post-completion retry and a different-key request.
+        owner.settle()
+        assertFalse("Queued same-key attempt must reuse warm-up fallback without re-probing", queuedFitsCalled)
+
+        failCohere = false
+        owner.use(10_000L, request(owner), demand = keyedCohere { switchFitsCalled = true }) { rec ->
+            events += "post-warmup decode ${rec?.name}"
+            return@use { events += "post-warmup delivered" }
+        }
+        owner.use(
+            10_000L,
+            request(owner),
+            demand = RecognizerOwner.Loader(60_000L, fits = { it.name == "parakeet" }, demandKey = "parakeet") {
+                events += "switch parakeet"
+                Recognizer("parakeet")
+            },
+        ) { rec ->
+            events += "switched decode ${rec?.name}"
+            return@use { events += "switched delivered" }
+        }
+        owner.settle()
+        assertTrue("Post-completion same-key attempt must re-probe and recover Cohere", switchFitsCalled)
+        close(owner)
+        worker.awaitTerminatedOrFail()
+        assertEquals(
+            listOf(
+                "warmup fallback parakeet",
+                "queued decode parakeet",
+                "queued delivered",
+                "free",
+                "open cohere",
+                "post-warmup decode cohere",
+                "post-warmup delivered",
+                "free",
+                "switch parakeet",
+                "switched decode parakeet",
+                "switched delivered",
+                "free",
+            ),
+            events.toList(),
+        )
+    }
+
     /** Harness Contract: queued executor, matching PolishFallbackLaneTest's controlled worker. */
     private class QueueWorker : java.util.concurrent.Executor {
         val queued = java.util.ArrayDeque<Runnable>()

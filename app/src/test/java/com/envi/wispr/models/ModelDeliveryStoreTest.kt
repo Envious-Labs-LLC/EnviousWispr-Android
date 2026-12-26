@@ -843,6 +843,316 @@ class ModelDeliveryStoreTest {
             root.deleteRecursively()
         }
     }
+
+    // ---- F5: deferred swap admission retries do not re-hash unchanged staging, yet still reject tampering
+
+    /**
+     * Product Outcome (F5): when a verified staged model waits across multiple deferred swap attempts,
+     * `admitVerifiedStaging` reuses the per-store verified stamp without re-hashing the files, and still
+     * rejects a tampered staging file if it changes on disk.
+     * REVERT: drop `matchesVerifiedStaging` / `directoryStamp` or bypass `verifies` on mismatch.
+     */
+    @Test fun deferredStagingAdmissionDoesNotRehashUnchangedFilesAndStillRejectsTampering() {
+        val payload = ByteArray(128 * 1024) { (it % 251).toByte() }
+        val model = descriptor(payload, R2)
+        val root = Files.createTempDirectory("f5-no-rehash").toFile()
+        try {
+            var hashes = 0
+            val store = ModelDeliveryStore(root, onFileHashed = { hashes++ })
+            val staged = store.download(
+                model,
+                ModelTransport { _, _ -> TransportResponse(ByteArrayInputStream(payload), false) },
+                admission = { null },
+            )
+            assertEquals(DownloadState.STAGED, staged.state)
+            assertEquals("initial download hashes the file once", 1, hashes)
+
+            // Three deferred retries while swap is unavailable must NOT re-hash the staged file.
+            repeat(3) {
+                assertEquals(DownloadState.STAGED, store.admitVerifiedStaging(model, admission = { null }).state)
+            }
+            assertEquals("deferred retries must not re-hash unchanged staging", 1, hashes)
+
+            // Final retry succeeds and promotes without re-hashing.
+            assertEquals(DownloadState.READY, store.admitVerifiedStaging(model, admission = { it() }).state)
+            assertEquals("promotion after verified staging must not re-hash", 1, hashes)
+            assertTrue(ModelDeliveryStore(root).isVerified(model))
+
+            // Tampered staging file (replaced with different bytes of the same length) invalidates the stamp and is refused.
+            val tamperRoot = Files.createTempDirectory("f5-tamper").toFile()
+            try {
+                var tamperHashes = 0
+                val tamperStore = ModelDeliveryStore(tamperRoot, onFileHashed = { tamperHashes++ })
+                assertEquals(
+                    DownloadState.STAGED,
+                    tamperStore.download(model, ModelTransport { _, _ -> TransportResponse(ByteArrayInputStream(payload), false) }, admission = { null }).state,
+                )
+                assertEquals(1, tamperHashes)
+                val stagedFile = java.io.File(tamperRoot, ".demo.download/model.bin")
+                assertTrue(stagedFile.delete())
+                stagedFile.writeBytes(ByteArray(payload.size) { 0x5A })
+                val rejected = tamperStore.admitVerifiedStaging(model, admission = { it() })
+                assertEquals(DownloadState.FAILED, rejected.state)
+                assertEquals(DeliveryFailureReason.STAGING_FAILED, rejected.reason)
+                assertEquals("tampered staging triggers re-verification before refusal", 2, tamperHashes)
+                assertFalse(java.io.File(tamperRoot, "demo").exists())
+            } finally {
+                tamperRoot.deleteRecursively()
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    /**
+     * Product Outcome (F5): `admitVerifiedStaging` honors user Pause/Cancel without entering the swap gate,
+     * and does NOT convert WorkManager `isStopped` into `CANCELLED` so WorkManager retries cleanly.
+     * REVERT: map `isStopped` to `CANCELLED` or omit the Pause/Cancel check before `admitStaged`.
+     */
+    @Test fun admitVerifiedStagingHonorsPauseCancelWithoutFailingOnWorkManagerStop() {
+        val payload = "staged payload".toByteArray()
+        val model = descriptor(payload, R2)
+        val root = Files.createTempDirectory("f5-controls").toFile()
+        try {
+            val store = ModelDeliveryStore(root)
+            assertEquals(
+                DownloadState.STAGED,
+                store.download(model, ModelTransport { _, _ -> TransportResponse(ByteArrayInputStream(payload), false) }, admission = { null }).state,
+            )
+            var swapEntered = 0
+            val paused = store.admitVerifiedStaging(
+                model,
+                control = object : DownloadControl { override fun isPaused() = true },
+                admission = { swapEntered++; it() },
+            )
+            assertEquals(DownloadState.PAUSED, paused.state)
+            assertEquals("paused staging must not enter swap", 0, swapEntered)
+
+            val cancelled = store.admitVerifiedStaging(
+                model,
+                control = object : DownloadControl { override fun isCancelled() = true },
+                admission = { swapEntered++; it() },
+            )
+            assertEquals(DownloadState.CANCELLED, cancelled.state)
+            assertEquals("cancelled staging must not enter swap", 0, swapEntered)
+
+            // WorkManager `isStopped` returns STAGED without entering swap, never CANCELLED.
+            val stopped = store.admitVerifiedStaging(
+                model,
+                control = object : DownloadControl { override fun isStopped() = true },
+                admission = { swapEntered++; it() },
+            )
+            assertEquals(DownloadState.STAGED, stopped.state)
+            assertEquals("stopped staging must not enter swap", 0, swapEntered)
+            assertFalse(store.finalDirectory(model).exists())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    // ---- F6: quarantine folders are bounded across failures and deleted on promotion or preflight reclaim
+
+    /**
+     * Product Outcome (F6): a failed update quarantines at most one folder across repeated failures, leaves
+     * the previous installed revision untouched, and a subsequent successful update deletes all `.quarantine-*`
+     * folders for that model (without touching another model's quarantine).
+     * REVERT: remove `cleanupQuarantines` from `admitStaged` or `quarantine`.
+     */
+    @Test fun failedUpdateQuarantinesAreBoundedAndCleanedUpAfterSuccessfulUpdate() {
+        val v1Bytes = "installed v1 model".toByteArray()
+        val v2Bytes = "updated v2 model!!".toByteArray()
+        val v1 = descriptor(v1Bytes, R1)
+        val v2 = descriptor(v2Bytes, R2).copy(previous = listOf(v1))
+        val root = Files.createTempDirectory("f6-quarantine-cleanup").toFile()
+        try {
+            val store = ModelDeliveryStore(root)
+            assertEquals(
+                DownloadState.READY,
+                store.download(v1, ModelTransport { _, _ -> TransportResponse(ByteArrayInputStream(v1Bytes), false) }).state,
+            )
+            // Unrelated model quarantine must remain untouched.
+            val otherQuarantine = java.io.File(root, ".demo-shards.download.quarantine-100").apply {
+                mkdirs()
+                java.io.File(this, "keep.bin").writeText("other")
+            }
+
+            // Two consecutive corrupted update attempts must keep at most ONE quarantine folder for `demo`.
+            var tick = 1000L
+            repeat(2) {
+                tick += 10L
+                val failed = store.download(
+                    v2,
+                    ModelTransport { _, _ -> TransportResponse(ByteArrayInputStream("bad bytes of wrong".toByteArray()), false) },
+                    now = { tick },
+                )
+                assertEquals(DownloadState.REPAIR_NEEDED, failed.state)
+                assertEquals(DeliveryFailureReason.INTEGRITY_MISMATCH, failed.reason)
+                val demoQuarantines = root.listFiles()!!.filter { it.name.startsWith(".demo.download.quarantine-") }
+                assertEquals("repeated failures must leave at most one quarantine", 1, demoQuarantines.size)
+            }
+            assertEquals("installed v1 model", java.io.File(root, "demo/model.bin").readText())
+
+            // Succeeding update promotes v2 and deletes all `.demo.download.quarantine-*` folders.
+            val updated = store.download(v2, ModelTransport { _, _ -> TransportResponse(ByteArrayInputStream(v2Bytes), false) })
+            assertEquals(DownloadState.READY, updated.state)
+            assertTrue(
+                "all quarantines for demo must be removed after promotion",
+                root.listFiles()!!.none { it.name.startsWith(".demo.download.quarantine-") },
+            )
+            assertTrue("another model's quarantine must not be deleted", otherQuarantine.isDirectory)
+            assertTrue(store.isVerified(v2))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    /**
+     * Product Outcome (F6): `reclaimQuarantines` frees `.quarantine-*` folders without following symlinks and
+     * without touching the installed model or resumable staging partials.
+     * REVERT: remove `reclaimQuarantines` or touch staging/final inside it.
+     */
+    @Test fun reclaimQuarantinesFreesOnlyQuarantinesWithoutFollowingSymlinksOrTouchingStaging() {
+        val v1Bytes = "installed v1 model".toByteArray()
+        val v1 = descriptor(v1Bytes, R1)
+        val v2 = descriptor("updated v2 model!!".toByteArray(), R2).copy(previous = listOf(v1))
+        val root = Files.createTempDirectory("f6-reclaim").toFile()
+        val outside = Files.createTempDirectory("f6-outside").toFile()
+        try {
+            val precious = java.io.File(outside, "precious.txt").apply { writeText("keep") }
+            val store = ModelDeliveryStore(root)
+            assertEquals(
+                DownloadState.READY,
+                store.download(v1, ModelTransport { _, _ -> TransportResponse(ByteArrayInputStream(v1Bytes), false) }).state,
+            )
+            val qDir = java.io.File(root, ".demo.download.quarantine-555").apply {
+                mkdirs()
+                java.io.File(this, "corrupt.bin").writeBytes(ByteArray(2048))
+                Files.createSymbolicLink(java.io.File(this, "escape").toPath(), outside.toPath())
+            }
+            val partial = java.io.File(root, ".demo.download/model.bin.part").apply {
+                parentFile!!.mkdirs()
+                writeBytes("upda".toByteArray())
+            }
+            java.io.File(root, ".demo.download/.staging-revision").writeText(R2)
+
+            assertTrue(store.reclaimQuarantines(v2))
+            assertFalse(Files.exists(qDir.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS))
+            assertTrue("symlink target outside models root must survive", precious.isFile)
+            assertEquals("installed model survives reclaim", "installed v1 model", java.io.File(root, "demo/model.bin").readText())
+            assertEquals("resumable partial survives reclaim", 4L, partial.length())
+        } finally {
+            root.deleteRecursively()
+            outside.deleteRecursively()
+        }
+    }
+
+    // ---- F10: streaming byte cap stops oversized streams before writing past expectedBytes
+
+    /**
+     * Product Outcome (F10): an oversized server stream is aborted inside the read loop within one 64 KiB
+     * buffer, never writes more than `expectedBytes` to `.part`, closes the transport stream, and quarantines
+     * staging as `REPAIR_NEEDED` / `INTEGRITY_MISMATCH`.
+     * REVERT: remove the `count > entry.expectedBytes - offset` guard in `ModelDeliveryStore.download`.
+     */
+    @Test fun oversizedStreamAbortsWithinOneBufferWithoutWritingPastExpectedBytes() {
+        val expected = ByteArray(100_000) { (it % 199).toByte() }
+        val model = descriptor(expected, R1)
+        val root = Files.createTempDirectory("f10-oversized").toFile()
+        try {
+            var bytesReadFromStream = 0L
+            var streamClosed = false
+            val totalOversizedBytes = expected.size.toLong() + 10_000_000L
+            val store = ModelDeliveryStore(root)
+            val status = store.download(
+                model,
+                ModelTransport { _, _ ->
+                    TransportResponse(
+                        object : java.io.InputStream() {
+                            private var remaining = totalOversizedBytes
+                            override fun read(): Int = if (remaining <= 0L) -1 else {
+                                remaining--; bytesReadFromStream++; 0x42
+                            }
+                            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                                if (remaining <= 0L) return -1
+                                val chunk = minOf(len.toLong(), remaining).toInt()
+                                java.util.Arrays.fill(b, off, off + chunk, 0x42.toByte())
+                                remaining -= chunk
+                                bytesReadFromStream += chunk
+                                return chunk
+                            }
+                            override fun close() {
+                                streamClosed = true
+                                super.close()
+                            }
+                        },
+                        resumed = false,
+                    )
+                },
+            )
+            assertEquals(DownloadState.REPAIR_NEEDED, status.state)
+            assertEquals(DeliveryFailureReason.INTEGRITY_MISMATCH, status.reason)
+            assertTrue("stream must be closed before quarantine", streamClosed)
+            assertTrue(
+                "must stop reading within one 64 KiB buffer past expectedBytes (read $bytesReadFromStream)",
+                bytesReadFromStream <= expected.size.toLong() + 64L * 1024L,
+            )
+            val quarantined = root.listFiles()!!.single { it.name.startsWith(".demo.download.quarantine-") }
+            val part = java.io.File(quarantined, "model.bin.part")
+            assertTrue("bytes written to disk must never exceed expectedBytes (${part.length()})", part.length() <= expected.size.toLong())
+            assertFalse(java.io.File(root, "demo").exists())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    /**
+     * Product Outcome (F10): a resumed stream that sends even 1 byte beyond `expectedBytes` (at the exact boundary)
+     * is rejected as `INTEGRITY_MISMATCH` without writing the extra byte.
+     * REVERT: use `>=` or drop the streaming cap on resumed offsets.
+     */
+    @Test fun resumedStreamSendingOneExtraByteIsQuarantinedWithoutWritingExtraByte() {
+        val expected = "exact-16-byte-ok".toByteArray()
+        val model = descriptor(expected, R1)
+        val root = Files.createTempDirectory("f10-resumed-plus-one").toFile()
+        try {
+            val staging = java.io.File(root, ".demo.download").apply { mkdirs() }
+            java.io.File(staging, ".staging-revision").writeText(R1)
+            java.io.File(staging, "model.bin.part").writeBytes(expected.copyOf(10))
+            // Remaining 6 expected bytes + 1 extra byte sent across two reads so byte 17 arrives at offset == expectedBytes.
+            val store = ModelDeliveryStore(root)
+            val status = store.download(
+                model,
+                ModelTransport { _, offset ->
+                    assertEquals(10L, offset)
+                    TransportResponse(
+                        object : java.io.InputStream() {
+                            private var step = 0
+                            override fun read(): Int = -1
+                            override fun read(b: ByteArray, off: Int, len: Int): Int = when (step++) {
+                                0 -> {
+                                    expected.copyInto(b, off, 10, 16)
+                                    6
+                                }
+                                1 -> {
+                                    b[off] = '!'.code.toByte()
+                                    1
+                                }
+                                else -> -1
+                            }
+                        },
+                        resumed = true,
+                    )
+                },
+            )
+            assertEquals(DownloadState.REPAIR_NEEDED, status.state)
+            assertEquals(DeliveryFailureReason.INTEGRITY_MISMATCH, status.reason)
+            val quarantined = root.listFiles()!!.single { it.name.startsWith(".demo.download.quarantine-") }
+            assertEquals(expected.size.toLong(), java.io.File(quarantined, "model.bin.part").length())
+            assertFalse(store.isVerified(model))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
 }
 
 /** Pinned revisions in the shape the manifest requires (#284): full 40-character commit hashes. */

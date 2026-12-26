@@ -94,7 +94,7 @@ internal fun TranscriptionScreen(
                     ModelUiAction.DOWNLOAD, ModelUiAction.RETRY -> ModelDeliveryWorker.launch { ModelDeliveryWorker.enqueue(context, model) }
                     ModelUiAction.REPAIR -> ModelDeliveryWorker.launch { ModelDeliveryWorker.enqueueRepair(context, model) }
                     ModelUiAction.UPDATE -> ModelDeliveryWorker.launch { ModelDeliveryWorker.enqueueUpdate(context, model) }
-                    ModelUiAction.PAUSE, ModelUiAction.CANCEL -> ModelDeliveryWorker.pause(context, model)
+                    ModelUiAction.PAUSE, ModelUiAction.CANCEL -> ModelDeliveryWorker.launch { ModelDeliveryWorker.pause(context, model) }
                     ModelUiAction.RESUME -> ModelDeliveryWorker.launch { ModelDeliveryWorker.resume(context, model) }
                     ModelUiAction.REMOVE, ModelUiAction.NONE -> Unit
                 }

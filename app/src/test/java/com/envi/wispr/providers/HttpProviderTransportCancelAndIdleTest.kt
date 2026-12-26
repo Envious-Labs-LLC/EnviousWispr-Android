@@ -17,6 +17,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
@@ -36,26 +37,25 @@ class HttpProviderTransportCancelAndIdleTest {
                 method = "POST",
             )
 
-            // 1. Gated cancel: worker reaches right before call.execute(), caller cancels, worker is released.
+            // 1. Gated cancel: worker pauses uninterruptibly right before call.execute(), caller cancels,
+            //    and only after run() returns CANCELLED is the worker released to actually invoke OkHttp's
+            //    cancelled call.execute() and finish.
             val entered = CountDownLatch(1)
             val release = CountDownLatch(1)
-            val workerDone = CountDownLatch(1)
+            val beforeExecuteReturned = AtomicBoolean(false)
             val gatedTransport = HttpProviderTransport(
                 logWarn = {},
                 beforeExecute = {
                     entered.countDown()
-                    check(release.await(10, TimeUnit.SECONDS)) { "fixture: worker never released" }
+                    awaitUninterruptibly(release, 10, TimeUnit.SECONDS)
+                    beforeExecuteReturned.set(true)
                 },
             )
             val cancellation = ProviderCancellation()
             val caller = Executors.newSingleThreadExecutor()
             try {
                 val future = caller.submit<Transport> {
-                    try {
-                        gatedTransport.run(plan, cancellation, overallTimeoutMs = 10_000, connectTimeoutMs = 2_000, readTimeoutMs = 2_000)
-                    } finally {
-                        workerDone.countDown()
-                    }
+                    gatedTransport.run(plan, cancellation, overallTimeoutMs = 10_000, connectTimeoutMs = 2_000, readTimeoutMs = 2_000)
                 }
                 assertTrue("worker did not reach beforeExecute", entered.await(10, TimeUnit.SECONDS))
                 cancellation.cancel()
@@ -67,6 +67,7 @@ class HttpProviderTransportCancelAndIdleTest {
                 caller.shutdownNow()
                 assertTrue(caller.awaitTermination(5, TimeUnit.SECONDS))
             }
+            assertTrue("worker must pass through beforeExecute into OkHttp call.execute() rather than aborting at the gate", beforeExecuteReturned.get())
             assertEquals("cancelled call must transmit zero requests", 0, server.requests.size)
 
             // 2. Uncancelled control through the exact same beforeExecute gate proves the path works live.
@@ -348,6 +349,20 @@ class HttpProviderTransportCancelAndIdleTest {
             release.countDown()
         }
         futures.forEach { it.get(10, TimeUnit.SECONDS) }
+    }
+
+    private fun awaitUninterruptibly(latch: CountDownLatch, timeout: Long, unit: TimeUnit) {
+        val deadline = System.nanoTime() + unit.toNanos(timeout)
+        while (true) {
+            val remaining = deadline - System.nanoTime()
+            check(remaining > 0L) { "fixture: gate was never released" }
+            try {
+                if (latch.await(remaining, TimeUnit.NANOSECONDS)) return
+            } catch (_: InterruptedException) {
+                // Keep the worker parked until the test explicitly releases it so task.cancel(true)
+                // cannot bypass exercising OkHttp's Call.cancel() on call.execute().
+            }
+        }
     }
 
     private fun drainExecutor(pool: ThreadPoolExecutor) {

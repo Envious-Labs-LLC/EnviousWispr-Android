@@ -15,6 +15,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.security.GeneralSecurityException
 import java.security.KeyStore
+import java.util.Base64
 
 @RunWith(AndroidJUnit4::class)
 class AndroidKeystoreSecretStoreTest {
@@ -158,6 +159,15 @@ class AndroidKeystoreSecretStoreTest {
             assertEquals("sk-after-recovery", store.get(Provider.OPENAI))
             assertEquals(setOf(Provider.OPENAI), store.storedProviders())
             assertEquals("gpt-recovered", repository.load()?.model)
+
+            // Truncated ciphertext (12-byte nonce + partial tag, 16 bytes total) must classify as
+            // UnreadableProviderSecretException and still allow replacement Save recovery.
+            file.writeText("OPENAI=v1:${Base64.getEncoder().encodeToString(ByteArray(16))}")
+            org.junit.Assert.assertThrows(UnreadableProviderSecretException::class.java) {
+                store.get(Provider.OPENAI)
+            }
+            repository.saveProvider(Provider.OPENAI, "gpt-after-truncation", null, "sk-after-truncation")
+            assertEquals("sk-after-truncation", store.get(Provider.OPENAI))
 
             // Restage alias loss while retaining ciphertext, then verify clearSelection cleans it up.
             keyStore.deleteEntry("enviouswispr.provider-secrets.v1")

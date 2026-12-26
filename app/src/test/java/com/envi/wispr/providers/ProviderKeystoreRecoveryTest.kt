@@ -15,6 +15,7 @@ import java.security.InvalidKeyException
 import java.security.KeyStoreException
 import java.security.ProviderException
 import java.security.UnrecoverableKeyException
+import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.AEADBadTagException
 import javax.crypto.IllegalBlockSizeException
@@ -26,6 +27,29 @@ import javax.crypto.IllegalBlockSizeException
  * key loss and silently corrupts rollback safety or wipes valid keys.
  */
 class ProviderKeystoreRecoveryTest {
+    @Test fun unpackEncryptedPayloadRejectsTruncatedTagBlobsAsUnreadable() {
+        val encoder = Base64.getEncoder()
+        // Unsupported prefix, bad Base64, nonce-only (12 B), partial GCM tag (13..27 B), and tag-only (28 B).
+        val invalidPayloads = listOf(
+            "v2:${encoder.encodeToString(ByteArray(32))}",
+            "no-version-separator",
+            "v1:%%%not-base64%%%",
+            "v1:${encoder.encodeToString(ByteArray(12))}",
+            "v1:${encoder.encodeToString(ByteArray(13))}",
+            "v1:${encoder.encodeToString(ByteArray(27))}",
+            "v1:${encoder.encodeToString(ByteArray(28))}",
+        )
+        invalidPayloads.forEach { payload ->
+            assertThrows("payload '$payload' must fail as UnreadableProviderSecretException", UnreadableProviderSecretException::class.java) {
+                AndroidKeystoreSecretStore.unpackEncryptedPayload(payload)
+            }
+        }
+
+        // Minimum valid shape: 12-byte nonce + 16-byte GCM tag + 1 byte of ciphertext (29 bytes).
+        val minimumValid = ByteArray(29) { it.toByte() }
+        assertEquals(29, AndroidKeystoreSecretStore.unpackEncryptedPayload("v1:${encoder.encodeToString(minimumValid)}").size)
+    }
+
     @Test fun onlyConfirmedNonTransientKeyStoreCodesCountAsKeyLoss() {
         assertTrue(AndroidKeystoreSecretStore.isConfirmedKeyStoreError(AndroidKeyStoreException.ERROR_KEY_DOES_NOT_EXIST, isTransientFailure = false))
         assertTrue(AndroidKeystoreSecretStore.isConfirmedKeyStoreError(AndroidKeyStoreException.ERROR_KEY_CORRUPTED, isTransientFailure = false))

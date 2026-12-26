@@ -158,18 +158,7 @@ internal class AndroidKeystoreSecretStore(context: Context) : SecretStore {
     }
 
     private fun decrypt(provider: Provider, value: String): String {
-        val separator = value.indexOf(':')
-        if (separator <= 0 || value.substring(0, separator) != FORMAT_VERSION) {
-            throw UnreadableProviderSecretException("unsupported encrypted provider secret version")
-        }
-        val packed = try {
-            Base64.getDecoder().decode(value.substring(separator + 1))
-        } catch (failure: IllegalArgumentException) {
-            throw UnreadableProviderSecretException("invalid encrypted provider secret", failure)
-        }
-        if (packed.size <= NONCE_BYTES) {
-            throw UnreadableProviderSecretException("invalid encrypted provider secret")
-        }
+        val packed = unpackEncryptedPayload(value)
         val existingKey = try {
             loadKey()
         } catch (failure: Exception) {
@@ -237,7 +226,30 @@ internal class AndroidKeystoreSecretStore(context: Context) : SecretStore {
         private const val FORMAT_VERSION = "v1"
         private const val NONCE_BYTES = 12
         private const val TAG_BITS = 128
+        private const val MIN_ENCRYPTED_PAYLOAD_BYTES = NONCE_BYTES + TAG_BITS / Byte.SIZE_BITS
         private const val MAX_CAUSE_DEPTH = 8
+
+        /**
+         * Validates the v1 prefix, Base64 encoding, and minimum payload length (12-byte GCM nonce +
+         * 16-byte authentication tag + at least 1 ciphertext byte, since blank secrets are refused on
+         * put). Rejecting short blobs before Cipher.doFinal prevents Keystore from surfacing a
+         * truncated tag as an ambiguous IllegalBlockSizeException.
+         */
+        internal fun unpackEncryptedPayload(value: String): ByteArray {
+            val separator = value.indexOf(':')
+            if (separator <= 0 || value.substring(0, separator) != FORMAT_VERSION) {
+                throw UnreadableProviderSecretException("unsupported encrypted provider secret version")
+            }
+            val packed = try {
+                Base64.getDecoder().decode(value.substring(separator + 1))
+            } catch (failure: IllegalArgumentException) {
+                throw UnreadableProviderSecretException("invalid encrypted provider secret", failure)
+            }
+            if (packed.size <= MIN_ENCRYPTED_PAYLOAD_BYTES) {
+                throw UnreadableProviderSecretException("invalid encrypted provider secret")
+            }
+            return packed
+        }
 
         internal fun isConfirmedKeyStoreError(numericErrorCode: Int, isTransientFailure: Boolean): Boolean =
             !isTransientFailure && (

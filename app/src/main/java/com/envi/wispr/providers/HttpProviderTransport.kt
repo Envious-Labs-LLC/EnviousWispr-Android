@@ -20,14 +20,13 @@ import java.nio.charset.StandardCharsets
 import java.util.concurrent.CancellationException
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.ExecutorService
-import java.util.concurrent.Future
+import java.util.concurrent.FutureTask
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadFactory
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicReference
 
 /**
  * The one diagnostic tag for the polish client, the discovery client and the transport (#189). The value
@@ -130,10 +129,12 @@ internal class HttpProviderTransport internal constructor(
         call.timeout().deadlineNanoTime(deadline)
 
         val callerInterrupted = AtomicBoolean(false)
-        val futureHolder = AtomicReference<Future<Transport>?>()
+        val task = FutureTask<Transport> {
+            executeCall(call, cancellation, deadline, callerInterrupted)
+        }
         val cancelRegistration = cancellation.onCancel {
             call.cancel()
-            futureHolder.get()?.cancel(true)
+            task.cancel(true)
         }
         if (cancellation.isCancelled || call.isCanceled()) {
             cancelRegistration.close()
@@ -141,27 +142,20 @@ internal class HttpProviderTransport internal constructor(
             return Transport.Failed(ProviderFailureKind.CANCELLED)
         }
 
-        val future: Future<Transport> = REQUEST_EXECUTOR.submit<Transport> {
-            executeCall(call, cancellation, deadline, callerInterrupted)
-        }
-        futureHolder.set(future)
-        if (cancellation.isCancelled) {
-            call.cancel()
-            future.cancel(true)
-        }
+        REQUEST_EXECUTOR.execute(task)
 
         return try {
             val waitMs = ProviderDeadlines.remainingMillis(deadline, nanoTime())
             if (waitMs <= 0) {
                 call.cancel()
-                future.cancel(true)
+                task.cancel(true)
                 Transport.Failed(ProviderFailureKind.TIMEOUT)
             } else {
-                future.get(waitMs.toLong(), TimeUnit.MILLISECONDS)
+                task.get(waitMs.toLong(), TimeUnit.MILLISECONDS)
             }
         } catch (_: TimeoutException) {
             call.cancel()
-            future.cancel(true)
+            task.cancel(true)
             Transport.Failed(ProviderFailureKind.TIMEOUT)
         } catch (_: CancellationException) {
             if (cancellation.isCancelled) Transport.Failed(ProviderFailureKind.CANCELLED)
@@ -169,7 +163,7 @@ internal class HttpProviderTransport internal constructor(
         } catch (_: InterruptedException) {
             callerInterrupted.set(true)
             call.cancel()
-            future.cancel(true)
+            task.cancel(true)
             Thread.currentThread().interrupt()
             Transport.Failed(ProviderFailureKind.CANCELLED)
         } catch (failure: ExecutionException) {

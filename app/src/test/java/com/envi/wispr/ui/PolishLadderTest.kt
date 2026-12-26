@@ -40,10 +40,62 @@ class PolishLadderTest {
     }
 
     @Test fun cloudActivatesOnlyAConfiguredProviderWithAKey() {
-        assertEquals(CloudTap.ACTIVATE, PolishLadder.cloudTap(cloudWithKey))
-        assertEquals(CloudTap.ACTIVATE, PolishLadder.cloudTap(selfHosted))
+        assertEquals(CloudTap.ALREADY_ACTIVE, PolishLadder.cloudTap(cloudWithKey))
+        assertEquals(CloudTap.ALREADY_ACTIVE, PolishLadder.cloudTap(selfHosted))
+        assertEquals(CloudTap.CONFIRM_REACTIVATION, PolishLadder.cloudTap(cloudWithKey.copy(mode = PolishMode.OFFLINE_S1)))
+        assertEquals(CloudTap.CONFIRM_REACTIVATION, PolishLadder.cloudTap(cloudWithKey.copy(mode = PolishMode.OFF)))
+        assertEquals(CloudTap.CONFIRM_REACTIVATION, PolishLadder.cloudTap(selfHosted.copy(mode = PolishMode.OFFLINE_S1)))
+        assertEquals(CloudTap.CONFIRM_REACTIVATION, PolishLadder.cloudTap(selfHosted.copy(mode = PolishMode.OFF)))
         assertEquals(CloudTap.SETUP, PolishLadder.cloudTap(cloudNoKey))
+        assertEquals(CloudTap.SETUP, PolishLadder.cloudTap(cloudNoKey.copy(mode = PolishMode.OFFLINE_S1)))
         assertEquals(CloudTap.SETUP, PolishLadder.cloudTap(nothing))
+    }
+
+    @Test fun cloudTapRequiresConfirmationFromOffOrThisPhoneForEverySavedProvider() {
+        Provider.entries.forEach { provider ->
+            val stored = if (provider in CloudProviders) setOf(provider) else emptySet()
+            val saved = ProviderSettingsUiState(
+                loading = false,
+                mode = PolishMode.OFFLINE_S1,
+                provider = provider,
+                model = "test-model",
+                endpoint = if (provider == Provider.SELF_HOSTED_POLISH) "https://box.local/v1" else "",
+                configured = true,
+                storedProviders = stored,
+            )
+            assertEquals("$provider from This phone", CloudTap.CONFIRM_REACTIVATION, PolishLadder.cloudTap(saved))
+            assertEquals("$provider from Off", CloudTap.CONFIRM_REACTIVATION, PolishLadder.cloudTap(saved.copy(mode = PolishMode.OFF)))
+            assertEquals("$provider when already Cloud", CloudTap.ALREADY_ACTIVE, PolishLadder.cloudTap(saved.copy(mode = PolishMode.PROVIDER)))
+        }
+    }
+
+    @Test fun canConfirmCloudReactivationRefusesProviderMismatchModeChangeOrLostKey() {
+        val pendingOpenAi = cloudWithKey.copy(mode = PolishMode.OFFLINE_S1)
+        assertTrue(PolishLadder.canConfirmCloudReactivation(Provider.OPENAI, pendingOpenAi))
+        assertTrue(PolishLadder.canConfirmCloudReactivation(Provider.OPENAI, pendingOpenAi.copy(mode = PolishMode.OFF)))
+        assertFalse("provider changed to Gemini", PolishLadder.canConfirmCloudReactivation(Provider.OPENAI, pendingOpenAi.copy(provider = Provider.GEMINI, storedProviders = setOf(Provider.GEMINI))))
+        assertFalse("already active in Cloud", PolishLadder.canConfirmCloudReactivation(Provider.OPENAI, pendingOpenAi.copy(mode = PolishMode.PROVIDER)))
+        assertFalse("credential removed", PolishLadder.canConfirmCloudReactivation(Provider.OPENAI, pendingOpenAi.copy(storedProviders = emptySet())))
+        assertFalse("selection cleared", PolishLadder.canConfirmCloudReactivation(Provider.OPENAI, pendingOpenAi.copy(configured = false)))
+        assertTrue("self-hosted without key", PolishLadder.canConfirmCloudReactivation(Provider.SELF_HOSTED_POLISH, selfHosted.copy(mode = PolishMode.OFFLINE_S1)))
+    }
+
+    @Test fun cloudReactivationEndpointLineShowsHostOnlyForEndpointBackedProviders() {
+        assertEquals("Server: box.local", PolishLadder.cloudReactivationEndpointLine(Provider.SELF_HOSTED_POLISH, "https://box.local:8443/v1"))
+        assertNull(PolishLadder.cloudReactivationEndpointLine(Provider.SELF_HOSTED_POLISH, "   "))
+        CloudProviders.forEach { provider ->
+            assertNull("$provider does not display endpoint line", PolishLadder.cloudReactivationEndpointLine(provider, "https://box.local/v1"))
+        }
+    }
+
+    @Test fun cloudReactivationCopyContainsNoEmOrEnDashes() {
+        val copy = PolishLadder.cloudReactivationStaticCopy()
+        assertTrue(copy.isNotEmpty())
+        copy.forEach { line ->
+            assertTrue("blank dialog copy", line.isNotBlank())
+            assertFalse("em-dash in '$line'", line.contains('\u2014'))
+            assertFalse("en-dash in '$line'", line.contains('\u2013'))
+        }
     }
 
     @Test fun theLowerRungsShowTheTappedTileElseTheSavedCloudProviderElseNothing() {
@@ -111,7 +163,8 @@ class PolishLadderTest {
         assertFalse(nothing.copy(storedProviders = setOf(Provider.OPENAI)).credentialStored)
         // Self-hosted stores no key and so is never credentialed, which is what it has always reported.
         assertFalse(selfHosted.credentialStored)
-        assertEquals(CloudTap.ACTIVATE, PolishLadder.cloudTap(selfHosted))
+        assertEquals(CloudTap.ALREADY_ACTIVE, PolishLadder.cloudTap(selfHosted))
+        assertEquals(CloudTap.CONFIRM_REACTIVATION, PolishLadder.cloudTap(selfHosted.copy(mode = PolishMode.OFFLINE_S1)))
     }
 
     @Test fun theCheckPillReadsCheckCheckingRetry() {

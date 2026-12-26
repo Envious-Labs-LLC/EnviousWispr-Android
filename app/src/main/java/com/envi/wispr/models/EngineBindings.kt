@@ -24,10 +24,17 @@ internal object EngineBindings {
         DICTIONARY_EDIT(com.envi.wispr.dictionary.DictionaryEditService::class.java, ":dictionaryEdit"),
     }
 
+    private enum class State {
+        /** Awaiting the first connection callback; the owner still holds the binding. */
+        CONNECTING,
+        /** The owner unbound before the first callback arrived; release on arrival without notifying. */
+        RELEASING,
+        /** First callback arrived (connected or disconnected); safe to unbind and forget immediately. */
+        SETTLED,
+    }
+
     private class Held(val context: Context, val wrapper: ServiceConnection, val onRevoked: () -> Unit) {
-        @Volatile var binder: IBinder? = null
-        /** The owner unbound before the connection arrived: Android may still create the service, so it is kept until then. */
-        @Volatile var releaseWhenConnected = false
+        @Volatile var state: State = State.CONNECTING
     }
 
     private val held = ConcurrentHashMap<ServiceConnection, Held>()
@@ -50,28 +57,43 @@ internal object EngineBindings {
             lateinit var record: Held
             val wrapper = object : ServiceConnection {
                 override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
-                    record.binder = binder
                     binder?.let { observed.add(it) }
-                    if (record.releaseWhenConnected) {
-                        unbind(connection)
+                    val release = synchronized(record) {
+                        if (record.state == State.RELEASING) true
+                        else {
+                            record.state = State.SETTLED
+                            false
+                        }
+                    }
+                    if (release) {
+                        forget(connection, record)
                         return
                     }
+                    if (held[connection] !== record) return
                     connection.onServiceConnected(name, binder)
                 }
                 override fun onServiceDisconnected(name: ComponentName?) {
-                    record.binder = null
-                    connection.onServiceDisconnected(name)
+                    val release = synchronized(record) {
+                        if (record.state == State.RELEASING) true
+                        else {
+                            record.state = State.SETTLED
+                            false
+                        }
+                    }
+                    if (release) {
+                        forget(connection, record)
+                        return
+                    }
+                    if (held[connection] === record) connection.onServiceDisconnected(name)
                 }
                 // Terminal: no connection follows, so the record goes before the owner hears, whichever came first.
                 override fun onBindingDied(name: ComponentName?) {
-                    val notify = !record.releaseWhenConnected
-                    forget(connection, record)
-                    if (notify) connection.onBindingDied(name)
+                    val notify = synchronized(record) { record.state != State.RELEASING }
+                    if (forget(connection, record) && notify) connection.onBindingDied(name)
                 }
                 override fun onNullBinding(name: ComponentName?) {
-                    val notify = !record.releaseWhenConnected
-                    forget(connection, record)
-                    if (notify) connection.onNullBinding(name)
+                    val notify = synchronized(record) { record.state != State.RELEASING }
+                    if (forget(connection, record) && notify) connection.onNullBinding(name)
                 }
             }
             record = Held(context, wrapper, onRevoked)
@@ -90,25 +112,33 @@ internal object EngineBindings {
     /** The owner's own unbind; a binding a swap already revoked is a no-op. */
     fun unbind(connection: ServiceConnection) {
         val record = held[connection] ?: return
-        if (record.binder == null) {
-            // Unbinding now would not stop Android creating the service; release it when the connection arrives.
-            record.releaseWhenConnected = true
-            return
+        val defer = synchronized(record) {
+            when (record.state) {
+                State.CONNECTING -> {
+                    // Unbinding now would not stop Android creating the service; release it when the connection arrives.
+                    record.state = State.RELEASING
+                    true
+                }
+                State.RELEASING -> true
+                State.SETTLED -> false
+            }
         }
-        forget(connection, record)
+        if (!defer) forget(connection, record)
     }
 
-    private fun forget(connection: ServiceConnection, record: Held) {
-        if (held.remove(connection, record)) runCatching { record.context.unbindService(record.wrapper) }
+    private fun forget(connection: ServiceConnection, record: Held): Boolean {
+        val removed = held.remove(connection, record)
+        if (removed) runCatching { record.context.unbindService(record.wrapper) }
+        return removed
     }
 
     /**
      * The swap, with the gate closed: unbinds every holder, posts each owner's [Held.onRevoked], and returns every engine
-     * binder still alive, for the death acknowledgement the swap waits on. Null, revoking nothing, while a bind is still
-     * connecting: its process cannot be identified yet, so the swap waits for the next idle moment.
+     * binder still alive, for the death acknowledgement the swap waits on. Null, revoking nothing, while any bind is
+     * still awaiting its first callback: its process cannot be identified yet, so the swap waits for the next idle moment.
      */
     fun revokeAll(post: (Runnable) -> Unit): List<IBinder>? {
-        if (held.values.any { it.binder == null }) return null
+        if (held.values.any { it.state != State.SETTLED }) return null
         val records = held.keys.toList().mapNotNull { held.remove(it) }
         records.forEach { record ->
             runCatching { record.context.unbindService(record.wrapper) }

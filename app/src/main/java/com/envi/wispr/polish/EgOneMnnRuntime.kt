@@ -6,6 +6,7 @@ import com.envi.wispr.mnn.MnnNative
 import com.envi.wispr.models.EngineCache
 import com.envi.wispr.models.ModelManifest
 import java.io.File
+import java.nio.file.Files
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 
@@ -62,17 +63,18 @@ internal class EgOneMnnRuntime(
                 check(cache.canWrite()) { "cache folder not writable" }
                 prefix.mkdirs()
                 check(prefix.isDirectory && prefix.canWrite()) { "prefix folder unavailable" }
-                // Room for whatever this load and later prefix entries still have to write: the whole engine cache when
-                // the weights are not built yet, otherwise one prefix entry plus KV scratch (the native side re-checks
-                // before each new entry).
-                val needed = requiredEngineCacheBytes(cache)
+                // Reclaim torn non-prefix weight files when a prior build stopped before `*sync.static`, then verify
+                // free storage for what this load itself writes (native `prepareEntry` owns prefix reuse and eviction).
+                val needed = prepareCacheForLoad(cache)
                 check(StatFs(cache.path).availableBytes >= needed + MARGIN_BYTES) { "not enough storage for the engine cache" }
                 val status = try {
                     MnnNative.loadModel(model.path, if (unit == GPU) "opencl" else "cpu", threads, cache.path, prefix.path)
                 } catch (error: Throwable) {
+                    runCatching { if (!cacheBuilt(cache)) EngineCache.clearIncompleteFiles(cache) }
                     initializationFailed = true
                     throw S1RuntimeInitializationException(error)
                 }
+                if (status.isNotEmpty() && !cacheBuilt(cache)) runCatching { EngineCache.clearIncompleteFiles(cache) }
                 check(status.isEmpty()) { status }
             }
         } catch (error: S1BackendLoadException) { failedComputeUnits = error.failedCodes; throw error }
@@ -136,17 +138,32 @@ internal class EgOneMnnRuntime(
         private const val OPENCL_MODE = 68
         private const val MARGIN_BYTES = 128L * 1024L * 1024L
         // One saved prefix entry and the KV scratch at one thread, the larger case (`mnn_jni.cpp` ENTRY_BYTES, SCRATCH_BYTES).
-        internal const val PREFIX_AND_SCRATCH_BYTES = 24_750_854L + 16_777_216L
+        internal const val KV_SCRATCH_BYTES = 16_777_216L
+        internal const val PREFIX_AND_SCRATCH_BYTES = 24_750_854L + KV_SCRATCH_BYTES
         // `mnn_jni.cpp` END_* codes.
         const val END_STOP = 0
         const val END_CAP = 1
         const val END_ABORTED = 2
 
         /** MNN marks a complete cache with a `*sync.static` file it writes once the cache is fully built. */
-        fun cacheBuilt(cache: File): Boolean = cache.listFiles().orEmpty().any { it.isFile && it.name.endsWith("sync.static") }
+        fun cacheBuilt(cache: File): Boolean = cache.listFiles().orEmpty().any {
+            it.isFile && !Files.isSymbolicLink(it.toPath()) && it.name.endsWith("sync.static")
+        }
 
-        /** Bytes the EG-1 Micro engine still needs free (above [MARGIN_BYTES]) before loading. */
+        /** Bytes the EG-1 Micro engine still needs free (above [MARGIN_BYTES]) for Settings storage readiness. */
         fun requiredEngineCacheBytes(cache: File): Long =
             if (cacheBuilt(cache)) PREFIX_AND_SCRATCH_BYTES else ModelManifest.eg1Micro.engineCacheBytes
+
+        /**
+         * Prepares [cache] for [load] and returns the bytes [load] itself needs free (above [MARGIN_BYTES]): when the
+         * weight cache is already built, returns [KV_SCRATCH_BYTES] so MNN opens and native `prepareEntry` can reuse
+         * or evict prefixes; otherwise reclaims incomplete non-prefix files before `StatFs` and returns the full
+         * engine cache allowance.
+         */
+        internal fun prepareCacheForLoad(cache: File): Long {
+            if (cacheBuilt(cache)) return KV_SCRATCH_BYTES
+            check(EngineCache.clearIncompleteFiles(cache)) { "incomplete engine cache could not be cleared" }
+            return ModelManifest.eg1Micro.engineCacheBytes
+        }
     }
 }

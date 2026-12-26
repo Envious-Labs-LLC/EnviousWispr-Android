@@ -288,4 +288,47 @@ class MnnNativeDeviceTest {
         assertFalse("the request after an abort completes: $next", next.startsWith("ERROR:"))
         assertTrue("the request after an abort ends normally", nextEnd[0] == 0 || nextEnd[0] == 1)
     }
+
+    /**
+     * F4 (Product Outcome at the native boundary): when `ids.size() < contextLimit < ids.size() + maxTokens`, MNN
+     * clamps decode tokens to the remaining context room (reporting `END_CAP` when consumed) instead of refusing the
+     * whole take, and refuses with `"ERROR: prompt exceeds context"` (`END_REFUSED`) only when zero output room remains.
+     */
+    @Test fun generateClampsMaxTokensToRemainingContextAndRefusesZeroRoom() {
+        assertTrue("model and fixtures not staged in $dir", staged())
+        val system = File("$dir/system.txt").readText()
+        val longest = File("$dir/cases.jsonl").readLines().filter { it.isNotBlank() }
+            .map { JSONObject(it) }.maxBy { it.getString("input").length }
+        val input = longest.getString("input")
+        load(prefix = false)
+        try {
+            MnnNative.resetAbort()
+            val baseline = MnnNative.generate(system, input, 64, 2048)
+            val baselineEnd = MnnNative.lastEnd()
+            assertFalse("baseline generation failed: $baseline", baseline.startsWith("ERROR:"))
+            val promptTokens = baselineEnd[2]
+            assertTrue("measured prompt tokens=$promptTokens", promptTokens > 0)
+
+            // Remaining room = 8 tokens while caller asks for 512 (prompt + maxTokens > contextLimit): must clamp, not refuse.
+            MnnNative.resetAbort()
+            val clamped = MnnNative.generate(system, input, 512, promptTokens + 8)
+            val clampedEnd = MnnNative.lastEnd()
+            assertFalse("clamped request was wrongly refused: $clamped", clamped.startsWith("ERROR:"))
+            assertTrue("clamped end code=${clampedEnd[0]}", clampedEnd[0] == 0 || clampedEnd[0] == 1)
+            assertTrue("generated ${clampedEnd[1]} exceeded remaining room 8", clampedEnd[1] in 1..8)
+            if (baselineEnd[1] > 8) {
+                assertEquals("consuming remaining room reports END_CAP", 1, clampedEnd[0])
+                assertEquals("generated exactly the clamped room", 8, clampedEnd[1])
+            }
+
+            // Zero remaining room: must refuse cleanly with END_REFUSED (4).
+            MnnNative.resetAbort()
+            val zeroRoom = MnnNative.generate(system, input, 64, promptTokens)
+            val zeroRoomEnd = MnnNative.lastEnd()
+            assertEquals("ERROR: prompt exceeds context", zeroRoom)
+            assertEquals("zero-room end code is END_REFUSED", 4, zeroRoomEnd[0])
+        } finally {
+            MnnNative.unload()
+        }
+    }
 }

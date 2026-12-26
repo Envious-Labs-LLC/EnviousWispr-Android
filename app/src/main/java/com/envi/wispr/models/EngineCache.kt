@@ -52,6 +52,28 @@ internal object EngineCache {
     fun sweepScratch(cacheFolder: File): Int =
         filesIn(cacheFolder).count { it.name.matches(SCRATCH) && it.delete() }
 
+    /**
+     * Deletes every regular non-symlink file directly inside [cacheFolder] while preserving [PREFIX_FOLDER], used when
+     * a prior weight-cache build was interrupted before `*sync.static` landed. Never follows links or deletes unknown
+     * subdirectories (`tools-and-apps.md` RULE: never-unattended-recursive-delete).
+     */
+    fun clearIncompleteFiles(cacheFolder: File): Boolean {
+        if (Files.isSymbolicLink(cacheFolder.toPath())) return false
+        if (!cacheFolder.exists()) return true
+        if (!cacheFolder.isDirectory) return false
+        val entries = cacheFolder.listFiles() ?: return false
+        var clean = true
+        entries.forEach { entry ->
+            clean = when {
+                Files.isSymbolicLink(entry.toPath()) -> false
+                entry.isFile -> entry.delete() && clean
+                entry.isDirectory && entry.name == PREFIX_FOLDER -> clean
+                else -> false
+            }
+        }
+        return clean
+    }
+
     private fun filesIn(folder: File): List<File> =
         folder.listFiles().orEmpty().filter { it.isFile && !Files.isSymbolicLink(it.toPath()) }
 

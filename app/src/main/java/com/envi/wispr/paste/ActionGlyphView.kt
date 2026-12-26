@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.view.View
+import android.widget.Button
 
 /** The two recorder controls' symbols. */
 internal enum class ActionGlyph { CROSS, CHECK }
@@ -28,11 +29,16 @@ internal class ActionGlyphView(context: Context, private val glyph: ActionGlyph)
     }
     private val path = Path()
 
+    override fun getAccessibilityClassName(): CharSequence = Button::class.java.name
+
     override fun onDraw(canvas: Canvas) {
-        val size = minOf(width, height).toFloat()
+        // Draw inside padding so a 48 dp touch target with a 4 dp inset still paints the exact 40 dp glyph.
+        val usableWidth = (width - paddingLeft - paddingRight).toFloat()
+        val usableHeight = (height - paddingTop - paddingBottom).toFloat()
+        val size = minOf(usableWidth, usableHeight)
         if (size <= 0f) return
-        val cx = width / 2f
-        val cy = height / 2f
+        val cx = paddingLeft + usableWidth / 2f
+        val cy = paddingTop + usableHeight / 2f
         // The symbol's ink spans this fraction of the control, either way of the centre.
         val reach = size * INK_REACH
         paint.strokeWidth = size * STROKE_FRACTION

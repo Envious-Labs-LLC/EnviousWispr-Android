@@ -58,6 +58,31 @@ internal data class BubbleBounds(val usable: Box, val keyboardTop: Int?)
  */
 internal object BubblePlacement {
 
+    /** Font scale above which the pill widens so enlarged clock and notice text never crowd the rail. */
+    const val PILL_FONT_SCALE_THRESHOLD = 1.2f
+
+    /**
+     * The pill window's width in pixels: [baseWidthPx] up to [PILL_FONT_SCALE_THRESHOLD], growing
+     * proportionally above it when [scaleWithFont] is true, and always clamped to the usable screen
+     * minus margins.
+     */
+    fun pillWidth(
+        baseWidthPx: Int,
+        bounds: BubbleBounds,
+        marginPx: Int,
+        fontScale: Float,
+        scaleWithFont: Boolean,
+    ): Int {
+        val maxWidth = (bounds.usable.width - 2 * marginPx).coerceAtLeast(1)
+        val safeBase = baseWidthPx.coerceAtLeast(1)
+        val desired = if (scaleWithFont && fontScale.isFinite() && fontScale > PILL_FONT_SCALE_THRESHOLD) {
+            (safeBase * (fontScale / PILL_FONT_SCALE_THRESHOLD)).roundToInt()
+        } else {
+            safeBase
+        }
+        return desired.coerceIn(1, maxWidth)
+    }
+
     /**
      * The bubble's rectangle, or null when the usable range is shorter than the bubble, in which case
      * the bubble is not shown for this layout rather than drawn somewhere it cannot be reached.
@@ -86,10 +111,13 @@ internal object BubblePlacement {
         val usable = bounds.usable
         val maxWidth = (usable.width - 2 * marginPx).coerceAtLeast(1)
         val width = widthPx.coerceAtMost(maxWidth)
-        val left = when (position.side) {
+        val minLeft = usable.left + marginPx
+        val maxLeft = (usable.right - marginPx - width).coerceAtLeast(minLeft)
+        val preferredLeft = when (position.side) {
             BubbleSide.LEFT -> bubble.left
             BubbleSide.RIGHT -> bubble.right - width
         }
+        val left = preferredLeft.coerceIn(minLeft, maxLeft)
         val minTop = usable.top + marginPx
         // [heightPx] is the WHOLE measured column, notice line included, and the floor is the keyboard
         // when one is docked: a warning line that grew the column must never hang over the keys.

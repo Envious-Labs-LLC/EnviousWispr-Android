@@ -137,4 +137,42 @@ class BubblePlacementTest {
         assertNull(BubblePosition.parse("RIGHT", -0.1f))
         assertNull(BubblePosition.parse("RIGHT", Float.NaN))
     }
+
+    @Test
+    fun pillWidthStaysAtBaseUpToThresholdAndGrowsAtHighFontScaleWithinUsableBounds() {
+        val wide = BubbleBounds(Box(0, 100, 1000, 1900), null)
+        assertEquals(232, BubblePlacement.pillWidth(232, wide, margin, fontScale = 0.85f, scaleWithFont = true))
+        assertEquals(232, BubblePlacement.pillWidth(232, wide, margin, fontScale = 1.0f, scaleWithFont = true))
+        assertEquals(232, BubblePlacement.pillWidth(232, wide, margin, fontScale = 1.2f, scaleWithFont = true))
+        assertEquals(290, BubblePlacement.pillWidth(232, wide, margin, fontScale = 1.5f, scaleWithFont = true))
+        assertEquals(387, BubblePlacement.pillWidth(232, wide, margin, fontScale = 2.0f, scaleWithFont = true))
+
+        // On a 320 px narrow screen, 200% font scale clamps cleanly to usable width minus margins (296 px).
+        val narrow = BubbleBounds(Box(0, 100, 320, 900), null)
+        assertEquals(296, BubblePlacement.pillWidth(232, narrow, margin, fontScale = 2.0f, scaleWithFont = true))
+        // Compact pill without a notice stays at its base width even at 200% font scale.
+        assertEquals(216, BubblePlacement.pillWidth(216, narrow, margin, fontScale = 2.0f, scaleWithFont = false))
+    }
+
+    @Test
+    fun pillWidthHandlesNonFiniteScaleAndTinyScreensSafely() {
+        val wide = BubbleBounds(Box(0, 100, 1000, 1900), null)
+        assertEquals(232, BubblePlacement.pillWidth(232, wide, margin, fontScale = Float.NaN, scaleWithFont = true))
+        assertEquals(232, BubblePlacement.pillWidth(232, wide, margin, fontScale = Float.POSITIVE_INFINITY, scaleWithFont = true))
+        assertEquals(232, BubblePlacement.pillWidth(232, wide, margin, fontScale = -1f, scaleWithFont = true))
+        val tiny = BubbleBounds(Box(0, 0, 10, 100), null)
+        assertEquals(1, BubblePlacement.pillWidth(232, tiny, margin, fontScale = 2.0f, scaleWithFont = true))
+    }
+
+    @Test
+    fun pillBoxKeepsHorizontalEdgesInsideUsableMargins() {
+        val narrow = BubbleBounds(Box(0, 100, 320, 900), null)
+        val insetBubble = Box(left = 100, top = 400, right = 156, bottom = 456)
+        val rightPill = BubblePlacement.pillBox(BubblePosition(BubbleSide.RIGHT, 0.5f), insetBubble, narrow, widthPx = 296, heightPx = 60, marginPx = margin)
+        assertEquals(margin, rightPill.left)
+        assertEquals(320 - margin, rightPill.right)
+        val leftPill = BubblePlacement.pillBox(BubblePosition(BubbleSide.LEFT, 0.5f), insetBubble, narrow, widthPx = 296, heightPx = margin * 5, marginPx = margin)
+        assertEquals(margin, leftPill.left)
+        assertEquals(320 - margin, leftPill.right)
+    }
 }

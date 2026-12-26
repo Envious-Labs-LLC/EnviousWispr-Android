@@ -946,8 +946,8 @@ class VoicePipelineDeviceTest {
             try {
                 if (phaseNow() == "IDLE") ended.countDown()
                 context.startActivity(
-                    Intent(context, com.envi.wispr.ui.VoiceInputActivity::class.java)
-                        .putExtra(com.envi.wispr.ui.VoiceInputActivity.EXTRA_CANCEL, true)
+                    Intent(context, com.envi.wispr.ui.InternalVoiceLauncherActivity::class.java)
+                        .putExtra(com.envi.wispr.ui.InternalVoiceLauncherActivity.EXTRA_CANCEL, true)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
                 )
                 assertTrue("Cancel never returned the recorder to IDLE; phase=${phaseNow()}", ended.await(30, TimeUnit.SECONDS))
@@ -980,7 +980,8 @@ class VoicePipelineDeviceTest {
                 beforeStart()
                 takeStarted = true
                 context.startActivity(
-                    Intent(context, com.envi.wispr.ui.VoiceInputActivity::class.java)
+                    Intent(Intent.ACTION_ASSIST)
+                        .setClass(context, com.envi.wispr.ui.VoiceInputActivity::class.java)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 )
                 assertTrue("The recorder never reported LISTENING; phase was ${phaseNow()}", listening.await(20, TimeUnit.SECONDS))
@@ -989,8 +990,8 @@ class VoicePipelineDeviceTest {
                     audio.deliver()
                     stopRequested.set(true)
                     context.startActivity(
-                        Intent(context, com.envi.wispr.ui.VoiceInputActivity::class.java)
-                            .putExtra(com.envi.wispr.ui.VoiceInputActivity.EXTRA_STOP, true)
+                        Intent(context, com.envi.wispr.ui.InternalVoiceLauncherActivity::class.java)
+                            .putExtra(com.envi.wispr.ui.InternalVoiceLauncherActivity.EXTRA_STOP, true)
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
                     )
                     takeStarted = false
@@ -1051,8 +1052,8 @@ class VoicePipelineDeviceTest {
             val endedBeforeCancel = idle.count == 0L
             val cancelledAtMs = System.currentTimeMillis()
             context.startActivity(
-                Intent(context, com.envi.wispr.ui.VoiceInputActivity::class.java)
-                    .putExtra(com.envi.wispr.ui.VoiceInputActivity.EXTRA_CANCEL, true)
+                Intent(context, com.envi.wispr.ui.InternalVoiceLauncherActivity::class.java)
+                    .putExtra(com.envi.wispr.ui.InternalVoiceLauncherActivity.EXTRA_CANCEL, true)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
             )
             val idleSeen = idle.await(30, TimeUnit.SECONDS)

@@ -62,7 +62,7 @@
             </intent-filter>
         </activity>
 
-        <!-- Transparent dictation overlay Activity -->
+        <!-- Transparent dictation overlay Activity (exported strictly for ACTION_ASSIST) -->
         <activity
             android:name=".ui.VoiceInputActivity"
             android:exported="true"
@@ -77,6 +77,16 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
+
+        <!-- Non-exported internal dictation trampoline for tile, bubble fallback, and in-app triggers -->
+        <activity
+            android:name=".ui.InternalVoiceLauncherActivity"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:noHistory="true"
+            android:taskAffinity="com.envi.wispr.dictation.launcher"
+            android:theme="@style/Theme.EnviousWispr.Launcher"
+            android:excludeFromRecents="true" />
 
         <!-- Quick-add selected text from any app into Your Words (#31) -->
         <activity

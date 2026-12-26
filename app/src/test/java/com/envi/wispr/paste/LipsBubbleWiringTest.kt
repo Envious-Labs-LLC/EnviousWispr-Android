@@ -23,7 +23,8 @@ class LipsBubbleWiringTest {
     /** The floating recorder since #360: the window, its views and its gesture rules, read as one text. */
     private val overlay = listOf("RecordingAccessibilityOverlay", "BubbleViews", "BubbleGestureController")
         .joinToString("\n") { File("src/main/java/com/envi/wispr/paste/$it.kt").readText() }
-    private val launcher = File("src/main/java/com/envi/wispr/ui/VoiceInputActivity.kt").readText()
+    private val launcher = File("src/main/java/com/envi/wispr/ui/InternalVoiceLauncherActivity.kt").readText()
+    private val assistLauncher = File("src/main/java/com/envi/wispr/ui/VoiceInputActivity.kt").readText()
     private val manifest = File("src/main/AndroidManifest.xml").readText()
     private val config = File("src/main/res/xml/accessibility_service_config.xml").readText()
 
@@ -123,12 +124,21 @@ class LipsBubbleWiringTest {
 
     @Test
     fun theLauncherKnowsStartAndForwardsTheRequest() {
+        // Internal trampoline owns EXTRA_START / EXTRA_REQUEST and is strictly non-exported (F-02).
         assertTrue(launcher.contains("const val EXTRA_START = \"start\""))
         assertTrue(launcher.contains("const val EXTRA_REQUEST = \"request\""))
-        assertTrue(launcher.contains("intent.getBooleanExtra(EXTRA_START, false) -> DictationSessionService.ACTION_START"))
-        assertTrue(launcher.contains("intent.getStringExtra(EXTRA_REQUEST)"))
-        // The default stays TOGGLE for the side button.
-        assertTrue(launcher.contains("else -> DictationSessionService.ACTION_TOGGLE"))
+        assertTrue(launcher.contains("start -> DictationSessionService.ACTION_START"))
+        assertTrue(launcher.contains("incoming.getStringExtra(EXTRA_REQUEST)"))
+        assertTrue(launcher.contains("else -> return null"))
+        assertTrue(overlay.contains("Intent(service, InternalVoiceLauncherActivity::class.java)"))
+        val internalEntry = manifest.substringAfter("android:name=\".ui.InternalVoiceLauncherActivity\"").substringBefore("/>")
+        assertTrue(internalEntry.contains("android:exported=\"false\""))
+        // The exported side-button trampoline accepts ACTION_ASSIST only and always toggles as ASSIST.
+        assertTrue(assistLauncher.contains("action == Intent.ACTION_ASSIST"))
+        assertTrue(assistLauncher.contains("DictationSessionService.ACTION_TOGGLE"))
+        assertTrue(assistLauncher.contains("TriggerSource.ASSIST"))
+        assertFalse(assistLauncher.contains("getBooleanExtra("))
+        assertFalse(assistLauncher.contains("getStringExtra("))
     }
 
     @Test

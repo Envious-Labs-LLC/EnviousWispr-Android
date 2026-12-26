@@ -345,6 +345,9 @@ class OtherLanguageNeutralAddressesTest {
             "Abre 192.168.1.1/login?user=alice.gmail.com",
             "Abre ftp://files.example.org/pub/alice.gmail.com",
             "Abre [2001:db8::1]:8080/?redirect=alice.gmail.com",
+            "Abre [::ffff:192.0.2.1]/login?user=alice.gmail.com",
+            "Abre cafe\u0301.es/test?contact=alice.gmail.com",
+            "Abre example.भारत/test?contact=alice.gmail.com",
             "Abre https://example.com/u/infochiocciolaazienda.it",
             "Abre https://example.com?u=janzavináčseznam.cz",
             "Abre https://example.com?x=info.собака.yandex.ru",
@@ -358,6 +361,16 @@ class OtherLanguageNeutralAddressesTest {
             assertEquals("saved URL: $input", input, route(input, german = false, saved = saved))
             assertEquals("apply URL: $input", input, clean(input, CleanupLanguage.Known("es")).text)
         }
+
+        // Bare sentence-ending question marks must never turn an email or sentence boundary into a URL span.
+        assertEquals(emptyList<IntRange>(), NeutralLinks.writtenUrlSpans("Wait until it is done.Next? Really?"))
+        assertEquals(emptyList<IntRange>(), NeutralLinks.writtenUrlSpans("¿Es tu correo info.verbena.es?"))
+        assertEquals(emptyList<IntRange>(), NeutralLinks.writtenUrlSpans("(¿Es tu correo info.verbena.es??)"))
+        assertEquals("¿Es tu correo info@verbena.es?", route("¿Es tu correo info.verbena.es?", german = false))
+        assertEquals("Escribe a ventas@verbena.com?", route("Escribe a ventas arroba verbena.com?", german = false))
+        assertEquals("¿Escribes a maria@gmail.com? Gracias", route("¿Escribes a maria arroba gmail.com? Gracias", german = false))
+        assertEquals("¿Mon adresse est juliemartin@gmail.com?", route("¿Mon adresse est juliemartin.gmail.com?", german = false))
+        assertEquals("Schreib mir an lenaweber@birkwald.de?", route("Schreib mir an Lena Weber at birkwald.de?", german = true))
     }
 
     @Test fun spokenPlusTaggedMailboxesStayIntactWhileLiteralPlusTagStillConverts() {

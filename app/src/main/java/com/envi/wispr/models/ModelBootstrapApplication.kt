@@ -256,7 +256,10 @@ class ModelBootstrapApplication : Application() {
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         when {
-            level >= TRIM_MEMORY_COMPLETE || level == TRIM_MEMORY_RUNNING_CRITICAL -> speechKeepAlive?.memoryCritical()
+            level >= TRIM_MEMORY_COMPLETE || level == TRIM_MEMORY_RUNNING_CRITICAL -> {
+                speechKeepAlive?.memoryCritical()
+                com.envi.wispr.vad.SilenceVadService.clearIdleCache()
+            }
             level >= TRIM_MEMORY_BACKGROUND -> speechKeepAlive?.backgrounded()
         }
     }

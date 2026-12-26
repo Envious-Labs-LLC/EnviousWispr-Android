@@ -86,6 +86,7 @@ class TakePolishControllerTest {
         restore: (String, com.envi.wispr.vocabulary.StructuredTermRestorer.Matcher) -> String = { text, matcher -> matcher.restore(text) },
         cleanup: (String, com.envi.wispr.cleanup.CleanupOptions, com.envi.wispr.cleanup.LanguageDetector) -> com.envi.wispr.polish.PolishFallback.Outcome = com.envi.wispr.polish.PolishFallback::deterministicOutcome,
         defectSink: (AppDefect, Map<String, Any?>) -> Unit = { defect, facts -> defects += defect to facts },
+        matchSnippets: suspend (String) -> com.envi.wispr.snippets.SnippetExpansion = { com.envi.wispr.snippets.SnippetExpansion.unchanged(it) },
     ) = TakePolishController(
         lock = lock,
         ledger = PolishRequestLedger(),
@@ -108,6 +109,7 @@ class TakePolishControllerTest {
         },
         restore = restore,
         cleanup = cleanup,
+        matchSnippets = matchSnippets,
         mainDispatcher = mainDispatcher,
         stillPublishable = { publishable.get() },
         nowMs = clock::get,
@@ -733,5 +735,91 @@ class TakePolishControllerTest {
         )
         assertEquals("See you at 5.", awaitHandedBack().text)
         assertEquals(1, detections)
+    }
+
+    @Test fun s1CasualRegisterPolishedAnswerRecoversOmittedFullStopOnlyForS1MiniPolishedTakes() {
+        val s1CasualPrefs = SessionPreferences(
+            cleanup = com.envi.wispr.cleanup.CleanupOptions(casualMode = true),
+            policy = PolishPolicy.LocalS1(
+                S1ControlSettings.DEFAULT.copy(styling = com.envi.wispr.polish.S1Styling.CASUAL),
+            ),
+        )
+        controller.prepare("see you at five", s1CasualPrefs)
+        link.awaitRequest().onOutcome(link.outcome("see you at five").copy(languageCode = "en"))
+        val answer = awaitHandedBack() as PreparedText.Polished
+        assertEquals("see you at five", answer.text)
+        assertEquals(com.envi.wispr.cleanup.CasualDelivery('.'), answer.casual)
+    }
+
+    @Test fun s1CasualRegisterPreservesQuestionMarkAndDoesNotSynthesizeForTooShortEg1OrCloud() {
+        val s1CasualPrefs = SessionPreferences(
+            cleanup = com.envi.wispr.cleanup.CleanupOptions(casualMode = true),
+            policy = PolishPolicy.LocalS1(
+                S1ControlSettings.DEFAULT.copy(styling = com.envi.wispr.polish.S1Styling.SEMI_CASUAL),
+            ),
+        )
+        controller.prepare("are you coming", s1CasualPrefs)
+        link.awaitRequest().onOutcome(link.outcome("are you coming?").copy(languageCode = "en"))
+        val question = awaitHandedBack() as PreparedText.Polished
+        assertEquals(com.envi.wispr.cleanup.CasualDelivery(null), question.casual)
+
+        // TOO_SHORT on S1 Casual must not invent a full stop on a short unpunctuated utterance.
+        val shortPrepared = CopyOnWriteArrayList<PreparedText>()
+        val shortDone = CountDownLatch(1)
+        val shortController = TakePolishController(
+            lock = lock, ledger = PolishRequestLedger(), timeout = timeout, scope = scope, link = { link },
+            languageDetector = { null }, log = log, takeId = "take-short", defectSink = { _, _ -> },
+            preferences = { s1CasualPrefs }, transcript = { "see you" }, isProcessing = { true }, isLive = { true },
+            onPrepared = { shortPrepared += it; shortDone.countDown() },
+            mainDispatcher = mainDispatcher, stillPublishable = { true },
+        )
+        shortController.prepare("see you", s1CasualPrefs)
+        val shortListener = link.awaitRequest()
+        shortListener.onOutcome(link.outcome("see you").copy(reason = PolishReason.TOO_SHORT, languageCode = "en"))
+        assertTrue(shortDone.await(10, TimeUnit.SECONDS))
+        assertEquals(com.envi.wispr.cleanup.CasualDelivery(null), shortPrepared.single().casual)
+
+        // EG-1 Micro does not use S1's casual register, even if the persisted S1 styling is CASUAL.
+        val eg1Prefs = SessionPreferences(
+            cleanup = com.envi.wispr.cleanup.CleanupOptions(casualMode = true),
+            policy = PolishPolicy.LocalS1(
+                control = S1ControlSettings.DEFAULT.copy(styling = com.envi.wispr.polish.S1Styling.CASUAL),
+                processing = com.envi.wispr.processing.ProcessingPreference.DEFAULT,
+                qualification = com.envi.wispr.processing.ProcessingQualification.NONE,
+                model = com.envi.wispr.polish.LocalPolishModel.EG1_MICRO,
+            ),
+        )
+        val eg1Prepared = CopyOnWriteArrayList<PreparedText>()
+        val eg1Done = CountDownLatch(1)
+        val eg1Controller = TakePolishController(
+            lock = lock, ledger = PolishRequestLedger(), timeout = timeout, scope = scope, link = { link },
+            languageDetector = { null }, log = log, takeId = "take-eg1", defectSink = { _, _ -> },
+            preferences = { eg1Prefs }, transcript = { "see you at five" }, isProcessing = { true }, isLive = { true },
+            onPrepared = { eg1Prepared += it; eg1Done.countDown() },
+            mainDispatcher = mainDispatcher, stillPublishable = { true },
+        )
+        eg1Controller.prepare("see you at five", eg1Prefs)
+        link.awaitRequest().onOutcome(link.outcome("see you at five").copy(languageCode = "en"))
+        assertTrue(eg1Done.await(10, TimeUnit.SECONDS))
+        assertEquals(com.envi.wispr.cleanup.CasualDelivery(null), eg1Prepared.single().casual)
+    }
+
+    @Test fun snippetExpansionClearsCasualDeliveryOnPreparedText() {
+        val expansion = com.envi.wispr.snippets.SnippetExpansion(
+            masked = "my sig",
+            replacements = mapOf("my sig" to "Best regards."),
+        )
+        val c = newController(matchSnippets = { expansion })
+        val casualPrefs = SessionPreferences(
+            cleanup = com.envi.wispr.cleanup.CleanupOptions(casualMode = true),
+            policy = PolishPolicy.LocalS1(
+                S1ControlSettings.DEFAULT.copy(styling = com.envi.wispr.polish.S1Styling.CASUAL),
+            ),
+        )
+        c.prepare("my sig", casualPrefs)
+        link.awaitRequest().onOutcome(link.outcome("my sig.").copy(languageCode = "en"))
+        val answer = awaitHandedBack() as PreparedText.Polished
+        assertEquals("Best regards.", answer.text)
+        assertEquals(null, answer.casual)
     }
 }

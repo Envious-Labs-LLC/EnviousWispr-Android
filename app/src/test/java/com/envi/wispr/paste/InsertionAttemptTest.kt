@@ -171,6 +171,14 @@ class InsertionAttemptTest {
         var ignoresSelection = false
         /** The connection answers nothing once a join was sent. */
         var unreadableAfterAJoin = false
+        /** Whether `selectRange` accepts a PASTE join range selection. */
+        var selectRangeReturns = true
+        var selectRangeCalls = 0
+        /** Whether `abandonJoinSelection` can reach the focused node to restore selection. */
+        var abandonJoinSelectionSucceeds = true
+        var abandonJoinSelectionCalls = 0
+        var advanceSelectionOnMutate = false
+        private var activeSelectedJoin: EditorSelection? = null
 
         override fun composing(): Boolean = holdsAWord
 
@@ -179,10 +187,48 @@ class InsertionAttemptTest {
             return commit(payload).also { if (unreadableAfterAJoin) surroundingAvailable = false }
         }
 
+        override fun selectRange(expectedBaseline: String?, start: Int, end: Int): Boolean {
+            selectRangeCalls += 1
+            if (!present || !selectRangeReturns || ignoresSelection) return false
+            val now = AccessibilityInsertionRules.snapshot(field, hint, selection?.start ?: -1, selection?.end ?: -1)
+            if (now.baseline != expectedBaseline || now.selection != EditorSelection(end, end)) return false
+            val range = EditorSelection(start, end)
+            selection = range
+            activeSelectedJoin = range
+            return true
+        }
+
+        override fun abandonJoinSelection(expectedBaseline: String?, join: PendingFullStop.Join): Boolean {
+            if (join.start == join.end) return true
+            abandonJoinSelectionCalls += 1
+            if (!present || !abandonJoinSelectionSucceeds) return false
+            val now = AccessibilityInsertionRules.snapshot(field, hint, selection?.start ?: -1, selection?.end ?: -1)
+            if (now.baseline == expectedBaseline && now.selection == EditorSelection(join.start, join.end)) {
+                selection = EditorSelection(join.end, join.end)
+                activeSelectedJoin = null
+            }
+            return true
+        }
+
         private fun mutate(payload: String) {
             written = true
+            val selectedJoin = activeSelectedJoin
+            activeSelectedJoin = null
+            val current = field
+            if (selectedJoin != null && current != null && !ignoresSelection &&
+                selectedJoin.start in 0..current.length && selectedJoin.end in selectedJoin.start..current.length
+            ) {
+                field = current.substring(0, selectedJoin.start) + payload + current.substring(selectedJoin.end)
+                val end = selectedJoin.start + payload.length
+                selection = EditorSelection(end, end)
+                return
+            }
             // The real editor inserts at its true caret, which Gmail reports as 0/0: put it at the END.
             field = (field ?: "") + payload
+            if (advanceSelectionOnMutate) {
+                val end = (field ?: "").length
+                selection = EditorSelection(end, end)
+            }
         }
 
         override fun readTarget(): EditorRead? {
@@ -1529,6 +1575,7 @@ class InsertionAttemptTest {
             unseen.fake.surroundingAvailable = false
             unseen.fake.commitEligible = commit
             unseen.fake.selection = EditorSelection(16, 16)
+            unseen.fake.selectRangeReturns = false
             continuation(unseen, "Bring the charger", after = third).tick()
             assertEquals("See you at five Bring the charger ", unseen.fake.field)
             assertEquals(0, unseen.asked.size)
@@ -1536,18 +1583,24 @@ class InsertionAttemptTest {
         assertEquals(0, joined.asked.size + typing.asked.size)
     }
 
-    /** A pasted take, and one nobody could confirm, leave no ending to recognise. The stop is still missing there. */
+    /** A take whose ending could not be proved leaves no ending to recognise, yet still owes its full stop. */
     @Test fun aCasualTakeWithNoKnownEndingStillOwesItsFullStop() {
         for (commit in listOf(true, false)) {
-            val editor = continuing("", commit = false)
+            val editor = AskingEditor(
+                FakeEditor(
+                    field = "Hi ",
+                    selection = EditorSelection(0, 0),
+                    commitEligible = false,
+                ),
+            )
             val first = InsertionAttempt(editor, "See you at five", smartInsertion = true, deadlineMs = 2_500L)
             assertTrue(first.tick() is InsertionAttempt.Tick.Verified)
             val stop = checkNotNull(PendingFullStop.after('.', first.landedWindow, "field"))
-            assertFalse(stop.recognisable)
+            assertFalse("a PASTE take with Gmail 0/0 on a non-empty field has no provable ending", stop.recognisable)
             editor.fake.commitEligible = commit
-            editor.fake.selection = EditorSelection(16, 16)
+            editor.fake.selection = EditorSelection(editor.fake.field!!.length, editor.fake.field!!.length)
             assertTrue(continuation(editor, "Bring the charger", after = stop).tick() is InsertionAttempt.Tick.Verified)
-            assertEquals("See you at five Bring the charger ", editor.fake.field)
+            assertEquals("Hi See you at five Bring the charger ", editor.fake.field)
             assertEquals(0, editor.asked.size)
         }
         assertNull("a take that kept its mark owes nothing", PendingFullStop.after(null, null, "field"))
@@ -1564,5 +1617,215 @@ class InsertionAttemptTest {
         continuation(unreadable).tick()
         assertEquals("Call me later.", unreadable.fake.field)
         assertEquals(0, off.asked.size + history.asked.size + unreadable.asked.size)
+    }
+
+    @Test fun webViewNullFieldLengthAndUnknownOffsetKeepNewSentenceCapital() {
+        // WebView: node exposes null text (fieldLength == null), pipe still returns surrounding window.
+        val take1Editor = FakeEditor(field = "")
+        val stop = checkNotNull(firstCasualTake(take1Editor))
+        assertTrue(stop.recognisable)
+
+        val webViewBase = FakeEditor(field = null, selection = null, commitEligible = true)
+        val webViewAsked = mutableListOf<InsertionText.ContinuationSeam>()
+        val webViewEditor = object : EditorWrites by webViewBase {
+            override fun readSurrounding(beforeChars: Int, afterChars: Int) =
+                AccessibilityInsertionRules.SurroundingWindow("See you at five ", "", "", offset = 0)
+            override fun askCasing(seam: InsertionText.ContinuationSeam) {
+                webViewAsked += seam
+            }
+        }
+        val upperAttempt = InsertionAttempt(
+            webViewEditor,
+            "Bring the charger",
+            smartInsertion = true,
+            deadlineMs = 2_500L,
+            pendingFullStop = stop,
+            continuesSentences = true,
+        )
+        assertEquals(InsertionAttempt.Tick.Waiting, upperAttempt.tick())
+        assertEquals("never ask ContinuationCasing when fieldLength is unprovable", 0, webViewAsked.size)
+        assertEquals("Bring the charger ", upperAttempt.verification?.insertedText)
+
+        // Lowercase S1 Casual Take 2 into unprovable Chrome offset -1 / unreadable node capitalizes its start.
+        val chromeBase = FakeEditor(field = null, selection = null, commitEligible = true)
+        val chromeEditor = object : EditorWrites by chromeBase {
+            override fun readSurrounding(beforeChars: Int, afterChars: Int) =
+                AccessibilityInsertionRules.SurroundingWindow("See you at five ", "", "", offset = -1)
+        }
+        val lowerAttempt = InsertionAttempt(
+            chromeEditor,
+            "bring the charger",
+            smartInsertion = true,
+            deadlineMs = 2_500L,
+            pendingFullStop = stop,
+            continuesSentences = true,
+        )
+        assertEquals(InsertionAttempt.Tick.Waiting, lowerAttempt.tick())
+        assertEquals("Bring the charger ", lowerAttempt.verification?.insertedText)
+    }
+
+    @Test fun gmailUnknownOffsetWithReadableNodeAnchorsAndJoinsAcrossTakes() {
+        val base = FakeEditor(field = "", selection = EditorSelection(0, 0), commitEligible = true)
+        val gmail = object : EditorWrites by base {
+            override fun readSurrounding(beforeChars: Int, afterChars: Int) =
+                base.readSurrounding(beforeChars, afterChars)?.copy(offset = -1)
+        }
+        val first = InsertionAttempt(gmail, "See you at five", smartInsertion = true, deadlineMs = 2_500L)
+        assertEquals(InsertionAttempt.Tick.Verified(InsertionRoute.COMMIT), first.tick())
+        val stop1 = checkNotNull(PendingFullStop.after('.', first.landedWindow, "field"))
+        assertTrue("Take 1 must recover an anchored offset-0 landedWindow from the readable node", stop1.recognisable)
+
+        val second = InsertionAttempt(gmail, "bring the charger", smartInsertion = true, deadlineMs = 2_500L, pendingFullStop = stop1)
+        assertEquals(InsertionAttempt.Tick.Verified(InsertionRoute.COMMIT), second.tick())
+        assertEquals("See you at five. Bring the charger ", base.field)
+        val stop2 = checkNotNull(PendingFullStop.after('.', second.landedWindow, "field"))
+        assertTrue(stop2.recognisable)
+
+        val third = InsertionAttempt(gmail, "thanks", smartInsertion = true, deadlineMs = 2_500L, pendingFullStop = stop2)
+        assertEquals(InsertionAttempt.Tick.Verified(InsertionRoute.COMMIT), third.tick())
+        assertEquals("See you at five. Bring the charger. Thanks ", base.field)
+    }
+
+    @Test fun pasteRouteJoinsBackToBackCasualTakesWithAndWithoutSelection() {
+        val editor = FakeEditor(field = "", selection = EditorSelection(0, 0), commitEligible = false).apply {
+            advanceSelectionOnMutate = true
+        }
+        val first = InsertionAttempt(editor, "See you at five", smartInsertion = true, deadlineMs = 2_500L)
+        assertEquals(InsertionAttempt.Tick.Verified(InsertionRoute.PASTE), first.tick())
+        assertEquals("See you at five ", editor.field)
+        val stop1 = checkNotNull(PendingFullStop.after('.', first.landedWindow, "field"))
+        assertTrue(stop1.recognisable)
+
+        // Take 2 has trailing space -> uses selectRange + PASTE join.
+        val second = InsertionAttempt(editor, "bring the charger", smartInsertion = true, deadlineMs = 2_500L, pendingFullStop = stop1)
+        assertEquals(InsertionAttempt.Tick.Verified(InsertionRoute.PASTE), second.tick())
+        assertEquals("See you at five. Bring the charger ", editor.field)
+        assertEquals(1, editor.selectRangeCalls)
+        val stop2 = checkNotNull(PendingFullStop.after('.', second.landedWindow, "field"))
+        assertTrue(stop2.recognisable)
+
+        // Take 3 after editor trims trailing space -> gap == "" -> joins without calling selectRange.
+        editor.field = "See you at five. Bring the charger"
+        editor.selection = EditorSelection(editor.field!!.length, editor.field!!.length)
+        val third = InsertionAttempt(editor, "thanks", smartInsertion = true, deadlineMs = 2_500L, pendingFullStop = stop2)
+        assertEquals(InsertionAttempt.Tick.Verified(InsertionRoute.PASTE), third.tick())
+        assertEquals("See you at five. Bring the charger. Thanks ", editor.field)
+        assertEquals(1, editor.selectRangeCalls)
+
+        // CJK PASTE join needs zero selectRange calls and adds no space.
+        val cjk = FakeEditor(field = "", selection = EditorSelection(0, 0), commitEligible = false).apply {
+            advanceSelectionOnMutate = true
+        }
+        val cjk1 = InsertionAttempt(cjk, "\u6211\u4ECA\u5929\u4E0D\u6765\u4E86", smartInsertion = true, deadlineMs = 2_500L)
+        assertEquals(InsertionAttempt.Tick.Verified(InsertionRoute.PASTE), cjk1.tick())
+        val cjkStop = checkNotNull(PendingFullStop.after('\u3002', cjk1.landedWindow, "field"))
+        val cjk2 = InsertionAttempt(cjk, "\u660E\u5929\u89C1", smartInsertion = true, deadlineMs = 2_500L, pendingFullStop = cjkStop)
+        assertEquals(InsertionAttempt.Tick.Verified(InsertionRoute.PASTE), cjk2.tick())
+        assertEquals("\u6211\u4ECA\u5929\u4E0D\u6765\u4E86\u3002\u660E\u5929\u89C1", cjk.field)
+        assertEquals(0, cjk.selectRangeCalls)
+    }
+
+    @Test fun pasteRouteSelectionRefusalFallsBackOnSameTickWithOwedCapital() {
+        val fake = FakeEditor(field = "", selection = EditorSelection(0, 0), commitEligible = false).apply {
+            advanceSelectionOnMutate = true
+        }
+        val first = InsertionAttempt(fake, "See you at five", smartInsertion = true, deadlineMs = 2_500L)
+        assertEquals(InsertionAttempt.Tick.Verified(InsertionRoute.PASTE), first.tick())
+        val stop = checkNotNull(PendingFullStop.after('.', first.landedWindow, "field"))
+
+        val asking = AskingEditor(fake)
+        fake.selectRangeReturns = false
+        fake.stagings = 0
+        val second = continuation(asking, "bring the charger", after = stop)
+        assertEquals(InsertionAttempt.Tick.Verified(InsertionRoute.PASTE), second.tick())
+        assertEquals("See you at five Bring the charger ", fake.field)
+        assertEquals("only the fallback payload is staged", 1, fake.stagings)
+        assertEquals(0, asking.asked.size)
+    }
+
+    @Test fun pasteRouteJoinSelectionRollsBackOnStageFailRefusalExpiryAndFocusLoss() {
+        fun setup(): Pair<FakeEditor, PendingFullStop> {
+            val fake = FakeEditor(field = "", selection = EditorSelection(0, 0), commitEligible = false).apply {
+                advanceSelectionOnMutate = true
+            }
+            val first = InsertionAttempt(fake, "See you at five", smartInsertion = true, deadlineMs = 2_500L)
+            assertEquals(InsertionAttempt.Tick.Verified(InsertionRoute.PASTE), first.tick())
+            return fake to checkNotNull(PendingFullStop.after('.', first.landedWindow, "field"))
+        }
+
+        // 1. Staging failed -> immediately restores collapsed caret [16, 16).
+        val (stageFail, stop1) = setup()
+        stageFail.stageReturns = false
+        val attempt1 = InsertionAttempt(stageFail, "bring it", smartInsertion = true, deadlineMs = 2_500L, pendingFullStop = stop1)
+        assertEquals(InsertionAttempt.Tick.StagingFailed, attempt1.tick())
+        assertEquals(EditorSelection(16, 16), stageFail.selection)
+        assertEquals(1, stageFail.abandonJoinSelectionCalls)
+
+        // 2. Paste refused -> immediately restores collapsed caret [16, 16).
+        val (refused, stop2) = setup()
+        refused.pasteReturns = false
+        val attempt2 = InsertionAttempt(refused, "bring it", smartInsertion = true, deadlineMs = 2_500L, pendingFullStop = stop2)
+        assertEquals(InsertionAttempt.Tick.Rejected, attempt2.tick())
+        assertEquals(EditorSelection(16, 16), refused.selection)
+        assertEquals(1, refused.abandonJoinSelectionCalls)
+
+        // 3. Paste accepted but silently dropped (expires) -> expiredTick restores [16, 16).
+        val (expired, stop3) = setup()
+        expired.pasteMutates = false
+        val attempt3 = InsertionAttempt(expired, "bring it", smartInsertion = true, deadlineMs = 2_500L, pendingFullStop = stop3)
+        assertEquals(InsertionAttempt.Tick.Waiting, attempt3.tick())
+        assertEquals("selection kept while paste is still judging", EditorSelection(15, 16), expired.selection)
+        expired.clock = 2_500L
+        assertEquals(InsertionAttempt.Tick.Expired(written = true), attempt3.tick())
+        assertEquals(EditorSelection(16, 16), expired.selection)
+        assertEquals(1, expired.abandonJoinSelectionCalls)
+
+        // 4. Focus dropped between selectRange and writePaste so Tick 1 rollback failed; Tick 2 restores, Tick 3 joins.
+        val (focusDrop, stop4) = setup()
+        focusDrop.windowFocusLostBeforeStagingOnce = true
+        focusDrop.abandonJoinSelectionSucceeds = false
+        val attempt4 = InsertionAttempt(focusDrop, "bring the charger", smartInsertion = true, deadlineMs = 2_500L, pendingFullStop = stop4)
+        assertEquals(InsertionAttempt.Tick.Waiting, attempt4.tick())
+        assertEquals(EditorSelection(15, 16), focusDrop.selection)
+        assertEquals(1, focusDrop.stagings) // only Take 1's staging; Take 2 did not stage
+        focusDrop.abandonJoinSelectionSucceeds = true
+        assertEquals(InsertionAttempt.Tick.Waiting, attempt4.tick())
+        assertEquals(EditorSelection(16, 16), focusDrop.selection)
+        assertEquals(InsertionAttempt.Tick.Verified(InsertionRoute.PASTE), attempt4.tick())
+        assertEquals("See you at five. Bring the charger ", focusDrop.field)
+    }
+
+    @Test fun objectReplacementCharNearSeamNeverJoinsAndSmartInsertionOffSkipsJoin() {
+        val withAttachment = AccessibilityInsertionRules.SurroundingWindow("See @Alex\uFFFC ", "", "", 0)
+        assertFalse(checkNotNull(PendingFullStop.after('.', withAttachment, "field")).recognisable)
+
+        val editor = FakeEditor(field = "")
+        val stop = checkNotNull(firstCasualTake(editor))
+        val attachmentTail = AccessibilityInsertionRules.SurroundingWindow("See you at \uFFFC ", "", "", 0)
+        assertEquals(
+            PendingFullStop.Evaluation.ChangedOrSkipped,
+            stop.evaluate("bring it", attachmentTail, attachmentTail.before.length),
+        )
+
+        // An earlier inline attachment outside the 64-char seam window still allows joining at the end.
+        val prefix = "\uFFFC " + "earlier text that sits far away from the seam. ".repeat(3)
+        val longEditor = FakeEditor(field = prefix)
+        val longStop = checkNotNull(firstCasualTake(longEditor, "See you at five"))
+        assertTrue(longStop.recognisable)
+        assertTrue(casualTake(longEditor, "bring the charger", longStop).tick() is InsertionAttempt.Tick.Verified)
+        assertEquals("${prefix}See you at five. Bring the charger ", longEditor.field)
+
+        // Smart insertion OFF never triggers a Casual join even if a PendingFullStop is supplied.
+        for (commit in listOf(true, false)) {
+            val off = FakeEditor(field = "", selection = EditorSelection(0, 0), commitEligible = commit).apply {
+                advanceSelectionOnMutate = true
+            }
+            val first = InsertionAttempt(off, "See you at five", smartInsertion = true, deadlineMs = 2_500L)
+            assertTrue(first.tick() is InsertionAttempt.Tick.Verified)
+            val offStop = checkNotNull(PendingFullStop.after('.', first.landedWindow, "field"))
+            val second = InsertionAttempt(off, "Bring it", smartInsertion = false, deadlineMs = 2_500L, pendingFullStop = offStop)
+            assertTrue(second.tick() is InsertionAttempt.Tick.Verified)
+            assertEquals("See you at five Bring it", off.field)
+        }
     }
 }

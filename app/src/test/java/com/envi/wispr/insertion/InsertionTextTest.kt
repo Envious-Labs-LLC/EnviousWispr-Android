@@ -178,4 +178,55 @@ class InsertionTextTest {
     fun onlyTheLastSixtyFourCharactersAreHandedOver() {
         assertEquals("word ".repeat(40).takeLast(64), seam("word ".repeat(40), "Call me")?.left)
     }
+
+    @Test
+    fun smartInsertionCapitalizesAfterLineSeparatorsListMarkersQuotedAndFullWidthStops() {
+        for (left in listOf(
+            "First line\u2028",
+            "First line\u2029",
+            "- ",
+            "1) ",
+            "He said \"hi!\" ",
+            "He said \u201Chi!\u201D ",
+            "(Done!) ",
+            "Whoa\uFF01",
+            "Really\uFF1F",
+        )) {
+            val payload = InsertionText.smartPayload(left, "bring the charger", left.length, left.length)
+            assertTrue("expected capitalized start after [$left], got [$payload]", payload.trimStart().startsWith("Bring"))
+        }
+        assertEquals(", and then ", InsertionText.smartPayload("Done. ", ", and then", 6, 6))
+        assertEquals("3 apples ", InsertionText.smartPayload("Done. ", "3 apples", 6, 6))
+        assertEquals("\"Bring it\" ", InsertionText.smartPayload("Done. ", "\"bring it\"", 6, 6))
+    }
+
+    @Test
+    fun smartInsertionOpensSentenceCapitalizesLowercaseAndKeepsRepeatedOpeningWord() {
+        val capitalized = InsertionText.smartPayloadPlan(
+            existing = "See you at five ",
+            inserted = "bring the charger",
+            selectionStart = 16,
+            selectionEnd = 16,
+            opensSentence = true,
+        )
+        assertEquals("Bring the charger ", capitalized.text)
+
+        val repeated = InsertionText.smartPayloadPlan(
+            existing = "See you on Monday",
+            inserted = "Monday is busy",
+            selectionStart = 17,
+            selectionEnd = 17,
+            opensSentence = true,
+        )
+        assertEquals(" Monday is busy ", repeated.text)
+
+        val commaLed = InsertionText.smartPayloadPlan(
+            existing = "See you at five ",
+            inserted = ", and bring it",
+            selectionStart = 16,
+            selectionEnd = 16,
+            opensSentence = true,
+        )
+        assertEquals(", and bring it ", commaLed.text)
+    }
 }

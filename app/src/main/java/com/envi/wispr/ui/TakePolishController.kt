@@ -9,6 +9,7 @@ import com.envi.wispr.cleanup.LanguageDetector
 import com.envi.wispr.cleanup.deterministicText
 import com.envi.wispr.cleanup.finalizeCasualFallback
 import com.envi.wispr.cleanup.restoreVocabularySafely
+import com.envi.wispr.polish.LocalPolishModel
 import com.envi.wispr.polish.PolishContext
 import com.envi.wispr.polish.PolishEngineLabels
 import com.envi.wispr.polish.PolishFallback
@@ -390,6 +391,10 @@ internal class TakePolishController(
                     outcome.languageCode,
                     outcome.spokenFinalFullStop,
                 )
+                val localPolicy = takePreferences.policy as? PolishPolicy.LocalS1
+                val modelDroppedPeriod = outcome.reason == PolishReason.POLISHED &&
+                    localPolicy?.model == LocalPolishModel.S1_MINI &&
+                    localPolicy.control.styling.dropsFinalPeriod
                 PreparedText.Polished(
                     ended,
                     outcome.engine,
@@ -400,7 +405,14 @@ internal class TakePolishController(
                     outcome.processing, outcome.requestId,
                     outcome.diagnostics, localWaitMs,
                     languageCode = outcome.languageCode,
-                    casual = CasualDelivery.between(restored, ended, casualMode),
+                    casual = CasualDelivery.resolve(
+                        before = restored,
+                        after = ended,
+                        casualMode = casualMode,
+                        modelAlreadyDropsFinalPeriod = modelDroppedPeriod,
+                        spokenFinalFullStop = outcome.spokenFinalFullStop,
+                        languageCode = outcome.languageCode,
+                    ),
                 )
             }
         }
@@ -463,9 +475,9 @@ internal class TakePolishController(
                     ?: checkNotNull(expansion.restore(expansion.masked))
                 val spacing = snippetWordSpacing(transcript(), languageDetector)
                 when (prepared) {
-                    is PreparedText.Polished -> if (restored != null) prepared.copy(text = value, snippetWordSpacing = spacing)
+                    is PreparedText.Polished -> if (restored != null) prepared.copy(text = value, snippetWordSpacing = spacing, casual = null)
                         else PreparedText.Fallback(value, PolishReason.OUTPUT_REJECTED, prepared.context, prepared.waitMs, spacing)
-                    is PreparedText.Fallback -> prepared.copy(text = value, snippetWordSpacing = spacing)
+                    is PreparedText.Fallback -> prepared.copy(text = value, snippetWordSpacing = spacing, casual = null)
                 }
             }
             withContext(mainDispatcher) {

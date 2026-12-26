@@ -6,6 +6,7 @@ import com.envi.wispr.text.UnspacedWriting
 internal object InsertionText {
     private const val CONTEXT_LIMIT = 64
     private const val SENTENCE_GOES_ON = ",;:-\u2013\u2014"
+    private const val SENTENCE_OPENERS = "\"'([{\u201C\u2018"
 
     data class SmartPayloadPlan(
         val text: String,
@@ -50,6 +51,7 @@ internal object InsertionText {
         inserted: String,
         selectionStart: Int,
         selectionEnd: Int,
+        opensSentence: Boolean = false,
     ): SmartPayloadPlan {
         if (inserted.isBlank()) return SmartPayloadPlan(inserted, false)
         if (selectionStart !in 0..existing.length ||
@@ -65,9 +67,9 @@ internal object InsertionText {
         // A caret inside an existing word is ambiguous. Preserve the dictated text exactly.
         if (start == end && insideWord(left, right)) return SmartPayloadPlan(inserted, false)
 
-        var payload = removeDuplicateSeamWord(inserted, left, fromStart = true)
+        var payload = if (opensSentence) inserted else removeDuplicateSeamWord(inserted, left, fromStart = true)
         payload = removeDuplicateSeamWord(payload, right, fromStart = false)
-        payload = capitalizeAtSentenceStart(payload, left)
+        payload = capitalizeAtSentenceStart(payload, left, opensSentence)
 
         val first = payload.firstOrNull()
         val leftLast = left.lastOrNull()
@@ -116,14 +118,25 @@ internal object InsertionText {
         return betweenWordCharacters || afterWordJoiner || beforeWordJoiner
     }
 
-    private fun capitalizeAtSentenceStart(value: String, left: String): String {
-        val trimmedLeft = left.trimEnd()
-        val sentenceStart = left.lastOrNull()?.let { it in "\n\r" } == true ||
-            trimmedLeft.isEmpty() || trimmedLeft.last() in ".!?"
+    private fun capitalizeAtSentenceStart(
+        value: String,
+        left: String,
+        opensSentence: Boolean = false,
+    ): String {
+        val sentenceStart = opensSentence ||
+            SentenceStart.isAt(left, left.length) ||
+            endsWithSentenceStop(left)
         if (!sentenceStart) return value
-        val index = value.indexOfFirst(Char::isLetter)
-        if (index < 0 || value[index].isUpperCase()) return value
-        return value.replaceRange(index, index + 1, value[index].uppercase())
+        val index = value.indexOfFirst { !it.isWhitespace() && it !in SENTENCE_OPENERS }
+        if (index < 0 || !value[index].isLetter() || value[index].isUpperCase()) return value
+        val upper = value[index].uppercase()
+        if (upper == value[index].toString()) return value
+        return value.replaceRange(index, index + 1, upper)
+    }
+
+    private fun endsWithSentenceStop(left: String): Boolean {
+        val trimmed = left.trimEnd { it == ' ' || it == '\t' || it in "\"')]\u201D\u2019" }
+        return trimmed.lastOrNull()?.let { it in ".!?\uFF01\uFF1F\u3002\u0964" } == true
     }
 
     private fun removeDuplicateSeamWord(value: String, context: String, fromStart: Boolean): String {

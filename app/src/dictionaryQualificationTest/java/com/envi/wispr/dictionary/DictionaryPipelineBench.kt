@@ -41,7 +41,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * #574 Phase B receipt (B1/B3) without a microphone: one take replayed with the real engines. At take start the polish
+ * Harness Contract (#574 Phase B receipt B1/B3): opt-in replay benchmark without a microphone, running one take with the real engines. At take start the polish
  * service is bound and warmed (as a take does) and, in the warm arm, the later-use checker warm-up starts. After the
  * simulated speech, the real speech service transcribes the staged clip, the real polish runs on the chosen route, the
  * learned-word matcher proposes on the prepared text, and the shipped checker decides with its 800 ms deadline.

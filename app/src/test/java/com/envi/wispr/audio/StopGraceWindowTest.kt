@@ -5,7 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Behaviour of the stop grace window (#419), on a fake clock: the values, not the wiring. */
+/** Product Outcome (fake clock): behaviour of the stop grace window (#419): arming, deadline expiry, and permanent cancel, not the wiring. */
 class StopGraceWindowTest {
 
     @Test

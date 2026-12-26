@@ -9,6 +9,10 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
+/**
+ * Product Outcome & Observability Contract: maps AIDL terminal codes fail-closed, races CaptureEndingClaim,
+ * pins distinct log labels, and guards AudioCaptureService constant parity (Drift Guard).
+ */
 class CaptureEndingTest {
 
     @Test

@@ -8,7 +8,7 @@ import javax.xml.parsers.DocumentBuilderFactory
 import org.w3c.dom.Element
 
 /**
- * The fast eye's XML is what the harness parses (#181). Every attribute carries a NON-DEFAULT value
+ * Harness Contract: the fast eye's XML is what the harness parses (#181). Every attribute carries a NON-DEFAULT value
  * here, so omitting any one of them changes the parsed document and turns a row red; a fixture of
  * defaults would parse identically with the attribute gone (review round 1).
  */

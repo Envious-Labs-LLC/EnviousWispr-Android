@@ -3,6 +3,10 @@ package com.envi.wispr.models
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
+/**
+ * Product Outcome: maps model download, verification, repair, removal, Wi-Fi wait, pause, and stale
+ * installed states to user-facing labels, actions, and health.
+ */
 class ModelDeliveryUiTest {
     @Test fun runningWorkShowsProgressAndPause() {
         val state = modelUiState(false, "RUNNING", "DOWNLOADING", 50L, 100L)

@@ -7,8 +7,9 @@ import org.junit.Test
 import java.io.File
 
 /**
- * #589: Gmail stores the dictation's trailing space as U+00A0. The insertion judge folds it; the edit watch compared raw
- * text and gave up on the first edit (`before_text_mismatch beforeChars=46 knownChars=46`, S26 build 342).
+ * Product Outcome & Drift Guard (#589): Gmail stores the dictation's trailing space as U+00A0. The insertion judge folds it; the edit watch compared raw
+ * text and gave up on the first edit (`before_text_mismatch beforeChars=46 knownChars=46`, S26 build 342). Covers pure
+ * space folding and no-op detection alongside source-text checks on `DictionaryEditWatch.kt`.
  */
 class EditWatchSpacesTest {
     private val watch = File("src/main/java/com/envi/wispr/paste/DictionaryEditWatch.kt").readText()

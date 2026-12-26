@@ -15,6 +15,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
+/**
+ * Product Outcome: verifies clipboard owner-token and fingerprint integrity across plain/rich clips,
+ * URI/Intent items, collision-safe extras framing, and live Android ClipboardManager round-trips.
+ */
 @RunWith(AndroidJUnit4::class)
 class ClipboardFingerprintDeviceTest {
     @Test

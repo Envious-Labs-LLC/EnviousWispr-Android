@@ -15,7 +15,7 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 
 /**
- * `BackgroundCloser` (#306): with PROCESS, close runs off the caller. Injected executors may run inline; rejection
+ * Product Outcome (`BackgroundCloser`, #306): with PROCESS, close runs off the caller. Injected executors may run inline; rejection
  * uses a daemon thread if it starts. A resource close that throws an `Exception` is caught; VM errors propagate.
  * Every wait is a bounded latch or join.
  */

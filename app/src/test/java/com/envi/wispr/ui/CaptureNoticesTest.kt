@@ -4,7 +4,7 @@ import com.envi.wispr.audio.AudioCaptureService
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
-/** When these fail, the user reads a generic error instead of "connect one". */
+/** Product Outcome: maps capture start-failure codes to user-facing notices so missing-microphone and earbud errors stay actionable. */
 class CaptureNoticesTest {
 
     @Test

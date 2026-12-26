@@ -8,9 +8,9 @@ import org.junit.Test
 import java.io.File
 
 /**
- * The "Added to dictionary" pill's phases and timings, matched to the Mac's learned-word pill (founder
- * 2026-12-07). When it fails, the pill offers Undo when it should not, hides a result, or its countdown
- * line jumps.
+ * Product Outcome & Drift Guard: the "Added to dictionary" pill's phases and timings, matched to the Mac's learned-word pill (founder
+ * 2026-12-07), plus a source-text guard on `PasteAccessibilityService.kt` Undo write ordering. When it fails, the pill
+ * offers Undo when it should not, hides a result, or its countdown line jumps.
  */
 class LearnedPillTest {
     @Test fun `only the offer has live controls and a countdown`() {

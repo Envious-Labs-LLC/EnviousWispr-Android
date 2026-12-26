@@ -4,6 +4,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+/**
+ * Product Outcome: verifies export-limit refusal, transfer/Mac-backup round-trips with adversarial
+ * characters, and fail-closed rejection of malformed or oversized imports.
+ */
 class VocabularyCoreTest {
     @Test fun exportRefusesToSilentlyTruncateAnOversizedLibrary() {
         val result = runCatching {

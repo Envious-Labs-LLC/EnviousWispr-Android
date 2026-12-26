@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
+/** Product Outcome: records only trailing full stops removed by casual mode so history and insertion know what changed. */
 class CasualDeliveryTest {
     @Test fun onlyAFullStopCasualModeRemovedIsRemembered() {
         assertEquals(CasualDelivery('.'), CasualDelivery.between("See you at five.", "See you at five", casualMode = true))

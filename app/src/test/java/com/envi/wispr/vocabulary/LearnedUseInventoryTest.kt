@@ -5,7 +5,7 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 /**
- * #594: a judged fix whose corrected side is a My Words spelling is learned, like the macOS learned alias. One
+ * Product Outcome (#594): a judged fix whose corrected side is a My Words spelling is learned, like the macOS learned alias. One
  * invariant ties a learned pair to My Words: its replacement is text My Words leaves exactly as it is.
  */
 class LearnedUseInventoryTest {

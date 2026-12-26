@@ -8,7 +8,10 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** How people fix a dictated word on a phone: the fix is found whatever else they type around it. */
+/**
+ * Product Outcome: how people fix a dictated word on a phone: verifies `FinishedEditCandidate` and
+ * `trackRegion` find word fixes across letter retypes, cursor edits, multi-fix messages, and deletions.
+ */
 class PhoneFixCandidateTest {
     private val dictated = "I use Visprize to do UAT. "
     private val insertion = ObservedInsertion(dictated, 0, dictated.length)

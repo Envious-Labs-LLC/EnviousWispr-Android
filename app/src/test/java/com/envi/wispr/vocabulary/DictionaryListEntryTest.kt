@@ -6,7 +6,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Unit tests for the one Dictionary list: learned words fold into the user's words, as on macOS. */
+/** Product Outcome: unit tests for the unified Dictionary list: learned words fold into the user's words, skip dismissed rows, and search by heard form. */
 class DictionaryListEntryTest {
     private fun term(id: Long, spelling: String, vararg aliases: String) =
         CustomTermRecord(id, CustomTerm(spelling, aliases.toList()), 0L, 0L)

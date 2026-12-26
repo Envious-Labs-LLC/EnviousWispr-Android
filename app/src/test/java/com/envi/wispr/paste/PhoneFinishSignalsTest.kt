@@ -7,9 +7,9 @@ import org.junit.Test
 import java.io.File
 
 /**
- * S26 build 360: a Gboard suggestion fix in WhatsApp, sent 3 s later, was never learned: the watch finished a fix only
- * after two caret moves away from it, which phone users almost never make. A fix now finishes the way people leave it
- * on a phone: Send, the next dictation, the caret leaving it, a pause, leaving the field, or the deadline.
+ * Drift Guard (S26 build 360): source-level wiring across `DictionaryEditWatch`, `PasteAccessibilityService`,
+ * `DictionaryJudgeClient`, `DictionaryEditService`, and `IDictionaryEngine.aidl` (plus `judgeAccepts` thresholds)
+ * ensuring a word fix finishes on Send, next dictation, caret leave, pause, field leave, or deadline.
  */
 class PhoneFinishSignalsTest {
     private val watch = File("src/main/java/com/envi/wispr/paste/DictionaryEditWatch.kt").readText()

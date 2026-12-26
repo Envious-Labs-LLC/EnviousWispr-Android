@@ -10,7 +10,7 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 /**
- * #329: the take's outcome record, driven alone. Each call stamps its facts, advances the journal where the owner did,
+ * Observability Contract (#329): the take's outcome record, driven alone. Each call stamps its facts, advances the journal where the owner did,
  * and writes the breadcrumb the owner wrote, with fakes for the three sinks. Names the mutation each row turns red on.
  */
 class TakeOutcomeRecorderTest {

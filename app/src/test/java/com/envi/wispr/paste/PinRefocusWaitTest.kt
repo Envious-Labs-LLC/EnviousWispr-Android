@@ -5,7 +5,11 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** #589: Telegram gives input focus back to the same box ~70 ms after the side button's start window opens. */
+/**
+ * Drift Guard & Product Outcome (#589): Telegram gives input focus back to the same box ~70 ms after the side
+ * button's start window opens. Tests pure refocus/window decision functions alongside source-text guards on
+ * `EditorTargetTracker`, `PasteAccessibilityService`, and `AccessibilityInsertionRunner`.
+ */
 class PinRefocusWaitTest {
     private val tracker = PasteSources.tracker
 

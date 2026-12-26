@@ -10,18 +10,24 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -216,65 +222,97 @@ class QuickAddWordActivity : ComponentActivity() {
                     null
                 }
 
-                AlertDialog(
-                    onDismissRequest = { if (!uiState.saving) finish() },
-                    title = { Text("Add to Your Words") },
-                    text = {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text(
-                                "EnviousWispr will prefer this spelling when you dictate.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            OutlinedTextField(
-                                value = uiState.spelling,
-                                onValueChange = viewModel::onSpellingChange,
-                                modifier = Modifier.fillMaxWidth(),
-                                label = { Text("Preferred spelling") },
-                                singleLine = true,
-                                enabled = !uiState.saving,
-                                isError = displayError != null,
-                            )
-                            if (exactMatch) {
-                                Text(
-                                    "Already saved in Your Words.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                            } else if (relatedMatches.isNotEmpty()) {
-                                Text(
-                                    "Similar saved words: ${relatedMatches.joinToString(", ") { it.spelling }}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            displayError?.let {
-                                Text(
-                                    it,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.error,
-                                )
-                            }
-                        }
-                    },
-                    dismissButton = {
-                        TextButton(onClick = { finish() }, enabled = !uiState.saving) {
-                            Text("Cancel")
-                        }
-                    },
-                    confirmButton = {
-                        Button(
-                            colors = brandButtonColors(),
-                            enabled = !uiState.saving &&
-                                !exactMatch &&
-                                normalization is QuickAddWordPolicy.Normalization.Valid,
-                            onClick = viewModel::save,
-                        ) {
-                            Text(if (uiState.saving) "Adding..." else "Add")
-                        }
-                    },
+                QuickAddWordDialog(
+                    spelling = uiState.spelling,
+                    saving = uiState.saving,
+                    exactMatch = exactMatch,
+                    relatedMatches = relatedMatches,
+                    displayError = displayError,
+                    canSave = !uiState.saving &&
+                        !exactMatch &&
+                        normalization is QuickAddWordPolicy.Normalization.Valid,
+                    onSpellingChange = viewModel::onSpellingChange,
+                    onSave = viewModel::save,
+                    onDismiss = { if (!uiState.saving) finish() },
                 )
             }
         }
     }
+}
+
+@Composable
+internal fun QuickAddWordDialog(
+    spelling: String,
+    saving: Boolean,
+    exactMatch: Boolean,
+    relatedMatches: List<CustomTerm>,
+    displayError: String?,
+    canSave: Boolean,
+    onSpellingChange: (String) -> Unit,
+    onSave: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Add to Your Words") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    "EnviousWispr will prefer this spelling when you dictate.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = spelling,
+                    onValueChange = onSpellingChange,
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Preferred spelling") },
+                    singleLine = true,
+                    enabled = !saving,
+                    isError = displayError != null,
+                    supportingText = displayError?.let { message ->
+                        {
+                            Text(
+                                message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                            )
+                        }
+                    },
+                )
+                if (exactMatch) {
+                    Text(
+                        "Already saved in Your Words.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                } else if (relatedMatches.isNotEmpty()) {
+                    Text(
+                        "Similar saved words: ${relatedMatches.joinToString(", ") { it.spelling }}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !saving) {
+                Text("Cancel")
+            }
+        },
+        confirmButton = {
+            Button(
+                colors = brandButtonColors(),
+                enabled = canSave,
+                onClick = onSave,
+            ) {
+                Text(if (saving) "Adding..." else "Add")
+            }
+        },
+    )
 }

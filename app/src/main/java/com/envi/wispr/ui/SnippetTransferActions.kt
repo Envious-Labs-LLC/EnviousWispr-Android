@@ -7,11 +7,19 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
@@ -293,6 +301,7 @@ internal suspend fun writeSnippetExport(
     return SnippetExportOutcome.Failed(requireNotNull(failureMessage))
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SnippetTransferActions(
     current: SnippetLibrary,
@@ -344,38 +353,67 @@ internal fun SnippetTransferActions(
         }
     }
 
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedButton(enabled = !busy, onClick = { transferViewModel.startImport() }) { Text("Import") }
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        OutlinedButton(
+            enabled = !busy,
+            modifier = Modifier.heightIn(min = 48.dp),
+            onClick = { transferViewModel.startImport() },
+        ) { Text("Import") }
         OutlinedButton(
             enabled = !busy && current.snippets.isNotEmpty(),
+            modifier = Modifier.heightIn(min = 48.dp),
             onClick = { transferViewModel.prepareExport(current) },
         ) { Text("Export") }
     }
-    if (transferViewModel.notice.isNotEmpty()) Text(transferViewModel.notice, style = MaterialTheme.typography.bodySmall)
+    if (transferViewModel.notice.isNotEmpty()) {
+        Text(
+            transferViewModel.notice,
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        )
+    }
     if (transferViewModel.importing) AlertDialog(
         onDismissRequest = { if (!busy) transferViewModel.dismissImport() },
         title = { Text("Import snippets") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(enabled = !busy, onClick = { readFile.launch(arrayOf("*/*")) }) { Text("Open a file") }
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    enabled = !busy,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    onClick = { readFile.launch(arrayOf("*/*")) },
+                ) { Text("Open a file") }
                 OutlinedTextField(
                     transferViewModel.pasted,
                     { transferViewModel.updatePasted(it) },
+                    modifier = Modifier.fillMaxWidth(),
                     label = { Text("Paste a list, CSV or exported JSON") },
                     minLines = 2,
                     maxLines = 5,
                 )
-                Row {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth().selectableGroup(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     SnippetFormat.entries.filter { it != SnippetFormat.JSON }.forEach { kind ->
-                        TextButton(onClick = { transferViewModel.selectFormat(kind) }) {
-                            val label = when (kind) {
-                                SnippetFormat.AUTO -> "Auto"
-                                SnippetFormat.LIST -> "List"
-                                SnippetFormat.CSV -> "CSV"
-                                SnippetFormat.JSON -> "JSON"
-                            }
-                            Text(if (transferViewModel.format == kind) "✓ $label" else label)
+                        val label = when (kind) {
+                            SnippetFormat.AUTO -> "Auto"
+                            SnippetFormat.LIST -> "List"
+                            SnippetFormat.CSV -> "CSV"
+                            SnippetFormat.JSON -> "JSON"
                         }
+                        FilterChip(
+                            selected = transferViewModel.format == kind,
+                            enabled = !busy,
+                            onClick = { transferViewModel.selectFormat(kind) },
+                            label = { Text(label) },
+                        )
                     }
                 }
             }
@@ -394,7 +432,7 @@ internal fun SnippetTransferActions(
             onDismissRequest = { if (!busy) transferViewModel.dismissReview() },
             title = { Text("Review snippets") },
             text = {
-                LazyColumn(Modifier.heightIn(max = 400.dp)) {
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 400.dp)) {
                     batch.ambiguousInput?.let { input ->
                         item {
                             val next = if (batch.readAs == SnippetFormat.LIST) SnippetFormat.CSV else SnippetFormat.LIST
@@ -407,12 +445,30 @@ internal fun SnippetTransferActions(
                     }
                     if (batch.skippedLines > 0) item { Text("Skipped rows: " + batch.skippedLines) }
                     items(batch.candidates, key = { it.id }) { row ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        val isChecked = row.id in selected
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .toggleable(
+                                    value = isChecked,
+                                    enabled = !busy,
+                                    role = Role.Checkbox,
+                                    onValueChange = { checked -> transferViewModel.toggleSelection(row.id, checked) },
+                                )
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
                             Checkbox(
-                                row.id in selected,
-                                { checked -> transferViewModel.toggleSelection(row.id, checked) },
+                                checked = isChecked,
+                                onCheckedChange = null,
+                                enabled = !busy,
                             )
-                            Column {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
                                 Text(row.trigger, style = MaterialTheme.typography.titleSmall)
                                 Text(row.expansion, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 if (SnippetFillIns.needsClipboard(row.expansion)) Text("Clipboard fill-in unavailable on Android.")

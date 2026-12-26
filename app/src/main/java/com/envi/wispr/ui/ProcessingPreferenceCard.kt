@@ -5,6 +5,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.semantics.contentDescription
@@ -32,7 +33,7 @@ internal fun ProcessingPreferenceCard(
     modelReady: Boolean = true,
     inline: Boolean = false,
 ) {
-    var open by remember { mutableStateOf(false) }
+    var open by rememberSaveable { mutableStateOf(false) }
     DisposableEffect(Unit) { onDispose { onCloseChecks() } }
     val order = (preference.customOrder ?: BackendOrder.DEFAULT).backends
     val available = order.filter { modelReady && it in implemented && it in qualified }
@@ -46,7 +47,7 @@ internal fun ProcessingPreferenceCard(
                 modifier = Modifier.semantics { contentDescription = "Use Custom order" })
         }
         if (inline && preference.automatic) {
-            var showOptions by remember { mutableStateOf(false) }
+            var showOptions by rememberSaveable { mutableStateOf(false) }
             TextButton(onClick = { showOptions = !showOptions }) {
                 Text(if (showOptions) "Hide processing options" else "Check processing options")
             }

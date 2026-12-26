@@ -10,16 +10,20 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.envi.wispr.BuildConfig
 import com.envi.wispr.debug.DeveloperLogs
 import com.envi.wispr.debug.DeveloperSwitches
@@ -42,9 +46,9 @@ internal fun DeveloperPage() {
     val context = LocalContext.current
     val switches = remember { DeveloperSwitches.of(context) }
     val logs = remember { DeveloperLogs.of(context) }
-    val state by switches.state.collectAsState()
+    val state by switches.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
-    var message by remember { mutableStateOf<String?>(null) }
+    var message by rememberSaveable { mutableStateOf<String?>(null) }
     var logBytes by remember { mutableStateOf(0L) }
     LaunchedEffect(state) { logBytes = withContext(Dispatchers.IO) { logs.liveLogBytes() } }
 
@@ -113,7 +117,13 @@ internal fun DeveloperPage() {
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                message?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+                message?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                }
             }
         }
         if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) NoticePreviewGroup()
@@ -127,7 +137,7 @@ internal fun NoticePreviewGroup(
     // supply its own answer without a bound service (Codex round 12).
     preview: () -> com.envi.wispr.paste.NoticePreview = PasteAccessibilityService::previewDictionaryNotice,
 ) {
-    var result by remember { mutableStateOf<String?>(null) }
+    var result by rememberSaveable { mutableStateOf<String?>(null) }
     SettingsGroup("Preview notices") {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(
@@ -138,7 +148,13 @@ internal fun NoticePreviewGroup(
             FilledTonalButton(onClick = { result = preview().message }) {
                 Text("Added to Dictionary")
             }
-            result?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+            result?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            }
         }
     }
 }

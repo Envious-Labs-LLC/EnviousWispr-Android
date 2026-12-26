@@ -9,14 +9,17 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.envi.wispr.snippets.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SnippetsPage() {
     val store = LocalContext.current.applicationContext.snippetStore
@@ -58,13 +61,52 @@ internal fun SnippetsPage() {
         }
         if (current != null) {
             item {
-                OutlinedButton(onClick = { keywordOpen = true }) { Text("Command word: " + current.keyword) }
+                OutlinedButton(
+                    onClick = { keywordOpen = true },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text("Command word: " + current.keyword) }
             }
             item {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = query, onValueChange = { query = it }, label = { Text("Search snippets") },
-                        singleLine = true, modifier = Modifier.weight(1f))
-                    Button(onClick = { editId = "" }) { Text("Add") }
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val density = LocalDensity.current
+                    val estimatedAddWidth = 80.dp * density.fontScale
+                    val stackSearch = density.fontScale >= 1.35f || maxWidth - estimatedAddWidth - 8.dp < 160.dp
+                    if (stackSearch) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedTextField(
+                                value = query,
+                                onValueChange = { query = it },
+                                label = { Text("Search snippets") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Button(
+                                onClick = { editId = "" },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) { Text("Add") }
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            OutlinedTextField(
+                                value = query,
+                                onValueChange = { query = it },
+                                label = { Text("Search snippets") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Button(
+                                onClick = { editId = "" },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) { Text("Add") }
+                        }
+                    }
                 }
             }
             item { SnippetTransferActions(current, showError = { error = it }) }
@@ -76,8 +118,16 @@ internal fun SnippetsPage() {
             items(visible, key = { it.id }) { row ->
                 OutlinedCard(modifier = Modifier.fillMaxWidth().clickable { editId = row.id }) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                            Text(row.trigger, style = MaterialTheme.typography.titleMedium)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                row.trigger,
+                                style = MaterialTheme.typography.titleMedium,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
                             if (row.isUneditedExample()) Text("Example", style = MaterialTheme.typography.labelSmall)
                         }
                         Text(row.expansion, maxLines = 3, overflow = TextOverflow.Ellipsis)
@@ -89,7 +139,17 @@ internal fun SnippetsPage() {
     if (keywordOpen && current != null) {
         var word by rememberSaveable { mutableStateOf(current.keyword) }
         AlertDialog(onDismissRequest = { keywordOpen = false }, title = { Text("Command word") },
-            text = { OutlinedTextField(word, { word = it }, label = { Text("One spoken word") }, singleLine = true) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    OutlinedTextField(
+                        word,
+                        { word = it },
+                        label = { Text("One spoken word") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
             confirmButton = { TextButton(onClick = { write({ it.withKeyword(word) }) { keywordOpen = false } }) { Text("Save") } },
             dismissButton = { TextButton(onClick = { keywordOpen = false }) { Text("Cancel") } })
     }
@@ -110,11 +170,34 @@ internal fun SnippetsPage() {
             AlertDialog(onDismissRequest = { editId = null }, title = { Text(if (initial == null) "Add snippet" else "Edit snippet") },
                 text = {
                     Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(trigger, { trigger = it }, singleLine = true, label = { Text("Spoken trigger") })
-                        OutlinedTextField(expansion, { expansion = it }, label = { Text("Text to insert") }, minLines = 3, maxLines = 7)
-                        Row {
-                            TextButton(onClick = { expansion += "{{date}}" }) { Text("Today's date") }
-                            TextButton(onClick = { expansion += "{{time}}" }) { Text("Time now") }
+                        OutlinedTextField(
+                            trigger,
+                            { trigger = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            label = { Text("Spoken trigger") },
+                        )
+                        OutlinedTextField(
+                            expansion,
+                            { expansion = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("Text to insert") },
+                            minLines = 3,
+                            maxLines = 7,
+                        )
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            TextButton(
+                                onClick = { expansion += "{{date}}" },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) { Text("Today's date") }
+                            TextButton(
+                                onClick = { expansion += "{{time}}" },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) { Text("Time now") }
                         }
                         if (SnippetFillIns.needsClipboard(expansion)) {
                             Text("This snippet needs the previous clipboard. Android can't read it while you're dictating in another app.")

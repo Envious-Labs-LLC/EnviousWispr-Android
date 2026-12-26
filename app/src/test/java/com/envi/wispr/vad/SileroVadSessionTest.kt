@@ -1,11 +1,23 @@
 package com.envi.wispr.vad
 
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.FilterInputStream
+import java.io.IOException
+import java.io.InputStream
 import java.security.MessageDigest
 
+/**
+ * Product Outcome (#374, P2-5): protects shipped Silero VAD asset integrity, PCM decoding, call-deadline
+ * sizing, and single-pass asset verification so tampered/wrong-sized assets fail closed and valid assets
+ * verify in one read without blowing `:vad`'s 2,000 ms start bound.
+ */
 class SileroVadSessionTest {
 
     private val model = File("src/main/assets/${SileroVadSession.ASSET_NAME}")
@@ -89,5 +101,43 @@ class SileroVadSessionTest {
             SilenceVadService.CALL_DEADLINE_MS <=
                 (8 * SilenceStopDetector.BLOCK_SECONDS * 1000).toLong(),
         )
+    }
+
+    @Test
+    fun readVerifiedModelBytesOpensAssetOnceAndAcceptsShippedModel() {
+        val expected = model.readBytes()
+        var opens = 0
+        val verified = SileroVadSession.readVerifiedModelBytes {
+            opens++
+            ByteArrayInputStream(expected)
+        }
+        assertEquals("asset must be opened and verified in a single pass", 1, opens)
+        assertNotNull(verified)
+        assertArrayEquals(expected, verified)
+    }
+
+    @Test
+    fun readVerifiedModelBytesRejectsTruncatedOversizedCorruptedAndThrowingStreams() {
+        val expected = model.readBytes()
+
+        assertNull("truncated", SileroVadSession.readVerifiedModelBytes { ByteArrayInputStream(expected.copyOf(expected.size - 1)) })
+
+        var bytesRead = 0
+        val oversized = ByteArray(1_000_000)
+        System.arraycopy(expected, 0, oversized, 0, expected.size)
+        val countingStream = object : FilterInputStream(ByteArrayInputStream(oversized)) {
+            override fun read(): Int = super.read().also { if (it >= 0) bytesRead++ }
+            override fun read(b: ByteArray, off: Int, len: Int): Int = super.read(b, off, len).also { if (it > 0) bytesRead += it }
+        }
+        assertNull("oversized", SileroVadSession.readVerifiedModelBytes { countingStream })
+        assertTrue("must stop reading past EXPECTED_BYTES ($bytesRead)", bytesRead <= SileroVadSession.EXPECTED_BYTES + 1)
+
+        val corrupted = expected.copyOf().also { it[0] = (it[0].toInt() xor 0x01).toByte() }
+        assertNull("wrong hash", SileroVadSession.readVerifiedModelBytes { ByteArrayInputStream(corrupted) })
+
+        val failingStream = object : InputStream() {
+            override fun read(): Int = throw IOException("asset read error")
+        }
+        assertNull("io error", SileroVadSession.readVerifiedModelBytes { failingStream })
     }
 }

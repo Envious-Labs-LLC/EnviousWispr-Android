@@ -5,6 +5,7 @@ import com.envi.wispr.debug.DebugLogger
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
+import java.io.InputStream
 import java.nio.FloatBuffer
 import java.security.MessageDigest
 
@@ -106,11 +107,10 @@ internal class SileroVadSession private constructor(
          * unavailable for this take" and carries on recording.
          */
         fun open(assets: AssetManager, pauseSeconds: Float): SileroVadSession? {
-            if (!modelIsExactlyOurs(assets)) return null
+            val bytes = readVerifiedModelBytes { assets.open(ASSET_NAME) } ?: return null
 
             val environment = OrtEnvironment.getEnvironment()
             val session = runCatching {
-                val bytes = assets.open(ASSET_NAME).use { it.readBytes() }
                 OrtSession.SessionOptions().use { options ->
                     options.setIntraOpNumThreads(1)
                     environment.createSession(bytes, options)
@@ -123,36 +123,40 @@ internal class SileroVadSession private constructor(
         }
 
         /**
-         * Exact size and exact hash, then use; otherwise take the safe path. The same shape
-         * `S1ModelSelector.resolve` already uses for the development polish model.
+         * Reads and SHA-256 verifies the pinned model in a single pass over [openAsset] so `:vad` never opens
+         * or hashes the asset twice inside its start deadline.
          */
-        private fun modelIsExactlyOurs(assets: AssetManager): Boolean {
+        internal fun readVerifiedModelBytes(openAsset: () -> InputStream): ByteArray? {
+            val expected = EXPECTED_BYTES.toInt()
+            val bytes = ByteArray(expected)
             val digest = MessageDigest.getInstance("SHA-256")
-            var total = 0L
+            var total = 0
             val outcome = runCatching {
-                assets.open(ASSET_NAME).buffered().use { input ->
-                    val buffer = ByteArray(64 * 1024)
-                    while (true) {
-                        val count = input.read(buffer)
+                openAsset().use { input ->
+                    while (total < expected) {
+                        val count = input.read(bytes, total, expected - total)
                         if (count < 0) break
-                        digest.update(buffer, 0, count)
+                        digest.update(bytes, total, count)
                         total += count
+                    }
+                    if (total == expected && input.read() >= 0) {
+                        total++ // Refuse oversized assets without buffering past the pinned byte count.
                     }
                 }
                 digest.digest().joinToString("") { "%02x".format(it) }
             }
             val hash = outcome.getOrElse {
                 DebugLogger.error(TAG, "Detector model could not be read", it)
-                return false
+                return null
             }
-            if (total != EXPECTED_BYTES || hash != EXPECTED_SHA256) {
+            if (total != expected || hash != EXPECTED_SHA256) {
                 DebugLogger.error(
                     TAG,
                     "Detector model is not the one we shipped: $total bytes, refusing to load it",
                 )
-                return false
+                return null
             }
-            return true
+            return bytes
         }
 
         /** Little-endian PCM16 to float. Returns how many samples were written. */

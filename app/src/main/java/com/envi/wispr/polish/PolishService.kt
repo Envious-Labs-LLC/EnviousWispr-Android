@@ -877,7 +877,17 @@ class PolishService : Service() {
                 modelStatus = "Ready on ${active.activeComputeUnit.uppercase()} in ${elapsed}ms (${modelDescriptor.displayName})"
                 // Major faults during the load (#465): a reload read back from flash shows here, not in the status line.
                 val faults = loaded.loadTiming?.majorFaults
-                DebugLogger.log(TAG, "${modelDescriptor.displayName} loaded: $result; $modelStatus; majorFaults=${faults ?: "unknown"}")
+                DebugLogger.log(
+                    TAG,
+                    formatS1LoadedLogLine(
+                        modelName = modelDescriptor.displayName,
+                        runtimeResult = result,
+                        modelStatus = modelStatus,
+                        candidates = loaded.requested.candidates.map { it.wire },
+                        failedComputeUnits = active.failedComputeUnits,
+                        majorFaults = faults,
+                    ),
+                )
             } catch (exception: Throwable) {
                 val active = activeRuntime
                 lastLoadObservation = requested to (active?.failedComputeUnits.orEmpty() to (active?.initializationFailed == true || exception is S1RuntimeReleaseException))

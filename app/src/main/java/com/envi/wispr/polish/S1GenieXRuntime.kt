@@ -2,6 +2,7 @@ package com.envi.wispr.polish
 
 import android.content.Context
 import android.system.Os
+import com.envi.wispr.debug.DebugLogger
 import com.geniex.sdk.GenieXSdk
 import com.geniex.sdk.LlmWrapper
 import com.geniex.sdk.bean.ChatMessage
@@ -66,8 +67,14 @@ internal class S1GenieXRuntime(private val context: Context) : S1Runtime {
             throw S1RuntimeInitializationException(error)
         }
 
-        val loaded = try { loadFirstS1Backend(computeUnits) { computeUnit ->
-            runBlocking {
+        val loaded = try {
+            loadFirstS1Backend(
+                units = computeUnits,
+                onFailed = { unit, failure ->
+                    DebugLogger.warn(TAG, "GenieX backend $unit failed: ${s1BackendFailureClassSummary(failure)}")
+                },
+            ) { computeUnit ->
+                runBlocking {
                     LlmWrapper.builder()
                         .llmCreateInput(
                             LlmCreateInput(
@@ -88,7 +95,8 @@ internal class S1GenieXRuntime(private val context: Context) : S1Runtime {
                         .build()
                         .getOrThrow()
                 }
-        } } catch (error: S1BackendLoadException) { failedComputeUnits = error.failedCodes; throw error }
+            }
+        } catch (error: S1BackendLoadException) { failedComputeUnits = error.failedCodes; throw error }
         llm = loaded.runtime; activeComputeUnit = loaded.backend; failedComputeUnits = loaded.failedCodes
         return "GenieX 0.4.0 llama.cpp on ${loaded.backend}"
     }
@@ -182,5 +190,9 @@ internal class S1GenieXRuntime(private val context: Context) : S1Runtime {
         })
         check(completed.await(10, TimeUnit.SECONDS)) { "GenieX initialization timed out" }
         failure.get()?.let { error(it) }
+    }
+
+    private companion object {
+        const val TAG = "S1GenieXRuntime"
     }
 }

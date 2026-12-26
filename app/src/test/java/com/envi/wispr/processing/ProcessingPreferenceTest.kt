@@ -16,12 +16,20 @@ class ProcessingPreferenceTest {
         ui.reverse()
         assertEquals(listOf(ProcessingBackend.CPU, ProcessingBackend.GPU, ProcessingBackend.NPU), snapshot.backends)
     }
-    @Test fun firstCustomOnCpuOnlyDoesNotPromoteAnUnseenGpuLater() {
+    @Test fun firstCustomOnCpuOnlyKeepsDefaultGpuFirstOrder() {
         val selected = ProcessingPreference.DEFAULT.custom(listOf(ProcessingBackend.CPU))
-        assertEquals(ProcessingBackend.CPU, selected.candidates(setOf(ProcessingBackend.CPU, ProcessingBackend.GPU), setOf(ProcessingBackend.CPU, ProcessingBackend.GPU)).first())
+        assertEquals(listOf(ProcessingBackend.GPU, ProcessingBackend.CPU, ProcessingBackend.NPU), selected.customOrder!!.backends)
+        assertEquals(
+            listOf(ProcessingBackend.GPU, ProcessingBackend.CPU),
+            selected.candidates(setOf(ProcessingBackend.CPU, ProcessingBackend.GPU), setOf(ProcessingBackend.CPU, ProcessingBackend.GPU)),
+        )
+        assertEquals(
+            listOf(ProcessingBackend.GPU, ProcessingBackend.CPU),
+            selected.candidates(setOf(ProcessingBackend.CPU, ProcessingBackend.GPU), emptySet()),
+        )
     }
     @Test fun autoAndCustomRoundTripKeepTheEarlierExplicitOrder() {
-        val chosen = ProcessingPreference.DEFAULT.custom(listOf(ProcessingBackend.CPU))
+        val chosen = ProcessingPreference(false, BackendOrder.of(listOf(ProcessingBackend.CPU, ProcessingBackend.GPU, ProcessingBackend.NPU)), 0)
         val automatic = ProcessingPreference.decode(chosen.copy(automatic = true).encode())
         assertEquals(listOf(ProcessingBackend.CPU, ProcessingBackend.GPU, ProcessingBackend.NPU), automatic.custom(emptyList()).customOrder!!.backends)
     }
@@ -35,16 +43,16 @@ class ProcessingPreferenceTest {
         assertEquals(listOf(ProcessingBackend.NPU, ProcessingBackend.CPU, ProcessingBackend.GPU), saved.move(ProcessingBackend.CPU, -1, setOf(ProcessingBackend.GPU, ProcessingBackend.CPU)).customOrder!!.backends)
     }
     @Test fun manualKeepsToProvenRoutesWhileItHasOne() {
-        val saved = ProcessingPreference.DEFAULT.custom(listOf(ProcessingBackend.CPU, ProcessingBackend.GPU))
+        val saved = ProcessingPreference(false, BackendOrder.of(listOf(ProcessingBackend.CPU, ProcessingBackend.GPU, ProcessingBackend.NPU)), 0)
         assertEquals(listOf(ProcessingBackend.GPU), saved.candidates(setOf(ProcessingBackend.GPU, ProcessingBackend.CPU), setOf(ProcessingBackend.GPU)))
     }
     @Test fun manualWithNoProvenRouteTriesItsOwnOrderButNeverAnUnsupportedRoute() {
-        val saved = ProcessingPreference.DEFAULT.custom(listOf(ProcessingBackend.NPU, ProcessingBackend.CPU, ProcessingBackend.GPU))
+        val saved = ProcessingPreference(false, BackendOrder.of(listOf(ProcessingBackend.NPU, ProcessingBackend.CPU, ProcessingBackend.GPU)), 0)
         assertEquals(listOf(ProcessingBackend.CPU, ProcessingBackend.GPU), saved.candidates(setOf(ProcessingBackend.GPU, ProcessingBackend.CPU), emptySet()))
         assertEquals(listOf(ProcessingBackend.CPU), saved.candidates(setOf(ProcessingBackend.CPU), setOf(ProcessingBackend.GPU)))
     }
     @Test fun retryIsExplicitAndKeepsOrder() {
-        val saved = ProcessingPreference.DEFAULT.custom(listOf(ProcessingBackend.CPU))
+        val saved = ProcessingPreference(false, BackendOrder.of(listOf(ProcessingBackend.CPU, ProcessingBackend.GPU, ProcessingBackend.NPU)), 0)
         assertEquals(saved.customOrder, saved.retry().customOrder)
         assertEquals(1L, saved.retry().retryRevision)
     }

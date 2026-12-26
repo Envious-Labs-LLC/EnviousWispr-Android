@@ -31,11 +31,37 @@ internal fun ProcessingPreferenceCard(
     onCloseChecks: () -> Unit = {},
     modelReady: Boolean = true,
     inline: Boolean = false,
+    failedBackends: Set<ProcessingBackend> = emptySet(),
+    failedAtRevision: Map<ProcessingBackend, Long> = emptyMap(),
+    attemptedFailedBackends: Set<ProcessingBackend> = emptySet(),
+    gpuEvidenceStamp: ProcessingEvidenceStamp? = null,
+    latestObservation: ProcessingObservation? = null,
+    runtimeNote: String? = null,
+    modelId: String = "s1-mini",
+    contextId: String? = null,
 ) {
     var open by remember { mutableStateOf(false) }
     DisposableEffect(Unit) { onDispose { onCloseChecks() } }
     val order = (preference.customOrder ?: BackendOrder.DEFAULT).backends
     val available = order.filter { modelReady && it in implemented && it in qualified }
+    val effectiveFailedAtRevision = if (failedAtRevision.isNotEmpty()) {
+        failedAtRevision
+    } else {
+        failedBackends.associateWith { preference.retryRevision }
+    }
+    val diagnostics = processingCardDiagnostics(
+        preference = preference,
+        implemented = implemented,
+        qualified = qualified,
+        failedAtRevision = effectiveFailedAtRevision,
+        attemptedFailedBackends = attemptedFailedBackends,
+        gpuEvidenceStamp = gpuEvidenceStamp,
+        latestObservation = latestObservation,
+        runtimeNote = runtimeNote,
+        modelReady = modelReady,
+        modelId = modelId,
+        contextId = contextId,
+    )
     val options: @Composable () -> Unit = options@{
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(selected = preference.automatic, enabled = enabled,
@@ -45,6 +71,15 @@ internal fun ProcessingPreferenceCard(
                 onClick = { onSave(preference.custom(available)) }, label = { Text("Custom order") },
                 modifier = Modifier.semantics { contentDescription = "Use Custom order" })
         }
+        WhyCpuDiagnosticsSection(
+            diagnostics = diagnostics,
+            checks = checks,
+            enabled = enabled,
+            modelReady = modelReady,
+            onRetry = onRetry?.let { retry -> { retry(preference.retry()) } },
+            onCheck = onCheck,
+            onSwitchToAutomatic = { onSave(preference.copy(automatic = true)) },
+        )
         if (inline && preference.automatic) {
             var showOptions by remember { mutableStateOf(false) }
             TextButton(onClick = { showOptions = !showOptions }) {
@@ -72,10 +107,13 @@ internal fun ProcessingPreferenceCard(
             Text("Other choices", style = MaterialTheme.typography.titleSmall)
             order.filter { !modelReady || it !in qualified || it !in implemented }.forEach { backend ->
                 val status = checks[backend]
+                val failedRevision = effectiveFailedAtRevision[backend]
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("${backend.label} (${backend.shortLabel})", style = MaterialTheme.typography.bodyMedium)
                         val message = when {
+                            backend !in implemented && backend == ProcessingBackend.GPU && diagnostics.gpuUnavailableReason != null ->
+                                diagnostics.gpuUnavailableReason
                             backend !in implemented -> "Not supported for this model in this version."
                             !modelReady -> "Download and verify the model first."
                             checks.containsKey(backend) && status == null -> "Checking on this device"
@@ -83,6 +121,12 @@ internal fun ProcessingPreferenceCard(
                             status == ProcessingCheckStatus.MODEL_MISSING -> "Download the model first."
                             status == ProcessingCheckStatus.EXPIRED -> "The check did not finish. Try again."
                             status != null -> "This option did not pass its model check."
+                            failedRevision != null && preference.retryRevision > failedRevision ->
+                                "Failed earlier. Will be tried again on your next dictation."
+                            failedRevision != null ->
+                                "Failed on an earlier dictation. Retry or check to try again."
+                            backend in attemptedFailedBackends ->
+                                "Failed on this version of Android. Tap Check ${backend.shortLabel} to try again."
                             else -> "Not checked on this phone yet."
                         }
                         Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -122,6 +166,9 @@ internal fun ProcessingPreferenceCard(
             }
             Text("Changes apply to your next dictation.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             latestResult?.takeIf { it.isNotBlank() }?.let { Text("Last result: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            if (diagnostics.whyCpuTitle != null && diagnostics.whyCpuDetail != null) {
+                Text("${diagnostics.whyCpuTitle}: ${diagnostics.whyCpuDetail}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             error?.let { ErrorLine(it) }
         }
     }
@@ -131,6 +178,63 @@ internal fun ProcessingPreferenceCard(
             Text("Choose where this model tries to run first.", style = MaterialTheme.typography.bodyMedium)
             options()
             Button(onClick = { open = false; onCloseChecks() }, modifier = Modifier.fillMaxWidth(), colors = com.envi.wispr.ui.theme.brandButtonColors()) { Text("Done") }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun WhyCpuDiagnosticsSection(
+    diagnostics: ProcessingCardDiagnostics,
+    checks: Map<ProcessingBackend, ProcessingCheckStatus?>,
+    enabled: Boolean,
+    modelReady: Boolean,
+    onRetry: (() -> Unit)?,
+    onCheck: ((ProcessingBackend) -> Unit)?,
+    onSwitchToAutomatic: () -> Unit,
+) {
+    val title = diagnostics.whyCpuTitle ?: return
+    val detail = diagnostics.whyCpuDetail ?: return
+    val target = diagnostics.sidelinedBackend
+    val checkingTarget = target != null && checks.containsKey(target) && checks[target] == null
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        border = brandCardBorder(),
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(title, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+            Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            val showPrimary = when (diagnostics.primaryAction) {
+                ProcessingRecoveryAction.RETRY_PREFERRED -> target != null && onRetry != null
+                ProcessingRecoveryAction.CHECK_PREFERRED -> target != null && onCheck != null
+                null -> false
+            }
+            if (showPrimary || diagnostics.offerSwitchToAutomatic) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    when (diagnostics.primaryAction) {
+                        ProcessingRecoveryAction.RETRY_PREFERRED -> if (target != null && onRetry != null) {
+                            OutlinedButton(enabled = enabled, onClick = onRetry) {
+                                Text("Retry ${target.shortLabel}")
+                            }
+                        }
+                        ProcessingRecoveryAction.CHECK_PREFERRED -> if (target != null && onCheck != null) {
+                            OutlinedButton(
+                                enabled = enabled && modelReady && !checkingTarget,
+                                onClick = { onCheck(target) },
+                            ) {
+                                Text(if (checkingTarget) "Checking ${target.shortLabel}..." else "Check ${target.shortLabel}")
+                            }
+                        }
+                        null -> Unit
+                    }
+                    if (diagnostics.offerSwitchToAutomatic) {
+                        TextButton(enabled = enabled, onClick = onSwitchToAutomatic) {
+                            Text("Switch to Automatic")
+                        }
+                    }
+                }
+            }
         }
     }
 }

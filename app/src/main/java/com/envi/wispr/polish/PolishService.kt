@@ -10,16 +10,18 @@ import com.envi.wispr.processing.ProcessingCheckResult
 import com.envi.wispr.processing.ProcessingCheckStatus
 import com.envi.wispr.processing.IProcessingCheckCallback
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.os.IBinder
 import android.os.SystemClock
+import androidx.annotation.VisibleForTesting
 import com.envi.wispr.cleanup.CleanupLanguage
 import com.envi.wispr.cleanup.CleanupLanguagePolicy
 import com.envi.wispr.cleanup.CleanupOptions
-import com.envi.wispr.cleanup.LanguageDetector
 import com.envi.wispr.cleanup.PolishPipeline
 import com.envi.wispr.cleanup.TextSafety
 import com.envi.wispr.debug.DebugLogger
+import com.envi.wispr.models.ModelDescriptor
 import com.envi.wispr.providers.AndroidKeystoreSecretStore
 import com.envi.wispr.providers.ProviderPolishClient
 import com.envi.wispr.providers.ProviderPolishRequest
@@ -29,9 +31,23 @@ import com.envi.wispr.providers.capabilities
 import com.envi.wispr.debug.TakeLog
 import java.io.Closeable
 import java.io.File
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+
+@VisibleForTesting
+internal class PolishServiceTestSeams(
+    val context: Context? = null,
+    val createRuntime: ((S1RuntimeKind, Context, ScheduledExecutorService) -> S1Runtime)? = null,
+    val resolveModel: ((ModelDescriptor) -> S1ModelSelection?)? = null,
+    val loadConfiguration: ((PolishPolicy.LocalS1) -> S1LoadConfiguration)? = null,
+    val runtimeKindFor: ((LocalPolishModel) -> S1RuntimeKind)? = null,
+    val onEndProcess: ((String) -> Unit)? = null,
+    val languageDetector: MlKitLanguageDetector? = null,
+)
 
 /**
  * The processing fact a local generation deadline reports (#559): the route that was running and what its load
@@ -113,6 +129,11 @@ class PolishService : Service() {
     // the active native runtime first so at most one heavy model stays resident.
     private var activeRuntimeKind: S1RuntimeKind? = null
     private var activeRuntime: S1Runtime? = null
+    @VisibleForTesting
+    internal var testSeams: PolishServiceTestSeams? = null
+
+    private fun runtimeKindFor(model: LocalPolishModel): S1RuntimeKind =
+        testSeams?.runtimeKindFor?.invoke(model) ?: S1RuntimeKind.runtimeKindFor(model)
 
     private fun runtimeFor(kind: S1RuntimeKind, model: LocalPolishModel): S1Runtime {
         val existing = activeRuntime
@@ -124,7 +145,8 @@ class PolishService : Service() {
                 activeRuntimeKind = null
             }
         }
-        val created = S1Runtime.create(kind, applicationContext, deadlineScheduler)
+        val created = testSeams?.createRuntime?.invoke(kind, testSeams?.context ?: applicationContext, deadlineScheduler)
+            ?: S1Runtime.create(kind, applicationContext, deadlineScheduler)
         activeRuntime = created
         activeRuntimeKind = kind
         selectedRuntime = kind
@@ -299,7 +321,7 @@ class PolishService : Service() {
         ) {
             val selected = runCatching { ProcessingBackend.fromWire(backend.orEmpty()) }.getOrNull() ?: return
             val model = LocalPolishModel.fromWireOrNull(modelWire) ?: return
-            val fallbackContextId = ProcessingEnvironment.s1ContextId(model.descriptor(), S1RuntimeKind.runtimeKindFor(model))
+            val fallbackContextId = ProcessingEnvironment.s1ContextId(model.descriptor(), runtimeKindFor(model))
             synchronized(loadLock) {
                 if (destroyed || poisoned.get()) {
                     callback?.onChecked(ProcessingCheckResult(operationId, selected, fallbackContextId, ProcessingCheckStatus.RUNTIME_FAILED))
@@ -505,7 +527,7 @@ class PolishService : Service() {
 
     private fun endProcess(why: String) {
         DebugLogger.warn(TAG, "Ending the polish engine process: $why")
-        android.os.Process.killProcess(android.os.Process.myPid())
+        testSeams?.onEndProcess?.invoke(why) ?: android.os.Process.killProcess(android.os.Process.myPid())
     }
 
     /**
@@ -514,9 +536,10 @@ class PolishService : Service() {
      */
     private fun localBudget(policy: PolishPolicy?): LocalPolishBudget {
         val shipped = if (policy is PolishPolicy.LocalS1) LocalPolishBudget.forModel(policy.model) else LocalPolishBudget.SHIPPED
-        val debuggable = applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
+        val ctx = testSeams?.context ?: this
+        val debuggable = ctx.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
         if (!debuggable) return shipped
-        val file = File(filesDir, "debug/polish-deadline-ms")
+        val file = File(ctx.filesDir, "debug/polish-deadline-ms")
         return LocalPolishBudget.fromOverride(runCatching { file.takeIf(File::isFile)?.readText() }.getOrNull(), shipped)
     }
 
@@ -528,9 +551,10 @@ class PolishService : Service() {
      * deadline override, and a value outside the bound is ignored.
      */
     private fun debugStall() {
-        val debuggable = applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
+        val ctx = testSeams?.context ?: this
+        val debuggable = ctx.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
         if (!debuggable) return
-        val file = File(filesDir, "debug/polish-stall-ms")
+        val file = File(ctx.filesDir, "debug/polish-stall-ms")
         val stallMs = runCatching { file.takeIf(File::isFile)?.readText()?.trim()?.toLong() }.getOrNull() ?: return
         if (stallMs < 1L || stallMs > LocalPolishBudget.MAX_OVERRIDE_MS) return
         DebugLogger.warn(TAG, "Debug stall of ${stallMs}ms before local generation")
@@ -546,9 +570,10 @@ class PolishService : Service() {
      * never reads it; bounded like [debugStall].
      */
     private fun debugLoadStall(loadStartedAtMs: Long) {
-        val debuggable = applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
+        val ctx = testSeams?.context ?: this
+        val debuggable = ctx.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
         if (!debuggable) return
-        val file = File(filesDir, "debug/polish-load-stall-ms")
+        val file = File(ctx.filesDir, "debug/polish-load-stall-ms")
         val stallMs = runCatching { file.takeIf(File::isFile)?.readText()?.trim()?.toLong() }.getOrNull() ?: return
         if (stallMs < 1L || stallMs > LocalPolishBudget.MAX_OVERRIDE_MS) return
         val remainingMs = stallMs - (SystemClock.elapsedRealtime() - loadStartedAtMs)
@@ -683,6 +708,7 @@ class PolishService : Service() {
         log.words("pipeline_result") { pipeline.text }
         val usage = if (policy is PolishPolicy.LocalS1) {
             val requested = checkNotNull(requestedLocal)
+            val stampCtx = testSeams?.context ?: this
             val observation = lastLoadObservation?.takeIf { it.first.contextId == requested.contextId && it.first.artifactStamp == requested.artifactStamp && it.first.preference == requested.preference }?.second
             val failures = (resident.loaded?.takeIf { resident.matches(requested) }?.failedBackendCodes ?: observation?.first).orEmpty().split(',').filter(String::isNotEmpty).toMutableSet()
             if (generationFailed && attemptedBackend != null) failures += attemptedBackend!!.wire
@@ -690,7 +716,7 @@ class PolishService : Service() {
                 attemptedBackend, requested.contextId, policy.processing, pipeline.usedModel,
                 failures.joinToString(","), observation?.second == true, modelId = policy.model.wire,
                 artifactStamp = requested.artifactStamp, artifactSha256 = installedS1Sha256(policy.model.descriptor()),
-                loadStamp = resident.loaded?.failureStamp ?: lastLoadStamp, generationStamp = if (attemptedBackend != null) ProcessingEvidenceStamp.now(this) else null, generationFailed = generationFailed,
+                loadStamp = resident.loaded?.failureStamp ?: lastLoadStamp, generationStamp = if (attemptedBackend != null) ProcessingEvidenceStamp.now(stampCtx) else null, generationFailed = generationFailed,
             )
         } else null
         return PolishOutcome(
@@ -709,8 +735,8 @@ class PolishService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        secrets = AndroidKeystoreSecretStore(this)
-        languageDetector = MlKitLanguageDetector(applicationContext)
+        secrets = AndroidKeystoreSecretStore(testSeams?.context ?: this)
+        languageDetector = testSeams?.languageDetector ?: MlKitLanguageDetector(applicationContext)
     }
 
     override fun onBind(intent: Intent?): IBinder = binder
@@ -799,7 +825,7 @@ class PolishService : Service() {
     private fun installedS1Sha256(
         model: com.envi.wispr.models.ModelDescriptor = com.envi.wispr.models.ModelManifest.s1,
     ): String {
-        val descriptor = S1ModelSelector.installedDescriptor(this, model) ?: model
+        val descriptor = S1ModelSelector.installedDescriptor(testSeams?.context ?: this, model) ?: model
         return if (descriptor.files.size == 1) {
             checkNotNull(descriptor.files.single().sha256)
         } else {
@@ -812,17 +838,18 @@ class PolishService : Service() {
         LocalPolishModel.EG1_MICRO -> EGOneNamedLanguagePromptBuilder.SYSTEM_PROMPT
     }
 
-    private fun configuration(policy: PolishPolicy.LocalS1) = S1ModelSelector.loadConfiguration(
-        com.envi.wispr.models.ModelStorage.root(this),
-        policy,
-        policy.model.descriptor(),
-        S1RuntimeKind.runtimeKindFor(policy.model),
-    )
+    private fun configuration(policy: PolishPolicy.LocalS1) =
+        testSeams?.loadConfiguration?.invoke(policy) ?: S1ModelSelector.loadConfiguration(
+            com.envi.wispr.models.ModelStorage.root(testSeams?.context ?: this),
+            policy,
+            policy.model.descriptor(),
+            runtimeKindFor(policy.model),
+        )
 
     private fun loadModel(policy: PolishPolicy.LocalS1) {
         if (destroyed || poisoned.get()) { finishWarm(); return }
         val modelDescriptor = policy.model.descriptor()
-        val runtimeKind = S1RuntimeKind.runtimeKindFor(policy.model)
+        val runtimeKind = runtimeKindFor(policy.model)
         val requested = try { configuration(policy) } catch (error: Exception) { finishWarm(); throw error }
         if (requested.artifactStamp.isNotEmpty() && resident.matches(requested)) {
             resident.ensure(requested) { error("Matching runtime must not reload") }
@@ -838,7 +865,8 @@ class PolishService : Service() {
             }
         }.getOrNull()
         try {
-            val selection = S1ModelSelector.resolve(this, modelDescriptor)
+            val resolveModel = testSeams?.resolveModel
+            val selection = if (resolveModel != null) resolveModel(modelDescriptor) else S1ModelSelector.resolve(this, modelDescriptor)
             if (selection == null) {
                 resident.clear(); activeRuntime?.close()
                 modelStatus = "${modelDescriptor.displayName} is not verified in app-private storage"
@@ -855,7 +883,7 @@ class PolishService : Service() {
                 val resolved = S1ModelSelector.resolvedConfiguration(requested, selection, runtimeKind)
                 val loaded = resident.ensure(resolved, failures = { activeRuntime?.failedComputeUnits.orEmpty().split(',').filter(String::isNotEmpty).map(ProcessingBackend::fromWire).toSet() }, failureStamp = { lastLoadStamp }, release = { activeRuntime?.close() }, loadTiming = { loadTiming }) { candidates ->
                     val runtime = runtimeFor(runtimeKind, policy.model)
-                    try { runtime.load(selection.file.path, candidates.map { it.wire }) } finally { lastLoadStamp = ProcessingEvidenceStamp.now(this) }
+                    try { runtime.load(selection.file.path, candidates.map { it.wire }) } finally { lastLoadStamp = ProcessingEvidenceStamp.now(testSeams?.context ?: this) }
                     val remainingWarmMs = (MODEL_LOAD_DEADLINE_MS - (SystemClock.elapsedRealtime() - started)).coerceAtLeast(1L)
                     if (runtime.warmPrefix(warmSystemPrompt(policy.model), remainingWarmMs)) {
                         DebugLogger.log(TAG, "${modelDescriptor.displayName} prefix warm ready")
@@ -902,7 +930,7 @@ class PolishService : Service() {
         callback: IProcessingCheckCallback?,
     ) {
         val descriptor = model.descriptor()
-        val runtimeKind = S1RuntimeKind.runtimeKindFor(model)
+        val runtimeKind = runtimeKindFor(model)
         // The loaded revision's identity once selection has run (#108); the current one before that.
         var contextId = S1ModelSelector.qualificationContextId(null, descriptor, runtimeKind)
         try {
@@ -914,7 +942,8 @@ class PolishService : Service() {
             ).run(entry, load = {
                 if (backend !in ProcessingEnvironment.implementedBackends(runtimeKind, model)) ProcessingCheckStatus.NOT_IMPLEMENTED
                 else {
-                    val selection = S1ModelSelector.resolve(this, descriptor)
+                    val resolveModel = testSeams?.resolveModel
+                    val selection = if (resolveModel != null) resolveModel(descriptor) else S1ModelSelector.resolve(this, descriptor)
                     if (selection == null) ProcessingCheckStatus.MODEL_MISSING else {
                         contextId = S1ModelSelector.qualificationContextId(selection, descriptor, runtimeKind)
                         runtimeFor(runtimeKind, model).load(selection.file.path, listOf(backend.wire))
@@ -935,7 +964,7 @@ class PolishService : Service() {
                         ProcessingBackend.fromWire(runtime.activeComputeUnit) == backend
                     if (valid) ProcessingCheckStatus.AVAILABLE else ProcessingCheckStatus.CANARY_FAILED
                 }
-            }, answer = { status -> callback?.onChecked(ProcessingCheckResult(entry.operationId, backend, contextId, status, ProcessingEvidenceStamp.now(this))) })
+            }, answer = { status -> callback?.onChecked(ProcessingCheckResult(entry.operationId, backend, contextId, status, ProcessingEvidenceStamp.now(testSeams?.context ?: this))) })
         } finally { qualificationRegistry.release(entry) }
     }
 
@@ -1039,5 +1068,40 @@ class PolishService : Service() {
         // The refusal names a rule and counts only, never words (PayloadSanitizer stays untouched).
         if (answer is PolishParts.Answer.Refused) log.warn("Rejected unsafe S1 output: ${answer.why}")
         return answer
+    }
+
+    @VisibleForTesting
+    internal fun attachContextForTest(base: Context) {
+        attachBaseContext(base)
+        onCreate()
+    }
+
+    @VisibleForTesting
+    internal fun awaitWorkerIdleForTest(timeoutMs: Long = 5_000L): Boolean {
+        val drained = CountDownLatch(1)
+        executor.execute { drained.countDown() }
+        return drained.await(timeoutMs, TimeUnit.MILLISECONDS)
+    }
+
+    @VisibleForTesting
+    internal val isPoisonedForTest: Boolean get() = poisoned.get()
+
+    @VisibleForTesting
+    internal val residentLoadedForTest: S1LoadedConfiguration.Loaded? get() = resident.loaded
+
+    @VisibleForTesting
+    internal val lastLoadObservationForTest: Pair<S1LoadConfiguration, Pair<String, Boolean>>? get() = lastLoadObservation
+
+    @VisibleForTesting
+    internal val selectedRuntimeForTest: S1RuntimeKind? get() = selectedRuntime
+
+    @VisibleForTesting
+    internal val activeRuntimeKindForTest: S1RuntimeKind? get() = activeRuntimeKind
+
+    @VisibleForTesting
+    internal fun shutdownForTest() {
+        fallbackLane.close { if (::languageDetector.isInitialized) languageDetector.close() }
+        deadlineScheduler.shutdownNow()
+        executor.shutdownNow()
     }
 }

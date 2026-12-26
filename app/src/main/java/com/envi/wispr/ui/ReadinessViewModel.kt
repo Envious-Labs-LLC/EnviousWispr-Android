@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.os.PowerManager
 import android.content.pm.PackageManager
+import androidx.annotation.VisibleForTesting
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -90,8 +91,19 @@ internal data class ReadinessUiState(
  * joined with the paste service's pushed liveness. It lives in `ui/` because it reads the platform and two
  * packages, not one feature.
  */
+@VisibleForTesting
+internal data class ReadinessPermissionSnapshot(
+    val microphoneGranted: Boolean,
+    val notificationsGranted: Boolean,
+    val accessibilityGranted: Boolean,
+    val accessibilityShortcutOn: Boolean,
+    val batteryUnrestricted: Boolean?,
+)
+
 internal class ReadinessViewModel(
     private val appContext: Context,
+    @param:VisibleForTesting
+    private val readPlatformPermissions: (Context) -> ReadinessPermissionSnapshot = ::readPlatformPermissionSnapshot,
 ) : ViewModel() {
     private val readiness = MutableStateFlow(AppReadiness())
 
@@ -123,14 +135,13 @@ internal class ReadinessViewModel(
     }
 
     fun refreshPermissions() {
+        val snapshot = readPlatformPermissions(appContext)
         readiness.value = readiness.value.withPermissionFacts(
-            microphoneGranted = ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED,
-            notificationsGranted = ContextCompat.checkSelfPermission(appContext, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED,
-            accessibility = AccessibilityPermissionCheck.of(AccessibilityPermission.isGranted(appContext)),
-            accessibilityShortcutOn = AccessibilityShortcut.assignedToUs(appContext),
-            batteryUnrestricted = runCatching {
-                appContext.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(appContext.packageName)
-            }.getOrNull(),
+            microphoneGranted = snapshot.microphoneGranted,
+            notificationsGranted = snapshot.notificationsGranted,
+            accessibility = AccessibilityPermissionCheck.of(snapshot.accessibilityGranted),
+            accessibilityShortcutOn = snapshot.accessibilityShortcutOn,
+            batteryUnrestricted = snapshot.batteryUnrestricted,
         )
     }
 
@@ -144,6 +155,17 @@ internal class ReadinessViewModel(
         }
     }
 }
+
+private fun readPlatformPermissionSnapshot(appContext: Context): ReadinessPermissionSnapshot =
+    ReadinessPermissionSnapshot(
+        microphoneGranted = ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED,
+        notificationsGranted = ContextCompat.checkSelfPermission(appContext, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED,
+        accessibilityGranted = AccessibilityPermission.isGranted(appContext),
+        accessibilityShortcutOn = AccessibilityShortcut.assignedToUs(appContext),
+        batteryUnrestricted = runCatching {
+            appContext.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(appContext.packageName)
+        }.getOrNull(),
+    )
 
 /**
  * Reads the facts Android will only answer when asked. Auto-paste LIVENESS is not one of them: the

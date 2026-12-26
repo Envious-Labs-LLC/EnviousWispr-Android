@@ -221,7 +221,13 @@ Explicitly untouched (owned by PR #705 / `fix-delivery-alerts` / PR #699 / PR #7
 2. **Instrumented layout test & emulator UAT handoff:**
    - Update `OnboardingLayoutDeviceTest.kt`: fix `modelsReady` (`speechEnginesReady = setOf(SpeechEngine.PARAKEET), modelsChecked = true`) so Permissions/Demo/Practice layout tests actually exercise their target stages, and update line 125 for conditional `"Use mobile data"` visibility.
    - Run `./gradlew :app:compileDebugAndroidTestKotlin`.
-   - In `@uat-verifier` handoff, request running `OnboardingLayoutDeviceTest` plus an emulator Practice take started and stopped through `VoiceInputActivity` verifying words land in `PRACTICE_FIELD_ID` and advance the lesson; record physical Samsung side-button (`ACTION_ASSIST`) testing separately for Rung 2 founder phone pass.
+   - In the `@uat-verifier` emulator handoff, require executing and recording receipts for all four real device/emulator flows:
+     - **Layout suite:** Run `OnboardingLayoutDeviceTest` on emulator.
+     - **F-04 Back fallback preservation:** With `PRACTICE` saved and `PERMISSIONS` shown as a readiness fallback (models verified, auto-paste not yet `LIVE`), press Android Back, restore auto-paste to `LIVE`, and reopen the app to confirm `PRACTICE` returns intact.
+     - **F-05 Practice take via `VoiceInputActivity`:** Open the real onboarding `PRACTICE` screen, start and stop a take through `VoiceInputActivity`, and confirm text lands in `PRACTICE_FIELD_ID` and the lesson advances. Record the physical Samsung side-button (`ACTION_ASSIST`) validation separately for Rung 2 founder phone pass.
+     - **F-08 Live Wi-Fi-to-cellular button & in-place `WorkManager` update:** With a Wi-Fi-only setup request held in `ENQUEUED`, switch from Wi-Fi to cellular and confirm `"Use mobile data"` appears while the request remains `ENQUEUED`; tap `"Use mobile data"` and verify the same WorkManager request ID becomes eligible on cellular without replacing already-`READY` models.
+     - **F-10 Real Android 13+ permission prompts:** On a disposable Android 13+ emulator install, dismiss the Notifications prompt twice and verify the third Grant still opens the native prompt; explicitly deny twice ("Don't allow" twice) and verify the next Grant opens App Info; grant Microphone "Only this time", let the one-time grant expire (or revoke), and verify the next Grant opens the native prompt.
+     - **F-11 Accessibility guide re-entry:** With `AccessibilityGuideActivity` alive, change auto-paste state across non-`LIVE` states and confirm instructions refresh on re-entry / live observation and auto-complete on `LIVE`.
 3. **Gates:**
    - `scripts/measure-tests.sh` (`0` failures, `0` errors, `0` skips).
    - `scripts/check-visibility.py` (clean).

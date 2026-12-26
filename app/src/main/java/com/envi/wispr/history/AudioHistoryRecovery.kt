@@ -227,14 +227,16 @@ internal class AudioHistoryRecovery(
                     }
                 }
             } finally {
-                withContext(NonCancellable + mainDispatcher) { client?.close(); client = null; claimed = false }
-                withContext(NonCancellable + Dispatchers.IO) {
-                    val terminal = disposition?.let { store.markTerminalOnWorker(ref, it) is RecoveryStoreResult.Ready } == true
-                    val released = lease.closeOnWorker() == RecoveryClaimRelease.RELEASED
-                    authenticated.remove(ref.identity.takeId, ref)
-                    if (terminal && released && store.cleanupOnWorker(ref) is RecoveryStoreResult.Ready) recordings.forgetDisposed(ref)
+                withContext(NonCancellable) {
+                    withContext(mainDispatcher) { client?.close(); client = null; claimed = false }
+                    withContext(Dispatchers.IO) {
+                        val terminal = disposition?.let { store.markTerminalOnWorker(ref, it) is RecoveryStoreResult.Ready } == true
+                        val released = lease.closeOnWorker() == RecoveryClaimRelease.RELEASED
+                        authenticated.remove(ref.identity.takeId, ref)
+                        if (terminal && released && store.cleanupOnWorker(ref) is RecoveryStoreResult.Ready) recordings.forgetDisposed(ref)
+                    }
+                    take = null
                 }
-                take = null
             }
         }
     }

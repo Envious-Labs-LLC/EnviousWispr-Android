@@ -115,7 +115,7 @@ internal class RecordingProtectionOwner(
                 if (started && discard == null) discard = writes.discardTakeForGood(takeId.toString())
                 discard?.let(::observeDiscard)
             }
-            finish(RecoveryDisposition.DISCARDED, cleanup = true)
+            finish(RecoveryDisposition.DISCARDED)
         }
 
         private fun observeDiscard(answer: Deferred<RecoveryDiscardOutcome>) {
@@ -131,7 +131,7 @@ internal class RecordingProtectionOwner(
                 discard = CompletableDeferred(RecoveryDiscardOutcome.Committed)
                 discarded.complete(Unit)
             }
-            finish(RecoveryDisposition.DISCARDED, cleanup = true)
+            finish(RecoveryDisposition.DISCARDED)
         }
 
         internal fun retryClosedOnWorker() {
@@ -157,7 +157,7 @@ internal class RecordingProtectionOwner(
             result is RecoveryStoreResult.Unavailable && result.reason == RecoveryStoreFailure.STALE_IDENTITY
 
         /** Seal first, then settle on the application worker, which survives recorder-service teardown. */
-        private fun finish(disposition: RecoveryDisposition, cleanup: Boolean, requiresWords: Boolean = false): Deferred<Boolean> = synchronized(lock) {
+        private fun finish(disposition: RecoveryDisposition, requiresWords: Boolean = false): Deferred<Boolean> = synchronized(lock) {
             closed = true
             ending?.let { return@synchronized it }
             if (!started) return@synchronized CompletableDeferred(true).also { ending = it }
@@ -176,15 +176,13 @@ internal class RecordingProtectionOwner(
                     val confirmed = result is RecoveryStoreResult.Ready || isStaleIdentity(result)
                     // End the live main claim even if the disposition could not be written.
                     held.closeOnWorker()
-                    cleanedUp = if (!cleanup) {
-                        confirmed
-                    } else if (isStaleIdentity(result)) {
-                        true
-                    } else if (result is RecoveryStoreResult.Ready) {
-                        val cleaned = store.cleanupOnWorker(held.ref)
-                        cleaned is RecoveryStoreResult.Ready || isStaleIdentity(cleaned)
-                    } else {
-                        false
+                    cleanedUp = when {
+                        isStaleIdentity(result) -> true
+                        result is RecoveryStoreResult.Ready -> {
+                            val cleaned = store.cleanupOnWorker(held.ref)
+                            cleaned is RecoveryStoreResult.Ready || isStaleIdentity(cleaned)
+                        }
+                        else -> false
                     }
                     confirmed
                 } catch (_: Exception) {
@@ -203,7 +201,7 @@ internal class RecordingProtectionOwner(
                 TerminalReason.CANCELLED_STARTING, TerminalReason.CANCELLED_RECORDING,
                 TerminalReason.CANCELLED_PROCESSING, TerminalReason.INTERRUPTED_CANCELLING,
                 TerminalReason.CAPTURE_CLOSE_UNSAFE_ON_CANCEL -> cancel()
-                TerminalReason.COMPLETED -> finish(RecoveryDisposition.NO_REPLAY, cleanup = true, requiresWords = true)
+                TerminalReason.COMPLETED -> finish(RecoveryDisposition.NO_REPLAY, requiresWords = true)
                 TerminalReason.NO_SPEECH, TerminalReason.ASR_EMPTY_DESPITE_AUDIO,
                 TerminalReason.ASR_EMPTY_UNMEASURED, TerminalReason.FINAL_TEXT_EMPTY,
                 TerminalReason.INTERRUPTED_STARTING, TerminalReason.INTERRUPTED_RECORDING,
@@ -217,7 +215,7 @@ internal class RecordingProtectionOwner(
                 TerminalReason.CAPTURE_STILL_RUNNING_AFTER_STOP, TerminalReason.CAPTURE_CLOSE_UNSAFE,
                 TerminalReason.AUDIO_FILE_MISSING, TerminalReason.ASR_NOT_READY,
                 TerminalReason.ASR_FAILED, TerminalReason.ASR_CALLBACK_EXCEPTION ->
-                    finish(if (cancelRequested) RecoveryDisposition.DISCARDED else RecoveryDisposition.NO_REPLAY, cleanup = true)
+                    finish(if (cancelRequested) RecoveryDisposition.DISCARDED else RecoveryDisposition.NO_REPLAY)
             }
         }
 

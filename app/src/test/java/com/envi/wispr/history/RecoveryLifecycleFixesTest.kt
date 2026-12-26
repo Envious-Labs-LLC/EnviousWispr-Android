@@ -202,7 +202,7 @@ class RecoveryLifecycleFixesTest {
         withTimeout(10_000L) {
             val rootJob = appScope.coroutineContext[Job]!!
             while (true) {
-                val active = rootJob.children.filter { it.isActive }.toList()
+                val active = rootJob.children.filter { !it.isCompleted }.toList()
                 if (active.isEmpty()) break
                 active.forEach { it.join() }
             }
@@ -279,12 +279,15 @@ class RecoveryLifecycleFixesTest {
         val storeId = UUID.randomUUID()
         val (refSealed, recSealed) = seedRecord(storeId, slot = 0, generation = 1L, phase = RecoveryRecordPhase.SEALED)
 
-        // Case 1: ModelSwapGate is mid-swap during replay -> admit() fails, reserveAttemptOnWorker NOT called, bind NOT called.
-        assertTrue(gate.beginSwap())
+        // Case 1: Gate closes AFTER Pass.run() enters replay(), right before transport.admit() runs ->
+        // admit() must run, refuse, skip reserveAttemptOnWorker(), skip bind(), and preserve SEALED.
+        var admitCalls = 0
         var bindCalls = 0
-        val audioBlockedGate = newRecovery { _, result, drained ->
+        val audioBlockedAtAdmit = newRecovery { _, result, drained ->
             object : RecoverySpeechTransport {
                 override fun admit(wanted: () -> Boolean): Boolean {
+                    admitCalls++
+                    gate.beginSwap()
                     val allowed = gate.admitTake { gate.idle && wanted() } == ModelSwapGate.Admission.ADMITTED
                     if (!allowed) { result(null); drained() }
                     return allowed
@@ -293,11 +296,41 @@ class RecoveryLifecycleFixesTest {
                 override fun close() { result(null); drained() }
             }
         }
-        runForegroundPass(audioBlockedGate)
+        runForegroundPass(audioBlockedAtAdmit)
+        assertEquals(1, admitCalls)
         assertEquals(0, bindCalls)
         assertEquals(RecoveryRecordPhase.SEALED, backend.readLedger().slots[0]?.phase)
         assertNull(backend.readLedger().slots[0]?.attempt)
-        assertFalse(audioBlockedGate.busy)
+        assertFalse(audioBlockedAtAdmit.busy)
+
+        // Case 1b: wanted() flips false after transport creation, before admit() -> admit() refuses cleanly.
+        gate.endSwap()
+        var wantedAdmitCalls = 0
+        var wantedBindCalls = 0
+        var leaseToCancel: AutoCloseable? = null
+        val audioPreemptedAtAdmit = newRecovery { _, result, drained ->
+            object : RecoverySpeechTransport {
+                override fun admit(wanted: () -> Boolean): Boolean {
+                    wantedAdmitCalls++
+                    leaseToCancel?.close()
+                    val allowed = gate.admitTake { gate.idle && wanted() } == ModelSwapGate.Admission.ADMITTED
+                    if (!allowed) { result(null); drained() }
+                    return allowed
+                }
+                override fun bind(replay: RecoveryReplayRef): Boolean { wantedBindCalls++; return true }
+                override fun close() { result(null); drained() }
+            }
+        }
+        val lease = withContext(mainDispatcher) {
+            audioPreemptedAtAdmit.foregroundStarted { true }.also { leaseToCancel = it }
+        }
+        drainScopeJobs()
+        withContext(mainDispatcher) { lease.close() }
+        assertEquals(1, wantedAdmitCalls)
+        assertEquals(0, wantedBindCalls)
+        assertEquals(RecoveryRecordPhase.SEALED, backend.readLedger().slots[0]?.phase)
+        assertNull(backend.readLedger().slots[0]?.attempt)
+        assertFalse(audioPreemptedAtAdmit.busy)
 
         // Case 2: Gate is idle -> exact order is admit() -> ATTEMPT_RESERVED persisted -> bind(replay) -> TEXT_SAVED!
         gate.endSwap()
@@ -509,14 +542,34 @@ class RecoveryLifecycleFixesTest {
         assertEquals(RecoveryKeyStage.CREATE_MAY_HAVE_RUN, backend.readLedger().slots[0]?.keyStage)
         assertTrue(backend.isQuarantined())
 
-        // Case 4: Live AUDIO_1 claim Busy on a healthy SEALED slot -> MUST fail closed!
-        seedRecord(storeId, slot = 1, generation = 3L, phase = RecoveryRecordPhase.SEALED, keyStage = RecoveryKeyStage.SETTLED)
+        // Case 4: Live AUDIO_1 claim Busy on a TERMINAL slot winding down after cancellation ->
+        // deleteAll() MUST succeed, tombstone the takeId, and preserve fail-closed behavior for live SEALED slots!
+        val (refTerminalBusy, _) = seedRecord(
+            storeId,
+            slot = 0,
+            generation = 3L,
+            phase = RecoveryRecordPhase.TERMINAL,
+            keyStage = RecoveryKeyStage.SETTLED,
+            disposition = RecoveryDisposition.NO_REPLAY,
+            existingSlots = listOf(null, null),
+        )
+        backend.peerHeldLocks = setOf(RecoveryLockName.AUDIO_0)
+        val terminalBusyDbTake = seedDbAndRescue("terminal busy winding down")
+        deletion.deleteAll()
+        assertEquals(0, dao.rows.size)
+        assertTrue(repository.isTakeDeleted(terminalBusyDbTake))
+        assertTrue(repository.isTakeDeleted(refTerminalBusy.identity.takeId.toString()))
+        backend.peerHeldLocks = emptySet()
+        assertTrue(store.cleanupOnWorker(refTerminalBusy) is RecoveryStoreResult.Ready)
+
+        // Case 5: Live AUDIO_1 claim Busy on a healthy SEALED slot -> MUST fail closed!
+        seedRecord(storeId, slot = 1, generation = 4L, phase = RecoveryRecordPhase.SEALED, keyStage = RecoveryKeyStage.SETTLED)
         backend.peerHeldLocks = setOf(RecoveryLockName.AUDIO_1)
         seedDbAndRescue("busy slot fails closed")
         assertThrows(HistoryDeletionUnavailable::class.java) { runBlocking { deletion.deleteAll() } }
         assertEquals(1, dao.rows.size)
 
-        // Case 5: Corrupt ledger.v1 -> MUST fail closed!
+        // Case 6: Corrupt ledger.v1 -> MUST fail closed!
         backend.peerHeldLocks = emptySet()
         backend.failReadLedger = RecoveryStoreFailure.MALFORMED
         assertThrows(HistoryDeletionUnavailable::class.java) { runBlocking { deletion.deleteAll() } }

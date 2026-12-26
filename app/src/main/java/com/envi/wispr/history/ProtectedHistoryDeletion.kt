@@ -35,13 +35,9 @@ internal class ProtectedHistoryDeletion(
                 val latest = snapshot() // Metadata only, nonblocking. A new unknown occupant refuses/rolls back.
                 val nonReplayable = latest?.ledger?.slots?.filterNotNull()?.mapNotNull {
                     val id = it.identity.takeId.toString()
-                    when {
-                        id in known -> null
-                        it.phase == RecoveryRecordPhase.RESERVED ||
-                            it.phase == RecoveryRecordPhase.TERMINAL ||
-                            it.keyStage != RecoveryKeyStage.SETTLED -> id
-                        else -> throw HistoryDeletionUnavailable()
-                    }
+                    if (id in known) null
+                    else if (isNonReplayable(it)) id
+                    else throw HistoryDeletionUnavailable()
                 }.orEmpty()
                 wordSnapshot() + known + nonReplayable
             }
@@ -49,38 +45,23 @@ internal class ProtectedHistoryDeletion(
         committed(deleted.mapNotNull(::canonical).toSet())
     }
 
+    private fun isNonReplayable(record: RecoveryRecord): Boolean =
+        record.phase == RecoveryRecordPhase.TERMINAL ||
+            record.phase == RecoveryRecordPhase.RESERVED ||
+            record.keyStage != RecoveryKeyStage.SETTLED
+
     private fun verifiedIdentities(): Set<String> {
         val known = (recordings.pendingTakeIds().map(UUID::toString) +
             audio.authenticatedRefs().map { it.identity.takeId.toString() }).toMutableSet()
         val initial = snapshot() ?: return known
         initial.ledger.slots.forEachIndexed { slot, record ->
             if (record != null && record.identity.takeId.toString() !in known) {
-                val ref = RecoveryRecordRef(initial.ledger.storeId, slot, record.identity)
                 val takeId = record.identity.takeId.toString()
-                if (record.phase == RecoveryRecordPhase.TERMINAL) {
-                    when (val cleaned = store.cleanupOnWorker(ref)) {
-                        is RecoveryStoreResult.Ready -> return@forEachIndexed
-                        RecoveryStoreResult.Busy -> throw HistoryDeletionUnavailable()
-                        is RecoveryStoreResult.Unavailable -> when (cleaned.reason) {
-                            RecoveryStoreFailure.STALE_IDENTITY -> return@forEachIndexed
-                            RecoveryStoreFailure.KEY_UNAVAILABLE,
-                            RecoveryStoreFailure.MALFORMED,
-                            RecoveryStoreFailure.UNSUPPORTED_FORMAT,
-                            RecoveryStoreFailure.CRYPTO_UNAVAILABLE,
-                            RecoveryStoreFailure.INELIGIBLE -> {
-                                known += takeId
-                                return@forEachIndexed
-                            }
-                            RecoveryStoreFailure.IO_UNAVAILABLE,
-                            RecoveryStoreFailure.OWNERSHIP_UNCERTAIN,
-                            RecoveryStoreFailure.CAPACITY -> throw HistoryDeletionUnavailable()
-                        }
-                    }
-                }
-                if (record.phase == RecoveryRecordPhase.RESERVED || record.keyStage != RecoveryKeyStage.SETTLED) {
+                if (isNonReplayable(record)) {
                     known += takeId
                     return@forEachIndexed
                 }
+                val ref = RecoveryRecordRef(initial.ledger.storeId, slot, record.identity)
                 when (val proof = store.authenticateTakeOnWorker(ref)) {
                     is RecoveryStoreResult.Ready -> known += proof.value.toString()
                     RecoveryStoreResult.Busy -> throw HistoryDeletionUnavailable()

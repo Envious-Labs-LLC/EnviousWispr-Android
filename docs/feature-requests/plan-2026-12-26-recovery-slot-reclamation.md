@@ -167,7 +167,7 @@ Verified call chains (all files read directly):
 ### 3.3 `RecordingProtection` `pending` Retention (P1-2 #3)
 - In `RecordingProtection.finish()`:
   - Keep `confirmed = result is Ready || (result is Unavailable && result.reason == STALE_IDENTITY)` as the `Deferred<Boolean>` return value for `awaitConfirmedEnding()` (so transient `AUDIO_0`/`AUDIO_1` `Busy` during drain never triggers a false `"Couldn't confirm it was discarded"` notice).
-  - Track `cleanedUp` separately: `true` only when `!cleanup`, OR `result` is `Unavailable(STALE_IDENTITY)`, OR `cleanupOnWorker(held.ref)` returned `Ready` or `Unavailable(STALE_IDENTITY)`.
+  - Track `cleanedUp` separately: `true` only when `result` is `Unavailable(STALE_IDENTITY)` OR `cleanupOnWorker(held.ref)` returned `Ready` or `Unavailable(STALE_IDENTITY)`.
   - Remove `this` from `pending` in `finally` **only if `cleanedUp` is true**.
 - In `RecordingProtection.retryClosedOnWorker()`:
   - Remove `this` from `pending` only when `markTerminalOnWorker` returns `Unavailable(STALE_IDENTITY)` OR `cleanupOnWorker` returns `Ready` or `Unavailable(STALE_IDENTITY)`.

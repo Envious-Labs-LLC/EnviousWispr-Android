@@ -246,6 +246,8 @@ tasks.withType<Test>().configureEach {
     inputs.file("../llama-android/src/main/cpp/s1_jni.cpp").withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.file("../mnn-android/src/main/cpp/mnn_jni.cpp").withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.file("../native/jni_utf8.hpp").withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.file("src/main/cpp/geniex_log_silencer.cpp").withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.file("src/main/cpp/CMakeLists.txt").withPathSensitivity(PathSensitivity.RELATIVE)
     // `R8ProguardContractTest` (#9) reads the build script, ProGuard files and Gradle heap properties.
     inputs.file("build.gradle.kts").withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.file("proguard-rules.pro").withPathSensitivity(PathSensitivity.RELATIVE)

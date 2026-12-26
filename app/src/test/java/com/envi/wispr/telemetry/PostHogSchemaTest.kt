@@ -62,7 +62,7 @@ class PostHogSchemaTest {
         assertEquals("the two lists are disjoint", emptySet<String>(), numberOrBooleanKeys intersect ruled)
         assertEquals("every rule is for an allowed key", emptySet<String>(), ruled - PayloadSanitizer.allowedKeys)
         assertEquals("every allowed key is one or the other", PayloadSanitizer.allowedKeys, numberOrBooleanKeys + ruled)
-        assertEquals(142, PayloadSanitizer.allowedKeys.size)
+        assertEquals(143, PayloadSanitizer.allowedKeys.size)
         assertEquals(53, numberOrBooleanKeys.size)
     }
 
@@ -453,6 +453,31 @@ class PostHogSchemaTest {
         for (result in com.envi.wispr.about.RatingNoticeResult.entries) {
             assertEquals(mapOf("result" to result.wire), PayloadSanitizer.sanitizeProperties(AnalyticsEvent.ReviewNoticeResult(result).properties()))
         }
+    }
+
+    /** #656: every earbud guidance event leaves with closed tokens only, and device names are dropped. */
+    @Test
+    fun everyEarbudGuidanceEventLeavesWithClosedTokensOnly() {
+        val takeId = "0a1b2c3d-4e5f-4a6b-8c7d-9e8f7a6b5c4d"
+        for (cause in com.envi.wispr.ui.EarbudRefusalCause.entries) {
+            for (result in com.envi.wispr.ui.EarbudGuidanceNoticeResult.entries) {
+                val event = AnalyticsEvent.EarbudGuidanceShown(takeId, cause, result)
+                assertEquals(
+                    mapOf("take_id" to takeId, "earbud_refusal_cause" to cause.wire, "result" to result.wire),
+                    PayloadSanitizer.sanitizeProperties(event.properties()),
+                )
+            }
+            for (action in com.envi.wispr.ui.EarbudGuidanceAction.entries) {
+                val event = AnalyticsEvent.EarbudGuidanceOpened(cause, action)
+                assertEquals(
+                    mapOf("earbud_refusal_cause" to cause.wire, "action" to action.wire),
+                    PayloadSanitizer.sanitizeProperties(event.properties()),
+                )
+            }
+        }
+        assertFalse(kept("earbud_refusal_cause", "Sam's AirPods Pro"))
+        assertFalse(kept("action", "Sam's AirPods Pro"))
+        assertFalse(kept("result", "Sam's AirPods Pro"))
     }
 
     @Test

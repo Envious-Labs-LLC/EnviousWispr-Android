@@ -47,6 +47,9 @@ internal class ShellActions(
     val onMarkWhatsNewSeen: () -> Unit = {},
     /** What's New's Rate button tapped (#611); `opened` is whether the Play listing was handed off. */
     val onRatedOnPlay: (opened: Boolean) -> Unit = {},
+    /** One-shot allowlisted settings route from an internal notification (#656). */
+    val pendingRoute: kotlinx.coroutines.flow.StateFlow<SettingsRouteRequest?> = kotlinx.coroutines.flow.MutableStateFlow(null),
+    val onConsumeRoute: (Long) -> Unit = {},
 )
 
 /** Launching a system permission or settings screen; read by onboarding, the Microphone page and the Permissions page. */

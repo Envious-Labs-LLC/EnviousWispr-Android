@@ -99,13 +99,14 @@ internal object PostHogSchema {
         "app_version" to ValueRule.Shaped(LABEL_SHAPE), "app" to ValueRule.Shaped(LABEL_SHAPE),
         "environment" to ValueRule.Shaped(LABEL_SHAPE),
 
-        // dictation.terminal, dictation.refused, insertion.terminal, the api_key rows, review_prompt.requested, review_notice.result
+        // dictation.terminal, dictation.refused, insertion.terminal, the api_key rows, review_prompt.requested, review_notice.result, earbud_guidance.shown
         "result" to ValueRule.Closed(
             TerminalResult.entries.map { it.wire }.toSet() +
                 InsertionResultKind.entries.map { it.stored } +
                 ApiKeyTelemetry.CHANGE_RESULTS + ApiKeyTelemetry.CHECK_RESULTS +
                 com.envi.wispr.about.ReviewPromptResult.entries.map { it.wire } +
-                com.envi.wispr.about.RatingNoticeResult.entries.map { it.wire },
+                com.envi.wispr.about.RatingNoticeResult.entries.map { it.wire } +
+                com.envi.wispr.ui.EarbudGuidanceNoticeResult.entries.map { it.wire },
         ),
         // dictation.terminal (a FAILED ending's name), dictation.refused, model_delivery.terminal, review_prompt.held
         "reason" to ValueRule.Closed(
@@ -125,6 +126,7 @@ internal object PostHogSchema {
         "earbud_comm_device" to ValueRule.Closed(lower(com.envi.wispr.audio.CommDeviceKind.entries)),
         "earbud_route" to ValueRule.Closed(lower(InputRouteKind.entries)),
         "earbud_wait_peak" to ValueRule.Closed(lower(com.envi.wispr.audio.WaitPeak.entries)),
+        "earbud_refusal_cause" to ValueRule.Closed(com.envi.wispr.ui.EarbudRefusalCause.entries.map { it.wire }.toSet()),
         "live_state" to ValueRule.Closed(setOf(TakeFacts.LIVE_READY, TakeFacts.LIVE_FORCED)),
         "silence_stop_status" to ValueRule.Closed(TakeFacts.SILENCE_STATUS_TOKENS),
         "capture_terminal" to ValueRule.Closed(TakeFacts.CAPTURE_ENDING_TOKENS),
@@ -176,8 +178,10 @@ internal object PostHogSchema {
         "source_host" to ValueRule.Closed(ModelSourceHost.entries.map { it.wire }.toSet()),
         "bytes_bucket" to ValueRule.Closed(ModelDeliveryWorker.BYTES_BUCKETS),
 
-        // api_key rows
+        // api_key rows, earbud_guidance.opened
         "provider" to ValueRule.Closed(lower(Provider.entries)),
-        "action" to ValueRule.Closed(ApiKeyTelemetry.ACTIONS),
+        "action" to ValueRule.Closed(
+            ApiKeyTelemetry.ACTIONS + com.envi.wispr.ui.EarbudGuidanceAction.entries.map { it.wire },
+        ),
     ) + settingValues
 }

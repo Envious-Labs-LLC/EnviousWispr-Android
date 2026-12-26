@@ -178,6 +178,7 @@ internal class DictationSessionCoordinator(
     private var learnedUseRoute: LearnedUseRoute? = null
     @Volatile private var captureClosedSafely = true
     private var endingFailureLine: String? = null
+    private var endingEarbudRefusal: EarbudRefusalNotice? = null
 
     /** The take's peak loudness, read ONCE at stop like the device label; null when it could not be read. */
     @Volatile private var takePeakAmplitude: Float? = null
@@ -1452,21 +1453,35 @@ internal class DictationSessionCoordinator(
             if (!take.arbiter.commitNow(reason)) return false
         }
         take.log.warn("Take ended while starting: $reason")
-        announceError(TakeNotices.line(reason))
+        if (reason == TerminalReason.CAPTURE_START_EARBUDS_REFUSED) {
+            val refusal = EarbudRefusalNotice.from(take.facts.earbuds, sessionPreferences.inputDevicePick)
+            announceError(refusal.toastLine, earbudRefusal = refusal)
+        } else {
+            announceError(TakeNotices.line(reason))
+        }
         return true
     }
 
     /** Tears the take down as a failure; says [line] when there is one. Teardown never depends on copy. */
-    private fun announceError(line: String?) {
+    private fun announceError(line: String?, earbudRefusal: EarbudRefusalNotice? = null) {
         polish?.cancelOpen()
         surface.showProcessing()
         insertion.releasePinnedTarget()
         if (take.protection?.potentiallyProtected != true) host.updateSurfacePhase(DictationSurfaceState.Phase.IDLE)
         host.vibrate(HapticCue.FAILURE)
-        if (take.protection?.potentiallyProtected == true) endingFailureLine = line
-        else if (line != null) notices.sayFailure(line)
+        if (take.protection?.potentiallyProtected == true) {
+            endingFailureLine = line
+            endingEarbudRefusal = earbudRefusal
+        } else {
+            deliverFailureNotice(take.takeId, line, earbudRefusal)
+        }
         pipeline.stopAudioService()
         finishSession()
+    }
+
+    private fun deliverFailureNotice(takeId: String, line: String?, earbudRefusal: EarbudRefusalNotice?) {
+        if (earbudRefusal != null) notices.sayEarbudRefusal(takeId, earbudRefusal)
+        else if (line != null) notices.sayFailure(line)
     }
 
     private fun handleServiceFailure(reason: TerminalReason) {
@@ -1535,11 +1550,14 @@ internal class DictationSessionCoordinator(
                 if (destroyed.get() || take !== current) return@postToMain
                 if (needsConfirmation) {
                     when {
-                        !captureClosedSafely -> notices.sayFailure(endingFailureLine ?:
-                            requireNotNull(TakeNotices.line(TerminalReason.CAPTURE_CLOSE_UNSAFE_ON_CANCEL)))
+                        !captureClosedSafely -> deliverFailureNotice(
+                            take.takeId,
+                            endingFailureLine ?: requireNotNull(TakeNotices.line(TerminalReason.CAPTURE_CLOSE_UNSAFE_ON_CANCEL)),
+                            endingEarbudRefusal,
+                        )
                         !confirmed -> notices.sayFailure(TakeNotices.DISCARD_UNCONFIRMED)
                         protection?.cancelRequested == true -> recordingVibrate(HapticCue.SESSION_CANCELED)
-                        else -> endingFailureLine?.let(notices::sayFailure)
+                        else -> deliverFailureNotice(take.takeId, endingFailureLine, endingEarbudRefusal)
                     }
                 }
                 host.updateSurfacePhase(DictationSurfaceState.Phase.IDLE)

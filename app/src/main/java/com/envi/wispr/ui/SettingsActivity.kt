@@ -182,6 +182,8 @@ class SettingsActivity : ComponentActivity() {
                             onShowModels = modelWorkViewModel::show,
                             onMarkWhatsNewSeen = shellViewModel::markWhatsNewSeen,
                             onRatedOnPlay = ::ratedOnPlay,
+                            pendingRoute = shellViewModel.pendingRoute,
+                            onConsumeRoute = shellViewModel::consumeRoute,
                         ),
                         permissions = PermissionActions(
                             onRequestMicrophone = {
@@ -312,12 +314,15 @@ class SettingsActivity : ComponentActivity() {
     /** Another of our screens sent the user here for something: not a visit that may ask (#671). */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         reviewVisit?.job?.cancel()
         stoppedAtMs = SystemClock.elapsedRealtime()
+        SettingsPageRoute.parseAndClear(intent)?.let(shellViewModel::requestRoute)
     }
 
     override fun onStart() {
         super.onStart()
+        SettingsPageRoute.parseAndClear(intent)?.let(shellViewModel::requestRoute)
         recoveryForeground = com.envi.wispr.models.ModelBootstrapApplication.historyRecovery(applicationContext).foregroundStarted()
         started.incrementAndGet()
         reviewVisit = if (ratingVisitStarts()) startReviewVisit() else null

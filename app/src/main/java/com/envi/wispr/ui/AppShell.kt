@@ -35,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalView
 import androidx.lifecycle.compose.LifecycleStartEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.envi.wispr.insertion.ClipboardInsertionPolicy
 import com.envi.wispr.paste.PasteAccessibilityService
 import com.envi.wispr.polish.LocalPolishModel
@@ -87,6 +88,8 @@ internal fun EnviousWisprApp(
     var destinationName by rememberSaveable { mutableStateOf(AppDestination.History.name) }
     val destination = AppRoutes.destination(destinationName)
     var settingsPageName by rememberSaveable { mutableStateOf<String?>(null) }
+    var microphoneRefusalCauseName by rememberSaveable { mutableStateOf<String?>(null) }
+    val pendingRoute by actions.shell.pendingRoute.collectAsStateWithLifecycle()
     // The AI Polish snackbar shows each completed write once. The memory lives HERE, above the animated
     // screen body, because the tab is removed while a settings page shows and a value inside it would be
     // reborn with the tab and replay the message (#67, `PolishSnackbarPolicy`).
@@ -118,8 +121,25 @@ internal fun EnviousWisprApp(
 
     // Only armed while a settings page is open, so the system back gesture on a tab still leaves the
     // app rather than being swallowed by a handler with nothing to close.
-    val closePages = { settingsPageName = null }
+    val closePages = {
+        settingsPageName = null
+        microphoneRefusalCauseName = null
+    }
     BackHandler(enabled = settingsPage != null, onBack = closePages)
+
+    LaunchedEffect(pendingRoute) {
+        val route = pendingRoute ?: return@LaunchedEffect
+        settingsPageName = route.page.name
+        microphoneRefusalCauseName = if (route.page == SettingsPage.Microphone) {
+            route.earbudRefusalCause?.wire
+        } else {
+            null
+        }
+        searchOpen = false
+        feedbackOpen = false
+        if (drawerState.isOpen) scope.launch { drawerState.close() }
+        actions.shell.onConsumeRoute(route.id)
+    }
 
     LaunchedEffect(providerSettings.writeSequence, providerSettings.message, destination) {
         val decision = PolishSnackbarPolicy.decide(lastShownWriteSequence, providerSettings.writeSequence, providerSettings.message)
@@ -157,6 +177,7 @@ internal fun EnviousWisprApp(
                     }
                 },
                 onPick = { page ->
+                    if (page != SettingsPage.Microphone) microphoneRefusalCauseName = null
                     settingsPageName = page.name
                     scope.launch { drawerState.close() }
                 },
@@ -316,6 +337,8 @@ internal fun EnviousWisprApp(
                             onRequestMicrophone = actions.permissions.onRequestMicrophone,
                             onInputDevicePickChanged = actions.microphone.onInputDevicePickChanged,
                             onKeepEarbudsReadyChanged = actions.microphone.onKeepEarbudsReadyChanged,
+                            refusalCause = EarbudRefusalCause.fromWire(microphoneRefusalCauseName),
+                            onDismissRefusalNotice = { microphoneRefusalCauseName = null },
                         )
                         SettingsPage.Sounds -> SoundsPage(preferences, actions.sounds)
                         SettingsPage.MemoryAndProcessing -> MemoryAndProcessingPage(
@@ -383,10 +406,12 @@ internal fun EnviousWisprApp(
                 when (target) {
                     is SettingsSearchTarget.Tab -> {
                         settingsPageName = null
+                        microphoneRefusalCauseName = null
                         destinationName = target.destination.name
                         if (target.destination == AppDestination.History) actions.history.onOpen()
                     }
                     is SettingsSearchTarget.Page -> {
+                        if (target.page != SettingsPage.Microphone) microphoneRefusalCauseName = null
                         settingsPageName = target.page.name
                     }
                 }

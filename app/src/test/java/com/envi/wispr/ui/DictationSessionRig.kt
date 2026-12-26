@@ -108,6 +108,7 @@ internal class DictationSessionRig {
     val terms = MutableStateFlow<List<CustomTerm>>(emptyList())
     /** Anything a session coroutine threw: production has no handler, so a JVM-only throw would otherwise vanish. */
     val uncaught = CopyOnWriteArrayList<Throwable>()
+    val capturedEvents = CopyOnWriteArrayList<com.envi.wispr.telemetry.AnalyticsEvent>()
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, error -> uncaught += error })
 
     /**
@@ -181,7 +182,7 @@ internal class DictationSessionRig {
     ): DictationSessionCoordinator = DictationSessionCoordinator(
         host = host,
         surface = surface,
-        notices = SessionNoticePresenter(surface, insertion, host, scope, mainDispatcher, log),
+        notices = SessionNoticePresenter(surface, insertion, host, scope, mainDispatcher, log, capture = capturedEvents::add),
         insertion = insertion,
         log = log,
         preferences = preferences,
@@ -376,6 +377,12 @@ internal class DictationSessionRig {
             check(applicationToast.await(10, TimeUnit.SECONDS)) { "the application toast never fired; events: $events" }
         }
         override fun showPolishNotice(notice: PolishFailureNotice) { events += "polish-notice" }
+        @Volatile var earbudRefusalNoticeResult = EarbudGuidanceNoticeResult.POSTED
+        override fun showEarbudRefusalNotice(notice: EarbudRefusalNotice): EarbudGuidanceNoticeResult {
+            check(onMainThread()) { "earbud refusal notice must run on main" }
+            events += "earbud-refusal-notice:${notice.cause.wire}"
+            return earbudRefusalNoticeResult
+        }
         /** When set, runs inside each clipboard copy, as a slow copy would (#378 D8). */
         @Volatile var duringCopy: (() -> Unit)? = null
         override fun copyToClipboard(text: String): Boolean {
@@ -699,6 +706,11 @@ internal class DictationSessionRig {
             }
             capturing = false
             publishEnding(reason)
+        }
+
+        /** Earbud facts pushed before a refused ending, FIFO on the same binder worker (#656). */
+        fun pushEarbuds(facts: com.envi.wispr.audio.EarbudFacts, takeId: String = currentTakeId) {
+            push { it.onEarbudFacts(takeId, facts) }
         }
 
         /** A heartbeat from the capture loop, as the audio process sends one each second. */

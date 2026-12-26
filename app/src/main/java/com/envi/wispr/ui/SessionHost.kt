@@ -37,6 +37,10 @@ internal interface SessionHost {
 
     fun showPolishNotice(notice: PolishFailureNotice)
 
+    /** Silent notification carrying the full earbud-refusal reason and a tap path to Microphone settings (#656). */
+    fun showEarbudRefusalNotice(notice: EarbudRefusalNotice): EarbudGuidanceNoticeResult =
+        EarbudGuidanceNoticeResult.NOTIFICATIONS_OFF
+
     /** @return whether the words reached the clipboard. */
     fun copyToClipboard(text: String): Boolean
 

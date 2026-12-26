@@ -4,6 +4,8 @@ import com.envi.wispr.audio.AudioCaptureService
 import com.envi.wispr.audio.RecordingLimits
 import com.envi.wispr.polish.PolishFailureNotice
 import com.envi.wispr.polish.PolishPublicationFacts
+import com.envi.wispr.telemetry.AnalyticsEvent
+import com.envi.wispr.telemetry.Telemetry
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -68,6 +70,7 @@ internal class SessionNoticePresenter(
     private val scope: CoroutineScope,
     private val mainDispatcher: CoroutineDispatcher,
     private val log: SessionLog,
+    private val capture: (AnalyticsEvent) -> Unit = Telemetry::capture,
 ) {
     @Volatile private var silenceNoticeShown = false
     /** One warning per take, latched so the last minute is not announced ten times a second. */
@@ -144,5 +147,20 @@ internal class SessionNoticePresenter(
     /** A take's failure sentence (#293), from [TakeNotices]; a toast on main, since the recorder is going away. */
     fun sayFailure(line: String) {
         host.postToMain { host.toastFromService(line) }
+    }
+
+    /**
+     * A refused earbud start (#656): cause-specific toast, silent notification to Microphone settings, and
+     * closed-enum reach telemetry, isolated so a failure on one surface never skips the others.
+     */
+    fun sayEarbudRefusal(takeId: String, notice: EarbudRefusalNotice) {
+        host.postToMain {
+            runCatching { host.toastFromService(notice.toastLine) }
+            val result = runCatching { host.showEarbudRefusalNotice(notice) }
+                .getOrDefault(EarbudGuidanceNoticeResult.POST_FAILED)
+            if (takeId.isNotBlank()) {
+                runCatching { capture(AnalyticsEvent.EarbudGuidanceShown(takeId, notice.cause, result)) }
+            }
+        }
     }
 }

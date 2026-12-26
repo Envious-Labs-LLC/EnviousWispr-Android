@@ -8,6 +8,10 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.dp
@@ -26,6 +30,7 @@ internal fun detailedLogSentenceShown(detailedLogOn: Boolean, retainedFilesExist
 @Composable
 internal fun PrivacyPage(showDetailedLog: Boolean) {
     val uriHandler = LocalUriHandler.current
+    var policyUnavailable by rememberSaveable { mutableStateOf(false) }
     ScreenContainer(subtitle = SettingsPage.Privacy.subtitle) {
         if (showDetailedLog) {
             Card {
@@ -71,8 +76,19 @@ internal fun PrivacyPage(showDetailedLog: Boolean) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        FilledTonalButton(onClick = { uriHandler.openUri(PrivacyDisclosures.POLICY_URL) }) {
+        FilledTonalButton(
+            onClick = {
+                policyUnavailable = runCatching { uriHandler.openUri(PrivacyDisclosures.POLICY_URL) }.isFailure
+            },
+        ) {
             Text("Read the privacy policy")
+        }
+        if (policyUnavailable) {
+            Text(
+                PrivacyDisclosures.POLICY_UNAVAILABLE_HINT,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }

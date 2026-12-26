@@ -45,10 +45,10 @@ internal data class ProviderDisclosure(
 internal fun Provider.disclosure(): ProviderDisclosure = ProviderDisclosure(
     provider = this,
     summary = when (this) {
-        Provider.OPENAI -> "Text is sent to OpenAI when this provider is used."
-        Provider.GEMINI -> "Text is sent to Google Gemini when this provider is used."
-        Provider.CLAUDE -> "Text is sent to Anthropic Claude when this provider is used."
-        Provider.SELF_HOSTED_POLISH -> "Text is sent to the configured self-hosted endpoint when used."
+        Provider.OPENAI -> "Your dictated text and up to 50 saved custom words, along with any aliases for those words, are sent to OpenAI when this provider is used."
+        Provider.GEMINI -> "Your dictated text and up to 50 saved custom words, along with any aliases for those words, are sent to Google Gemini when this provider is used."
+        Provider.CLAUDE -> "Your dictated text and up to 50 saved custom words, along with any aliases for those words, are sent to Anthropic Claude when this provider is used."
+        Provider.SELF_HOSTED_POLISH -> "Your dictated text and up to 50 saved custom words, along with any aliases for those words, are sent to the configured self-hosted endpoint when used."
     },
     networkRequired = true,
     apiKeyStoredEncrypted = capabilities().requiresApiKey,

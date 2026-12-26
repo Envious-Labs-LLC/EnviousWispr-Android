@@ -12,10 +12,8 @@ internal object NeutralAddresses {
     private val neutralEmailTlds = emailTlds + setOf("br", "it", "ру")
     private val lowRiskTlds = setOf("com", "org", "io", "co", "dev", "me", "net")
     private val cue = cleaningRegex("\\p{L}*(?:mail|adres|correo)\\p{L}*|(?:^|[^\\p{L}])(?:napisz|wyślij|bericht)(?:[^\\p{L}]|$)", RegexOption.IGNORE_CASE)
-    private val cueAlt = SpokenIdentifiers.alt(
-        (CleanupReferenceTables.italianGluedEmailCueWords + CleanupReferenceTables.spanishGluedEmailCueWords).distinct(),
-    )
-    private val newCue = cleaningRegex("\\p{L}*(?:indirizzo|endereço|mensagem|адрес|письм|почт)\\p{L}*|(?:^|[^\\p{L}])(?:$cueAlt)(?:[^\\p{L}]|$)", RegexOption.IGNORE_CASE)
+    private val italianCueAlt = SpokenIdentifiers.alt(CleanupReferenceTables.italianGluedEmailCueWords)
+    private val newCue = cleaningRegex("\\p{L}*(?:indirizzo|endereço|mensagem|адрес|письм|почт)\\p{L}*|(?:^|[^\\p{L}])(?:$italianCueAlt)(?:[^\\p{L}]|$)", RegexOption.IGNORE_CASE)
     private val portugueseCue = cleaningRegex("\\p{L}*(?:endereço|mensagem)\\p{L}*", RegexOption.IGNORE_CASE)
     private val neutralDot = NeutralLinks.guardedDotAlt(pairs.values.flatten().toSet())
     private val dots = cleaningRegex("\\s+($dotAlt)(?=\\s)", RegexOption.IGNORE_CASE)
@@ -168,7 +166,6 @@ internal object NeutralAddresses {
             val hasBeforeComma = m.groups["beforeComma"] != null
             val hasAfterComma = m.groups["comma"] != null
             val hasPauseComma = hasBeforeComma || hasAfterComma
-            if (spanishUnknownOnly && !domainSpoken && !hasPauseComma) return@replace m.value
             if (at == "at" && (allDots.isEmpty() || allDots.any { it != "punkt" } || !domainSpoken)) {
                 return@replace m.value
             }
@@ -184,17 +181,39 @@ internal object NeutralAddresses {
 
             val before = text.substring(maxOf(0, m.range.first - 48), m.range.first)
             val nameLabels = rawName.split(cleaningRegex(sep, RegexOption.IGNORE_CASE))
+            if (spanishUnknownOnly && !domainSpoken && !hasPauseComma &&
+                !NeutralJoinedAddresses.allowsSpanishUnknownWrittenDomain(
+                    text = text,
+                    start = m.range.first,
+                    end = m.range.last + 1,
+                    nameLabels = nameLabels,
+                    allDots = allDots,
+                    ascii = ascii,
+                )
+            ) {
+                return@replace m.value
+            }
             if (!domainSpoken && !joinsUnlessRefused) {
                 val compound = nameLabels.size > 1 || '-' in rawName
-                val ownCue = at in setOf("chiocciola", "arroba", "собака", "sobaka") && newCue.containsMatchIn(before)
+                val ownCue = when (at) {
+                    "arroba" -> NeutralJoinedAddresses.hasSpanishEmailCue(text, m.range.first, m.range.last + 1)
+                    "chiocciola", "собака", "sobaka" -> newCue.containsMatchIn(before)
+                    else -> false
+                }
                 if (!(compound || cue.containsMatchIn(before) || ownCue)) return@replace m.value
             }
-            if (hasBeforeComma && hasAfterComma) return@replace m.value
-            if (hasPauseComma) {
-                val polishCommaAllowed = at in setOf("małpa", "malpa") && !hasBeforeComma && cue.containsMatchIn(before)
-                val spanishCommaAllowed = at == "arroba" &&
-                    NeutralJoinedAddresses.hasExplicitEmailCue(text, m.range.first, m.range.last + 1)
-                if (!polishCommaAllowed && !spanishCommaAllowed) return@replace m.value
+            val polishCommaAllowed = at in setOf("małpa", "malpa") && !hasBeforeComma && cue.containsMatchIn(before)
+            if (hasPauseComma && !polishCommaAllowed &&
+                !NeutralJoinedAddresses.allowsSpanishPauseComma(
+                    atWord = at,
+                    hasBeforeComma = hasBeforeComma,
+                    hasAfterComma = hasAfterComma,
+                    text = text,
+                    start = m.range.first,
+                    end = m.range.last + 1,
+                )
+            ) {
+                return@replace m.value
             }
             if (furtherLabel(text, m) || followedBySlash(text, m)) return@replace m.value
             if (joinsUnlessRefused) {
@@ -365,12 +384,24 @@ internal object NeutralAddresses {
                 return@replace m.value
             }
             val before = text.substring(maxOf(0, start - 48), start)
+            if (atWord == "arroba" && NeutralJoinedAddresses.isSpanishTalkWord(name)) {
+                return@replace m.value
+            }
             if (name.lowercase(Locale.ROOT) in refused && (refusedOnlyAfter == null || refusedOnlyAfter.containsMatchIn(before))) {
                 return@replace m.value
             }
-            if (pluralS && dom.lowercase(Locale.ROOT).startsWith("s")) return@replace m.value
+            if (pluralS && dom.startsWith("s", ignoreCase = true) &&
+                !NeutralJoinedAddresses.hasExplicitEmailCue(text, start, end)
+            ) {
+                return@replace m.value
+            }
             if (!tldAllowed(tld, ".") || dom.split('.').any { it.equals("ру", true) }) return@replace m.value
-            if ((cueRequired && !cue.containsMatchIn(before) && !newCue.containsMatchIn(before)) ||
+            val hasCue = if (atWord == "arroba") {
+                NeutralJoinedAddresses.hasSpanishEmailCue(text, start, end) || portugueseCue.containsMatchIn(before)
+            } else {
+                cue.containsMatchIn(before) || newCue.containsMatchIn(before)
+            }
+            if ((cueRequired && !hasCue) ||
                 followedBySlash(text, m) || startsInside(text, start) || furtherLabel(text, m)
             ) {
                 return@replace m.value

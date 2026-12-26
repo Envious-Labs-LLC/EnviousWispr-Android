@@ -388,10 +388,7 @@ internal object NeutralJoinedAddresses {
         }
         val hasBeforeComma = m.groups["beforeComma"] != null
         val hasAfterComma = m.groups["comma"] != null
-        if (hasBeforeComma && hasAfterComma) return FullNameReading.NotAName
-        if ((hasBeforeComma || hasAfterComma) &&
-            !(atWord == "arroba" && emailCueStands(text, start, m.range.last + 1))
-        ) {
+        if (!allowsSpanishPauseComma(atWord, hasBeforeComma, hasAfterComma, text, start, m.range.last + 1)) {
             return FullNameReading.NotAName
         }
         if (start != m.range.first && refusesNeutralCandidate(text, start, m.range.last + 1, urlSpans)) {
@@ -656,8 +653,56 @@ internal object NeutralJoinedAddresses {
         return spokenLinkBeforePattern.containsMatchIn(text.substring(from, start))
     }
 
+    private val spanishMailNounCuePattern = cleaningRegex(
+        "\\p{L}*(?:mail|adres|correo)\\p{L}*",
+        RegexOption.IGNORE_CASE,
+    )
+
     fun hasExplicitEmailCue(text: String, start: Int, end: Int): Boolean =
         emailCueStands(text, start, end)
+
+    fun isSpanishTalkWord(word: String): Boolean =
+        word.lowercase(Locale.ROOT) in CleanupReferenceTables.spanishTalkWords
+
+    fun allowsSpanishPauseComma(
+        atWord: String,
+        hasBeforeComma: Boolean,
+        hasAfterComma: Boolean,
+        text: String,
+        start: Int,
+        end: Int,
+    ): Boolean {
+        if (hasBeforeComma && hasAfterComma) return false
+        if (!hasBeforeComma && !hasAfterComma) return true
+        return atWord.equals("arroba", ignoreCase = true) && emailCueStands(text, start, end)
+    }
+
+    fun hasSpanishEmailCue(text: String, start: Int, end: Int): Boolean =
+        emailCueStands(text, start, end) || hasSpanishMailNounCue(text, start)
+
+    /**
+     * On the `Unknown` (`neutral = false`) route, allow written-domain Spanish `"arroba"`
+     * matches when a Spanish signal is present (spoken mailbox dot, non-ASCII letters, explicit
+     * mail-noun cue, or single-label mailbox after a write-to cue), preserving the Mac parity
+     * `"en"` control `"Escribe a juan.perez arroba gmail.com"` (`current-mac-features.jsonl:1833`).
+     */
+    fun allowsSpanishUnknownWrittenDomain(
+        text: String,
+        start: Int,
+        end: Int,
+        nameLabels: List<String>,
+        allDots: List<String>,
+        ascii: Boolean,
+    ): Boolean {
+        if (allDots.isNotEmpty() || !ascii || hasSpanishMailNounCue(text, start)) return true
+        return nameLabels.size == 1 && emailCueStands(text, start, end)
+    }
+
+    private fun hasSpanishMailNounCue(text: String, start: Int): Boolean {
+        val from = maxOf(0, start - 48)
+        val before = text.substring(from, start)
+        return spanishMailNounCuePattern.containsMatchIn(before) && !websiteWordPattern.containsMatchIn(before)
+    }
 
     private fun englishEmailCueStands(text: String, start: Int): Boolean {
         val from = maxOf(0, start - 32)

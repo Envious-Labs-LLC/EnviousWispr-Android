@@ -293,8 +293,4 @@ internal object CleanupReferenceTables {
     val functionSurnames: Set<String> = wordSet("he may will do so no can must back")
     val placeWords: Set<String> = wordSet("san santa saint sao são los las")
     val italianGluedEmailCueWords: List<String> = listOf("scrivi", "scrivimi", "manda")
-    val spanishGluedEmailCueWords: List<String> = listOf(
-        "escribe", "escribes", "escríbeme", "escribeme", "escribir",
-        "envía", "envia", "envíame", "enviame", "enviar", "manda", "mándame", "mandame",
-    )
 }

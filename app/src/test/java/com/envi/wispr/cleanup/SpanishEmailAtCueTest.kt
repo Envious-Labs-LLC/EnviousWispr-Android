@@ -29,6 +29,16 @@ class SpanishEmailAtCueTest {
                 "maría.lópez@gmail.com",
             "Escribe a Juan Pérez arroba gmail.com" to
                 "Escribe a juanperez@gmail.com",
+            "Mi correo es maria arroba gmail.com" to
+                "Mi correo es maria@gmail.com",
+            "Mi correo es maria.lopez arroba gmail.com" to
+                "Mi correo es maria.lopez@gmail.com",
+            "Mi correo es maria punto lopez arroba gmail.com" to
+                "Mi correo es maria.lopez@gmail.com",
+            "Escribe a maria arroba gmail.com" to
+                "Escribe a maria@gmail.com",
+            "Escribe a maria punto lopez arroba gmail.com" to
+                "Escribe a maria.lopez@gmail.com",
             "Mi correo es info arrobaverbena.es" to
                 "Mi correo es info@verbena.es",
             // Gap 2: two-surname and two-given-name Spanish company addresses
@@ -38,9 +48,11 @@ class SpanishEmailAtCueTest {
                 "Escribe a jose.luis.garcia@verbena.es",
             "El correo de Eva es maria.garcia.lopez.verbena.com.mx" to
                 "El correo de Eva es maria.garcia.lopez@verbena.com.mx",
-            // Gap 3: Spanish glued-email imperative/send verbs
+            // Gap 3: Spanish glued-email imperative/send verbs (including s-initial hosts under explicit cue)
             "Escribe a info arrobaverbena.es" to
                 "Escribe a info@verbena.es",
+            "Escribe a info arrobastudio.es" to
+                "Escribe a info@studio.es",
             "Escríbeme a info arrobaverbena.es" to
                 "Escríbeme a info@verbena.es",
             "Envía la factura a info arrobaverbena.es" to
@@ -78,19 +90,11 @@ class SpanishEmailAtCueTest {
 
     @Test fun negativeControlsPrepositionsAndProseStayIntactAcrossSpanishAndUnknownRoutes() {
         // Preposition must never merge with surname in cued lowercase names.
-        assertEquals(
-            "Mi correo es para lopez@gmail.com",
-            clean("Mi correo es para lopez arroba gmail.com", CleanupLanguage.Known("es")),
-        )
-        assertEquals(
-            "Mi correo es maria@gmail.com",
-            clean("Mi correo es maria arroba gmail.com", CleanupLanguage.Known("es")),
-        )
-        assertEquals(
-            "Mi correo es para lopez arroba gmail.com",
-            clean("Mi correo es para lopez arroba gmail.com", CleanupLanguage.Unknown),
-        )
         for (language in listOf(CleanupLanguage.Known("es"), CleanupLanguage.Unknown)) {
+            assertEquals(
+                "Mi correo es para lopez@gmail.com",
+                clean("Mi correo es para lopez arroba gmail.com", language),
+            )
             assertEquals(
                 "Mi correo es para lopez@gmail.com",
                 clean("Mi correo es para lopez arroba gmail punto com", language),
@@ -100,6 +104,16 @@ class SpanishEmailAtCueTest {
                 clean("Mi correo es maria arroba gmail punto com", language),
             )
         }
+
+        // Preserve pinned Mac parity row 1833 ("en"/Unknown) while still converting on explicit Spanish route.
+        assertEquals(
+            "Escribe a juan.perez@gmail.com",
+            clean("Escribe a juan.perez arroba gmail.com", CleanupLanguage.Known("es")),
+        )
+        assertEquals(
+            "Escribe a juan.perez arroba gmail.com",
+            clean("Escribe a juan.perez arroba gmail.com", CleanupLanguage.Unknown),
+        )
 
         val unchangedControls = listOf(
             "Escribe a Juan Pérez.gmail.com",
@@ -111,6 +125,8 @@ class SpanishEmailAtCueTest {
             "Escribe arroba verbena.com",
             "Escríbeme arroba gmail.com",
             "Envíame arroba gmail.com",
+            "Envía antes la palabra arrobaverbena.es",
+            "Envía antes info arrobaverbena.es",
             "Abre https://example.com?redirect=alice.gmail.com",
             "Escribe el símbolo, arroba significa el signo.",
             "Escribe el símbolo, arroba verbena.com",

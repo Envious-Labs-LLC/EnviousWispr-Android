@@ -14,7 +14,6 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.content.pm.ServiceInfo
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -149,11 +148,6 @@ class DictationSessionService : Service() {
 
         override fun autoPasteAvailability(): AutoPasteAvailability =
             this@DictationSessionService.autoPasteAvailability()
-
-        override fun removeForegroundAndDismiss() {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            DictationNotificationController.dismiss(this@DictationSessionService)
-        }
 
         override fun stopSelfNow() {
             stopSelf()
@@ -334,13 +328,16 @@ class DictationSessionService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.getBooleanExtra(EXTRA_FOREGROUND_COMMAND, false) == true) {
-            if (!coordinator.hasAdmittedTake && foregroundServiceType == ServiceInfo.FOREGROUND_SERVICE_TYPE_NONE) {
-                if (promoteToForeground(processing = false) == ForegroundPromotion.REFUSED) {
-                    coordinator.refuseForegroundStart()
-                    return START_NOT_STICKY
-                }
-            } else {
-                updateNotification(coordinator.isProcessing)
+            val admitted = ensureForegroundForCommand(
+                platform = AndroidForegroundPlatform(this),
+                hasAdmittedTake = coordinator.hasAdmittedTake,
+                isProcessing = coordinator.isProcessing,
+                notification = ::sessionNotification,
+                fallbackNotification = { DictationNotificationController.minimal(this) },
+            )
+            if (!admitted) {
+                coordinator.refuseForegroundStart()
+                return START_NOT_STICKY
             }
         }
         val request = BubbleRequestToken.parse(intent?.getStringExtra(EXTRA_REQUEST))

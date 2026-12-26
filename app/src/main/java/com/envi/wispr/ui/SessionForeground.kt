@@ -32,6 +32,42 @@ internal fun updateSessionNotification(platform: ForegroundPlatform, notificatio
     }
 }
 
+/**
+ * Satisfies Android's `startForegroundService()` obligation on an incoming foreground command.
+ * Whenever OS foreground ownership is absent (`FOREGROUND_SERVICE_TYPE_NONE`), promotes using
+ * `DATA_SYNC` for an already-admitted take (e.g. degraded `BACKGROUND_CONTINUATION`) or
+ * `MICROPHONE` for a fresh take, falling back to [fallbackNotification] if rich notification
+ * construction throws so `startForeground()` is still attempted. Returns false only when a fresh
+ * start was refused and admission must abort.
+ */
+internal fun ensureForegroundForCommand(
+    platform: ForegroundPlatform,
+    hasAdmittedTake: Boolean,
+    isProcessing: Boolean,
+    notification: (processing: Boolean) -> Notification,
+    fallbackNotification: (() -> Notification)? = null,
+): Boolean {
+    if (platform.currentType == ServiceInfo.FOREGROUND_SERVICE_TYPE_NONE) {
+        val promotion = promoteSessionForeground(platform, processing = hasAdmittedTake) {
+            buildWithFallback({ notification(hasAdmittedTake) }, fallbackNotification)
+        }
+        return hasAdmittedTake || promotion != ForegroundPromotion.REFUSED
+    }
+    updateSessionNotification(platform) { notification(isProcessing) }
+    return true
+}
+
+private fun buildWithFallback(
+    primary: () -> Notification,
+    fallback: (() -> Notification)?,
+): Notification = try {
+    primary()
+} catch (error: Exception) {
+    if (fallback == null) throw error
+    DebugSessionLog.warn("Session notification construction failed; using minimal fallback: ${error.javaClass.simpleName}")
+    fallback()
+}
+
 internal fun promoteSessionForeground(
     platform: ForegroundPlatform,
     processing: Boolean,

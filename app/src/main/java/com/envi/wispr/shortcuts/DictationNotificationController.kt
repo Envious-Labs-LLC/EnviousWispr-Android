@@ -55,6 +55,19 @@ internal object DictationNotificationController {
         )
     }
 
+    /** Minimal fallback notification when rich notification construction throws during FGS promotion. */
+    fun minimal(context: Context): Notification {
+        runCatching { ensureChannel(context) }
+        return NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_wispr_mic)
+            .setContentTitle("EnviousWispr")
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setOnlyAlertOnce(true)
+            .setOngoing(true)
+            .build()
+    }
+
     /** Replace the ongoing notification without requesting a new foreground-service type. */
     fun update(context: Context, notification: Notification) {
         NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, notification)

@@ -178,6 +178,9 @@ internal class DictationSessionRig {
         loadLearnedInventory: (suspend () -> com.envi.wispr.vocabulary.LearnedUseInventory?)? = null,
         checkLearnedUse: (suspend (com.envi.wispr.vocabulary.LearnedUse, String, Long, () -> Boolean, com.envi.wispr.dictionary.LearnedUseRoute) -> Boolean?)? = null,
         learnedUseAuthorized: (com.envi.wispr.dictionary.LearnedUseRoute) -> Boolean = { true },
+        chooseLearnedUse: (() -> com.envi.wispr.dictionary.LearnedUseRoute?)? = checkLearnedUse?.let { { com.envi.wispr.dictionary.LearnedUseRoute(com.envi.wispr.dictionary.ROUTE_S1, "rig") } },
+        prewarmLearnedUse: ((com.envi.wispr.dictionary.LearnedUseRoute) -> java.io.Closeable?)? = null,
+        recordingProtection: RecordingProtectionOwner? = null,
     ): DictationSessionCoordinator = DictationSessionCoordinator(
         host = host,
         surface = surface,
@@ -188,7 +191,9 @@ internal class DictationSessionRig {
         loadLearnedInventory = loadLearnedInventory,
         checkLearnedUse = checkLearnedUse,
         learnedUseAuthorized = learnedUseAuthorized,
-        chooseLearnedUse = checkLearnedUse?.let { { com.envi.wispr.dictionary.LearnedUseRoute(com.envi.wispr.dictionary.ROUTE_S1, "rig") } },
+        chooseLearnedUse = chooseLearnedUse,
+        prewarmLearnedUse = prewarmLearnedUse,
+        recordingProtection = recordingProtection,
         historyWrites = historyWrites,
         historySaves = HistorySaveObserver(
             scope = historySaveScope,
@@ -385,7 +390,6 @@ internal class DictationSessionRig {
         }
         @Volatile var onAutoPasteRead: (() -> Unit)? = null
         override fun autoPasteAvailability(): AutoPasteAvailability = autoPaste.also { onAutoPasteRead?.invoke() }
-        override fun removeForegroundAndDismiss() { events += "foreground-removed" }
         /** #37 calls, in order, kept apart from [events] so existing event-order assertions are unchanged. */
         val speechHold = mutableListOf<String>()
         override fun speechModelTakeStarted(takeId: String) { speechHold += "started:$takeId" }
@@ -584,6 +588,8 @@ internal class DictationSessionRig {
         @Volatile var endingGate: CountDownLatch? = null
         /** When true the process is WEDGED: no event leaves it after live, whatever the owner asks. */
         @Volatile var silent = false
+        /** What `onCaptureClosed` reports right before `onEnded`. */
+        @Volatile var closeSafely = true
         @Volatile var ending = AudioCaptureService.TERMINAL_REASON_MANUAL
         @Volatile var peak: Float = 0.5f
         @Volatile var capturing = false
@@ -718,7 +724,7 @@ internal class DictationSessionRig {
             val takeId = currentTakeId
             push {
                 endingGate?.await(10, TimeUnit.SECONDS)
-                it.onCaptureClosed(takeId, true)
+                it.onCaptureClosed(takeId, closeSafely)
                 it.onEnded(TakeEnding(takeId, reason, startFailure, audioFile?.path, AudioCaptureService.SILENCE_STATUS_DISABLED, peak, "Phone microphone"))
             }
         }
@@ -962,10 +968,11 @@ internal class DictationSessionRig {
      * `PipelineBindings` sets it (#234).
      */
     inner class FakePipeline(
-        override val capture: CaptureLink?,
+        captureLink: CaptureLink?,
         @Volatile override var speech: SpeechLink?,
         private val polishLink: PolishLink?,
     ) : PipelineController {
+        @Volatile override var capture: CaptureLink? = captureLink
         @Volatile var bindResult = PipelineController.BindResult.BOUND
         @Volatile var connectSpeech = true
         /** False: the polish bind is refused while audio and speech bind (#234). */
@@ -1025,12 +1032,36 @@ internal class DictationSessionRig {
         /** The platform reporting a helper's death, on main. */
         fun disconnect(which: String) = onMain {
             when (which) {
-                "capture" -> listener?.onCaptureDisconnected()
+                "capture" -> {
+                    capture = null
+                    listener?.onCaptureDisconnected()
+                }
                 "speech" -> {
                     val old = speech
                     speech = null
                     old?.close()
                     listener?.onSpeechDisconnected()
+                }
+                "polish" -> {
+                    polish = null
+                    listener?.onPolishDisconnected()
+                }
+                else -> error(which)
+            }
+        }
+
+        /** The platform reporting permanent binding loss (`onBindingDied` / `onNullBinding`), on main. */
+        fun bindingDied(which: String) = onMain {
+            when (which) {
+                "capture" -> {
+                    capture = null
+                    listener?.onCaptureDisconnected()
+                }
+                "speech" -> {
+                    val old = speech
+                    speech = null
+                    old?.close()
+                    listener?.onSpeechBindingDied()
                 }
                 "polish" -> {
                     polish = null

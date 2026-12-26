@@ -132,6 +132,7 @@ internal interface PipelineController {
         fun onCaptureDisconnected()
         fun onSpeechConnected()
         fun onSpeechDisconnected()
+        fun onSpeechBindingDied()
         fun onPolishConnected()
         fun onPolishDisconnected()
     }

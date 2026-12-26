@@ -4,6 +4,7 @@ import com.envi.wispr.audio.AudioModeKind
 import com.envi.wispr.audio.EarbudFacts
 import com.envi.wispr.audio.EarbudRequest
 import com.envi.wispr.audio.InputDevicePick
+import com.envi.wispr.audio.InputRouteKind
 
 /**
  * Why a Bluetooth earbud start refused to fall back to the phone microphone (#656).
@@ -60,8 +61,13 @@ internal data class EarbudRefusalNotice(
                 facts?.audioMode == AudioModeKind.RINGTONE -> EarbudRefusalCause.IN_CALL
             facts?.otherRecorder == true -> EarbudRefusalCause.OTHER_RECORDER
             facts?.request == EarbudRequest.NO_SINK -> EarbudRefusalCause.NO_CALL_AUDIO_LINK
-            InputDevicePick.parse(inputDevicePick) is InputDevicePick.Device -> EarbudRefusalCause.EXPLICIT_PICK_UNAVAILABLE
+            isExplicitBluetoothPick(inputDevicePick) -> EarbudRefusalCause.EXPLICIT_PICK_UNAVAILABLE
             else -> EarbudRefusalCause.AUTO_UNAVAILABLE
+        }
+
+        private fun isExplicitBluetoothPick(inputDevicePick: String): Boolean {
+            val pick = InputDevicePick.parse(inputDevicePick)
+            return pick is InputDevicePick.Device && InputRouteKind.of(pick.type) == InputRouteKind.BLUETOOTH
         }
 
         fun forCause(cause: EarbudRefusalCause): EarbudRefusalNotice = when (cause) {

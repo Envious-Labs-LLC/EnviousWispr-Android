@@ -1,5 +1,6 @@
 package com.envi.wispr.ui
 
+import android.media.AudioDeviceInfo
 import com.envi.wispr.audio.AudioModeKind
 import com.envi.wispr.audio.EarbudFacts
 import com.envi.wispr.audio.EarbudRequest
@@ -69,6 +70,9 @@ class EarbudRefusalNoticeTest {
         )
         for (facts in genericFacts) {
             assertEquals(EarbudRefusalCause.EXPLICIT_PICK_UNAVAILABLE, EarbudRefusalNotice.classify(facts, explicitPick))
+            assertEquals(EarbudRefusalCause.AUTO_UNAVAILABLE, EarbudRefusalNotice.classify(facts, "${AudioDeviceInfo.TYPE_USB_HEADSET}|USB Headset"))
+            assertEquals(EarbudRefusalCause.AUTO_UNAVAILABLE, EarbudRefusalNotice.classify(facts, "${AudioDeviceInfo.TYPE_WIRED_HEADSET}|Wired Headset"))
+            assertEquals(EarbudRefusalCause.AUTO_UNAVAILABLE, EarbudRefusalNotice.classify(facts, "${AudioDeviceInfo.TYPE_BUILTIN_MIC}|Phone"))
             assertEquals(EarbudRefusalCause.AUTO_UNAVAILABLE, EarbudRefusalNotice.classify(facts, InputDevicePick.AUTO))
             assertEquals(EarbudRefusalCause.AUTO_UNAVAILABLE, EarbudRefusalNotice.classify(facts, ""))
             assertEquals(EarbudRefusalCause.AUTO_UNAVAILABLE, EarbudRefusalNotice.classify(facts, "malformed-pick"))

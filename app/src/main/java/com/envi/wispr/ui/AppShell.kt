@@ -119,22 +119,19 @@ internal fun EnviousWisprApp(
     val scope = rememberCoroutineScope()
     val view = LocalView.current
 
+    // One path for every settings page transition so the Microphone recovery banner stays in sync (#656).
+    val openSettingsPage: (SettingsPage?, String?) -> Unit = { page, causeWire ->
+        settingsPageName = page?.name
+        microphoneRefusalCauseName = if (page == SettingsPage.Microphone) causeWire else null
+    }
     // Only armed while a settings page is open, so the system back gesture on a tab still leaves the
     // app rather than being swallowed by a handler with nothing to close.
-    val closePages = {
-        settingsPageName = null
-        microphoneRefusalCauseName = null
-    }
+    val closePages = { openSettingsPage(null, null) }
     BackHandler(enabled = settingsPage != null, onBack = closePages)
 
     LaunchedEffect(pendingRoute) {
         val route = pendingRoute ?: return@LaunchedEffect
-        settingsPageName = route.page.name
-        microphoneRefusalCauseName = if (route.page == SettingsPage.Microphone) {
-            route.earbudRefusalCause?.wire
-        } else {
-            null
-        }
+        openSettingsPage(route.page, route.earbudRefusalCause?.wire)
         searchOpen = false
         feedbackOpen = false
         if (drawerState.isOpen) scope.launch { drawerState.close() }
@@ -177,8 +174,7 @@ internal fun EnviousWisprApp(
                     }
                 },
                 onPick = { page ->
-                    if (page != SettingsPage.Microphone) microphoneRefusalCauseName = null
-                    settingsPageName = page.name
+                    openSettingsPage(page, if (page == SettingsPage.Microphone) microphoneRefusalCauseName else null)
                     scope.launch { drawerState.close() }
                 },
                 onOpenSearch = {
@@ -292,7 +288,7 @@ internal fun EnviousWisprApp(
                             readiness = readiness,
                             preferences = preferences,
                             onSpeechEngineChanged = actions.transcription.onSpeechEngineChanged,
-                            onOpenMemoryAndProcessing = { settingsPageName = SettingsPage.MemoryAndProcessing.name },
+                            onOpenMemoryAndProcessing = { openSettingsPage(SettingsPage.MemoryAndProcessing, null) },
                             onRefreshReadiness = actions.shell.onRefreshReadiness,
                             onFillerRemovalChanged = actions.transcription.onFillerRemovalChanged,
                             onEmojiFormatterChanged = actions.transcription.onEmojiFormatterChanged,
@@ -367,7 +363,7 @@ internal fun EnviousWisprApp(
                                 closePages()
                                 if (tab == AppDestination.History) actions.history.onOpen()
                             },
-                            onOpenStorage = { settingsPageName = SettingsPage.Storage.name },
+                            onOpenStorage = { openSettingsPage(SettingsPage.Storage, null) },
                             onRequestMicrophone = actions.permissions.onRequestMicrophone,
                             onRequestNotifications = actions.permissions.onRequestNotifications,
                             onOpenAccessibility = actions.permissions.onOpenAccessibility,
@@ -405,14 +401,12 @@ internal fun EnviousWisprApp(
                 val target = picked.entry.target
                 when (target) {
                     is SettingsSearchTarget.Tab -> {
-                        settingsPageName = null
-                        microphoneRefusalCauseName = null
+                        openSettingsPage(null, null)
                         destinationName = target.destination.name
                         if (target.destination == AppDestination.History) actions.history.onOpen()
                     }
                     is SettingsSearchTarget.Page -> {
-                        if (target.page != SettingsPage.Microphone) microphoneRefusalCauseName = null
-                        settingsPageName = target.page.name
+                        openSettingsPage(target.page, if (target.page == SettingsPage.Microphone) microphoneRefusalCauseName else null)
                     }
                 }
                 target.sectionHint?.let { hint ->

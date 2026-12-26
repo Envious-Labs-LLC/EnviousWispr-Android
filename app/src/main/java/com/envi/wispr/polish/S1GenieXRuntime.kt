@@ -2,6 +2,7 @@ package com.envi.wispr.polish
 
 import android.content.Context
 import android.system.Os
+import com.envi.wispr.debug.DebugLogger
 import com.geniex.sdk.GenieXSdk
 import com.geniex.sdk.LlmWrapper
 import com.geniex.sdk.bean.ChatMessage
@@ -94,21 +95,29 @@ internal class S1GenieXRuntime(private val context: Context) : S1Runtime {
     }
 
     /**
-     * @return the generated text, or null when [timeoutMs] expired first. The timeout is COOPERATIVE: it
+     * @return the generated text, `""` when the non-BMP sentinel codec refuses a part cleanly to fail open
+     * without killing `:polish` (#532), or null when [timeoutMs] expired first. The timeout is COOPERATIVE: it
      * cancels the collecting coroutine at a suspension point and cannot prove the native generation
      * stopped, so the caller treats null exactly like a hard expiry and never reuses this runtime (#75).
      */
     override fun generate(systemPrompt: String, userPrompt: String, maxTokens: Int, timeoutMs: Long): String? {
         val active = checkNotNull(llm) { "S1 runtime is not loaded" }
         lastGeneration = null
+        val masked = when (val result = GenieXNonBmpSentinel.mask(systemPrompt, userPrompt)) {
+            is GenieXNonBmpSentinel.MaskResult.Ready -> result
+            GenieXNonBmpSentinel.MaskResult.Overflow -> {
+                DebugLogger.warn(TAG, "GenieX non-BMP sentinel table overflow; refusing part to deterministic fallback")
+                return ""
+            }
+        }
         val output = StringBuilder()
         val completed = runBlocking {
           withTimeoutOrNull(timeoutMs) {
             check(active.reset() == 0) { "S1 context reset failed" }
             val formatted = active.applyChatTemplate(
                 messages = arrayOf(
-                    ChatMessage("system", systemPrompt),
-                    ChatMessage("user", userPrompt),
+                    ChatMessage("system", masked.systemPrompt),
+                    ChatMessage("user", masked.userPrompt),
                 ),
                 tools = null,
                 enableThinking = false,
@@ -146,7 +155,19 @@ internal class S1GenieXRuntime(private val context: Context) : S1Runtime {
             true
           }
         }
-        return if (completed == true) output.toString() else null
+        if (completed != true) return null
+        return when (val unmasked = GenieXNonBmpSentinel.unmaskAndValidate(output.toString(), masked.table)) {
+            is GenieXNonBmpSentinel.UnmaskResult.Accepted -> {
+                if (unmasked.strippedMalformed) {
+                    DebugLogger.warn(TAG, "GenieX stripped malformed PUA sentinel token from output")
+                }
+                unmasked.text
+            }
+            is GenieXNonBmpSentinel.UnmaskResult.PreservationFailed -> {
+                DebugLogger.warn(TAG, "GenieX non-BMP preservation refused part: kind=${unmasked.droppedKind.wire}")
+                ""
+            }
+        }
     }
 
     override fun close() {
@@ -182,5 +203,9 @@ internal class S1GenieXRuntime(private val context: Context) : S1Runtime {
         })
         check(completed.await(10, TimeUnit.SECONDS)) { "GenieX initialization timed out" }
         failure.get()?.let { error(it) }
+    }
+
+    private companion object {
+        const val TAG = "S1GenieXRuntime"
     }
 }

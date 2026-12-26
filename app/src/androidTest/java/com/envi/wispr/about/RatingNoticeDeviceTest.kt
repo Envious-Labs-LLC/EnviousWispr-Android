@@ -7,9 +7,17 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import com.envi.wispr.history.Enqueued
 import com.envi.wispr.history.EnviousWisprDatabase
 import com.envi.wispr.history.HistoryRow
 import com.envi.wispr.history.TranscriptEntity
+import com.envi.wispr.history.WriteKind
 import com.envi.wispr.insertion.InsertionResults
 import com.envi.wispr.insertion.WordsKept
 import com.envi.wispr.models.ModelBootstrapApplication
@@ -28,21 +36,130 @@ import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.After
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.util.concurrent.TimeUnit
 
 /**
- * #671 on a device's own storage: the 20th delivery, recorded by the production recorder on the production History
- * queue, schedules the one rating notification; it waits out a dictation, shows once and silently, and never again.
- * Needs a fresh installation (asserted). The copy is not from Play, so the test says it is; production cannot.
- * It leaves its notification in the shade on purpose: the emulator pass taps it.
+ * Product Outcome (Device, #671): on a device's own storage, the 20th delivery recorded by the production recorder on
+ * the production History queue schedules the one rating notification; it waits out a dictation, shows once and
+ * silently, and never again. The copy is not from Play, so the test says it is; production cannot.
+ *
+ * `@Before`/`@After` isolate and restore the review-prompt DataStore keys, Room history rows, WorkManager unique work,
+ * and active notification so consecutive runs pass without `pm clear`.
  */
 @RunWith(AndroidJUnit4::class)
 class RatingNoticeDeviceTest {
     private val context: Context = InstrumentationRegistry.getInstrumentation().targetContext
     private val play = { InstallSource.PLAY }
     private val dao = EnviousWisprDatabase.get(context).transcriptDao()
+
+    private data class SavedReviewPrefs(
+        val noticeUsed: Boolean?,
+        val lastAskedMs: Long?,
+        val onboardingComplete: Boolean?,
+        val onboardingDismissed: Boolean?,
+        val lastSeenWhatsNewVersion: String?,
+    )
+
+    private var savedReviewPrefs: SavedReviewPrefs? = null
+
+    @Suppress("UNCHECKED_CAST")
+    private fun appPreferencesDataStore(prefs: AppPreferences): DataStore<Preferences> =
+        AppPreferences::class.java.getDeclaredField("dataStore").apply { isAccessible = true }.get(prefs) as DataStore<Preferences>
+
+    private suspend fun drainHistoryWrites() {
+        val drained = CompletableDeferred<Unit>()
+        val enqueued = ModelBootstrapApplication.historyWrites(context).enqueue("rating_notice_test_drain", WriteKind.TERMINAL) {
+            drained.complete(Unit)
+        }
+        if (enqueued == Enqueued.ACCEPTED) {
+            withTimeout(10_000) { drained.await() }
+        }
+    }
+
+    private fun clearScheduledWork() {
+        val workManager = WorkManager.getInstance(context)
+        workManager.cancelUniqueWork(RatingNotice.WORK_NAME).result.get(10, TimeUnit.SECONDS)
+        workManager.pruneWork().result.get(10, TimeUnit.SECONDS)
+    }
+
+    private suspend fun clearNotification() {
+        context.getSystemService(NotificationManager::class.java).cancel(RatingNotice.NOTIFICATION_ID)
+        withTimeout(5_000) {
+            while (shown().isNotEmpty()) {
+                // deadline-fallback: NotificationManager.cancel is a oneway binder call with no removal callback
+                delay(25)
+            }
+        }
+    }
+
+    @Before
+    fun resetRatingNoticeState() = runBlocking {
+        RecordingOverlayState.hide()
+        drainHistoryWrites()
+        dao.deleteAll()
+        clearScheduledWork()
+        clearNotification()
+        val dataStore = appPreferencesDataStore(AppPreferences(context))
+        dataStore.edit { prefs ->
+            savedReviewPrefs = SavedReviewPrefs(
+                noticeUsed = prefs[KEY_RATING_NOTICE_USED],
+                lastAskedMs = prefs[KEY_REVIEW_PROMPT_LAST_ASKED_MS],
+                onboardingComplete = prefs[KEY_ONBOARDING_COMPLETE],
+                onboardingDismissed = prefs[KEY_ONBOARDING_DISMISSED],
+                lastSeenWhatsNewVersion = prefs[KEY_LAST_SEEN_WHATS_NEW_VERSION],
+            )
+            prefs.remove(KEY_RATING_NOTICE_USED)
+            prefs.remove(KEY_REVIEW_PROMPT_LAST_ASKED_MS)
+            prefs.remove(KEY_ONBOARDING_COMPLETE)
+            prefs.remove(KEY_ONBOARDING_DISMISSED)
+            prefs.remove(KEY_LAST_SEEN_WHATS_NEW_VERSION)
+        }
+        Unit
+    }
+
+    @After
+    fun restoreRatingNoticeState() = runBlocking {
+        val failures = mutableListOf<String>()
+        suspend fun step(name: String, block: suspend () -> Unit) {
+            try {
+                block()
+            } catch (error: Throwable) {
+                failures += "$name: ${error.javaClass.simpleName}"
+            }
+        }
+        step("overlay") { RecordingOverlayState.hide() }
+        step("history_drain") { drainHistoryWrites() }
+        step("history_rows") { dao.deleteAll() }
+        step("work_manager") { clearScheduledWork() }
+        step("notification") { clearNotification() }
+        step("review_prefs") {
+            val saved = savedReviewPrefs ?: return@step
+            val dataStore = appPreferencesDataStore(AppPreferences(context))
+            dataStore.edit { prefs ->
+                fun <T> restore(key: Preferences.Key<T>, value: T?) {
+                    if (value == null) prefs.remove(key) else prefs[key] = value
+                }
+                restore(KEY_RATING_NOTICE_USED, saved.noticeUsed)
+                restore(KEY_REVIEW_PROMPT_LAST_ASKED_MS, saved.lastAskedMs)
+                restore(KEY_ONBOARDING_COMPLETE, saved.onboardingComplete)
+                restore(KEY_ONBOARDING_DISMISSED, saved.onboardingDismissed)
+                restore(KEY_LAST_SEEN_WHATS_NEW_VERSION, saved.lastSeenWhatsNewVersion)
+            }
+        }
+        assertTrue("RatingNoticeDeviceTest cleanup failed: $failures", failures.isEmpty())
+    }
+
+    private companion object {
+        val KEY_RATING_NOTICE_USED = booleanPreferencesKey("rating_notice_used")
+        val KEY_REVIEW_PROMPT_LAST_ASKED_MS = longPreferencesKey("review_prompt_last_asked_ms")
+        val KEY_ONBOARDING_COMPLETE = booleanPreferencesKey("onboarding_complete")
+        val KEY_ONBOARDING_DISMISSED = booleanPreferencesKey("onboarding_dismissed")
+        val KEY_LAST_SEEN_WHATS_NEW_VERSION = stringPreferencesKey("last_seen_whats_new_version")
+    }
 
     private class SavedRow(private val id: Long) : HistoryRow {
         override fun resolveOnQueue(): Long = id

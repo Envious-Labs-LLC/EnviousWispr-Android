@@ -31,9 +31,10 @@ class TakeEventPublisherTest {
         val holding = CountDownLatch(1)
         val release = CountDownLatch(1)
 
-        /** Called inside a heartbeat's or a silence status's delivery, on the worker (#280 fairness rows). */
+        /** Called inside a heartbeat's, silence status's, or ending's delivery, on the worker. */
         @Volatile var onTickHook: (() -> Unit)? = null
         @Volatile var onSilenceHook: (() -> Unit)? = null
+        @Volatile var onEndedHook: ((String?) -> Unit)? = null
 
         fun expect(count: Int) { latch = CountDownLatch(count) }
         fun await() { check(latch.await(10, TimeUnit.SECONDS)) { "the publisher never delivered; events: $events" } }
@@ -63,8 +64,10 @@ class TakeEventPublisherTest {
             onSilenceHook?.invoke()
         }
         override fun onEarbudFacts(takeId: String?, codes: IntArray?) = record("$takeId:earbuds(${codes?.toList()})")
-        override fun onEnded(takeId: String?, terminalReason: Int, startFailure: Int, audioFilePath: String?, silenceStatus: Int, takePeakAmplitude: Float, effectiveInputDevice: String?) =
+        override fun onEnded(takeId: String?, terminalReason: Int, startFailure: Int, audioFilePath: String?, silenceStatus: Int, takePeakAmplitude: Float, effectiveInputDevice: String?) {
             record("$takeId:ended($terminalReason,$startFailure,$audioFilePath,$silenceStatus,$takePeakAmplitude,$effectiveInputDevice)")
+            onEndedHook?.invoke(takeId)
+        }
         override fun asBinder(): IBinder? = null
     }
 
@@ -332,15 +335,13 @@ class TakeEventPublisherTest {
     @Test
     fun aTakesLiveAlwaysArrivesBeforeItsEnding() {
         val takes = 500
+        val lastEnded = CountDownLatch(1)
+        recorder.onEndedHook = { takeId -> if (takeId == "t${takes - 1}") lastEnded.countDown() }
         repeat(takes) { n ->
             publisher.publishLive("t$n", false, 1, 2, n.toLong())
             publisher.publishEnded("t$n", AudioCaptureService.TERMINAL_REASON_MANUAL, AudioCaptureService.START_FAILURE_NONE, "/tmp/take.pcm", AudioCaptureService.SILENCE_STATUS_READY, 0.5f, "Phone microphone")
         }
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
-        while (recorder.events.none { it.startsWith("t${takes - 1}:ended(") }) {
-            check(System.nanoTime() < deadline) { "the last ending never arrived" }
-            Thread.sleep(5)
-        }
+        check(lastEnded.await(10, TimeUnit.SECONDS)) { "the last ending never arrived" }
         val events = recorder.events.toList()
         val lives = events.filter { ":live(" in it }.map { it.substringBefore(":").removePrefix("t").toInt() }
         assertEquals("delivered Lives arrive in publish order", lives.sorted(), lives)

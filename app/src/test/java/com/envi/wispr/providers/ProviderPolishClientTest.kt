@@ -1,24 +1,19 @@
 package com.envi.wispr.providers
 
-import java.io.BufferedReader
-import java.io.InputStreamReader
-import java.io.OutputStreamWriter
-import java.io.PrintWriter
-import java.net.ServerSocket
-import java.nio.charset.StandardCharsets
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
-import com.envi.wispr.polish.PolishFailure
-import com.envi.wispr.ui.ModelListPresentation
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
-import org.junit.Assume.assumeTrue
 import org.junit.Test
 
+/**
+ * Product Outcome and Harness Contract rows for [ProviderPolishClient] over local loopback HTTP servers
+ * (`ProviderTestServer.kt`): provider envelopes, auth headers, retry policy, privacy redaction, timeouts,
+ * and cancellation.
+ */
 class ProviderPolishClientTest {
     /** Product Outcome: the real HTTP client carries the new model settings and parses their text replies. */
     @Test fun modernCloudModelsPolishThroughTheirActualAdaptersAndTransport() {
@@ -257,17 +252,40 @@ class ProviderPolishClientTest {
         }
     }
 
-    @Test fun overallTimeoutBoundsSlowMultiChunkResponse() = withServer(
-        response = "{\"output\":[{\"content\":[{\"text\":\"late\"}]}]}",
-        chunkDelayMs = 1_000,
-    ) { endpoint ->
-        val startedAt = System.nanoTime()
-        val result = client(endpoint, connect = 2_000, read = 5_000, overall = 250).polish(request(endpoint))
-        val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt)
-        // The socket read timeout (bounded by the overall deadline) and the outer deadline race; whichever
-        // wins, the kind is TIMEOUT. Since #61 the inner path keeps the status it had already seen (200).
-        assertTrue("$result", result is ProviderPolishResult.Failure && result.kind == ProviderFailureKind.TIMEOUT && result.statusCode in setOf(null, 200))
-        assertTrue("request exceeded strict overall timeout: ${elapsedMs}ms", elapsedMs < 800)
+    @Test fun overallTimeoutBoundsSlowMultiChunkResponse() {
+        val firstChunkSent = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        withServer(
+            response = "{\"output\":[{\"content\":[{\"text\":\"late\"}]}]}",
+            afterFirstChunk = {
+                firstChunkSent.countDown()
+                release.await(30, TimeUnit.SECONDS)
+            },
+        ) { endpoint ->
+            try {
+                // readTimeoutMs (30 s) is far past the fail-fast bound (5 s), so only overall (250 ms) can end the call.
+                val executor = Executors.newSingleThreadExecutor()
+                val result = try {
+                    val future = executor.submit<ProviderPolishResult> {
+                        client(endpoint, connect = 5_000, read = 30_000, overall = 250).polish(request(endpoint))
+                    }
+                    try {
+                        future.get(5, TimeUnit.SECONDS)
+                    } finally {
+                        future.cancel(true)
+                    }
+                } finally {
+                    executor.shutdownNow()
+                }
+                assertTrue("server did not reach mid-body pause before timeout", firstChunkSent.await(5, TimeUnit.SECONDS))
+                // The socket read timeout (bounded by the overall deadline) and the outer deadline race; whichever
+                // wins, the kind is TIMEOUT. Since #61 the inner path keeps the status it had already seen (200).
+                assertTrue("$result", result is ProviderPolishResult.Failure && result.kind == ProviderFailureKind.TIMEOUT && result.statusCode in setOf(null, 200))
+            } finally {
+                release.countDown()
+                drainWorkers(HttpProviderTransport.REQUEST_EXECUTOR)
+            }
+        }
     }
 
     @Test fun cancellationRegistrationRaceAlwaysInvokesCallback() {
@@ -321,13 +339,20 @@ class ProviderPolishClientTest {
 
     // ---- The fixed prompt and the retry policy (#2, #3, #4).
 
-    private fun retrying(base: String, provider: Provider, delaysMs: List<Long> = listOf(20L, 40L), overall: Int = 5_000, read: Int = 2_000) = ProviderPolishClient(
+    private fun retrying(
+        base: String,
+        provider: Provider,
+        delaysMs: List<Long> = listOf(20L, 40L),
+        overall: Int = 5_000,
+        read: Int = 2_000,
+        logWarn: (String) -> Unit = {},
+    ) = ProviderPolishClient(
         connectTimeoutMs = 2_000,
         readTimeoutMs = read,
         overallTimeoutMs = overall,
         endpointOverrides = mapOf(provider to base),
         logInfo = {},
-        logWarn = {},
+        logWarn = logWarn,
         retryDelaysMs = delaysMs,
     )
 
@@ -404,48 +429,113 @@ class ProviderPolishClientTest {
         }
     }
 
-    @Test fun aStalledBodyAfterA401MakesOneRequestAndStaysATimeout() = withServer("x".repeat(64), status = 401, chunkDelayMs = 2_000) { base ->
-        val result = retrying(base, Provider.OPENAI, read = 300).polish(ProviderPolishRequest(Provider.OPENAI, "m", "some words to polish here", apiKey = "k"))
-        assertEquals(ProviderPolishResult.Failure(ProviderFailureKind.TIMEOUT, 401, null), result)
+    @Test fun aStalledBodyAfterA401MakesOneRequestAndStaysATimeout() {
+        val requests = AtomicInteger()
+        val firstChunkSent = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        withServer(
+            response = "x".repeat(64),
+            status = 401,
+            afterFirstChunk = {
+                firstChunkSent.countDown()
+                release.await(30, TimeUnit.SECONDS)
+            },
+            inspect = { requests.incrementAndGet() },
+        ) { base ->
+            try {
+                val result = retrying(base, Provider.OPENAI, read = 300).polish(ProviderPolishRequest(Provider.OPENAI, "m", "some words to polish here", apiKey = "k"))
+                assertTrue("server did not send 401 first chunk before read timeout", firstChunkSent.await(5, TimeUnit.SECONDS))
+                assertEquals(ProviderPolishResult.Failure(ProviderFailureKind.TIMEOUT, 401, null), result)
+                assertEquals(1, requests.get())
+            } finally {
+                release.countDown()
+                drainWorkers(HttpProviderTransport.REQUEST_EXECUTOR)
+            }
+        }
     }
 
     @Test fun aCancelDuringTheDelayStopsWithOneRequest() {
         ScriptedServer({ _ -> 503 to "{}" }).use { server ->
+            val enteringDelay = CountDownLatch(1)
             val cancellation = ProviderCancellation()
-            val client = retrying(server.base, Provider.OPENAI, delaysMs = listOf(2_000L, 2_000L))
+            // 20 s delay far exceeds the 5 s fail-fast bound, so only cancellation can end the call in time.
+            val client = retrying(
+                server.base,
+                Provider.OPENAI,
+                delaysMs = listOf(20_000L, 20_000L),
+                overall = 25_000,
+                logWarn = { line -> if (line.startsWith("Cloud retry ")) enteringDelay.countDown() },
+            )
             val worker = Executors.newSingleThreadExecutor()
-            val future = worker.submit<ProviderPolishResult> { client.polish(ProviderPolishRequest(Provider.OPENAI, "m", "some words to polish here", apiKey = "k"), cancellation) }
-            Thread.sleep(300)
-            val started = System.nanoTime()
-            cancellation.cancel()
-            val result = future.get(3, TimeUnit.SECONDS)
-            val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
+            val result = try {
+                val future = worker.submit<ProviderPolishResult> {
+                    client.polish(ProviderPolishRequest(Provider.OPENAI, "m", "some words to polish here", apiKey = "k"), cancellation)
+                }
+                try {
+                    assertTrue("client never entered retry delay after first 503", enteringDelay.await(10, TimeUnit.SECONDS))
+                    cancellation.cancel()
+                    future.get(5, TimeUnit.SECONDS)
+                } finally {
+                    cancellation.cancel()
+                    future.cancel(true)
+                }
+            } finally {
+                worker.shutdownNow()
+            }
             assertEquals(ProviderPolishResult.Failure(ProviderFailureKind.CANCELLED), result)
             assertEquals(1, server.requests.size)
-            assertTrue("cancel took ${elapsedMs}ms", elapsedMs < 1_000)
-            worker.shutdownNow()
         }
     }
 
     @Test fun aDeadlineSpentByTheFirstAttemptMakesNoRetry() {
-        ScriptedServer({ _ -> Thread.sleep(600); 503 to "{}" }).use { server ->
-            val result = retrying(server.base, Provider.OPENAI, overall = 500, read = 2_000).polish(ProviderPolishRequest(Provider.OPENAI, "m", "some words to polish here", apiKey = "k"))
-            assertTrue("$result", result is ProviderPolishResult.Failure && result.kind == ProviderFailureKind.TIMEOUT)
-            Thread.sleep(200)
-            assertEquals(1, server.requests.size)
+        val arrived = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        ScriptedServer({ _ ->
+            arrived.countDown()
+            release.await(30, TimeUnit.SECONDS)
+            503 to "{}"
+        }).use { server ->
+            try {
+                val result = retrying(server.base, Provider.OPENAI, overall = 250, read = 5_000).polish(ProviderPolishRequest(Provider.OPENAI, "m", "some words to polish here", apiKey = "k"))
+                assertTrue("first attempt never reached server", arrived.await(5, TimeUnit.SECONDS))
+                assertTrue("$result", result is ProviderPolishResult.Failure && result.kind == ProviderFailureKind.TIMEOUT)
+                release.countDown()
+                drainWorkers(HttpProviderTransport.REQUEST_EXECUTOR)
+                assertEquals(1, server.requests.size)
+            } finally {
+                release.countDown()
+            }
         }
     }
 
     @Test fun aDelayThatWouldOutliveTheDeadlineIsNotTaken() {
-        // The first attempt fails fast; the 500 ms delay would end past the 300 ms deadline, so the failure is
+        // The first attempt fails fast; the 15 s delay would end past the 10 s deadline, so the failure is
         // returned at once rather than slept through and reported as a timeout.
         ScriptedServer({ _ -> 503 to "{}" }).use { server ->
-            val started = System.nanoTime()
-            val result = retrying(server.base, Provider.OPENAI, delaysMs = listOf(500L, 500L), overall = 300).polish(ProviderPolishRequest(Provider.OPENAI, "m", "some words to polish here", apiKey = "k"))
-            val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
+            val retryLogged = AtomicInteger()
+            val client = retrying(
+                server.base,
+                Provider.OPENAI,
+                delaysMs = listOf(15_000L, 15_000L),
+                overall = 10_000,
+                logWarn = { line -> if (line.startsWith("Cloud retry ")) retryLogged.incrementAndGet() },
+            )
+            val worker = Executors.newSingleThreadExecutor()
+            val result = try {
+                val future = worker.submit<ProviderPolishResult> {
+                    client.polish(ProviderPolishRequest(Provider.OPENAI, "m", "some words to polish here", apiKey = "k"))
+                }
+                try {
+                    future.get(5, TimeUnit.SECONDS)
+                } finally {
+                    future.cancel(true)
+                }
+            } finally {
+                worker.shutdownNow()
+            }
             assertEquals(ProviderPolishResult.Failure(ProviderFailureKind.HTTP_ERROR, 503, null), result)
             assertEquals(1, server.requests.size)
-            assertTrue("took ${elapsedMs}ms", elapsedMs < 300)
+            assertEquals(0, retryLogged.get())
         }
     }
 

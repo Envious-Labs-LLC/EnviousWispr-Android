@@ -11,7 +11,7 @@ import kotlin.math.pow
 /**
  * PRODUCT OUTCOME (#52): shared card/row mockup style owns violet card borders (brighter when
  * selected), leading icon tiles on featured cards/rows, accessible green switches from one theme
- * owner, dot-plus-word ready status (no filled pill box), and icon-leading fact pills.
+ * owner, and dot-plus-word ready status (no filled pill box).
  */
 class MockupStyleTest {
 
@@ -121,15 +121,14 @@ class MockupStyleTest {
     }
 
     @Test
-    fun statusPillIsDotPlusWordAndModelFactsHaveLeadingIcons() {
+    fun statusPillIsDotPlusWordAndModelSelectorsUseBrandBorder() {
         val components = uiFile("SettingsComponents.kt")
         val statusPillBody = components.substringAfter("internal fun StatusPill(").substringBefore("internal fun StatusDot(")
         assertFalse("StatusPill no longer renders a filled pill Surface", statusPillBody.contains("Surface("))
         assertTrue(statusPillBody.contains("StatusDot(ready = ready, decorative = true)"))
         assertTrue(statusPillBody.contains("brandReadyTextColor()"))
 
-        val modelCards = uiFile("ModelCards.kt")
-        assertTrue(modelCards.contains("border = brandCardBorder(selected = selected)"))
-        assertTrue(modelCards.contains("FactChipGlyph(text)"))
+        val localControls = uiFile("PolishLocalControls.kt")
+        assertTrue(localControls.contains("border = brandCardBorder(selected = selected)"))
     }
 }

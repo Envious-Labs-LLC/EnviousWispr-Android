@@ -18,12 +18,4 @@
         <item name="android:windowDisablePreview">true</item>
         <item name="android:windowAnimationStyle">@null</item>
     </style>
-
-    <!-- Debug-only paste probe still needs a visible translucent host. -->
-    <style name="Theme.EnviousWispr.Overlay">
-        <item name="android:windowIsTranslucent">true</item>
-        <item name="android:windowBackground">@android:color/transparent</item>
-        <item name="android:windowNoTitle">true</item>
-        <item name="android:backgroundDimEnabled">false</item>
-    </style>
 </resources>

@@ -163,6 +163,7 @@ internal class DictationSessionCoordinator(
     }
 
     private enum class SessionState { IDLE, STARTING, RECORDING, PROCESSING, CANCELLING, FINISHING, ERROR }
+    private enum class CaptureCloseState { SAFE, AWAITING_REPORT, UNSAFE }
 
     private val state = AtomicReference(SessionState.IDLE)
 
@@ -176,7 +177,7 @@ internal class DictationSessionCoordinator(
     private var learnedWarmup: java.io.Closeable? = null
     private var learnedWarmupJob: kotlinx.coroutines.Job? = null
     private var learnedUseRoute: LearnedUseRoute? = null
-    @Volatile private var captureClosedSafely = true
+    @Volatile private var captureCloseState = CaptureCloseState.SAFE
     private var endingFailureLine: String? = null
 
     /** The take's peak loudness, read ONCE at stop like the device label; null when it could not be read. */
@@ -437,23 +438,8 @@ internal class DictationSessionCoordinator(
                 }
             }
         }
-        learnedWarmupJob?.cancel()
-        learnedWarmup?.close()
-        learnedWarmup = null
+        closeLearnedWarmupOnMain()
         learnedUseRoute = if (learnedInventory != null) runCatching { chooseLearnedUse?.invoke() }.getOrNull() else null
-        // B6-R9: warm only once the inventory has loaded and holds a learned pair, off the recording path.
-        val inventory = learnedInventory
-        val use = learnedUseRoute
-        learnedWarmupJob = if (inventory != null && use != null && prewarmLearnedUse != null) {
-            scope.launch(mainDispatcher) {
-                val loaded = runCatching { inventory.await() }.getOrNull()
-                if (loaded != null && loaded.pairs.any { it.heard != null && it.replacement != null } &&
-                    learnedInventory === inventory && learnedUseRoute === use
-                ) {
-                    learnedWarmup = runCatching { prewarmLearnedUse.invoke(use) }.getOrNull()
-                }
-            }
-        } else null
         runCatching { host.beginRecordingFeedback(takeId) }
         // The take's own log (#378), before any of its lines: it carries the id to the local log file and starts
         // this process's timing of the take.
@@ -508,6 +494,24 @@ internal class DictationSessionCoordinator(
         // The take, published once (#216). `beginSession` is one uninterrupted main-thread call, and nothing
         // is bound and no coroutine launched before this line, so nothing reads half of one take.
         take = TakeContext(takeId, trigger, takeFacts, outcome, arbiter, targetPin, TakeHistory(historyWrites), acceptedAtMs, takeLog, protection)
+        // B6-R9: warm only once the inventory has loaded and holds a learned pair, off the recording path.
+        // Launched after `take` publication so `take.arbiter.isOpen` reflects the admitted take; all mutations stay on Main.
+        val inventory = learnedInventory
+        val use = learnedUseRoute
+        learnedWarmupJob = if (inventory != null && use != null && prewarmLearnedUse != null) {
+            scope.launch(mainDispatcher) {
+                val loaded = runCatching { inventory.await() }.getOrNull()
+                val liveState = state.get()
+                val stillLive = !destroyed.get() &&
+                    (liveState == SessionState.STARTING || liveState == SessionState.RECORDING || liveState == SessionState.PROCESSING) &&
+                    take.arbiter.isOpen
+                if (stillLive && loaded != null && loaded.pairs.any { it.heard != null && it.replacement != null } &&
+                    learnedInventory === inventory && learnedUseRoute === use
+                ) {
+                    learnedWarmup = runCatching { prewarmLearnedUse.invoke(use) }.getOrNull()
+                }
+            }
+        } else null
         // After the take, in the same main-thread call, and before anything is bound (#237).
         polish = TakePolishController(
             lock = polishSubmissionLock,
@@ -659,11 +663,20 @@ internal class DictationSessionCoordinator(
 
     override fun onCaptureDisconnected() {
         log.warn("Audio capture disconnected")
-        // STARTING too: since the live gate, capture runs while the lips spin, and a waiter whose
-        // binder vanished returns without ending the take (Codex review 2, 2026-09-18).
+        // STARTING/RECORDING: capture died before stopping. PROCESSING before Ended or CANCELLING
+        // with a pending cancel: `:audio` is gone and will never emit `onEnded`, so settle now
+        // instead of waiting for the silence bound. Once `Ended` arrived, ASR/polish continue.
         val seen = state.get()
         if (seen == SessionState.RECORDING || seen == SessionState.STARTING) {
             handleServiceFailure(TerminalReason.AUDIO_PROCESS_DIED)
+            return
+        }
+        when (seen) {
+            SessionState.PROCESSING -> failPendingProcessingClose()
+            SessionState.CANCELLING -> failPendingCancelClose()
+            SessionState.STARTING, SessionState.RECORDING,
+            SessionState.IDLE, SessionState.FINISHING, SessionState.ERROR,
+            -> Unit
         }
     }
 
@@ -677,18 +690,33 @@ internal class DictationSessionCoordinator(
         onSpeechLost()
     }
 
+    override fun onSpeechBindingDied() {
+        log.warn("Speech service binding died permanently")
+        when (state.get()) {
+            SessionState.STARTING -> {
+                speechWait.bindingDied()
+                failWhileStarting(TerminalReason.ASR_PROCESS_DIED)
+            }
+            SessionState.RECORDING -> {
+                speechWait.bindingDied()
+                handleServiceFailure(TerminalReason.ASR_PROCESS_DIED)
+            }
+            SessionState.PROCESSING -> when (speechWait.bindingDied()) {
+                SpeechWait.Loss.WAITING -> log.log("Speech service binding died before speech request was armed")
+                SpeechWait.Loss.RETRYING -> Unit
+                SpeechWait.Loss.EXHAUSTED -> failSpeechExhausted()
+                SpeechWait.Loss.FINISHED -> log.log("Speech service binding died after transcript received; polish continues")
+            }
+            SessionState.IDLE, SessionState.CANCELLING, SessionState.FINISHING, SessionState.ERROR -> Unit
+        }
+    }
+
     private fun onSpeechLost(attempt: SpeechWait.Attempt? = null) {
         if (state.get() != SessionState.PROCESSING) return
         when (speechWait.disconnected(attempt)) {
             SpeechWait.Loss.WAITING -> Unit
             SpeechWait.Loss.RETRYING -> log.log("Speech request interrupted; waiting for one reconnect attempt")
-            SpeechWait.Loss.EXHAUSTED -> {
-                capturedAudio.delete(speechAudioPath)
-                if (take.arbiter.commitNow(TerminalReason.ASR_PROCESS_DIED)) {
-                    take.history.markStatus(TranscriptEntity.STATUS_ASR_ERROR, insertionResult = "asr_error")
-                    endAsFailure(TerminalReason.ASR_PROCESS_DIED)
-                }
-            }
+            SpeechWait.Loss.EXHAUSTED -> failSpeechExhausted()
             SpeechWait.Loss.FINISHED -> {
                 if (attempt != null) {
                     log.log("Late speech Binder loss ignored")
@@ -698,6 +726,14 @@ internal class DictationSessionCoordinator(
                     log.log("Speech service disconnected after transcript received; polish continues")
                 }
             }
+        }
+    }
+
+    private fun failSpeechExhausted() {
+        capturedAudio.delete(speechAudioPath)
+        if (take.arbiter.commitNow(TerminalReason.ASR_PROCESS_DIED)) {
+            take.history.markStatus(TranscriptEntity.STATUS_ASR_ERROR, insertionResult = "asr_error")
+            endAsFailure(TerminalReason.ASR_PROCESS_DIED)
         }
     }
 
@@ -730,9 +766,9 @@ internal class DictationSessionCoordinator(
             // timer, nothing written. The frozen snapshot, never the live source: a settings emission after
             // the take's answer belongs to the next take (#193).
             val preferences = sessionPreferences
-            captureClosedSafely = false
+            captureCloseState = CaptureCloseState.AWAITING_REPORT
             captureStarted = capture.start(preferences)
-            if (!captureStarted) captureClosedSafely = true
+            if (!captureStarted) captureCloseState = CaptureCloseState.SAFE
         } catch (error: Exception) {
             if (captureStarted) {
                 capture.stop("stop after a failed start")
@@ -754,7 +790,7 @@ internal class DictationSessionCoordinator(
             is CaptureEvent.Tick -> onTakeTick(event.elapsedMs)
             is CaptureEvent.SilenceStatus -> publishSilenceNoticeIfNeeded(event.status)
             is CaptureEvent.Closed -> {
-                captureClosedSafely = event.resourcesClosed
+                captureCloseState = if (event.resourcesClosed) CaptureCloseState.SAFE else CaptureCloseState.UNSAFE
                 take.log.log("Sound capture closure confirmed=${event.resourcesClosed}")
                 soundCue.captureClosed(event.resourcesClosed)
             }
@@ -779,19 +815,26 @@ internal class DictationSessionCoordinator(
         when (state.get()) {
             SessionState.STARTING -> failWhileStarting(TerminalReason.AUDIO_PROCESS_UNRESPONSIVE)
             SessionState.RECORDING -> handleServiceFailure(TerminalReason.AUDIO_PROCESS_UNRESPONSIVE)
-            SessionState.PROCESSING -> if (!capture.endingArrived) {
-                take.history.discard()
-                showError(TerminalReason.CAPTURE_CLOSE_UNSAFE)
-            }
-            SessionState.CANCELLING -> pendingCancel?.let { cancel ->
-                pendingCancel = null
-                if (take.arbiter.commit(cancel, TerminalReason.CAPTURE_CLOSE_UNSAFE_ON_CANCEL)) {
-                    pipeline.stopAudioService()
-                    take.history.discard()
-                    endAsFailure(TerminalReason.CAPTURE_CLOSE_UNSAFE_ON_CANCEL)
-                }
-            }
+            SessionState.PROCESSING -> failPendingProcessingClose()
+            SessionState.CANCELLING -> failPendingCancelClose()
             SessionState.IDLE, SessionState.FINISHING, SessionState.ERROR -> Unit
+        }
+    }
+
+    private fun failPendingProcessingClose() {
+        if (!capture.endingArrived) {
+            take.history.discard()
+            showError(TerminalReason.CAPTURE_CLOSE_UNSAFE)
+        }
+    }
+
+    private fun failPendingCancelClose() {
+        pendingCancel?.let { cancel ->
+            pendingCancel = null
+            if (take.arbiter.commit(cancel, TerminalReason.CAPTURE_CLOSE_UNSAFE_ON_CANCEL)) {
+                take.history.discard()
+                endAsFailure(TerminalReason.CAPTURE_CLOSE_UNSAFE_ON_CANCEL)
+            }
         }
     }
 
@@ -886,13 +929,16 @@ internal class DictationSessionCoordinator(
             SessionState.PROCESSING -> continueAfterEnding(ending)
             SessionState.CANCELLING -> pendingCancel?.let { cancel ->
                 pendingCancel = null
-                val cancelled = pendingCancelReason
-                scope.launch {
-                    if (!take.arbiter.commit(cancel, cancelled)) return@launch
-                    take.history.discard()
-                    capturedAudio.delete(ending.audioFilePath)
+                // A refused start (`publishStartRefused`) sends no-file `TERMINAL_REASON_NONE` without a prior
+                // `Closed` event because no capture loop started; an explicit `Closed(false)` stays UNSAFE.
+                if (captureCloseState == CaptureCloseState.AWAITING_REPORT &&
+                    ending.terminalReason == AudioCaptureService.TERMINAL_REASON_NONE &&
+                    ending.audioFilePath == null
+                ) {
+                    captureCloseState = CaptureCloseState.SAFE
+                }
+                commitCancelledTake(cancel, pendingCancelReason, ending.audioFilePath) {
                     capture.finishTakeOrStop()
-                    finishSession()
                 }
             }
             SessionState.IDLE, SessionState.FINISHING, SessionState.ERROR -> Unit
@@ -1011,7 +1057,11 @@ internal class DictationSessionCoordinator(
                 speechAudioPath = audioFilePath
                 if (!wait.arm(maxOf(recordingDurationMs, lastTickMs)) { onSpeechUnresponsive(current, audioFilePath) }) {
                     capturedAudio.delete(audioFilePath)
-                    current.log.log("The take ended before its speech request; not sent")
+                    if (wait.isBindingDead) {
+                        failFromWorker(TerminalReason.ASR_PROCESS_DIED)
+                    } else {
+                        current.log.log("The take ended before its speech request; not sent")
+                    }
                     return@launch
                 }
                 requested = true
@@ -1342,16 +1392,10 @@ internal class DictationSessionCoordinator(
         soundCue.ending()
         surface.showProcessing()
         insertion.releasePinnedTarget()
-        if (take.protection?.potentiallyProtected != true) host.updateSurfacePhase(DictationSurfaceState.Phase.IDLE)
-        if (take.protection?.potentiallyProtected != true) recordingVibrate(HapticCue.SESSION_CANCELED)
         // A cancel before the capture process was even bound has nothing to stop: the quiet finish the
         // old cancelStarting always took. Committed BEFORE the draft goes (G2 D2).
         if (!capture.isBound) {
-            scope.launch {
-                if (!take.arbiter.commit(cancel, cancelled)) return@launch
-                take.history.discard()
-                finishSession()
-            }
+            commitCancelledTake(cancel, cancelled, audioFilePath = null)
             return
         }
         // Otherwise the capture process is told to stop and the cancel is committed when it publishes the
@@ -1359,11 +1403,8 @@ internal class DictationSessionCoordinator(
         // silence bound as CAPTURE_CLOSE_UNSAFE_ON_CANCEL, a failure and not a cancel, as before.
         if (capture.endingArrived) {
             // The ending already arrived (a take that ended on its own as the cancel landed): commit now.
-            scope.launch {
-                if (!take.arbiter.commit(cancel, cancelled)) return@launch
-                take.history.discard()
+            commitCancelledTake(cancel, cancelled, audioFilePath = null) {
                 capture.finishTakeOrStop()
-                finishSession()
             }
             return
         }
@@ -1396,11 +1437,35 @@ internal class DictationSessionCoordinator(
         take.protection?.cancel()
         surface.showProcessing()
         insertion.releasePinnedTarget()
-        if (take.protection?.potentiallyProtected != true) host.updateSurfacePhase(DictationSurfaceState.Phase.IDLE)
-        if (take.protection?.potentiallyProtected != true) recordingVibrate(HapticCue.SESSION_CANCELED)
-        // Committed before the draft goes (G2 D2); a destruction that revoked it owns the row instead.
-        if (!take.arbiter.commit(cancel, TerminalReason.CANCELLED_PROCESSING)) return
+        if (capture.isBound && !capture.endingArrived) {
+            pendingCancelReason = TerminalReason.CANCELLED_PROCESSING
+            pendingCancel = cancel
+            return
+        }
+        commitCancelledTake(cancel, TerminalReason.CANCELLED_PROCESSING, audioFilePath = null)
+    }
+
+    /** Main thread: verifies capture closure, deletes any ending PCM, commits once, and acknowledges. */
+    private fun commitCancelledTake(
+        cancel: TakeArbiter.Token,
+        cancelled: TerminalReason,
+        audioFilePath: String?,
+        afterCommit: () -> Unit = {},
+    ) {
+        if (captureCloseState != CaptureCloseState.SAFE) {
+            if (!take.arbiter.commit(cancel, TerminalReason.CAPTURE_CLOSE_UNSAFE_ON_CANCEL)) return
+            take.history.discard()
+            capturedAudio.delete(audioFilePath)
+            endAsFailure(TerminalReason.CAPTURE_CLOSE_UNSAFE_ON_CANCEL)
+            return
+        }
+        if (!take.arbiter.commit(cancel, cancelled)) return
+        if (take.protection?.potentiallyProtected != true) {
+            recordingVibrate(HapticCue.SESSION_CANCELED)
+        }
         take.history.discard()
+        capturedAudio.delete(audioFilePath)
+        afterCommit()
         finishSession()
     }
 
@@ -1510,13 +1575,20 @@ internal class DictationSessionCoordinator(
         if (speechWait.close()) capturedAudio.delete(speechAudioPath)
     }
 
-    private fun finishSession() {
-        closeSpeechWait()
+    /** Main thread only: cancels any pending warmup and closes any live warmup binding. */
+    private fun closeLearnedWarmupOnMain() {
         learnedWarmupJob?.cancel()
         learnedWarmupJob = null
         learnedWarmup?.close()
         learnedWarmup = null
+    }
+
+    private fun finishSession() {
+        closeSpeechWait()
         if (state.getAndSet(SessionState.FINISHING) == SessionState.FINISHING) return
+        val closingTake = take
+        if (host.onMainThread()) closeLearnedWarmupOnMain()
+        else host.postToMain { if (take === closingTake) closeLearnedWarmupOnMain() }
         polish?.cancelOpen()
         surface.showProcessing()
         if (take.protection?.potentiallyProtected != true || take.arbiter.committed == TerminalReason.COMPLETED) {
@@ -1535,8 +1607,10 @@ internal class DictationSessionCoordinator(
                 if (destroyed.get() || take !== current) return@postToMain
                 if (needsConfirmation) {
                     when {
-                        !captureClosedSafely -> notices.sayFailure(endingFailureLine ?:
-                            requireNotNull(TakeNotices.line(TerminalReason.CAPTURE_CLOSE_UNSAFE_ON_CANCEL)))
+                        captureCloseState != CaptureCloseState.SAFE ||
+                            current.arbiter.committed == TerminalReason.CAPTURE_CLOSE_UNSAFE_ON_CANCEL ->
+                            notices.sayFailure(endingFailureLine ?:
+                                requireNotNull(TakeNotices.line(TerminalReason.CAPTURE_CLOSE_UNSAFE_ON_CANCEL)))
                         !confirmed -> notices.sayFailure(TakeNotices.DISCARD_UNCONFIRMED)
                         protection?.cancelRequested == true -> recordingVibrate(HapticCue.SESSION_CANCELED)
                         else -> endingFailureLine?.let(notices::sayFailure)
@@ -1553,7 +1627,6 @@ internal class DictationSessionCoordinator(
                 pipeline.unbind()
                 // The take's engine work and bindings have ended: a waiting model swap may now run (#108).
                 releaseSwapPermit()
-                host.removeForegroundAndDismiss()
                 // IDLE is published at the last moment this instance can still refuse a start: the
                 // next command creates a fresh instance whose state begins IDLE.
                 admittedRequest = null
@@ -1590,10 +1663,7 @@ internal class DictationSessionCoordinator(
         soundCue.abandon()
         runCatching { host.finishRecordingFeedback(take.takeId) }
         destroyed.set(true)
-        learnedWarmupJob?.cancel()
-        learnedWarmupJob = null
-        learnedWarmup?.close()
-        learnedWarmup = null
+        closeLearnedWarmupOnMain()
         // Invalidate a live wait or a running take BEFORE any cleanup, under the same lock the live
         // transition publishes under: after this, no pill can appear for a take being torn down.
         val destroyedState = synchronized(publishLock) {
@@ -1616,6 +1686,9 @@ internal class DictationSessionCoordinator(
                 take.history.markInterrupted()
             }
             seen
+        }
+        if (destroyedState != SessionState.IDLE) {
+            runCatching { host.updateSurfacePhase(DictationSurfaceState.Phase.IDLE) }
         }
         // Every delayed callback goes now, on main, before any blocking cleanup: a bound firing into a
         // destroyed owner would act on a Service that is gone (#115 review round 1, F4; the speech bound, #356).

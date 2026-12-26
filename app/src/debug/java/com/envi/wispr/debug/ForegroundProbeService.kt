@@ -13,8 +13,20 @@ internal class ForegroundProbeService : Service() {
     companion object {
         @Volatile var started = CompletableFuture<ForegroundProbeService>()
         @Volatile var destroyed = CompletableFuture<Unit>()
+        @Volatile var onCommand: ((ForegroundProbeService) -> Unit)? = null
     }
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val handler = onCommand
+        if (handler != null) {
+            try {
+                handler(this)
+                started.complete(this)
+            } catch (error: Exception) {
+                started.completeExceptionally(error)
+                stopSelf()
+            }
+            return START_NOT_STICKY
+        }
         try {
             startForeground(
                 DictationNotificationController.NOTIFICATION_ID,

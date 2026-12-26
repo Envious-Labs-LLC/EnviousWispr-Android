@@ -277,4 +277,75 @@ class PipelineProxyTest {
             }
         }
     }
+
+    private fun verifyPipelineBindingLoss(trigger: (android.content.ServiceConnection) -> Unit) {
+        com.envi.wispr.models.ModelSwapGate.main.recovered()
+        val bound = mutableListOf<android.content.ServiceConnection>()
+        val unbound = mutableListOf<android.content.ServiceConnection>()
+        val context = object : android.content.ContextWrapper(null) {
+            override fun getPackageName(): String = "com.envi.wispr"
+            override fun bindService(service: android.content.Intent, conn: android.content.ServiceConnection, flags: Int): Boolean {
+                bound += conn
+                return true
+            }
+            override fun unbindService(conn: android.content.ServiceConnection) {
+                unbound += conn
+            }
+        }
+        val events = mutableListOf<String>()
+        val listener = object : PipelineController.Listener {
+            override fun onCaptureConnected() { events += "capture:connected" }
+            override fun onCaptureDisconnected() { events += "capture:disconnected" }
+            override fun onSpeechConnected() { events += "speech:connected" }
+            override fun onSpeechDisconnected() { events += "speech:disconnected" }
+            override fun onSpeechBindingDied() { events += "speech:bindingDied" }
+            override fun onPolishConnected() { events += "polish:connected" }
+            override fun onPolishDisconnected() { events += "polish:disconnected" }
+        }
+        val log = object : SessionLog {
+            override fun log(message: String) = Unit
+            override fun warn(message: String) = Unit
+            override fun error(message: String, throwable: Throwable?) = Unit
+            override fun mark(event: String) = Unit
+            override fun pipelineSummary(): String = ""
+        }
+        val bindings = PipelineBindings(context, android.os.Handler(), log) { ctx, conn ->
+            ctx.bindService(android.content.Intent(), conn, android.content.Context.BIND_AUTO_CREATE)
+        }
+        try {
+            val outcome = bindings.bind(listener, com.envi.wispr.asr.SpeechEngine.PARAKEET)
+            assertEquals(PipelineController.BindResult.BOUND, outcome.result)
+            assertTrue(outcome.polishBound)
+            assertEquals(3, bound.size)
+            val audioConn = bound[0]
+            val asrConn = bound[1]
+            val polishConn = bound[2]
+
+            trigger(audioConn)
+            trigger(asrConn)
+            trigger(polishConn)
+
+            assertEquals(listOf("capture:disconnected", "speech:bindingDied", "polish:disconnected"), events)
+            assertEquals("direct audio connection unbound exactly once on terminal loss", 1, unbound.count { it === audioConn })
+            assertEquals("asr wrapper unbound by EngineBindings", 1, unbound.count { it === asrConn })
+            assertEquals("polish wrapper unbound by EngineBindings", 1, unbound.count { it === polishConn })
+            assertEquals(null, bindings.capture)
+            assertEquals(null, bindings.speech)
+            assertEquals(null, bindings.polish)
+
+            bindings.unbind()
+            assertEquals("subsequent unbind does not double-unbind direct audio", 1, unbound.count { it === audioConn })
+        } finally {
+            bindings.unbind()
+            com.envi.wispr.models.EngineBindings.revokeAll { it.run() }
+        }
+    }
+
+    /** Product Outcome (F-04): real PipelineBindings unbinds direct audio once and forwards onBindingDied for all three services. */
+    @Test fun pipelineBindingsForwardsOnBindingDiedAndUnbindsDirectAudioOnce() =
+        verifyPipelineBindingLoss { it.onBindingDied(null) }
+
+    /** Product Outcome (F-04): real PipelineBindings unbinds direct audio once and forwards onNullBinding for all three services. */
+    @Test fun pipelineBindingsForwardsOnNullBindingAcrossAllThreeServices() =
+        verifyPipelineBindingLoss { it.onNullBinding(null) }
 }

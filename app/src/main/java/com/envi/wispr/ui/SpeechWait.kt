@@ -9,6 +9,7 @@ internal class SpeechWait(private val host: SessionHost) {
     private class Slot(val attempt: Attempt, var submission: SpeechSubmission? = null)
     private sealed interface State {
         data object New : State
+        data object BindingDead : State
         data class Open(val slot: Slot?) : State
         data class Answered(val tail: SpeechSubmission?) : State
         data object Closed : State
@@ -61,12 +62,14 @@ internal class SpeechWait(private val host: SessionHost) {
         return accepted
     }
 
+    val isBindingDead: Boolean get() = synchronized(lock) { state == State.BindingDead }
+
     fun disconnected(token: Attempt? = null): Loss {
         var abandoned: SpeechSubmission? = null
         val loss = synchronized(lock) {
             when (val current = state) {
                 State.New -> if (token == null) Loss.WAITING else Loss.FINISHED
-                is State.Answered, State.Closed -> Loss.FINISHED
+                State.BindingDead, is State.Answered, State.Closed -> Loss.FINISHED
                 is State.Open -> {
                     val slot = current.slot
                     if (token != null && slot?.attempt !== token) return@synchronized Loss.FINISHED
@@ -92,6 +95,29 @@ internal class SpeechWait(private val host: SessionHost) {
         return loss
     }
 
+    /** Terminal binding loss (`onBindingDied` / `onNullBinding`): Android will never reconnect on this binding. */
+    fun bindingDied(): Loss {
+        var abandoned: SpeechSubmission? = null
+        val loss = synchronized(lock) {
+            when (val current = state) {
+                State.New -> {
+                    state = State.BindingDead
+                    Loss.WAITING
+                }
+                State.BindingDead, is State.Answered, State.Closed -> Loss.FINISHED
+                is State.Open -> {
+                    abandoned = current.slot?.submission
+                    state = State.Closed
+                    onExpired = null
+                    host.cancelMainDelayed(expiry)
+                    Loss.EXHAUSTED
+                }
+            }
+        }
+        abandoned?.cancel()
+        return loss
+    }
+
     /** Every accepted callback/ordinary throw transfers the SAME handle into one answered-tail slot. */
     fun answer(token: Attempt): Boolean = synchronized(lock) {
         val slot = (state as? State.Open)?.slot ?: return false
@@ -107,7 +133,7 @@ internal class SpeechWait(private val host: SessionHost) {
         val closed = synchronized(lock) {
             val previous = state
             val submission = when (previous) {
-                State.New, State.Closed -> null
+                State.New, State.BindingDead, State.Closed -> null
                 is State.Open -> previous.slot?.submission
                 is State.Answered -> previous.tail
             }

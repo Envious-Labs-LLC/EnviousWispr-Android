@@ -46,7 +46,8 @@ class LipsBubbleWiringTest {
         listOf("showProcessing", "hide", "nameTarget", "attachTranscript", "showNotice").forEach {
             assertTrue("RecorderSurface.$it is not wired", recorder.contains("RecordingOverlayState.$it("))
         }
-        assertTrue(finish.indexOf("surface.hide()") > finish.indexOf("host.removeForegroundAndDismiss()"))
+        assertFalse("finishSession leaves foreground removal to onDestroy", finish.contains("removeForegroundAndDismiss"))
+        assertTrue(finish.indexOf("surface.hide()") in 0 until finish.indexOf("host.stopSelfNow()"))
         // Both cancels share one body since the live gate (a cancelled start has capture running too).
         listOf("private fun cancelRecording()", "private fun cancelStarting()").forEach { head ->
             val body = session.substringAfter(head).substringBefore("\n    private fun ")

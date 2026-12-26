@@ -328,6 +328,9 @@ internal object DeterministicCleanup {
                         }
                     }
                 }
+                if (language is CleanupLanguage.Known) {
+                    value = LanguagePassCatalog.apply(value, language.code)
+                }
             }
             if (!TextSafety.isDeterministicSafe(lastGood, value, true)) return CleanupResult(lastGood, lastGood != original, true)
             val punctuationChanged = value != beforePunctuation

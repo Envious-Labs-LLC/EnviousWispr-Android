@@ -1856,6 +1856,43 @@ class DictationSessionCoordinatorTest {
         assertTrue(rig.dao.rows.isEmpty())
     }
 
+    /** Product Outcome (F-03 / Codex R3 P2): protected cancel where Closed(true) arrives and :audio dies before Ended reports capture-close failure, never cancel-success haptic. */
+    @Test
+    fun protectedCancelWithClosedTrueThenAudioDisconnectReportsFailureNotCancelHaptic() {
+        val protectionDir = java.nio.file.Files.createTempDirectory("protection-f03-disconnect").toFile()
+        try {
+            val fakeContext = object : android.content.ContextWrapper(null) {
+                override fun getApplicationContext(): android.content.Context = this
+                override fun getNoBackupFilesDir(): java.io.File = protectionDir
+            }
+            val protection = RecordingProtectionOwner(fakeContext, rig.historyWrites, rig.saveScope)
+            val afterClosed = CountDownLatch(1)
+            rig.capture.afterClosedGate = afterClosed
+            rig.capture.closeSafely = true
+            val coordinator = rig.coordinator(recordingProtection = protection)
+            startAndGoLive(coordinator)
+            rig.command(coordinator, DictationSessionService.ACTION_STOP)
+            rig.capture.awaitStopRequested()
+            rig.command(coordinator, DictationSessionService.ACTION_CANCEL)
+            rig.log.awaitLine("Sound capture closure confirmed=true")
+            rig.pipeline.bindingDied("capture")
+
+            assertEquals(TerminalReason.CAPTURE_CLOSE_UNSAFE_ON_CANCEL, rig.endings.awaitOne())
+            rig.host.awaitStopped()
+            assertTrue(
+                "must report capture-close failure toast: ${rig.host.events}",
+                rig.host.events.contains("toast:Audio capture did not finish safely. Try again."),
+            )
+            assertTrue(
+                "must not play cancel-success haptic after capture failure: ${rig.host.events}",
+                rig.host.events.none { it == "vibrate:SESSION_CANCELED" },
+            )
+            afterClosed.countDown()
+        } finally {
+            protectionDir.deleteRecursively()
+        }
+    }
+
     // ---- F-04 (audio): terminal audio loss fails Stop/Cancel immediately, preserves post-Ended delivery ----
 
     /** Product Outcome (F-04): terminal audio loss while waiting for Ended after Stop fails immediately before silence timer. */

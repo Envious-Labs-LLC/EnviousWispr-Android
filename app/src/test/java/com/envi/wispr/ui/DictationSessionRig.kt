@@ -719,6 +719,9 @@ internal class DictationSessionRig {
             push { it.onSilenceStatus(takeId, status) }
         }
 
+        /** When set, `publishEnding` emits `onCaptureClosed` first, then waits here before emitting `onEnded`. */
+        @Volatile var afterClosedGate: CountDownLatch? = null
+
         /** Emits a refused-start ending matching `AudioCaptureService.publishStartRefused` (optionally preceded by `Closed`). */
         fun emitStartRefused(failure: Int, closed: Boolean? = null) {
             if (!ended.compareAndSet(false, true)) return
@@ -735,6 +738,7 @@ internal class DictationSessionRig {
             push {
                 endingGate?.await(10, TimeUnit.SECONDS)
                 it.onCaptureClosed(takeId, closeSafely)
+                afterClosedGate?.await(10, TimeUnit.SECONDS)
                 it.onEnded(TakeEnding(takeId, reason, startFailure, audioFile?.path, AudioCaptureService.SILENCE_STATUS_DISABLED, peak, "Phone microphone"))
             }
         }

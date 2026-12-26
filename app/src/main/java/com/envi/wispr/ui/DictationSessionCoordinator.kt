@@ -163,6 +163,7 @@ internal class DictationSessionCoordinator(
     }
 
     private enum class SessionState { IDLE, STARTING, RECORDING, PROCESSING, CANCELLING, FINISHING, ERROR }
+    private enum class CaptureCloseState { SAFE, AWAITING_REPORT, UNSAFE }
 
     private val state = AtomicReference(SessionState.IDLE)
 
@@ -176,8 +177,7 @@ internal class DictationSessionCoordinator(
     private var learnedWarmup: java.io.Closeable? = null
     private var learnedWarmupJob: kotlinx.coroutines.Job? = null
     private var learnedUseRoute: LearnedUseRoute? = null
-    @Volatile private var captureClosedSafely = true
-    @Volatile private var captureClosedReported = false
+    @Volatile private var captureCloseState = CaptureCloseState.SAFE
     private var endingFailureLine: String? = null
 
     /** The take's peak loudness, read ONCE at stop like the device label; null when it could not be read. */
@@ -766,10 +766,9 @@ internal class DictationSessionCoordinator(
             // timer, nothing written. The frozen snapshot, never the live source: a settings emission after
             // the take's answer belongs to the next take (#193).
             val preferences = sessionPreferences
-            captureClosedSafely = false
-            captureClosedReported = false
+            captureCloseState = CaptureCloseState.AWAITING_REPORT
             captureStarted = capture.start(preferences)
-            if (!captureStarted) captureClosedSafely = true
+            if (!captureStarted) captureCloseState = CaptureCloseState.SAFE
         } catch (error: Exception) {
             if (captureStarted) {
                 capture.stop("stop after a failed start")
@@ -791,8 +790,7 @@ internal class DictationSessionCoordinator(
             is CaptureEvent.Tick -> onTakeTick(event.elapsedMs)
             is CaptureEvent.SilenceStatus -> publishSilenceNoticeIfNeeded(event.status)
             is CaptureEvent.Closed -> {
-                captureClosedReported = true
-                captureClosedSafely = event.resourcesClosed
+                captureCloseState = if (event.resourcesClosed) CaptureCloseState.SAFE else CaptureCloseState.UNSAFE
                 take.log.log("Sound capture closure confirmed=${event.resourcesClosed}")
                 soundCue.captureClosed(event.resourcesClosed)
             }
@@ -932,11 +930,12 @@ internal class DictationSessionCoordinator(
             SessionState.CANCELLING -> pendingCancel?.let { cancel ->
                 pendingCancel = null
                 // A refused start (`publishStartRefused`) sends no-file `TERMINAL_REASON_NONE` without a prior
-                // `Closed` event because no capture loop started; if `:audio` DID report `Closed(false)`, keep it.
-                if (!captureClosedReported && ending.terminalReason == AudioCaptureService.TERMINAL_REASON_NONE &&
+                // `Closed` event because no capture loop started; an explicit `Closed(false)` stays UNSAFE.
+                if (captureCloseState == CaptureCloseState.AWAITING_REPORT &&
+                    ending.terminalReason == AudioCaptureService.TERMINAL_REASON_NONE &&
                     ending.audioFilePath == null
                 ) {
-                    captureClosedSafely = true
+                    captureCloseState = CaptureCloseState.SAFE
                 }
                 commitCancelledTake(cancel, pendingCancelReason, ending.audioFilePath) {
                     capture.finishTakeOrStop()
@@ -1453,7 +1452,7 @@ internal class DictationSessionCoordinator(
         audioFilePath: String?,
         afterCommit: () -> Unit = {},
     ) {
-        if (!captureClosedSafely) {
+        if (captureCloseState != CaptureCloseState.SAFE) {
             if (!take.arbiter.commit(cancel, TerminalReason.CAPTURE_CLOSE_UNSAFE_ON_CANCEL)) return
             take.history.discard()
             capturedAudio.delete(audioFilePath)
@@ -1462,7 +1461,6 @@ internal class DictationSessionCoordinator(
         }
         if (!take.arbiter.commit(cancel, cancelled)) return
         if (take.protection?.potentiallyProtected != true) {
-            host.updateSurfacePhase(DictationSurfaceState.Phase.IDLE)
             recordingVibrate(HapticCue.SESSION_CANCELED)
         }
         take.history.discard()
@@ -1609,8 +1607,10 @@ internal class DictationSessionCoordinator(
                 if (destroyed.get() || take !== current) return@postToMain
                 if (needsConfirmation) {
                     when {
-                        !captureClosedSafely -> notices.sayFailure(endingFailureLine ?:
-                            requireNotNull(TakeNotices.line(TerminalReason.CAPTURE_CLOSE_UNSAFE_ON_CANCEL)))
+                        captureCloseState != CaptureCloseState.SAFE ||
+                            current.arbiter.committed == TerminalReason.CAPTURE_CLOSE_UNSAFE_ON_CANCEL ->
+                            notices.sayFailure(endingFailureLine ?:
+                                requireNotNull(TakeNotices.line(TerminalReason.CAPTURE_CLOSE_UNSAFE_ON_CANCEL)))
                         !confirmed -> notices.sayFailure(TakeNotices.DISCARD_UNCONFIRMED)
                         protection?.cancelRequested == true -> recordingVibrate(HapticCue.SESSION_CANCELED)
                         else -> endingFailureLine?.let(notices::sayFailure)

@@ -82,6 +82,64 @@ class ContinuationCasingTest {
     }
 
     @Test
+    fun englishMonthAndDayCompoundsAndPossessivesKeepTheirCapital() {
+        val rows = listOf(
+            Row("en", "we are using ", "May-based figures now.", "May-based figures now.", Outcome.ENGLISH),
+            Row("en", "please finish ", "May-related tasks soon.", "May-related tasks soon.", Outcome.ENGLISH),
+            Row("en", "we have ", "May-only pricing now.", "May-only pricing now.", Outcome.ENGLISH),
+            Row("en", "the deadline is ", "March-end for everyone.", "March-end for everyone.", Outcome.ENGLISH),
+            Row("en", "they planned ", "August-only releases this year.", "August-only releases this year.", Outcome.ENGLISH),
+            Row("en", "it is ", "May-to-date growth.", "May-to-date growth.", Outcome.ENGLISH),
+            Row("en", "we had a ", "Monday-morning standup.", "Monday-morning standup.", Outcome.ENGLISH),
+            Row("en", "we are using ", "June-based targets.", "June-based targets.", Outcome.ENGLISH),
+            Row("en", "we reviewed ", "May's revenue yesterday.", "May's revenue yesterday.", Outcome.ENGLISH),
+            Row("en", "we are using ", "May’s data is ready.", "May’s data is ready.", Outcome.ENGLISH),
+            Row("en", "we missed ", "March's deadline again.", "March's deadline again.", Outcome.ENGLISH),
+            Row("en", "we are using ", "March’s release went live.", "March’s release went live.", Outcome.ENGLISH),
+            Row("en", "we reviewed ", "August's numbers today.", "August's numbers today.", Outcome.ENGLISH),
+            Row("en", "we reviewed ", "August’s numbers today.", "August’s numbers today.", Outcome.ENGLISH),
+            Row("en", "we need ", "Monday's notes please.", "Monday's notes please.", Outcome.ENGLISH),
+            Row("en", "we think ", "May'll be busy this year.", "May'll be busy this year.", Outcome.ENGLISH),
+            Row("en", "we think ", "March'll be busy.", "March'll be busy.", Outcome.ENGLISH),
+            Row("en", "we think ", "August'd be better.", "August'd be better.", Outcome.ENGLISH),
+            Row("en", "it is ", "May's-worth of work.", "May's-worth of work.", Outcome.ENGLISH),
+            Row("en", "we use ", "May-based, verified data.", "May-based, verified data.", Outcome.ENGLISH),
+            Row("en", "it was ", "May’s.", "May’s.", Outcome.ENGLISH),
+        )
+        for (row in rows) {
+            val answer = decide(row.language, row.left, row.dictation)
+            assertEquals("${row.language}: ${row.left}|${row.dictation}", row.inserted to row.outcome, answer.text to answer.outcome)
+        }
+    }
+
+    @Test
+    fun prefixLookalikesOrdinaryCompoundsAndNonEnglishMonthsStillLower() {
+        val rows = listOf(
+            Row("en", "and ", "Maybe we can go.", "maybe we can go.", Outcome.LOWERED),
+            Row("en", "we heard ", "Mayhem broke out.", "mayhem broke out.", Outcome.LOWERED),
+            Row("en", "they are ", "Marching down the road.", "marching down the road.", Outcome.LOWERED),
+            Row("en", "they ", "Marched all morning.", "marched all morning.", Outcome.LOWERED),
+            Row("en", "I ", "Don't do that.", "don't do that.", Outcome.LOWERED),
+            Row("en", "and ", "Can't wait anymore.", "can't wait anymore.", Outcome.LOWERED),
+            Row("en", "so ", "He'd like that.", "he'd like that.", Outcome.LOWERED),
+            Row("en", "and ", "It'll work fine.", "it'll work fine.", Outcome.LOWERED),
+            Row("en", "please ", "Check-in at the desk.", "check-in at the desk.", Outcome.LOWERED),
+            Row("en", "we have ", "Built-in support here.", "built-in support here.", Outcome.LOWERED),
+            Row("en", "we use ", "In-app settings here.", "in-app settings here.", Outcome.LOWERED),
+            Row("en", "and ", "Long-term plans work.", "long-term plans work.", Outcome.LOWERED),
+            Row("en", "we built ", "Cross-platform code works.", "cross-platform code works.", Outcome.LOWERED),
+            Row("en", "we do ", "Day-to-day work continues.", "day-to-day work continues.", Outcome.LOWERED),
+            Row("en", "it is ", "Well-known behavior.", "well-known behavior.", Outcome.LOWERED),
+            Row("da", "det gælder i ", "August-september hvert år.", "august-september hvert år.", Outcome.LOWERED),
+            Row("sv", "det händer i ", "April-maj varje år.", "april-maj varje år.", Outcome.LOWERED),
+        )
+        for (row in rows) {
+            val answer = decide(row.language, row.left, row.dictation)
+            assertEquals("${row.language}: ${row.left}|${row.dictation}", row.inserted to row.outcome, answer.text to answer.outcome)
+        }
+    }
+
+    @Test
     fun wordsTheUserWritesTheirWayKeepTheirCapital() {
         val spellings = listOf("Call", "The Who", "Store")
         assertEquals(Outcome.DICTIONARY, decide("en", "and maybe ", "Call me later.", spellings).outcome)

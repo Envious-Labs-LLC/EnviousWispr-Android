@@ -24,9 +24,15 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -1027,8 +1033,15 @@ class OnboardingBitmapHygieneDeviceTest {
         assertPosterCanvasRenderedNonBackgroundPixels(surfaceColor)
 
         // Switching scenes via dot before tapping Play under Reduce Motion must stay poster-only (zero clip/TextureView).
+        // Verify dot buttons meet >= 48dp touch target bounds and decorative circle glyphs are cleared from semantics.
+        compose.onAllNodesWithText("○").assertCountEquals(0)
+        compose.onAllNodesWithText("●").assertCountEquals(0)
+        val slide1Bounds = compose.onNodeWithContentDescription("Slide 1 of 4: On your device. On your terms.").getUnclippedBoundsInRoot()
+        assertTrue("Slide 1 dot width must be >= 48dp", slide1Bounds.right - slide1Bounds.left >= 48.dp)
+        assertTrue("Slide 1 dot height must be >= 48dp", slide1Bounds.bottom - slide1Bounds.top >= 48.dp)
+
         val initialPoster = posterHolder.snapshot()
-        compose.onAllNodesWithText("○")[0].performClick()
+        compose.onNodeWithContentDescription("Slide 2 of 4: Offline. Still ready.").performClick()
         compose.waitUntil(timeoutMillis = 10_000) {
             val nextPoster = posterHolder.snapshot()
             nextPoster != null && nextPoster !== initialPoster
@@ -1789,5 +1802,51 @@ class OnboardingBitmapHygieneDeviceTest {
             reloadGateRef.getAndSet(null)?.countDown()
             boundsHoldReleaseRef.getAndSet(null)?.countDown()
         }
+    }
+
+    @Test
+    fun welcomeStoryRecreationPreservesRestoredSlideIntoWelcomeVideoHost() {
+        val restorationTester = StateRestorationTester(compose)
+        val posterHolder = ClearablePosterHolder()
+        var currentHost: WelcomeVideoHost? = null
+        val preparedResIds = mutableListOf<Int>()
+        restorationTester.setContent {
+            MaterialTheme {
+                CompositionLocalProvider(LocalReducedMotionOverride provides true) {
+                    OnboardingWelcomeStoryContent(
+                        surface = MaterialTheme.colorScheme.surface,
+                        foreground = MaterialTheme.colorScheme.onBackground,
+                        muted = MaterialTheme.colorScheme.onSurfaceVariant,
+                        accent = MaterialTheme.colorScheme.primary,
+                        posterHolder = posterHolder,
+                        prepareMedia = { _, _, videoRes, onPrepared ->
+                            preparedResIds += videoRes
+                            onPrepared()
+                        },
+                        onHost = { currentHost = it },
+                    )
+                }
+            }
+        }
+
+        compose.waitUntil(timeoutMillis = 10_000) { currentHost != null }
+        compose.onNodeWithContentDescription("Slide 2 of 4: Offline. Still ready.").performClick()
+        compose.waitForIdle()
+        assertEquals(1, currentHost!!.index)
+
+        currentHost = null
+        restorationTester.emulateSavedInstanceStateRestore()
+        compose.waitUntil(timeoutMillis = 10_000) { currentHost != null }
+        compose.waitForIdle()
+
+        assertEquals(1, currentHost!!.index)
+        compose.onNodeWithText("Offline. Still ready.").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Slide 2 of 4: Offline. Still ready.")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Selected, true))
+
+        compose.onNodeWithText("Play").performClick()
+        compose.waitForIdle()
+        assertEquals(1, currentHost!!.index)
+        assertEquals(listOf(com.envi.wispr.R.raw.onboarding_offline), preparedResIds)
     }
 }

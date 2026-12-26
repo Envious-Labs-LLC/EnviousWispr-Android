@@ -2,17 +2,24 @@ package com.envi.wispr.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Badge
@@ -23,6 +30,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarDefaults
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationDrawerItem
@@ -31,6 +39,8 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.contentColorFor
 import androidx.compose.runtime.Composable
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarHost
@@ -40,12 +50,14 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.envi.wispr.BuildConfig
@@ -179,99 +191,177 @@ internal fun AppScaffold(
         modifier = Modifier.fillMaxSize(),
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        page?.title ?: destination.label,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                },
-                navigationIcon = {
-                    if (page == null) {
-                        IconButton(
-                            onClick = onOpenDrawer,
-                            modifier = Modifier.semantics {
-                                contentDescription = "Open settings menu"
-                                if (hasUnreadWhatsNew) stateDescription = "New release notes"
-                            },
-                        ) {
-                            BadgedBox(
-                                badge = {
-                                    if (hasUnreadWhatsNew) {
-                                        Badge(containerColor = MaterialTheme.colorScheme.primary)
-                                    }
-                                },
-                            ) { MenuGlyph() }
-                        }
-                    } else {
-                        IconButton(
-                            onClick = onBack,
-                            modifier = Modifier.semantics { contentDescription = "Back" },
-                        ) { BackGlyph() }
-                    }
-                },
-                actions = {
-                    if (page != null && onOpenSearch != null) {
-                        IconButton(
-                            onClick = onOpenSearch,
-                            modifier = Modifier.semantics { contentDescription = "Search settings"; role = Role.Button },
-                        ) {
-                            SettingsSearchGlyph()
-                        }
-                    }
-                    IconButton(onClick = onFeedback,
-                        modifier = Modifier.semantics { contentDescription = "Send feedback"; role = Role.Button }) {
-                        FeedbackBugGlyph()
-                    }
-                    if (page == null) {
-                        topBarBadge?.invoke()
-                        IconButton(
-                            onClick = onStartDictation,
-                            modifier = Modifier.semantics {
-                                contentDescription = "Start dictation"
-                                role = Role.Button
-                            },
-                        ) {
-                            MicrophoneGlyph(
-                                Modifier.size(24.dp),
-                                color = MaterialTheme.colorScheme.primary,
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val stackBadgeBelowBar = page == null &&
+                    topBarBadge != null &&
+                    (maxWidth < 380.dp || LocalDensity.current.fontScale >= 1.3f)
+                Column {
+                    TopAppBar(
+                        title = {
+                            Text(
+                                page?.title ?: destination.label,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
+                        },
+                        navigationIcon = {
+                            if (page == null) {
+                                IconButton(
+                                    onClick = onOpenDrawer,
+                                    modifier = Modifier.semantics {
+                                        contentDescription = "Open settings menu"
+                                        if (hasUnreadWhatsNew) stateDescription = "New release notes"
+                                    },
+                                ) {
+                                    BadgedBox(
+                                        badge = {
+                                            if (hasUnreadWhatsNew) {
+                                                Badge(containerColor = MaterialTheme.colorScheme.primary)
+                                            }
+                                        },
+                                    ) { MenuGlyph() }
+                                }
+                            } else {
+                                IconButton(
+                                    onClick = onBack,
+                                    modifier = Modifier.semantics { contentDescription = "Back" },
+                                ) { BackGlyph() }
+                            }
+                        },
+                        actions = {
+                            if (page != null && onOpenSearch != null) {
+                                IconButton(
+                                    onClick = onOpenSearch,
+                                    modifier = Modifier.semantics { contentDescription = "Search settings"; role = Role.Button },
+                                ) {
+                                    SettingsSearchGlyph()
+                                }
+                            }
+                            IconButton(onClick = onFeedback,
+                                modifier = Modifier.semantics { contentDescription = "Send feedback"; role = Role.Button }) {
+                                FeedbackBugGlyph()
+                            }
+                            if (page == null) {
+                                if (!stackBadgeBelowBar) {
+                                    topBarBadge?.invoke()
+                                }
+                                IconButton(
+                                    onClick = onStartDictation,
+                                    modifier = Modifier.semantics {
+                                        contentDescription = "Start dictation"
+                                        role = Role.Button
+                                    },
+                                ) {
+                                    MicrophoneGlyph(
+                                        Modifier.size(24.dp),
+                                        color = MaterialTheme.colorScheme.primary,
+                                        decorative = true,
+                                    )
+                                }
+                            }
+                        },
+                    )
+                    if (stackBadgeBelowBar) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(TopAppBarDefaults.topAppBarColors().containerColor)
+                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            topBarBadge?.invoke()
                         }
                     }
-                },
-            )
+                }
+            }
         },
         bottomBar = {
             if (page == null) {
-                NavigationBar {
-                    AppDestination.entries.forEach { item ->
-                        NavigationBarItem(
-                            selected = item == destination,
-                            onClick = { onSelectDestination(item) },
-                            icon = { DestinationIcon(item, item == destination) },
-                            label = { Text(item.label) },
-                            // The LABEL only. Material tints it with `secondary`, a DIFFERENT purple
-                            // from the accent every other tinted thing uses, and on the one bar
-                            // always on screen two near-identical purples read as a mistake rather
-                            // than a hierarchy. Measured before this change: #C38BF5 on the label
-                            // against #A78BFA on the microphone and the drawer headings.
-                            //
-                            // `selectedIconColor` is deliberately NOT set here, because it would do
-                            // nothing: `DestinationIcon` is a `Canvas` that picks its own colour
-                            // from `onSecondaryContainer`, so the glyph never reads this value.
-                            // Measured after: the glyph is #E5C4FF on the #612B8F pill.
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedTextColor = MaterialTheme.colorScheme.primary,
-                            ),
-                        )
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val twoByTwoTabs = maxWidth < 360.dp || LocalDensity.current.fontScale >= 1.35f
+                    if (twoByTwoTabs) {
+                        Surface(
+                            color = NavigationBarDefaults.containerColor,
+                            contentColor = contentColorFor(NavigationBarDefaults.containerColor),
+                            tonalElevation = NavigationBarDefaults.Elevation,
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .windowInsetsPadding(NavigationBarDefaults.windowInsets)
+                                    .selectableGroup(),
+                            ) {
+                                AppDestination.entries.chunked(2).forEach { rowItems ->
+                                    Row(Modifier.fillMaxWidth()) {
+                                        rowItems.forEach { item ->
+                                            AppNavigationItem(
+                                                item = item,
+                                                selected = item == destination,
+                                                onClick = { onSelectDestination(item) },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        NavigationBar {
+                            AppDestination.entries.forEach { item ->
+                                AppNavigationItem(
+                                    item = item,
+                                    selected = item == destination,
+                                    onClick = { onSelectDestination(item) },
+                                )
+                            }
+                        }
                     }
                 }
             }
         },
     ) { padding ->
-        content(Modifier.padding(padding))
+        content(
+            Modifier
+                .padding(padding)
+                .consumeWindowInsets(padding)
+                .imePadding(),
+        )
     }
+}
+
+@Composable
+private fun RowScope.AppNavigationItem(
+    item: AppDestination,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    NavigationBarItem(
+        selected = selected,
+        onClick = onClick,
+        icon = { DestinationIcon(item, selected) },
+        label = {
+            Text(
+                item.label,
+                maxLines = 2,
+                softWrap = true,
+                textAlign = TextAlign.Center,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+        // The LABEL only. Material tints it with `secondary`, a DIFFERENT purple
+        // from the accent every other tinted thing uses, and on the one bar
+        // always on screen two near-identical purples read as a mistake rather
+        // than a hierarchy. Measured before this change: #C38BF5 on the label
+        // against #A78BFA on the microphone and the drawer headings.
+        //
+        // `selectedIconColor` is deliberately NOT set here, because it would do
+        // nothing: `DestinationIcon` is a `Canvas` that picks its own colour
+        // from `onSecondaryContainer`, so the glyph never reads this value.
+        // Measured after: the glyph is #E5C4FF on the #612B8F pill.
+        colors = NavigationBarItemDefaults.colors(
+            selectedTextColor = MaterialTheme.colorScheme.primary,
+        ),
+    )
 }
 
 /**
@@ -348,7 +438,9 @@ internal fun SettingsDrawerSheet(
                     group.heading,
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(start = 28.dp, top = 14.dp, bottom = 6.dp),
+                    modifier = Modifier
+                        .padding(start = 28.dp, top = 14.dp, bottom = 6.dp)
+                        .semantics { heading() },
                 )
                 pages.forEach { page ->
                     val unread = page == SettingsPage.WhatsNew && hasUnreadWhatsNew
@@ -369,14 +461,20 @@ internal fun SettingsDrawerSheet(
             }
             HorizontalDivider(Modifier.padding(horizontal = 28.dp, vertical = 14.dp))
             // Seven taps within three seconds unlock the Developer page (#378 D1); the count lives in the shell.
-            Text(
-                "Version ${BuildConfig.VERSION_NAME}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            Row(
                 modifier = Modifier
-                    .padding(horizontal = 28.dp)
-                    .clickable(onClick = onVersionTap),
-            )
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clickable(onClick = onVersionTap)
+                    .padding(horizontal = 28.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "Version ${BuildConfig.VERSION_NAME}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
 }
@@ -389,9 +487,7 @@ private fun DestinationIcon(destination: AppDestination, selected: Boolean) {
         MaterialTheme.colorScheme.onSurfaceVariant
     }
     Canvas(
-        modifier = Modifier
-            .size(24.dp)
-            .semantics { contentDescription = destination.label },
+        modifier = Modifier.size(24.dp),
     ) {
         val stroke = Stroke(width = 2.1.dp.toPx(), cap = StrokeCap.Round)
         when (destination) {

@@ -140,4 +140,52 @@ class PolishStatusChipTest {
         assertEquals("Basic cleanup", polishStatusChip(base, downloadingS1).label)
         assertEquals(PolishStatusDot.NEUTRAL, polishStatusChip(base, downloadingS1).dot)
     }
+
+    @Test fun statusDescriptionsDistinguishOffFromUnconfiguredCloudAndBrokenStates() {
+        val offChip = polishStatusChip(ProviderSettingsUiState(mode = PolishMode.OFF), readyS1)
+        assertEquals(PolishStatusDot.NEUTRAL, offChip.dot)
+        assertEquals("Not active", offChip.statusDescription)
+
+        val unconfiguredCloud = polishStatusChip(
+            ProviderSettingsUiState(
+                mode = PolishMode.PROVIDER,
+                provider = Provider.OPENAI,
+                configured = false,
+            ),
+            readyS1,
+        )
+        assertEquals(PolishStatusDot.NEUTRAL, unconfiguredCloud.dot)
+        assertEquals("Cloud, not set up", unconfiguredCloud.label)
+        assertEquals("Not ready", unconfiguredCloud.statusDescription)
+
+        val neutralLocal = polishStatusChip(ProviderSettingsUiState(mode = PolishMode.OFFLINE_S1), downloadingS1)
+        assertEquals(PolishStatusDot.NEUTRAL, neutralLocal.dot)
+        assertEquals("Not ready", neutralLocal.statusDescription)
+
+        val missingKeyCloud = polishStatusChip(
+            ProviderSettingsUiState(
+                mode = PolishMode.PROVIDER,
+                provider = Provider.OPENAI,
+                model = "gpt-5.4-mini",
+                configured = true,
+                storedProviders = emptySet(),
+            ),
+            readyS1,
+        )
+        assertEquals(PolishStatusDot.RED, missingKeyCloud.dot)
+        assertEquals("Needs setup", missingKeyCloud.statusDescription)
+
+        val readyCloud = polishStatusChip(
+            ProviderSettingsUiState(
+                mode = PolishMode.PROVIDER,
+                provider = Provider.OPENAI,
+                model = "gpt-5.4-mini",
+                configured = true,
+                storedProviders = setOf(Provider.OPENAI),
+            ),
+            readyS1,
+        )
+        assertEquals(PolishStatusDot.GREEN, readyCloud.dot)
+        assertEquals("Ready", readyCloud.statusDescription)
+    }
 }

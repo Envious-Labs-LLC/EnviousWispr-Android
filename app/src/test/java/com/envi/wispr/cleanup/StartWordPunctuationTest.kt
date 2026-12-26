@@ -19,12 +19,10 @@ class StartWordPunctuationTest {
         language: String = "de",
         start: String? = null,
         sentinels: List<String> = emptyList(),
-        englishPeriodWord: Boolean = true,
     ): StartWordPunctuationResult = StartWordPunctuation.apply(
         text = text,
         language = language,
         startWord = start ?: SpokenPunctuationRules.defaultStartWord(language).orEmpty(),
-        englishPeriodWord = englishPeriodWord,
         protectedSentinels = sentinels,
     )
 
@@ -342,6 +340,10 @@ class StartWordPunctuationTest {
             SpokenPunctuationCommand.HYPHEN,
             SpokenPunctuationCommand.ELLIPSIS,
         )
+        assertEquals(
+            SpokenPunctuationRules.supportedLanguages.toSet(),
+            StartWordPunctuation.languageDotAbbreviations.keys,
+        )
         for (lang in SpokenPunctuationRules.supportedLanguages) {
             val rules = checkNotNull(SpokenPunctuationRules.rules(lang))
             assertEquals(lang, expectedCommands, rules.map { it.command }.toSet())
@@ -422,6 +424,62 @@ class StartWordPunctuationTest {
         assertEquals(
             "alpha\nBeta",
             text("alpha Place \u00E0\u00A0la\u00A0ligne. Place \u00E0 la ligne beta", "fr"),
+        )
+    }
+
+    @Test fun closingDelimiterPunctuationTrailingRecognizerMarksAndProtectedAbbreviations() {
+        // P2-1: punctuation inside closing quotes or brackets is never deleted by a later spoken mark.
+        assertEquals(
+            "Me preguntó: \u201C¿Vienes?\u201D.",
+            text("Me preguntó: \u201C¿Vienes?\u201D Añade punto", "es"),
+        )
+        assertEquals(
+            "Me preguntó: «¿Vienes?».",
+            text("Me preguntó: «¿Vienes?» Añade punto", "es"),
+        )
+        assertEquals(
+            "Wir treffen uns (wirklich?).",
+            text("Wir treffen uns (wirklich?) Diktiere Punkt", "de"),
+        )
+        assertEquals(
+            "Me preguntó: \u201C¿Vienes?\u201D.",
+            text("Me preguntó: Añade abrir comillas ¿Vienes? Añade cerrar comillas Añade punto", "es"),
+        )
+
+        // P2-2: trailing recognizer colons, semicolons, and doubled marks are absorbed while keeping glued suffixes intact.
+        assertEquals(
+            "Les ingrédients sont: farine et eau",
+            text("Les ingrédients sont Place deux points: farine et eau", "fr"),
+        )
+        assertEquals(
+            "Les ingrédients sont: farine et eau",
+            text("Les ingrédients sont Place deux points : farine et eau", "fr"),
+        )
+        assertEquals(
+            "Primero esto; luego aquello",
+            text("Primero esto Añade punto y coma; luego aquello", "es"),
+        )
+        assertEquals("Das war alles.", text("Das war alles Diktiere Punkt..", "de"))
+        assertEquals(
+            "Bitte notieren\nZweite Zeile",
+            text("Bitte notieren Diktiere neue Zeile; zweite Zeile", "de"),
+        )
+        assertEquals("alpha..com", text("alpha Diktiere Punkt.com", "de"))
+        assertEquals("alpha..5", text("alpha Diktiere Punkt.5", "de"))
+        assertEquals("alpha....", text("alpha Diktiere Punkt...", "de"))
+
+        // P2-3: Polish, Russian, and Portuguese abbreviation dots survive spoken commas and colons.
+        assertEquals(
+            "Оплата 500 руб., доставка отдельно",
+            text("Оплата 500 руб. Вставить запятую доставка отдельно", "ru"),
+        )
+        assertEquals(
+            "Spotkanie o godz.: 14",
+            text("Spotkanie o godz. Dyktuj dwukropek 14", "pl"),
+        )
+        assertEquals(
+            "Veja pág.: 12",
+            text("Veja pág. Escreva dois pontos 12", "pt"),
         )
     }
 }

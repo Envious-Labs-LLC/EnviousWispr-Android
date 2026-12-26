@@ -20,32 +20,30 @@ internal object StartWordPunctuation {
     private const val SEPARATOR_SPACE = "[ \\t\\u00A0\\u202F]"
 
     private val onlyClosersAndSpace = cleaningRegex("^[\\s\\u201D\\u2019\"')\\]}\\u00BB]*$")
-    private val closerSet = setOf('\u201D', '\u2019', '"', '\'', ')', ']', '}', '\u00BB')
     private val spacingSet = setOf(' ', '\u00A0', '\u202F')
-    private val tightAfter = setOf('(', '[', '{', '<', '\u201C', '\u2018', '\u201E', '\u00AB')
-    private val tightBefore = setOf('.', ',', ';', ':', '!', '?', ')', ']', '}', '>', '\u201D', '\u2019', '\u00BB', '\u2026')
     private val singleUpperLetter = cleaningRegex("^\\p{Lu}$")
     private val dottedInitialism = cleaningRegex("\\p{L}\\.\\p{L}$")
 
     private val commonDotAbbreviations: Set<String> =
         "mr mrs ms dr prof hr fr sr sra sig dott jr st mt vs etc ii iii iv".split(' ').toSet()
-    private val languageDotAbbreviations: Map<String, Set<String>> = mapOf(
-        "en" to "rev hon capt col lt sgt cmdr adm esq ave blvd rd ln hwy ste ft dept inc ltd corp co llc llp plc approx est fig vol pp cf viz".split(' ').toSet(),
+    internal val languageDotAbbreviations: Map<String, Set<String>> = mapOf(
         "de" to "str pl ca bzw usw vgl evtl inkl zzgl nr abs abb aufl bd gmbh".split(' ').toSet(),
         "fr" to "mme mlle mm av bd rte env approx réf fig vol éd sarl sas".split(' ').toSet(),
         "es" to "srta dra ud uds av avda ctra aprox pág págs núm fig".split(' ').toSet(),
         "it" to "sig.ra sig.na dott.ssa ing avv arch rag geom ecc cfr pag pagg num art fig srl spa".split(' ').toSet(),
+        "pl" to "godz nr str tys mln mld np tzn itp itd woj".split(' ').toSet(),
+        "ru" to "руб коп тыс млн млрд стр ул гг т.д т.п т.е др пр".split(' ').toSet(),
+        "pt" to "pág págs núm av aprox obs vol fig ltda dra srta eng arq".split(' ').toSet(),
     )
 
     fun apply(
         text: String,
         language: String,
         startWord: String,
-        englishPeriodWord: Boolean = true,
         protectedSentinels: List<String> = emptyList(),
     ): StartWordPunctuationResult {
         val unchanged = StartWordPunctuationResult(text = text, rulesFired = 0)
-        val rules = SpokenPunctuationRules.activeStartWordRules(language, englishPeriodWord) ?: return unchanged
+        val rules = SpokenPunctuationRules.rules(language) ?: return unchanged
         val start = Normalizer.normalize(startWord.trim(), Normalizer.Form.NFC)
 
         val commandText = separatingPortugueseStartWord(text, language, start, rules)
@@ -132,18 +130,8 @@ internal object StartWordPunctuation {
                     pendingCapital = false
                 }
                 SpokenPunctuationCommand.OPEN_PARENTHESIS, SpokenPunctuationCommand.CLOSE_PARENTHESIS,
-                SpokenPunctuationCommand.OPEN_SQUARE_BRACKET, SpokenPunctuationCommand.CLOSE_SQUARE_BRACKET,
-                SpokenPunctuationCommand.OPEN_BRACE, SpokenPunctuationCommand.CLOSE_BRACE,
-                SpokenPunctuationCommand.OPEN_ANGLE_BRACKET, SpokenPunctuationCommand.CLOSE_ANGLE_BRACKET,
                 SpokenPunctuationCommand.OPEN_QUOTE, SpokenPunctuationCommand.CLOSE_QUOTE,
-                SpokenPunctuationCommand.OPEN_SINGLE_QUOTE, SpokenPunctuationCommand.CLOSE_SINGLE_QUOTE,
-                SpokenPunctuationCommand.HYPHEN, SpokenPunctuationCommand.UNDERSCORE,
-                SpokenPunctuationCommand.APOSTROPHE, SpokenPunctuationCommand.EM_DASH,
-                SpokenPunctuationCommand.EN_DASH, SpokenPunctuationCommand.ELLIPSIS,
-                SpokenPunctuationCommand.AMPERSAND, SpokenPunctuationCommand.PLUS_SIGN,
-                SpokenPunctuationCommand.EQUALS_SIGN, SpokenPunctuationCommand.VERTICAL_BAR,
-                SpokenPunctuationCommand.ASTERISK, SpokenPunctuationCommand.HASH_SIGN,
-                SpokenPunctuationCommand.TILDE -> Unit
+                SpokenPunctuationCommand.HYPHEN, SpokenPunctuationCommand.ELLIPSIS -> Unit
             }
         }
 
@@ -162,11 +150,10 @@ internal object StartWordPunctuation {
         text: String,
         language: String,
         startWord: String,
-        englishPeriodWord: Boolean = true,
     ): Boolean {
         val start = Normalizer.normalize(startWord.trim(), Normalizer.Form.NFC)
         if (start.isEmpty()) return false
-        val rules = SpokenPunctuationRules.activeStartWordRules(language, englishPeriodWord) ?: return false
+        val rules = SpokenPunctuationRules.rules(language) ?: return false
         val breakForms = mutableListOf<String>()
         val markForms = mutableListOf<String>()
         for (rule in rules) {
@@ -243,14 +230,11 @@ internal object StartWordPunctuation {
         var cursor = 0
         var skipLeadingSpace = false
         var absorbLeadingComma = false
-        var lastWasSpaced = false
-        var lastOpened = false
         var fired = 0
 
         for (match in matches) {
             val startIdx = match.range.first
             val endIdx = match.range.last + 1
-            if (startIdx < cursor) continue
             var gap = text.substring(cursor, startIdx)
             if (absorbLeadingComma) gap = droppingEngineComma(gap)
             if (skipLeadingSpace) gap = trimSymbolGap(gap)
@@ -262,14 +246,9 @@ internal object StartWordPunctuation {
             if (rule == null || spacing == null) {
                 out.append(gap).append(text, startIdx, endIdx)
                 cursor = endIdx
-                lastWasSpaced = false
-                lastOpened = false
                 continue
             }
             out.append(gap)
-            val followsOpener = lastOpened && gap.all(::isHorizontalSpace)
-            lastOpened = spacing == SpokenSymbolSpacing.OPENS
-            lastWasSpaced = spacing == SpokenSymbolSpacing.SPACED
             when (spacing) {
                 SpokenSymbolSpacing.OPENS -> {
                     out.append(rule.replacement)
@@ -288,15 +267,6 @@ internal object StartWordPunctuation {
                     skipLeadingSpace = true
                     absorbLeadingComma = true
                 }
-                SpokenSymbolSpacing.SPACED -> {
-                    val left = trimmingTrailingSpace(out.toString())
-                    val right = text.substring(endIdx).dropWhile(::isHorizontalSpace)
-                    val leftSpace = if (left.isEmpty() || isNewline(left.last()) || followsOpener || left.last() in tightAfter) "" else " "
-                    val rightSpace = if (right.isEmpty() || isNewline(right.first()) || right.first() in tightBefore) "" else " "
-                    out.setLength(0)
-                    out.append(left).append(leftSpace).append(rule.replacement).append(rightSpace)
-                    skipLeadingSpace = true
-                }
             }
             fired++
             cursor = endIdx
@@ -305,9 +275,7 @@ internal object StartWordPunctuation {
         var tail = text.substring(cursor)
         if (absorbLeadingComma) tail = droppingEngineComma(tail)
         if (skipLeadingSpace) tail = trimSymbolGap(tail)
-        var result = out.toString()
-        if (tail.isEmpty() && lastWasSpaced) result = trimmingTrailingSpace(result)
-        return (result + tail) to fired
+        return (out.toString() + tail) to fired
     }
 
     private fun droppingEngineComma(text: String): String {
@@ -333,7 +301,6 @@ internal object StartWordPunctuation {
     }
 
     private fun isHorizontalSpace(ch: Char): Boolean = ch == ' ' || ch == '\t' || ch == '\u00A0'
-    private fun isNewline(ch: Char): Boolean = ch == '\n' || ch == '\r'
 
     // MARK: - Repeated-command merge and recognizer-mark drop (#3594)
 
@@ -378,12 +345,9 @@ internal object StartWordPunctuation {
         ) {
             return
         }
-        var end = out.length
-        var closers = 0
-        while (end > 0 && closers < 3 && out[end - 1] in closerSet) {
-            end--
-            closers++
-        }
+        // Only drop a mark directly before the command; never walk past closing quotes or brackets
+        // into quoted/parenthetical punctuation such as `“¿Vienes?” Añade punto` -> `“¿Vienes?”.`.
+        val end = out.length
         var start = end
         while (start > 0 && out[start - 1] in ".,;:!?") start--
         val length = end - start
@@ -419,7 +383,7 @@ internal object StartWordPunctuation {
         if (mark == '.' && rule.command != SpokenPunctuationCommand.PERIOD) {
             val token = precedingToken(prefix)
             val isSentinel = protectedSentinels.any { it.isNotEmpty() && token.endsWith(it) }
-            if (!isSentinel && isProtectedDotToken(token, digitIsOrdinal = SpokenPunctuationRules.baseCode(language) != "en", language = language)) {
+            if (!isSentinel && isProtectedDotToken(token, language = language)) {
                 return
             }
         }
@@ -429,10 +393,10 @@ internal object StartWordPunctuation {
     private fun precedingToken(prefix: String): String =
         prefix.trimEnd(::isUnicodeWhitespace).takeLastWhile { !isUnicodeWhitespace(it) }
 
-    private fun isProtectedDotToken(token: String, digitIsOrdinal: Boolean, language: String): Boolean {
+    private fun isProtectedDotToken(token: String, language: String): Boolean {
         if (token.isEmpty()) return false
         val lastCp = token.codePointBefore(token.length)
-        if (Character.isDigit(lastCp)) return digitIsOrdinal
+        if (Character.isDigit(lastCp)) return true
         val trimmed = Normalizer.normalize(token.dropWhile { !it.isLetterOrDigit() }, Normalizer.Form.NFC)
         val key = trimmed.lowercase(Locale.ROOT)
         if (key in commonDotAbbreviations) return true
@@ -444,7 +408,8 @@ internal object StartWordPunctuation {
     // MARK: - Pattern construction
 
     private fun startWordPattern(start: String, breakForms: List<String>, markForms: List<String>): String {
-        val trailingMark = "(?:(?:[.,!?]|$SEPARATOR_SPACE[!?])(?=\\s|$))?"
+        val trailingMark =
+            "(?:(?:\\.{1,2}|,{1,2}|$SEPARATOR_SPACE?(?:;{1,2}|:{1,2}|!{1,2}|\\?{1,2}))(?=\\s|$))?"
         val breaks = alternation(breakForms)
         val marks = alternation(markForms)
         val lead = if (start.isEmpty()) "" else "${literal(start)}[.,]?$HORIZONTAL_SPACE+"

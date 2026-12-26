@@ -52,8 +52,8 @@ internal enum class RungOne { OFF, THIS_PHONE, CLOUD }
 /** Where the tab is standing: which rung one shows, and which tile the lower rungs describe. */
 internal data class SetupNavigation(val cloudSetup: Boolean, val browsedName: String?)
 
-/** What a tap on Cloud does: activate the configured provider, or open the setup rungs without a write. */
-internal enum class CloudTap { ACTIVATE, SETUP }
+/** What a tap on Cloud does: already active (no-op), confirm reactivating a saved provider, or open setup without a write. */
+internal enum class CloudTap { ALREADY_ACTIVE, CONFIRM_REACTIVATION, SETUP }
 
 internal enum class KeyRung { CONNECTED, FIELD }
 
@@ -95,16 +95,43 @@ internal object PolishLadder {
         PolishMode.OFFLINE_S1 -> if (cloudSetup) RungOne.CLOUD else RungOne.THIS_PHONE
     }
 
+    const val CLOUD_REACTIVATION_TITLE = "Turn on cloud polish?"
+    const val CLOUD_REACTIVATION_CONFIRM = "Turn on"
+    const val CLOUD_REACTIVATION_DISMISS = "Cancel"
+
+    /** Static copy rendered by the cloud reactivation confirmation dialog, for `GR-NO-DASHES` checks. */
+    fun cloudReactivationStaticCopy(): List<String> =
+        listOf(CLOUD_REACTIVATION_TITLE, CLOUD_REACTIVATION_CONFIRM, CLOUD_REACTIVATION_DISMISS)
+
     /**
      * Cloud may be activated only with something the session can actually use: a key, or a provider that needs none
      * (a self-hosted server). The gate reads the declared capability, never the provider's identity (#332).
+     * When a usable provider is already saved while mode is Off or This phone, tapping Cloud requires confirming
+     * that provider's disclosure before switching to `PolishMode.PROVIDER`.
      */
     fun cloudTap(settings: ProviderSettingsUiState): CloudTap = when {
         !settings.configured -> CloudTap.SETUP
-        !settings.provider.capabilities().requiresApiKey -> CloudTap.ACTIVATE
-        settings.credentialStored -> CloudTap.ACTIVATE
-        else -> CloudTap.SETUP
+        settings.provider.capabilities().requiresApiKey && !settings.credentialStored -> CloudTap.SETUP
+        else -> when (settings.mode) {
+            PolishMode.PROVIDER -> CloudTap.ALREADY_ACTIVE
+            PolishMode.OFF, PolishMode.OFFLINE_S1 -> CloudTap.CONFIRM_REACTIVATION
+        }
     }
+
+    /**
+     * Whether a pending reactivation confirmation for [pendingProvider] is still valid for [settings].
+     * Prevents activating a different provider than the one whose disclosure the user read, or confirming
+     * after settings already switched to Cloud or lost their stored credential.
+     */
+    fun canConfirmCloudReactivation(pendingProvider: Provider, settings: ProviderSettingsUiState): Boolean =
+        cloudTap(settings) == CloudTap.CONFIRM_REACTIVATION && settings.provider == pendingProvider
+
+    /**
+     * Optional endpoint context line shown under `Provider.disclosure()` for endpoint-backed providers
+     * (such as legacy self-hosted configurations) whose disclosure names the configured endpoint generically.
+     */
+    fun cloudReactivationEndpointLine(provider: Provider, endpoint: String): String? =
+        if (provider.capabilities().requiresEndpoint && endpoint.isNotBlank()) "Server: ${hostOf(endpoint)}" else null
 
     /** The tile the lower rungs describe: the one tapped, else the saved cloud provider, else none. */
     fun displayedProvider(browsed: Provider?, settings: ProviderSettingsUiState): Provider? =

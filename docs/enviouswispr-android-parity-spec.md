@@ -8,7 +8,7 @@
 - Runtime rule: recording, transcription, text finalization, and insertion are the heart. Optional features must fail open to the last successful text.
 - Privacy rule: audio stays on the phone. Text reaches a cloud provider only when the user selects that provider and supplies their own key. Envious Labs receives metadata only.
 
-V1 is live worldwide on Google Play (0.5.5, build 405, published 2026-12-24) with two offline speech engines (Parakeet Ultra and optional Cohere Small), two on-device polish models (EG-1 Micro and S1-mini), optional own-key cloud polish, a structured local Dictionary with opt-in learning, Snippets, History with encrypted crash recovery, and Accessibility insertion with clipboard fallback. Every requirement below records the current Android expression against `origin/main` (`1d96cc53`), noting partial implementations, platform-native mappings, unbuilt items, and requirements marked decided against.
+Current baseline on `origin/main` (`1d96cc53`): two offline speech engines (Parakeet Ultra and optional Cohere Small), two on-device polish models (EG-1 Micro and S1-mini), optional own-key cloud polish, a structured local Dictionary with opt-in learning, Snippets, History with encrypted crash recovery, and Accessibility insertion with clipboard fallback. Each requirement below records the current Android behavior where implemented, partial, or mapped differently, or the remaining parity target where not yet built (streaming and live preview in PAR-033 and PAR-068 through PAR-070; pinned language selection and suggestions in PAR-035 and PAR-037), unless explicitly marked decided against.
 
 ## 1. Setup and app shell
 

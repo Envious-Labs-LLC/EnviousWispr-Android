@@ -160,7 +160,7 @@
 -keep class com.envi.wispr.history.TranscriptRepository$* { *; }
 -keep class com.envi.wispr.insertion.ClipboardInsertionPolicy { *; }
 -keep class com.envi.wispr.insertion.WordsKept { *; }
--keep class com.envi.wispr.llama.S1Native { *; }
+-keepclassmembers class com.envi.wispr.llama.S1Native { public static final com.envi.wispr.llama.S1Native INSTANCE; }
 -keep class com.envi.wispr.models.DownloadControl { *; }
 -keep class com.envi.wispr.models.DownloadState { *; }
 -keep class com.envi.wispr.models.DownloadStatus { *; }

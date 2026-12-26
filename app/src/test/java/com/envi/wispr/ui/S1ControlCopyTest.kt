@@ -21,20 +21,10 @@ class S1ControlCopyTest {
         for (line in S1ControlCopy.allStrings()) assertTrue(line, line.isNotBlank())
     }
 
-    @Test fun theHintsAreTheMacsVerbatim() {
-        assertEquals(
-            "Semi-formal keeps capitals and full stops. Casual and semi-casual write the way you would text.",
-            S1ControlCopy.STYLING_HINT,
-        )
-        assertEquals(
-            "Lists turns a spoken run of items into bullet points. Prose keeps everything as sentences.",
-            S1ControlCopy.STRUCTURE_HINT,
-        )
-        assertEquals(
-            "Email lays out a greeting line and a sign-off block when you dictate them. It changes nothing else.",
-            S1ControlCopy.CONTEXT_HINT,
-        )
+    @Test fun axisLabelsMatchTheMacsVocabulary() {
         assertEquals("Tone", S1ControlCopy.STYLING_LABEL)
+        assertEquals("Structure", S1ControlCopy.STRUCTURE_LABEL)
+        assertEquals("Context", S1ControlCopy.CONTEXT_LABEL)
     }
 
     @Test fun casualTonesExplainLowercaseAndFinalPeriod() {

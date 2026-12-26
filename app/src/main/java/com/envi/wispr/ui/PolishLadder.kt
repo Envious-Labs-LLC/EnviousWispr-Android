@@ -6,7 +6,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
@@ -17,7 +16,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -361,7 +359,9 @@ private fun ScoreDot(value: Int, level: Int) {
  * [label] is required rather than optional because the dots are undecorated boxes: without a description
  * TalkBack reaches this meter and announces nothing at all, and the letter in the header is a separate
  * node that says "C" without a value. Making the label a parameter means a new meter cannot be added
- * silently mute, which is what the cloud rows were before this was moved down here.
+ * silently mute, which is what the cloud rows were before this was moved down here. If any future meter
+ * adds a visible label inside the merged semantics container, clear that child with `clearAndSetSemantics`
+ * so TalkBack does not announce the label twice.
  */
 @Composable
 internal fun ScoreDots(label: String, value: Int) {
@@ -371,32 +371,6 @@ internal fun ScoreDots(label: String, value: Int) {
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         for (level in 3 downTo 1) ScoreDot(value, level)
-    }
-}
-
-/**
- * The same meter written along a line, `Speed: * * o`. This is the SPARSE form, for a card showing two of
- * them, where the label can be a word instead of a letter and the whole meter costs one line of height
- * rather than two (founder, 2026-09-02).
- */
-@Composable
-internal fun ScoreBar(label: String, value: Int) {
-    Row(
-        modifier = Modifier.semantics(mergeDescendants = true) { contentDescription = scoreDescription(label, value) },
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            "$label:",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            // Cleared because the Row above already announces "Speed, 3 of 3"; merged with the word still
-            // in the tree, TalkBack says the label twice. The stacked renderer carried this guard on its
-            // own label and it was dropped when that composable was replaced, which is how a guard gets
-            // lost: not by being argued away, but by living inside something deleted for another reason.
-            modifier = Modifier.clearAndSetSemantics {},
-        )
-        for (level in 1..3) ScoreDot(value, level)
     }
 }
 
@@ -430,17 +404,11 @@ internal fun relativeAge(fetchedAt: Long, now: Long = System.currentTimeMillis()
  * (no `else`), so adding a trained value cannot leave a chip without a name.
  */
 internal object S1ControlCopy {
-    const val EYEBROW = "WRITING STYLE"
-    const val INTRO = "Superwhisper trained S1-mini on these three settings. Change them any time; a new pick applies to your next dictation."
-
     /** The Styling axis is labelled Tone on screen, as on the Mac; the wire token stays Styling. */
     const val STYLING_LABEL = "Tone"
-    const val STYLING_HINT = "Semi-formal keeps capitals and full stops. Casual and semi-casual write the way you would text."
     const val CASUAL_STYLING_NOTE = "Keeps sentences lowercase and drops the final period."
     const val STRUCTURE_LABEL = "Structure"
-    const val STRUCTURE_HINT = "Lists turns a spoken run of items into bullet points. Prose keeps everything as sentences."
     const val CONTEXT_LABEL = "Context"
-    const val CONTEXT_HINT = "Email lays out a greeting line and a sign-off block when you dictate them. It changes nothing else."
     const val AUTO_CONTEXT_NOTE = "Lays out longer messages with a greeting or a sign-off as an email."
 
     fun stylingNote(styling: S1Styling): String? = when (styling) {
@@ -474,15 +442,10 @@ internal object S1ControlCopy {
     /** Everything a user can read on the card, for the drift guard. */
     fun allStrings(): List<String> =
         listOf(
-            EYEBROW,
-            INTRO,
             STYLING_LABEL,
-            STYLING_HINT,
             CASUAL_STYLING_NOTE,
             STRUCTURE_LABEL,
-            STRUCTURE_HINT,
             CONTEXT_LABEL,
-            CONTEXT_HINT,
             AUTO_CONTEXT_NOTE,
         ) +
             S1Styling.entries.map(::label) + S1Structure.entries.map(::label) + S1Context.entries.map(::label)

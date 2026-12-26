@@ -24,8 +24,9 @@ internal data class AppUiState(
     val storageRefreshTick: Int = 0,
 ) {
     /**
-     * True until preferences, terms, transcripts and readiness have each emitted once. Read from each
-     * state's `loaded`, never from list emptiness, so an empty but real History or Dictionary ends it.
+     * True until preferences, terms, transcripts, and readiness have each emitted once, and for restored
+     * onboarding stages past `WELCOME`, until the initial on-device model check has answered (`modelsChecked`).
+     * Read from each state's `loaded`, never from list emptiness, so an empty but real History or Dictionary ends it.
      * AI Polish keeps its own gate (`ProviderSettingsUiState.loading`) and never holds this one.
      */
     val loading: Boolean
@@ -35,6 +36,11 @@ internal data class AppUiState(
         get() = !loading && shell.shouldShowOnboarding
 
     companion object {
+        private fun onboardingNeedsModelsChecked(shell: EnviousWisprUiState): Boolean =
+            shell.shouldShowOnboarding &&
+                OnboardingStage.entries.getOrElse(shell.preferences.onboardingStep) { OnboardingStage.WELCOME } !=
+                OnboardingStage.WELCOME
+
         /**
          * The one rule for "past the loading view", read by [loading] and by the rating card's wait (#611), so a
          * prerequisite added here changes both and a changed signature breaks every caller.
@@ -44,6 +50,7 @@ internal data class AppUiState(
             history: HistoryUiState,
             dictionary: DictionaryUiState,
             readiness: ReadinessUiState,
-        ): Boolean = shell.loaded && history.loaded && dictionary.loaded && readiness.loaded
+        ): Boolean = shell.loaded && history.loaded && dictionary.loaded && readiness.loaded &&
+            (!onboardingNeedsModelsChecked(shell) || readiness.readiness.modelsChecked)
     }
 }

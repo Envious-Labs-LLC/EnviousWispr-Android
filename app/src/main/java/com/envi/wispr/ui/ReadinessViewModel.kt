@@ -162,7 +162,7 @@ internal fun readAppReadiness(
     // Checked side by side: the first check after the app starts reads every byte of each, gigabytes in all, and no engine
     // can be picked until it answers (#644).
     val installed = (SpeechEngine.entries.map { it.descriptor } + ModelManifest.s1 + ModelManifest.eg1Micro + polishModel).distinct()
-        .parallelStream().filter { ModelStorage.installed(context, it) != null }.map { it.id }.collect(java.util.stream.Collectors.toSet())
+        .parallelStream().filter { runCatching { ModelStorage.installed(context, it) }.getOrNull() != null }.map { it.id }.collect(java.util.stream.Collectors.toSet())
     val speechEngines = SpeechEngine.entries.filterTo(mutableSetOf()) { it.descriptor.id in installed }
     val s1Ready = ModelManifest.s1.id in installed
     val eg1Ready = ModelManifest.eg1Micro.id in installed

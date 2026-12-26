@@ -19,6 +19,7 @@ internal fun observeSetupModelProgress(
     scope: CoroutineScope,
     verify: () -> Boolean,
     project: (WorkInfo?, Boolean) -> ModelUiState,
+    reproject: Flow<Int> = flowOf(0),
 ): Flow<ModelUiState> {
     val observations = combine(work, refresh) { info, generation -> info to generation }
         .shareIn(scope, SharingStarted.WhileSubscribed(5_000), replay = 1)
@@ -28,7 +29,7 @@ internal fun observeSetupModelProgress(
             else withContext(Dispatchers.IO) { verify() }
             Verification(key, ready)
         }.stateIn(scope, SharingStarted.WhileSubscribed(5_000), null)
-    return combine(observations, verification) { (info, generation), checked ->
+    return combine(observations, verification, reproject) { (info, generation), checked, _ ->
         val key = VerificationKey(info?.id, info?.state, generation)
         withContext(Dispatchers.IO) { project(info, checked?.key == key && checked.ready) }
     }

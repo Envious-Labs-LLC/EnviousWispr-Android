@@ -433,6 +433,41 @@ internal fun onboardingStepToRecord(step: Int, stage: OnboardingStage): Int? {
 }
 
 /**
+ * Whether Back on [stage] may step backward in saved onboarding progress. Disabled on [OnboardingStage.WELCOME]
+ * and whenever [stage] is a readiness fallback behind the saved [step] (for example `PERMISSIONS` shown while
+ * auto-paste reconnects for a saved `DEMO` or `PRACTICE` step), so pressing Back lets Android close the
+ * screen instead of wiping saved progress.
+ */
+internal fun onboardingAllowsStepBack(step: Int, stage: OnboardingStage): Boolean =
+    stage != OnboardingStage.WELCOME &&
+        stage >= OnboardingStage.entries.getOrElse(step) { OnboardingStage.WELCOME }
+
+/**
+ * Whether an onboarding Resume/Retry action should submit a restart (`ExistingWorkPolicy.REPLACE`) for a setup
+ * model. Already-ready models and actively queued/running transfers with `ACTIVE` control state are left alone
+ * so restarting one model never cancels an active transfer or snaps an already-ready model back to Checking.
+ */
+internal fun shouldRestartOnboardingModel(
+    alreadyReady: Boolean,
+    activeWorkState: androidx.work.WorkInfo.State?,
+    controlState: com.envi.wispr.models.ModelDeliveryControlState,
+): Boolean {
+    if (alreadyReady) return false
+    if (controlState != com.envi.wispr.models.ModelDeliveryControlState.ACTIVE) return true
+    return when (activeWorkState) {
+        androidx.work.WorkInfo.State.RUNNING,
+        androidx.work.WorkInfo.State.ENQUEUED,
+        androidx.work.WorkInfo.State.BLOCKED,
+        -> false
+        androidx.work.WorkInfo.State.SUCCEEDED,
+        androidx.work.WorkInfo.State.FAILED,
+        androidx.work.WorkInfo.State.CANCELLED,
+        null,
+        -> true
+    }
+}
+
+/**
  * #563: whether a take targeting [targetFieldId] with [pin] is eligible to settle `onboarding_complete`
  * once its insertion actually lands (`COMMITTED` or `PASTED`). Practice takes are excluded so setup
  * never closes under the user mid-lesson.

@@ -39,6 +39,7 @@ import com.envi.wispr.settings.AppPreferencesState
 import com.envi.wispr.ui.theme.EnviousWisprTheme
 import com.envi.wispr.ui.theme.applySystemBarTheme
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /** One shared disclosure route; after consent the guide shows BEFORE Android Settings opens (#476). */
@@ -54,11 +55,15 @@ class AccessibilityGuideActivity : ComponentActivity() {
         DebugLogger.log("AccessibilityGuide", "floating=${FloatingGuideEligibility.allows(this)}")
         phase = GuidePhase.decode(savedInstanceState?.getString(KEY_PHASE))?.let(GuidePhase::restored) ?: GuidePhase.Disclosure
         PasteAccessibilityService.loadStopMarker(this)
-        entry = availability()
-        if (entry == AutoPasteAvailability.LIVE) { complete(); return }
+        if (applyAvailability(availability())) return
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                PasteAccessibilityService.isBound.collect { if (availability() == AutoPasteAvailability.LIVE) complete() }
+                AutoPasteReadiness.observe(
+                    permission = AccessibilityPermission.changes(applicationContext).map {
+                        AccessibilityPermissionCheck.of(AccessibilityPermission.isGranted(applicationContext))
+                    },
+                    lifecycle = PasteAccessibilityService.lifecycle.current,
+                ).collect { applyAvailability(it) }
             }
         }
         setContent {
@@ -130,9 +135,24 @@ class AccessibilityGuideActivity : ComponentActivity() {
         finish()
     }
 
+    private fun applyAvailability(current: AutoPasteAvailability): Boolean {
+        entry = current
+        if (current == AutoPasteAvailability.LIVE) {
+            complete()
+            return true
+        }
+        return false
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        applyAvailability(availability())
+    }
+
     override fun onResume() {
         super.onResume()
-        if (availability() == AutoPasteAvailability.LIVE) complete() else phase = GuidePhase.returned(phase)
+        if (!applyAvailability(availability())) phase = GuidePhase.returned(phase)
     }
 
     override fun onSaveInstanceState(outState: Bundle) { outState.putString(KEY_PHASE, GuidePhase.encode(phase)); super.onSaveInstanceState(outState) }
@@ -218,7 +238,7 @@ private fun FloatingGuideBox(frames: List<GuideFrame>, step: Int, paused: Boolea
 private fun AccessibilityGuide(entry: AutoPasteAvailability, history: GuideHistory, compact: Boolean, launchFailed: Boolean, openSettings: () -> Unit, close: () -> Unit) {
     val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     val reduced = onboardingReducedMotion()
-    var step by remember { mutableIntStateOf(0) }
+    var step by remember(entry) { mutableIntStateOf(0) }
     var manualPause by remember { mutableStateOf<Boolean?>(null) }
     val paused = manualPause ?: reduced
     LaunchedEffect(reduced) {
@@ -238,7 +258,7 @@ private fun AccessibilityGuide(entry: AutoPasteAvailability, history: GuideHisto
         AutoPasteAvailability.NOT_PERMITTED, AutoPasteAvailability.LIVE -> "Turn on auto-paste"
     }
     val frames = guideFrames(samsung, appLabel, reconnect)
-    LaunchedEffect(owner, paused) {
+    LaunchedEffect(owner, paused, entry) {
         if (!paused) owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) { delay(3400); step = (step + 1) % frames.size }
         }

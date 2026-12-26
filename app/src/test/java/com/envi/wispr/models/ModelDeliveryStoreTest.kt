@@ -1199,6 +1199,132 @@ class ModelDeliveryStoreTest {
             root.deleteRecursively()
         }
     }
+
+    // ---- F-09: mid-transfer ENOSPC (DISK_FULL) cleans up .part files; adoption scratch reclaim is symlink-safe
+
+    /**
+     * Product Outcome (F-09): mid-transfer `ENOSPC` (`DeliveryFailureReason.DISK_FULL`) deletes `.part` files
+     * (and deletes the staging directory when `verifiedBytes == 0L`), preserves already-verified shard 1 on
+     * multi-file models while deleting shard 2's `.part`, never follows symlinks, and leaves `TRANSPORT`
+     * interruptions keeping `.part` intact for HTTP Range resume.
+     * REVERT: remove `cleanupPartialsOnDiskFull` from `ModelDeliveryStore.download`'s `catch (e: IOException)`.
+     */
+    @Test fun diskFullDeletesPartialFilesWhileTransportInterruptionPreservesPartForResume() {
+        // Case 1: Single-file model hits ENOSPC after writing partial bytes -> .part and empty staging are deleted.
+        val singlePayload = ByteArray(100_000) { (it % 173).toByte() }
+        val singleModel = descriptor(singlePayload, R1)
+        val singleRoot = Files.createTempDirectory("f9-disk-full-single").toFile()
+        try {
+            val store = ModelDeliveryStore(singleRoot)
+            val failed = store.download(
+                singleModel,
+                ModelTransport { _, _ ->
+                    TransportResponse(
+                        object : java.io.InputStream() {
+                            private var sent = false
+                            override fun read(): Int = throw java.io.IOException("write failed: ENOSPC (No space left on device)")
+                            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                                if (sent) throw java.io.IOException("write failed: ENOSPC (No space left on device)")
+                                sent = true
+                                singlePayload.copyInto(b, off, 0, 16_384)
+                                return 16_384
+                            }
+                        },
+                        false,
+                    )
+                },
+            )
+            assertEquals(DownloadState.FAILED, failed.state)
+            assertEquals(DeliveryFailureReason.DISK_FULL, failed.reason)
+            assertEquals("not enough storage", failed.message)
+            assertEquals(0L, failed.bytes)
+            assertEquals(0L, store.stagedBytes(singleModel))
+            assertFalse("single-file staging folder must be removed on DISK_FULL", java.io.File(singleRoot, ".demo.download").exists())
+        } finally {
+            singleRoot.deleteRecursively()
+        }
+
+        // Case 2: Multi-file model completes shard 1, then hits ENOSPC on shard 2 -> shard 2 .part is deleted while verified shard 1 survives.
+        val shard1 = "verified-shard-one".toByteArray()
+        val shard2 = "second-shard-payload-bytes".toByteArray()
+        val multiModel = descriptor(shard1, R1).copy(
+            files = listOf(
+                ModelFile("shard1.bin", shard1.size.toLong(), hash(shard1), "https://huggingface.co/test/model/resolve/$R1/shard1.bin"),
+                ModelFile("shard2.bin", shard2.size.toLong(), hash(shard2), "https://huggingface.co/test/model/resolve/$R1/shard2.bin"),
+            ),
+        )
+        val multiRoot = Files.createTempDirectory("f9-disk-full-multi").toFile()
+        val outside = Files.createTempDirectory("f9-disk-full-outside").toFile()
+        try {
+            val precious = java.io.File(outside, "precious.dat").apply { writeText("keep") }
+            val store = ModelDeliveryStore(multiRoot)
+            val failed = store.download(
+                multiModel,
+                ModelTransport { url, _ ->
+                    if (url.endsWith("shard1.bin")) {
+                        TransportResponse(ByteArrayInputStream(shard1), false)
+                    } else {
+                        TransportResponse(
+                            object : java.io.InputStream() {
+                                private var sent = false
+                                override fun read(): Int = throw java.io.IOException("write failed: ENOSPC (No space left on device)")
+                                override fun read(b: ByteArray, off: Int, len: Int): Int {
+                                    if (sent) throw java.io.IOException("write failed: ENOSPC (No space left on device)")
+                                    sent = true
+                                    shard2.copyInto(b, off, 0, 8)
+                                    return 8
+                                }
+                            },
+                            false,
+                        )
+                    }
+                },
+            )
+            assertEquals(DownloadState.FAILED, failed.state)
+            assertEquals(DeliveryFailureReason.DISK_FULL, failed.reason)
+            assertEquals(shard1.size.toLong(), failed.bytes)
+            assertEquals(shard1.size.toLong(), store.stagedBytes(multiModel))
+            assertTrue("verified shard 1 must survive shard 2 ENOSPC", java.io.File(multiRoot, ".demo.download/shard1.bin").isFile)
+            assertFalse("shard 2 .part must be deleted on ENOSPC", java.io.File(multiRoot, ".demo.download/shard2.bin.part").exists())
+
+            // Case 3: TRANSPORT interruption on shard 2 MUST keep .part intact for HTTP Range resume.
+            val transportFailed = store.download(
+                multiModel,
+                ModelTransport { url, _ ->
+                    assertTrue(url.endsWith("shard2.bin"))
+                    TransportResponse(
+                        object : java.io.InputStream() {
+                            private var sent = false
+                            override fun read(): Int = throw java.io.IOException("Connection reset")
+                            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                                if (sent) throw java.io.IOException("Connection reset")
+                                sent = true
+                                shard2.copyInto(b, off, 0, 8)
+                                return 8
+                            }
+                        },
+                        false,
+                    )
+                },
+            )
+            assertEquals(DownloadState.FAILED, transportFailed.state)
+            assertEquals(DeliveryFailureReason.TRANSPORT, transportFailed.reason)
+            assertEquals(8L, java.io.File(multiRoot, ".demo.download/shard2.bin.part").length())
+
+            // Case 4: reclaimAdoptionStaging deletes .adopt without following symlinks.
+            val adoptDir = java.io.File(multiRoot, ".demo.adopt").apply {
+                mkdirs()
+                java.io.File(this, "copy.bin").writeBytes(ByteArray(32))
+                Files.createSymbolicLink(java.io.File(this, "escape").toPath(), outside.toPath())
+            }
+            assertTrue(store.reclaimAdoptionStaging(multiModel))
+            assertFalse(Files.exists(adoptDir.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS))
+            assertTrue("symlink target outside models root must survive reclaimAdoptionStaging", precious.isFile)
+        } finally {
+            multiRoot.deleteRecursively()
+            outside.deleteRecursively()
+        }
+    }
 }
 
 /** Pinned revisions in the shape the manifest requires (#284): full 40-character commit hashes. */

@@ -106,11 +106,18 @@ class DialogsAndActionBarsAccessibilityDeviceTest {
         minHeightDp: Dp = 48.dp,
     ) {
         val layout = textNode.textLayout()
+        // Measure rendered line metrics directly rather than `layout.hasVisualOverflow`: Compose 1.10's
+        // `ParagraphLayoutCache.slowCreateTextLayoutResultOrNull` passes un-shrunk `prevConstraints.maxWidth`
+        // to `MultiParagraph` while keeping wrap-content `layoutSize.width`, triggering false `didOverflowWidth`.
         assertFalse("Expected zero vertical overflow for '$label'", layout.didOverflowHeight)
         val lineRights = (0 until layout.lineCount).map { layout.getLineRight(it) }
         assertTrue(
             "Expected rendered lines within Text width (${layout.size.width}) for '$label', lineRights=$lineRights",
             lineRights.all { it <= layout.size.width + 1f },
+        )
+        assertFalse(
+            "Expected no ellipsized lines for '$label'",
+            (0 until layout.lineCount).any { layout.isLineEllipsized(it) },
         )
         assertEquals(
             "Expected entire '$label' without ellipsis or truncation",
@@ -120,6 +127,11 @@ class DialogsAndActionBarsAccessibilityDeviceTest {
         val renderedLines = (0 until layout.lineCount).map { line ->
             label.substring(layout.getLineStart(line), layout.getLineEnd(line)).trim()
         }
+        assertEquals(
+            "Expected '$label' to render completely without clipping or mid-word split, lines=$renderedLines",
+            label,
+            renderedLines.joinToString(" "),
+        )
         assertEquals(
             "Expected '$label' without mid-word split, lines=$renderedLines",
             label.split(' ').filter { it.isNotEmpty() },
@@ -208,7 +220,6 @@ class DialogsAndActionBarsAccessibilityDeviceTest {
 
         for (label in listOf("Import", "Export")) {
             val buttonNode = compose.onNode(hasText(label) and hasClickAction() and !hasAnyAncestor(isDialog()))
-                .performScrollTo()
                 .assertIsDisplayed()
             val textNode = compose.onNode(hasText(label) and !hasAnyAncestor(isDialog()), useUnmergedTree = true)
                 .assertIsDisplayed()

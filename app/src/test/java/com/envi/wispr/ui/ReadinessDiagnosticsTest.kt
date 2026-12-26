@@ -304,4 +304,107 @@ class ReadinessDiagnosticsTest {
         assertEquals(true, atThreshold.ready)
         assertTrue(atThreshold.subtitle.contains("free on this phone"))
     }
+
+    @Test
+    fun storageRowAccountsForSelectedCohereSmallAndParakeetFallback() {
+        val polishOff = ProviderSettingsUiState(loading = false, mode = PolishMode.OFF)
+        val neitherInstalled = AppReadiness(
+            microphoneGranted = true,
+            modelsChecked = true,
+            speechModelReady = false,
+            speechEnginesReady = emptySet(),
+        )
+
+        // Exact literal totals (128 MiB headroom + model file bytes):
+        // Cohere Small = 134,217,728 + 488,472,889 = 622,690,617
+        // Parakeet     = 134,217,728 + 667,834,754 = 802,052,482
+        assertEquals(
+            622_690_617L,
+            ReadinessDiagnostics.requiredStorageBytes(neitherInstalled, polishOff, speechEngine = SpeechEngine.COHERE_SMALL),
+        )
+        assertEquals(
+            802_052_482L,
+            ReadinessDiagnostics.requiredStorageBytes(neitherInstalled, polishOff, speechEngine = SpeechEngine.PARAKEET),
+        )
+
+        // At 650,000,000 bytes free with polish off and neither model installed:
+        // Cohere Small is Ready, while Parakeet stays a neutral fresh-download advisory (ready = null).
+        val cohereAt650M = ReadinessDiagnostics.storageRow(
+            StorageReadiness.Measured(650_000_000L),
+            neitherInstalled,
+            polishOff,
+            SpeechEngine.COHERE_SMALL,
+        )
+        assertEquals(true, cohereAt650M.ready)
+
+        val parakeetAt650M = ReadinessDiagnostics.storageRow(
+            StorageReadiness.Measured(650_000_000L),
+            neitherInstalled,
+            polishOff,
+            SpeechEngine.PARAKEET,
+        )
+        assertNull(parakeetAt650M.ready)
+        assertTrue(parakeetAt650M.subtitle.contains("fresh download needs about"))
+
+        // Engine-switch path (`Get & use` Cohere Small while Parakeet is installed):
+        // At 600,000,000 bytes free, Parakeet remains ready for dictation, working headroom uses
+        // the runnable engine (Parakeet), and Storage shows the neutral Cohere download advisory.
+        val parakeetInstalled = AppReadiness(
+            microphoneGranted = true,
+            modelsChecked = true,
+            speechModelReady = true,
+            speechEnginesReady = setOf(SpeechEngine.PARAKEET),
+        )
+        val speechRow = ReadinessDiagnostics.speechModelRow(parakeetInstalled, SpeechEngine.COHERE_SMALL)
+        assertEquals(true, speechRow.ready)
+        assertTrue(speechRow.subtitle.contains("Parakeet Ultra"))
+        assertEquals(
+            134_217_728L,
+            ReadinessDiagnostics.requiredWorkingBytes(parakeetInstalled, polishOff, speechEngine = SpeechEngine.COHERE_SMALL),
+        )
+        assertEquals(
+            622_690_617L,
+            ReadinessDiagnostics.requiredStorageBytes(parakeetInstalled, polishOff, speechEngine = SpeechEngine.COHERE_SMALL),
+        )
+        val switchAdvisory = ReadinessDiagnostics.storageRow(
+            StorageReadiness.Measured(600_000_000L),
+            parakeetInstalled,
+            polishOff,
+            SpeechEngine.COHERE_SMALL,
+        )
+        assertNull(switchAdvisory.ready)
+        assertTrue(switchAdvisory.subtitle.contains("fresh download needs about"))
+
+        // Once Cohere Small finishes installing, required storage drops to working headroom alone.
+        val bothInstalled = parakeetInstalled.copy(
+            speechEnginesReady = setOf(SpeechEngine.PARAKEET, SpeechEngine.COHERE_SMALL),
+        )
+        assertEquals(
+            134_217_728L,
+            ReadinessDiagnostics.requiredStorageBytes(bothInstalled, polishOff, speechEngine = SpeechEngine.COHERE_SMALL),
+        )
+        assertEquals(
+            true,
+            ReadinessDiagnostics.storageRow(
+                StorageReadiness.Measured(600_000_000L),
+                bothInstalled,
+                polishOff,
+                SpeechEngine.COHERE_SMALL,
+            ).ready,
+        )
+
+        // Working space reads the runnable engine's cache id, while total storage includes both when switching.
+        val caches = mapOf(
+            ModelManifest.parakeet.id to 10_000_000L,
+            ModelManifest.cohereSmall.id to 25_000_000L,
+        )
+        assertEquals(
+            134_217_728L + 10_000_000L,
+            ReadinessDiagnostics.requiredWorkingBytes(parakeetInstalled, polishOff, caches, SpeechEngine.COHERE_SMALL),
+        )
+        assertEquals(
+            622_690_617L + 25_000_000L + 10_000_000L,
+            ReadinessDiagnostics.requiredStorageBytes(parakeetInstalled, polishOff, caches, SpeechEngine.COHERE_SMALL),
+        )
+    }
 }

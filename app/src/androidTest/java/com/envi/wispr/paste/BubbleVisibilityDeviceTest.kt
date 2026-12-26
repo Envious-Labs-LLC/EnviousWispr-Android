@@ -4,6 +4,7 @@ import android.app.KeyguardManager
 import android.app.UiAutomation
 import android.content.Context
 import android.content.Intent
+import android.os.ParcelFileDescriptor
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.envi.wispr.BubbleFieldsActivity
@@ -17,7 +18,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.io.FileInputStream
 import java.util.UUID
 
 /**
@@ -274,8 +274,7 @@ class BubbleVisibilityDeviceTest {
         val descriptor = instrumentation
             .getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
             .executeShellCommand(command)
-        return FileInputStream(descriptor.fileDescriptor).bufferedReader().use { it.readText() }
-            .also { descriptor.close() }
+        return ParcelFileDescriptor.AutoCloseInputStream(descriptor).bufferedReader().use { it.readText() }
     }
 
     private companion object {

@@ -297,9 +297,6 @@ class AppShellNavigationTest {
 
         composeRule.onNodeWithContentDescription("Back").assertIsDisplayed()
         composeRule.onNodeWithText("Space used by files in the models folder.").assertIsDisplayed()
-        // Leave the page so the next row's precondition does not depend on this row's outcome.
-        composeRule.onNodeWithContentDescription("Back").performClick()
-        composeRule.waitForIdle()
     }
 
     @Test

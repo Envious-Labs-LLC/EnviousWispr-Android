@@ -68,17 +68,25 @@ class LiveGateWiringTest {
 
     @Test
     fun theDeadlineIsAClockOnTheRouteThreadAndResetsOnlyWhileTheSinkIsOffered() {
-        val arm = owned(route, "fun armDeadline(")
+        val arm = owned(route, "internal fun armDeadline(")
         assertTrue(arm.contains("scheduler.postDelayed(runnable, LiveGate.DEADLINE_MS)"))
         assertTrue("the second deadline is re-armed after the reset", arm.contains("scheduler.postDelayed(this, LiveGate.DEADLINE_MS)"))
+        assertTrue("waiting heartbeat runs on the route scheduler", arm.contains("scheduler.post(tick)") && arm.contains("scheduler.postDelayed(this, WAITING_TICK_MS)"))
+        assertTrue("FORCE cancels the waiting heartbeat", arm.substringAfter("LiveGate.DeadlineAction.FORCE ->").contains("stopWaitingTick()"))
+        assertTrue("announceLive cancels the waiting heartbeat", route.substringAfter("private val announceLive = Runnable").substringBefore("\n    }").contains("stopWaitingTick()"))
+        assertTrue("stopWatching cancels the waiting heartbeat", owned(route, "fun stopWatching()").contains("stopWaitingTick()"))
         assertTrue("the scheduler is the service's route thread", capture.contains("override fun postDelayed(runnable: Runnable, delayMs: Long) { routeHandler.postDelayed(runnable, delayMs) }"))
         assertTrue("forcing asks whether the observed route may be forced", arm.contains("if (admissible())"))
         assertTrue("an earbud target routed to the phone refuses instead", arm.contains("onRefused()"))
         val start = body(capture, "private fun startRecording(")
+        assertTrue("the service wires the waiting heartbeat into takeEvents.offerTick", start.contains("onWaitingTick = { takeEvents.offerTick(takeId, 0L) }"))
         assertTrue("and the service turns the refusal into a failed start", start.substringAfter("onRefused = {").substringBefore("}").contains("lastStartFailure = START_FAILURE_EARBUDS"))
         val reset = owned(route, "private fun reset(audioManager: AudioManager): Boolean")
-        assertTrue(reset.contains("availableCommunicationDevices.any"))
-        assertTrue(reset.contains("clearCommunicationDevice()") && reset.contains("setCommunicationDevice(sink)"))
+        assertTrue("reset delegates through resetWith using the live AudioManager list", reset.contains("resetWith(") && reset.contains("audioManager.availableCommunicationDevices"))
+        assertTrue("reset clears and passes the matched device handle, never the stale sink", reset.contains("audioManager.clearCommunicationDevice()") && reset.contains("audioManager.setCommunicationDevice(device)") && !reset.contains("setCommunicationDevice(sink)"))
+        val resetWith = owned(route, "internal fun <T> resetWith(")
+        assertTrue("resetWith reuses InputDeviceResolver.communicationSinkFor", resetWith.contains("InputDeviceResolver.communicationSinkFor(original, candidates)"))
+        assertTrue("resetWith clears before selecting the current matched handle", resetWith.indexOf("access.clear()") in 0 until resetWith.indexOf("access.select(current)"))
     }
 
     @Test

@@ -596,6 +596,7 @@ class AudioCaptureService : Service() {
                         audioManager = audioManager,
                         locked = { block -> synchronized(sessionLock) { block() } },
                         stillWaiting = { session === newSession && isRecording.get() && takeRoute.gate.state == LiveGate.State.WAITING },
+                        onWaitingTick = { takeEvents.offerTick(takeId, 0L) },
                         onRefused = {
                             lastStartFailure = START_FAILURE_EARBUDS
                             endTakeLocked(newSession, TERMINAL_REASON_ERROR)

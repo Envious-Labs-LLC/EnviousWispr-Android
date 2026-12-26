@@ -37,6 +37,19 @@ internal interface RouteScheduler {
 }
 
 /**
+ * The communication-device platform edge for [TakeRoute.reset]: reading currently offered sinks,
+ * describing each into an [InputDeviceCandidate], clearing the active selection, and selecting the
+ * matched live handle. Parameterized on [T] so JVM tests can supply distinct handles with real ids,
+ * types and names while production binds [AudioDeviceInfo].
+ */
+internal interface CommunicationDeviceAccess<T> {
+    fun offeredSinks(): List<T>
+    fun describe(device: T): InputDeviceCandidate
+    fun clear()
+    fun select(device: T): Boolean
+}
+
+/**
  * The route of ONE take (#188): the platform route request ([hold]), what was resolved, what actually
  * captured ([effective]), the live gate, the routing listener, the sink watch and the live deadline.
  *
@@ -59,6 +72,13 @@ internal class TakeRoute(
     private val log: TakeLog,
 ) {
     companion object {
+        /**
+         * Waiting liveness heartbeat cadence while Bluetooth SCO negotiation can block `AudioRecord.read`:
+         * matches `TakeEventPublisher.TICK_INTERVAL_NANOS` so a blocked read does not trigger the owner's
+         * 3.0 s `TAKE_SILENT_BOUND_MS` before the 3.5 s `LiveGate.DEADLINE_MS` reset can run.
+         */
+        internal const val WAITING_TICK_MS = 1_000L
+
         /**
          * The platform route request, built BEFORE the session so every failure path can release it. Its
          * listener remover targets the slot the take will own, so the hold removes exactly this one.
@@ -171,6 +191,9 @@ internal class TakeRoute(
 
     /** The route thread's deadline message for this take, removed at every end. */
     @Volatile private var deadline: Runnable? = null
+
+    /** The route thread's waiting heartbeat while the Bluetooth gate is WAITING, removed on live/force/stop. */
+    @Volatile private var waitingTick: Runnable? = null
     private val closed = AtomicBoolean(false)
 
     /** Once, after `record.startRecording()` returned. */
@@ -272,9 +295,15 @@ internal class TakeRoute(
     private val announceLive = Runnable {
         deadline?.let { scheduler.removeCallbacks(it) }
         deadline = null
+        stopWaitingTick()
         log.log("route live=${effective.label()} after ${liveAtMs - startedAtMs} ms " +
                 "resets=${gate.resetsUsed} state=${gate.state}",
         )
+    }
+
+    private fun stopWaitingTick() {
+        waitingTick?.let { runCatching { scheduler.removeCallbacks(it) } }
+        waitingTick = null
     }
 
     /**
@@ -361,6 +390,11 @@ internal class TakeRoute(
      * sound on the earbuds (FORCED), or, when the observed route is the phone with earbuds connected,
      * fail the take rather than record from the phone.
      *
+     * While [stillWaiting] holds, a [WAITING_TICK_MS] heartbeat also runs on the route thread under [locked]
+     * and invokes [onWaitingTick], preventing the owner's 3.0 s silence bound from preempting the 3.5 s
+     * reset when `AudioRecord.read` blocks during SCO negotiation, while still detecting a frozen audio
+     * process or wedged route thread.
+     *
      * [locked] runs its block under the service's session lock; [stillWaiting] is the service's check
      * that this take is still the live one, recording, with the gate WAITING, evaluated inside it; [onRefused] is the
      * service's failure of the take (its `lastStartFailure` and `endTakeLocked`).
@@ -369,17 +403,50 @@ internal class TakeRoute(
         audioManager: AudioManager,
         locked: (() -> Unit) -> Unit,
         stillWaiting: () -> Boolean,
+        onWaitingTick: () -> Unit,
         onRefused: () -> Unit,
+    ) = armDeadline(
+        locked = locked,
+        stillWaiting = stillWaiting,
+        onWaitingTick = onWaitingTick,
+        onRefused = onRefused,
+        performReset = { reset(audioManager) },
+    )
+
+    internal fun armDeadline(
+        locked: (() -> Unit) -> Unit,
+        stillWaiting: () -> Boolean,
+        onWaitingTick: () -> Unit,
+        onRefused: () -> Unit,
+        performReset: () -> Boolean,
     ) {
+        val tick = object : Runnable {
+            override fun run() {
+                locked {
+                    if (closed.get() || waitingTick !== this || !stillWaiting()) {
+                        if (waitingTick === this) waitingTick = null
+                        return@locked
+                    }
+                    onWaitingTick()
+                    scheduler.postDelayed(this, WAITING_TICK_MS)
+                }
+            }
+        }
         val runnable = object : Runnable {
             override fun run() {
                 if (gate.state == LiveGate.State.WAITING) onDeadline()
                 locked {
-                    if (!stillWaiting()) return@locked
+                    if (!stillWaiting()) {
+                        stopWaitingTick()
+                        return@locked
+                    }
                     when (gate.deadlinePassed()) {
-                        LiveGate.DeadlineAction.NONE -> return@locked
+                        LiveGate.DeadlineAction.NONE -> {
+                            stopWaitingTick()
+                            return@locked
+                        }
                         LiveGate.DeadlineAction.RESET -> {
-                            val reset = reset(audioManager)
+                            val reset = performReset()
                             resetDone = reset
                             log.warn("route reset=${effective.label()} performed=$reset after ${LiveGate.DEADLINE_MS} ms")
                             deadline = this
@@ -387,6 +454,7 @@ internal class TakeRoute(
                         }
                         LiveGate.DeadlineAction.FORCE -> {
                             deadline = null
+                            stopWaitingTick()
                             if (admissible()) {
                                 gate.force()
                                 liveAtMs = SystemClock.elapsedRealtime()
@@ -402,31 +470,62 @@ internal class TakeRoute(
         }
         deadline = runnable
         scheduler.postDelayed(runnable, LiveGate.DEADLINE_MS)
+        waitingTick = tick
+        scheduler.post(tick)
     }
 
-    /** Route thread, under the session lock. Clear and re-select the sink, only while it is still offered. */
-    private fun reset(audioManager: AudioManager): Boolean {
-        val sink = sink ?: return false
-        val stillThere = runCatching {
-            audioManager.availableCommunicationDevices.any { it.type == sink.type && it.productName?.toString() == sink.productName?.toString() }
-        }.getOrDefault(false)
-        if (!stillThere) return false
+    /**
+     * Route thread, under the session lock. Clear and re-select the live offered sink matching [original]
+     * (preferring an exact `(isSink, id, type, name)` match, else [InputDeviceResolver.communicationSinkFor]
+     * so Samsung port-ID re-enumeration re-selects the current handle rather than a stale snapshot).
+     */
+    internal fun <T> resetWith(original: InputDeviceCandidate, access: CommunicationDeviceAccess<T>): Boolean {
+        val current = runCatching {
+            val offered = access.offeredSinks()
+            val candidates = offered.map(access::describe)
+            val exactIndex = candidates.indexOfFirst {
+                it.isSink && it.id == original.id && it.type == original.type && it.name == original.name
+            }
+            val matchedIndex = if (exactIndex >= 0) {
+                exactIndex
+            } else {
+                val fallback = InputDeviceResolver.communicationSinkFor(original, candidates)
+                if (fallback != null) candidates.indexOfFirst { it === fallback } else -1
+            }
+            offered.getOrNull(matchedIndex)
+        }.getOrNull() ?: return false
         return runCatching {
-            audioManager.clearCommunicationDevice()
-            audioManager.setCommunicationDevice(sink).also { if (it) hold.markCommunicationSet() }
+            access.clear()
+            access.select(current).also { if (it) hold.markCommunicationSet() }
         }.getOrElse { e ->
             log.warn("communication device reset threw: ${e.javaClass.simpleName}")
             false
         }
     }
 
+    /** Route thread, under the session lock. Clear and re-select the sink, only while it is still offered. */
+    private fun reset(audioManager: AudioManager): Boolean {
+        val original = sink ?: return false
+        val originalCandidate = runCatching { InputDeviceCandidate.from(original) }.getOrNull() ?: return false
+        return resetWith(
+            original = originalCandidate,
+            access = object : CommunicationDeviceAccess<AudioDeviceInfo> {
+                override fun offeredSinks(): List<AudioDeviceInfo> = audioManager.availableCommunicationDevices
+                override fun describe(device: AudioDeviceInfo): InputDeviceCandidate = InputDeviceCandidate.from(device)
+                override fun clear() { audioManager.clearCommunicationDevice() }
+                override fun select(device: AudioDeviceInfo): Boolean = audioManager.setCommunicationDevice(device)
+            },
+        )
+    }
+
     /**
-     * The deadline and the sink watch go, under the session lock, first thing at release: a late
-     * deadline or removal callback then finds nothing to do. Idempotent; [close] runs it again.
+     * The deadline, waiting heartbeat and sink watch go, under the session lock, first thing at release:
+     * a late deadline, heartbeat or removal callback then finds nothing to do. Idempotent; [close] runs it again.
      */
     fun stopWatching() {
         deadline?.let { runCatching { scheduler.removeCallbacks(it) } }
         deadline = null
+        stopWaitingTick()
         sinkWatch?.let { runCatching { unregisterDeviceCallback(it) } }
         sinkWatch = null
     }

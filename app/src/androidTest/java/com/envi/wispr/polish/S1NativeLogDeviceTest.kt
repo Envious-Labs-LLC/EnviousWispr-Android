@@ -4,7 +4,6 @@ import android.system.Os
 import android.system.OsConstants
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.geniex.sdk.GenieXSdk
-import java.io.FileDescriptor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -38,7 +37,7 @@ class S1NativeLogDeviceTest {
         assertEquals("/dev/null", Os.readlink("/proc/self/fd/2"))
     }
 
-    @Test
+    @Test(timeout = 10_000)
     fun silencerDeliversImmediatePipeEof() {
         val outPipe = Os.pipe()
         val errPipe = Os.pipe()
@@ -46,21 +45,23 @@ class S1NativeLogDeviceTest {
         var errWriteOpen = true
         try {
             // Replicate setup_redirect_stdout_stderr(): dup2 write ends onto FDs 1 & 2, then close the extra write FDs.
-            Os.dup2(outPipe[1], OsConstants.STDOUT_FILENO)
+            // Use the FileDescriptors returned by Os.dup2 (kernel FDs 1 & 2), not FileDescriptor.out/err which
+            // Android Zygote creates via dupFd() onto separate descriptor numbers.
+            val stdoutFd = Os.dup2(outPipe[1], OsConstants.STDOUT_FILENO)
             Os.close(outPipe[1])
             outWriteOpen = false
-            Os.dup2(errPipe[1], OsConstants.STDERR_FILENO)
+            val stderrFd = Os.dup2(errPipe[1], OsConstants.STDERR_FILENO)
             Os.close(errPipe[1])
             errWriteOpen = false
 
             assertTrue(Os.readlink("/proc/self/fd/1").startsWith("pipe:["))
             assertTrue(Os.readlink("/proc/self/fd/2").startsWith("pipe:["))
 
-            // Control: writes to FDs 1 & 2 actually arrive on our pipe read ends before silencing.
+            // Control: writes to kernel FDs 1 & 2 actually arrive on our pipe read ends before silencing.
             val probeOut = "stdout-probe\n".toByteArray()
             val probeErr = "stderr-probe\n".toByteArray()
-            assertEquals(probeOut.size, Os.write(FileDescriptor.out, probeOut, 0, probeOut.size))
-            assertEquals(probeErr.size, Os.write(FileDescriptor.err, probeErr, 0, probeErr.size))
+            assertEquals(probeOut.size, Os.write(stdoutFd, probeOut, 0, probeOut.size))
+            assertEquals(probeErr.size, Os.write(stderrFd, probeErr, 0, probeErr.size))
             val readBuf = ByteArray(64)
             assertEquals("stdout-probe\n", String(readBuf, 0, Os.read(outPipe[0], readBuf, 0, readBuf.size)))
             assertEquals("stderr-probe\n", String(readBuf, 0, Os.read(errPipe[0], readBuf, 0, readBuf.size)))

@@ -170,6 +170,7 @@ class DictationSessionService : Service() {
 
         override fun speechModelReleaseForLocalPolish(takeId: String) {
             runCatching { com.envi.wispr.models.ModelBootstrapApplication.speechKeepAlive(this@DictationSessionService)?.releaseForLocalPolish(takeId) }
+            runCatching { EngineWarmUp.releaseActiveForLocalPolish() }
         }
 
         override fun speechModelTakeEnded(takeId: String) {

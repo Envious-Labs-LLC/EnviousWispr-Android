@@ -179,7 +179,10 @@ internal class OnboardingViewModel(application: Application, private val saved: 
      * until required permissions are live avoids starting heavy process binds right before the Android
      * Settings trip for Accessibility stops the app and discards them.
      */
-    fun warmEngines() = engines.start()
+    fun warmEngines() {
+        engines.start()
+        EngineWarmUp.registerActive(engines)
+    }
 
     /**
      * Load up to [DEMO_ICON_LIMIT] launcher icons, once, off the main thread. Only apps a launcher
@@ -204,7 +207,10 @@ internal class OnboardingViewModel(application: Application, private val saved: 
         )
     }
 
-    fun coolEngines() = engines.stop()
+    fun coolEngines() {
+        EngineWarmUp.unregisterActive(engines)
+        engines.stop()
+    }
 
     /**
      * The practice box is on screen AND in front: admit it to the accessibility service and follow the
@@ -304,7 +310,7 @@ internal class OnboardingViewModel(application: Application, private val saved: 
     override fun onCleared() {
         clearDemoIcons()
         leavePractice()
-        engines.stop()
+        coolEngines()
         super.onCleared()
     }
 

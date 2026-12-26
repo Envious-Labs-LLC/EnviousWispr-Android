@@ -109,7 +109,41 @@ internal class EngineWarmUp(private val context: Context, private val scope: Cor
         speechBound = false
     }
 
-    private companion object {
-        const val TAG = "EngineWarmUp"
+    /**
+     * Memory saver (#621, #639): a take is about to load local polish, so setup lets go of `:asr`
+     * (and its idle `:polish` hold) before Local S1 loads. Leaving `:polish` bound would also keep
+     * Local S1 resident after the take ends, overlapping with `:asr` on the next practice take.
+     */
+    fun releaseForLocalPolish() {
+        unregisterActive(this)
+        if (!speechBound && !polishBound) return
+        DebugLogger.log(TAG, "Releasing setup warm-up before local polish: Memory saver")
+        stop()
+    }
+
+    internal companion object {
+        private const val TAG = "EngineWarmUp"
+        private val activeLock = Any()
+        private val active = LinkedHashSet<EngineWarmUp>()
+
+        fun registerActive(warmUp: EngineWarmUp) {
+            synchronized(activeLock) { active.add(warmUp) }
+        }
+
+        fun unregisterActive(warmUp: EngineWarmUp) {
+            synchronized(activeLock) { active.remove(warmUp) }
+        }
+
+        /**
+         * Memory saver (#621, #639): called on main right before a take loads local polish so setup's
+         * `:asr` (and idle `:polish`) hold unbinds alongside `SpeechModelKeepAlive` and `PipelineBindings`.
+         */
+        fun releaseActiveForLocalPolish() {
+            val current = synchronized(activeLock) {
+                if (active.isEmpty()) return
+                active.toList().also { active.clear() }
+            }
+            current.forEach { it.releaseForLocalPolish() }
+        }
     }
 }

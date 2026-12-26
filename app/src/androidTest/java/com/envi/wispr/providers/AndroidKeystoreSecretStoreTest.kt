@@ -14,6 +14,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.security.GeneralSecurityException
+import java.security.KeyStore
 
 @RunWith(AndroidJUnit4::class)
 class AndroidKeystoreSecretStoreTest {
@@ -119,6 +120,58 @@ class AndroidKeystoreSecretStoreTest {
         assertTrue(file.exists())
         assertFalse(backup.exists())
         assertFalse(temporary.exists())
+    }
+
+    /**
+     * Product Outcome (audit F3): when the real Android Keystore alias is deleted while ciphertext
+     * remains on disk, reads must leave the alias absent rather than silently minting a new key,
+     * replacement Save must restore a readable credential, and Clear/Remove must clean up the
+     * retained ciphertext without locking the user out.
+     */
+    @Test fun aliasLossWithRetainedCiphertextLeavesReadsSideEffectFreeAndAllowsSaveAndClearRecovery() {
+        val preferences = context.getSharedPreferences("envious_wispr_provider_configuration", Context.MODE_PRIVATE)
+        preferences.edit().clear().commit()
+        val acceptAll = ProviderKeyChecker { _, _ -> ProviderKeyCheck.Accepted }
+        val repository = ProviderConfigurationRepository(context, store, acceptAll)
+        val file = File(context.noBackupFilesDir, "provider-secrets.v1")
+        val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+
+        try {
+            repository.saveProvider(Provider.OPENAI, "gpt-test", null, "sk-before-loss")
+            assertTrue(file.exists())
+            assertTrue(keyStore.containsAlias("enviouswispr.provider-secrets.v1"))
+
+            // Stage real alias deletion while retaining the encrypted blob on disk.
+            keyStore.deleteEntry("enviouswispr.provider-secrets.v1")
+            assertFalse(keyStore.containsAlias("enviouswispr.provider-secrets.v1"))
+            assertTrue(file.exists())
+
+            // Reads must throw UnreadableProviderSecretException / return empty without minting a key.
+            org.junit.Assert.assertThrows(UnreadableProviderSecretException::class.java) {
+                store.get(Provider.OPENAI)
+            }
+            assertEquals(emptySet<Provider>(), store.storedProviders())
+            assertFalse("reads must not mint a replacement Keystore alias", keyStore.containsAlias("enviouswispr.provider-secrets.v1"))
+
+            // Replacement Save must regenerate the key and restore a readable credential.
+            repository.saveProvider(Provider.OPENAI, "gpt-recovered", null, "sk-after-recovery")
+            assertEquals("sk-after-recovery", store.get(Provider.OPENAI))
+            assertEquals(setOf(Provider.OPENAI), store.storedProviders())
+            assertEquals("gpt-recovered", repository.load()?.model)
+
+            // Restage alias loss while retaining ciphertext, then verify clearSelection cleans it up.
+            keyStore.deleteEntry("enviouswispr.provider-secrets.v1")
+            assertFalse(keyStore.containsAlias("enviouswispr.provider-secrets.v1"))
+            assertTrue(file.exists())
+
+            repository.clearSelection()
+            assertEquals(PolishMode.OFFLINE_S1, repository.loadMode())
+            assertNull(repository.load())
+            assertFalse(file.exists())
+            assertFalse(keyStore.containsAlias("enviouswispr.provider-secrets.v1"))
+        } finally {
+            preferences.edit().clear().commit()
+        }
     }
 
     private fun storageFiles() = listOf(

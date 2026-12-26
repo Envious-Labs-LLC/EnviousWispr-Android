@@ -31,11 +31,20 @@ class ProviderClientShapeTest {
 
     @Test fun onlyTheTransportOpensAConnection() {
         // The IMPORT, not the word: a KDoc may name the class, only code that imports it can open one.
-        val importers = providers.listFiles { f -> f.name.endsWith(".kt") }!!
+        val files = providers.listFiles { f -> f.name.endsWith(".kt") }!!
+        val legacyImporters = files
             .filter { it.readText().contains("import java.net.HttpURLConnection") }
             .map { it.name }
             .sorted()
-        assertEquals(listOf("HttpProviderTransport.kt"), importers)
+        assertEquals(emptyList<String>(), legacyImporters)
+        val okHttpImporters = files
+            .filter { text ->
+                val content = text.readText()
+                content.contains("import okhttp3.OkHttpClient") || content.contains("import okhttp3.Call")
+            }
+            .map { it.name }
+            .sorted()
+        assertEquals(listOf("HttpProviderTransport.kt"), okHttpImporters)
     }
 
     @Test fun theParserIsBoundedNotCaught() {

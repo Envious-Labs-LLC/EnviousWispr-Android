@@ -2,20 +2,32 @@ package com.envi.wispr.providers
 
 import com.envi.wispr.debug.DebugLogger
 
+import okhttp3.Call
+import okhttp3.ConnectionPool
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody
+import okhttp3.Response
+import okio.BufferedSink
 import java.io.ByteArrayOutputStream
 import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.SocketTimeoutException
+import java.io.InterruptedIOException
 import java.net.URI
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.CancellationException
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
 import java.util.concurrent.Future
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadFactory
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * The one diagnostic tag for the polish client, the discovery client and the transport (#189). The value
@@ -64,14 +76,22 @@ internal object ProviderDeadlines {
 }
 
 /**
- * `HttpURLConnection` execution and cancellation, moved whole out of `ProviderPolishClient` (#189): the
- * request executor, the overall deadline, the cancel hook, the redirect refusal, the request and response
- * size caps, and every catch that decides CANCELLED against TIMEOUT. It logs the SHAPE of a failure (the
- * exception class) and never a body, a header or a key.
+ * OkHttp execution and cancellation for cloud providers (#189): the request executor, the absolute overall
+ * deadline, pre-submit [Call] cancellation, redirect refusal, one-shot/no-503-replay protection, request
+ * and response size caps, and every catch that decides CANCELLED against TIMEOUT. It logs the SHAPE of a
+ * failure (the exception class) and never a body, a header or a key.
  */
-internal class HttpProviderTransport(
-    private val logWarn: (String) -> Unit = { DebugLogger.warn(PROVIDER_LOG_TAG, it) },
+internal class HttpProviderTransport internal constructor(
+    private val logWarn: (String) -> Unit,
+    /** Invoked on the worker immediately before `call.execute()` so concurrency tests can gate a real call. */
+    private val beforeExecute: () -> Unit,
+    /** Monotonic time; tests advance deadlines deterministically without depending on host scheduling. */
+    private val nanoTime: () -> Long = System::nanoTime,
 ) : ProviderTransport {
+    constructor(
+        logWarn: (String) -> Unit = { DebugLogger.warn(PROVIDER_LOG_TAG, it) },
+    ) : this(logWarn = logWarn, beforeExecute = {}, nanoTime = System::nanoTime)
+
     /** The executor, the overall deadline and the cancel hook, shared by the polish request and the key check. */
     override fun run(
         plan: RequestPlan,
@@ -80,26 +100,75 @@ internal class HttpProviderTransport(
         connectTimeoutMs: Int,
         readTimeoutMs: Int,
     ): Transport {
-        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(overallTimeoutMs.toLong())
-        val activeConnection = ActiveConnection()
-        val future: Future<Transport> = REQUEST_EXECUTOR.submit<Transport> {
-            executeRequest(plan, cancellation, deadline, activeConnection, connectTimeoutMs, readTimeoutMs)
+        if (cancellation.isCancelled) return Transport.Failed(ProviderFailureKind.CANCELLED)
+        val deadline = nanoTime() + TimeUnit.MILLISECONDS.toNanos(overallTimeoutMs.toLong())
+        val bodyBytes = plan.body?.toByteArray(StandardCharsets.UTF_8)
+        if (bodyBytes != null && bodyBytes.size > MAX_REQUEST_BYTES) {
+            return Transport.Failed(ProviderFailureKind.INVALID_CONFIGURATION)
         }
+        val httpUrl = plan.url.toString().toHttpUrlOrNull()
+            ?: return Transport.Failed(ProviderFailureKind.NETWORK)
+        val remainingMs = ProviderDeadlines.remainingMillis(deadline, nanoTime())
+        if (remainingMs <= 0) return Transport.Failed(ProviderFailureKind.TIMEOUT)
+
+        val requestBody = when {
+            bodyBytes != null -> OneShotRequestBody(bodyBytes, JSON_MEDIA_TYPE)
+            plan.method.equals("POST", ignoreCase = true) -> OneShotRequestBody(ByteArray(0), null)
+            else -> null
+        }
+        val requestBuilder = Request.Builder()
+            .url(httpUrl)
+            .method(plan.method, requestBody)
+        plan.headers.forEach { (name, value) -> requestBuilder.header(name, value) }
+
+        val callClient = BASE_CLIENT.newBuilder()
+            .connectTimeout(ProviderDeadlines.minTimeout(connectTimeoutMs, remainingMs).toLong(), TimeUnit.MILLISECONDS)
+            .readTimeout(ProviderDeadlines.minTimeout(readTimeoutMs, remainingMs).toLong(), TimeUnit.MILLISECONDS)
+            .writeTimeout(ProviderDeadlines.minTimeout(readTimeoutMs, remainingMs).toLong(), TimeUnit.MILLISECONDS)
+            .build()
+        val call = callClient.newCall(requestBuilder.build())
+        call.timeout().deadlineNanoTime(deadline)
+
+        val callerInterrupted = AtomicBoolean(false)
+        val futureHolder = AtomicReference<Future<Transport>?>()
         val cancelRegistration = cancellation.onCancel {
-            activeConnection.disconnect()
+            call.cancel()
+            futureHolder.get()?.cancel(true)
+        }
+        if (cancellation.isCancelled || call.isCanceled()) {
+            cancelRegistration.close()
+            call.cancel()
+            return Transport.Failed(ProviderFailureKind.CANCELLED)
+        }
+
+        val future: Future<Transport> = REQUEST_EXECUTOR.submit<Transport> {
+            executeCall(call, cancellation, deadline, callerInterrupted)
+        }
+        futureHolder.set(future)
+        if (cancellation.isCancelled) {
+            call.cancel()
             future.cancel(true)
         }
+
         return try {
-            future.get(overallTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
+            val waitMs = ProviderDeadlines.remainingMillis(deadline, nanoTime())
+            if (waitMs <= 0) {
+                call.cancel()
+                future.cancel(true)
+                Transport.Failed(ProviderFailureKind.TIMEOUT)
+            } else {
+                future.get(waitMs.toLong(), TimeUnit.MILLISECONDS)
+            }
         } catch (_: TimeoutException) {
-            activeConnection.disconnect()
+            call.cancel()
             future.cancel(true)
             Transport.Failed(ProviderFailureKind.TIMEOUT)
         } catch (_: CancellationException) {
             if (cancellation.isCancelled) Transport.Failed(ProviderFailureKind.CANCELLED)
             else Transport.Failed(ProviderFailureKind.TIMEOUT)
         } catch (_: InterruptedException) {
-            activeConnection.disconnect()
+            callerInterrupted.set(true)
+            call.cancel()
             future.cancel(true)
             Thread.currentThread().interrupt()
             Transport.Failed(ProviderFailureKind.CANCELLED)
@@ -109,59 +178,37 @@ internal class HttpProviderTransport(
             else Transport.Failed(ProviderFailureKind.NETWORK)
         } finally {
             cancelRegistration.close()
-            activeConnection.disconnect()
+            call.cancel()
         }
     }
 
     /**
-     * One connection: the status the provider sent with its body, or the failure that stopped the read.
+     * One call: the status the provider sent with its body, or the failure that stopped the read.
      * A read failure on an error status keeps that status beside its kind, so a caller can never mistake
      * an unread 401 for a verdict (#61).
      */
-    private fun executeRequest(
-        plan: RequestPlan,
+    private fun executeCall(
+        call: Call,
         cancellation: ProviderCancellation,
         deadline: Long,
-        activeConnection: ActiveConnection,
-        connectTimeoutMs: Int,
-        readTimeoutMs: Int,
+        callerInterrupted: AtomicBoolean,
     ): Transport {
-        var connection: HttpURLConnection? = null
         // The status the provider already sent, kept beside any failure that follows it (#61).
         var observedStatus: Int? = null
         return try {
-            ensureActive(cancellation, deadline)
-            val remainingMs = ProviderDeadlines.remainingMillis(deadline)
-            if (remainingMs <= 0) {
-                Transport.Failed(ProviderFailureKind.TIMEOUT)
-            } else {
-                connection = (plan.url.toURL().openConnection() as? HttpURLConnection)
-                    ?: return Transport.Failed(ProviderFailureKind.NETWORK)
-                activeConnection.set(connection)
-                val body = plan.body?.toByteArray(StandardCharsets.UTF_8)
-                connection.apply {
-                    instanceFollowRedirects = false
-                    useCaches = false
-                    requestMethod = plan.method
-                    doOutput = body != null
-                    connectTimeout = ProviderDeadlines.minTimeout(connectTimeoutMs, remainingMs)
-                    readTimeout = ProviderDeadlines.minTimeout(readTimeoutMs, remainingMs)
-                    if (body != null) setRequestProperty("Content-Type", "application/json")
-                    plan.headers.forEach { (name, value) -> setRequestProperty(name, value) }
-                }
-                if (body != null && body.size > MAX_REQUEST_BYTES) {
-                    Transport.Failed(ProviderFailureKind.INVALID_CONFIGURATION)
+            beforeExecute()
+            if (nanoTime() >= deadline) {
+                call.cancel()
+                return Transport.Failed(ProviderFailureKind.TIMEOUT)
+            }
+            call.execute().use { response ->
+                val status = response.code.also { observedStatus = it }
+                if (status in 300..399) {
+                    Transport.Failed(ProviderFailureKind.REDIRECT_REJECTED, status)
                 } else {
-                    if (body != null) connection.outputStream.use { it.write(body) }
-                    ensureActive(cancellation, deadline)
-                    val status = connection.responseCode.also { observedStatus = it }
-                    if (status in 300..399) {
-                        Transport.Failed(ProviderFailureKind.REDIRECT_REJECTED, status)
-                    } else {
-                        when (val response = readResponse(connection, status, cancellation, deadline)) {
-                            is ResponseRead.Failure -> Transport.Failed(response.kind, status)
-                            is ResponseRead.Success -> Transport.Response(status, response.body)
-                        }
+                    when (val read = readResponse(response, cancellation, deadline, callerInterrupted)) {
+                        is ResponseRead.Failure -> Transport.Failed(read.kind, status)
+                        is ResponseRead.Success -> Transport.Response(status, read.body)
                     }
                 }
             }
@@ -169,47 +216,57 @@ internal class HttpProviderTransport(
             Transport.Failed(ProviderFailureKind.CANCELLED, observedStatus)
         } catch (_: ProviderTimedOutException) {
             Transport.Failed(ProviderFailureKind.TIMEOUT, observedStatus)
-        } catch (_: SocketTimeoutException) {
-            Transport.Failed(if (cancellation.isCancelled) ProviderFailureKind.CANCELLED else ProviderFailureKind.TIMEOUT, observedStatus)
+        } catch (_: InterruptedIOException) {
+            // Covers both SocketTimeoutException and OkHttp's deadline AsyncTimeout. Never use
+            // `call.isCanceled()` here: OkHttp's own deadline timeout cancels the call too.
+            val kind = when {
+                cancellation.isCancelled -> ProviderFailureKind.CANCELLED
+                callerInterrupted.get() && nanoTime() < deadline -> ProviderFailureKind.CANCELLED
+                else -> ProviderFailureKind.TIMEOUT
+            }
+            Transport.Failed(kind, observedStatus)
         } catch (failure: IOException) {
+            val kind = failureKindAfter(cancellation, deadline, callerInterrupted)
             // Shape only, never content: the exception class names the layer that refused (#77).
-            logWarn("Cloud request failed: ${failure.javaClass.simpleName}")
-            Transport.Failed(failureKindAfter(cancellation, deadline), observedStatus)
+            if (kind == ProviderFailureKind.NETWORK) logWarn("Cloud request failed: ${failure.javaClass.simpleName}")
+            Transport.Failed(kind, observedStatus)
         } catch (failure: RuntimeException) {
-            logWarn("Cloud request failed: ${failure.javaClass.simpleName}")
-            Transport.Failed(failureKindAfter(cancellation, deadline), observedStatus)
-        } finally {
-            activeConnection.clear(connection)
-            connection?.disconnect()
+            val kind = failureKindAfter(cancellation, deadline, callerInterrupted)
+            if (kind == ProviderFailureKind.NETWORK) logWarn("Cloud request failed: ${failure.javaClass.simpleName}")
+            Transport.Failed(kind, observedStatus)
         }
     }
 
-    private fun failureKindAfter(cancellation: ProviderCancellation, deadline: Long): ProviderFailureKind = when {
+    private fun failureKindAfter(
+        cancellation: ProviderCancellation,
+        deadline: Long,
+        callerInterrupted: AtomicBoolean,
+    ): ProviderFailureKind = when {
         cancellation.isCancelled -> ProviderFailureKind.CANCELLED
-        System.nanoTime() >= deadline -> ProviderFailureKind.TIMEOUT
+        nanoTime() >= deadline -> ProviderFailureKind.TIMEOUT
+        callerInterrupted.get() -> ProviderFailureKind.CANCELLED
         else -> ProviderFailureKind.NETWORK
     }
 
     private fun readResponse(
-        connection: HttpURLConnection,
-        status: Int,
+        response: Response,
         cancellation: ProviderCancellation,
         deadline: Long,
+        callerInterrupted: AtomicBoolean,
     ): ResponseRead {
-        val declared = connection.getHeaderFieldLong("Content-Length", -1L)
+        val declared = response.header("Content-Length")?.toLongOrNull() ?: -1L
         if (declared > MAX_RESPONSE_BYTES) return ResponseRead.Failure(ProviderFailureKind.RESPONSE_TOO_LARGE)
-        // An error response with no body has a null error stream on Android; that is an EMPTY body, not a
-        // network failure (#79): the status still names what happened.
-        val stream = if (status >= 400) {
-            connection.errorStream ?: return ResponseRead.Success("")
+        // An error response with no body yields an empty body rather than a network failure (#79).
+        val body = response.body ?: return if (response.code >= 400) {
+            ResponseRead.Success("")
         } else {
-            connection.inputStream ?: return ResponseRead.Failure(ProviderFailureKind.NETWORK)
+            ResponseRead.Failure(ProviderFailureKind.NETWORK)
         }
-        stream.use { input ->
+        body.byteStream().use { input ->
             val output = ByteArrayOutputStream(minOf(MAX_RESPONSE_BYTES, 16 * 1024))
             val buffer = ByteArray(4096)
             while (true) {
-                ensureActive(cancellation, deadline)
+                ensureActive(cancellation, deadline, callerInterrupted)
                 val count = input.read(buffer)
                 if (count < 0) break
                 output.write(buffer, 0, count)
@@ -221,24 +278,26 @@ internal class HttpProviderTransport(
         }
     }
 
-    private fun ensureActive(cancellation: ProviderCancellation, deadline: Long) {
+    private fun ensureActive(
+        cancellation: ProviderCancellation,
+        deadline: Long,
+        callerInterrupted: AtomicBoolean,
+    ) {
         if (cancellation.isCancelled) throw ProviderCancelledException()
-        if (System.nanoTime() >= deadline) throw ProviderTimedOutException()
+        if (nanoTime() >= deadline) throw ProviderTimedOutException()
+        if (callerInterrupted.get()) throw ProviderCancelledException()
     }
 
-    private class ActiveConnection {
-        @Volatile private var connection: HttpURLConnection? = null
-
-        fun set(value: HttpURLConnection) {
-            connection = value
-        }
-
-        fun clear(value: HttpURLConnection?) {
-            if (connection === value) connection = null
-        }
-
-        fun disconnect() {
-            connection?.disconnect()
+    /** Marks POST bodies one-shot so OkHttp cannot replay a request inside one transport attempt. */
+    private class OneShotRequestBody(
+        private val bytes: ByteArray,
+        private val mediaType: MediaType?,
+    ) : RequestBody() {
+        override fun contentType(): MediaType? = mediaType
+        override fun contentLength(): Long = bytes.size.toLong()
+        override fun isOneShot(): Boolean = true
+        override fun writeTo(sink: BufferedSink) {
+            sink.write(bytes)
         }
     }
 
@@ -251,12 +310,43 @@ internal class HttpProviderTransport(
     private class ProviderTimedOutException : IOException()
 
     internal companion object {
-        val REQUEST_EXECUTOR: ExecutorService = Executors.newFixedThreadPool(
-            4,
+        const val IDLE_THREAD_KEEP_ALIVE_MS = 15_000L
+        private val JSON_MEDIA_TYPE: MediaType = "application/json".toMediaType()
+
+        private val BASE_CLIENT: OkHttpClient = OkHttpClient.Builder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .retryOnConnectionFailure(false)
+            .connectionPool(ConnectionPool(4, IDLE_THREAD_KEEP_ALIVE_MS, TimeUnit.MILLISECONDS))
+            // OkHttp 4.12 still retries a bodyless 503 carrying `Retry-After: 0` even when
+            // `retryOnConnectionFailure` is false. Strip the header before OkHttp's follow-up logic
+            // sees it so ProviderPolishClient remains the sole owner of retry budgeting.
+            .addNetworkInterceptor { chain ->
+                val response = chain.proceed(chain.request())
+                if (response.code == 503 && response.header("Retry-After") != null) {
+                    response.newBuilder().removeHeader("Retry-After").build()
+                } else {
+                    response
+                }
+            }
+            .build()
+
+        internal fun newIdleExpiringExecutor(
+            poolSize: Int,
+            threadName: String,
+            keepAliveMs: Long = IDLE_THREAD_KEEP_ALIVE_MS,
+        ): ThreadPoolExecutor = ThreadPoolExecutor(
+            poolSize,
+            poolSize,
+            keepAliveMs,
+            TimeUnit.MILLISECONDS,
+            LinkedBlockingQueue(),
             ThreadFactory { runnable ->
-                Thread(runnable, "provider-polish").apply { isDaemon = true }
+                Thread(runnable, threadName).apply { isDaemon = true }
             },
-        )
+        ).apply { allowCoreThreadTimeOut(true) }
+
+        val REQUEST_EXECUTOR: ExecutorService = newIdleExpiringExecutor(4, "provider-polish")
         const val MAX_REQUEST_BYTES = 256 * 1024
         const val MAX_RESPONSE_BYTES = 512 * 1024
     }

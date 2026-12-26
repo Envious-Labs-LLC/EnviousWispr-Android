@@ -59,4 +59,87 @@ class EngineBindingsTest {
         EngineBindings.unbind(owner)
         assertNotNull(EngineBindings.revokeAll { it.run() })
     }
+
+    /**
+     * F1 (Product Outcome): when an idle `:asr` or timed-out `:polish` dies, `onServiceDisconnected` followed by the
+     * owner's `unbind` must call `unbindService` immediately (cancelling Android's `BIND_AUTO_CREATE` restart) and let
+     * the owner rebind cleanly on the next take.
+     * REVERT: check `record.binder == null` in `unbind()`; `context.unbound` stays empty and rebind fails.
+     */
+    @Test fun unbindAfterDisconnectUnbindsImmediatelyAndAllowsRebind() {
+        assertTrue(EngineBindings.bind(context, EngineBindings.Engine.SPEECH, owner, 0))
+        val firstWrapper = context.bound.single()
+        firstWrapper.onServiceConnected(null, Binder())
+        firstWrapper.onServiceDisconnected(null)
+        assertEquals(listOf("connected", "disconnected"), owner.events)
+
+        EngineBindings.unbind(owner)
+        assertEquals("disconnected binding is unbound immediately", context.bound, context.unbound)
+        assertNotNull("swap is not blocked after unbind", EngineBindings.revokeAll { it.run() })
+
+        assertTrue("same owner can bind again cleanly", EngineBindings.bind(context, EngineBindings.Engine.SPEECH, owner, 0))
+        val secondWrapper = context.bound.last()
+        secondWrapper.onServiceConnected(null, Binder())
+        EngineBindings.unbind(owner)
+        assertEquals(context.bound, context.unbound)
+    }
+
+    /**
+     * F1 (Product Outcome): re-entrant `unbind()` inside `onServiceDisconnected` (the `SpeechModelKeepAlive.onGone()`
+     * LMK path) must unbind immediately without leaving Android to restart idle `:asr`.
+     * REVERT: set `record.binder = null` without explicit `DISCONNECTED` state; `unbindService` is skipped.
+     */
+    @Test fun reentrantUnbindInsideOnServiceDisconnectedCancelsRestart() {
+        val selfUnbindingOwner = object : ServiceConnection {
+            var disconnected = 0
+            override fun onServiceConnected(name: ComponentName?, service: IBinder?) = Unit
+            override fun onServiceDisconnected(name: ComponentName?) {
+                disconnected++
+                EngineBindings.unbind(this)
+            }
+        }
+        assertTrue(EngineBindings.bind(context, EngineBindings.Engine.SPEECH, selfUnbindingOwner, 0))
+        val wrapper = context.bound.single()
+        wrapper.onServiceConnected(null, Binder())
+        wrapper.onServiceDisconnected(null)
+
+        assertEquals(1, selfUnbindingOwner.disconnected)
+        assertEquals("re-entrant unbind inside disconnect calls unbindService at once", context.bound, context.unbound)
+        assertNotNull(EngineBindings.revokeAll { it.run() })
+    }
+
+    /**
+     * F1 (Product Outcome): leaving a `DISCONNECTED` record registered and invoking `revokeAll()` directly (the
+     * `ModelSwap.exclusive()` path after a `:polish` crash or timeout kill) must return non-null, invoke one platform
+     * unbind, and notify `onRevoked` once instead of stalling swaps indefinitely.
+     * REVERT: check `it.binder == null` in `revokeAll()`; `revokeAll()` returns `null` with 0 unbinds.
+     */
+    @Test fun revokeAllRevokesStillRegisteredDisconnectedBinding() {
+        var revoked = 0
+        assertTrue(EngineBindings.bind(context, EngineBindings.Engine.POLISH, owner, 0) { revoked++ })
+        val wrapper = context.bound.single()
+        wrapper.onServiceConnected(null, Binder())
+        wrapper.onServiceDisconnected(null)
+
+        val binders = EngineBindings.revokeAll { it.run() }
+        assertNotNull("disconnected binding must not stall ModelSwap", binders)
+        assertEquals("one platform unbind issued by revokeAll", 1, context.unbound.size)
+        assertEquals(context.bound, context.unbound)
+        assertEquals("owner notified once", 1, revoked)
+    }
+
+    /** Late callbacks delivered after `unbind` or `revokeAll` never reach a former owner. */
+    @Test fun lateCallbacksAfterForgetAreIgnored() {
+        assertTrue(EngineBindings.bind(context, EngineBindings.Engine.POLISH, owner, 0))
+        val wrapper = context.bound.single()
+        wrapper.onServiceConnected(null, Binder())
+        EngineBindings.unbind(owner)
+        val eventsBefore = owner.events.toList()
+
+        wrapper.onServiceDisconnected(null)
+        wrapper.onBindingDied(null)
+        wrapper.onNullBinding(null)
+        wrapper.onServiceConnected(null, Binder())
+        assertEquals("former owner receives no stale callbacks", eventsBefore, owner.events)
+    }
 }

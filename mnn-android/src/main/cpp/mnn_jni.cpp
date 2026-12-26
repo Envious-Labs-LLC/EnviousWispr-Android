@@ -270,8 +270,8 @@ enum class Entry { TRUSTED, BUILD, REFUSED };
 Entry prepareEntry(const std::string& key) {
     if (entryTrusted(key)) return Entry::TRUSTED;
     if (!removeEntry(key)) return Entry::REFUSED;
-    if (!roomForEntry()) return Entry::REFUSED;
     if (!makeRoomFor(key)) return Entry::REFUSED;
+    if (!roomForEntry()) return Entry::REFUSED;
     return Entry::BUILD;
 }
 
@@ -346,7 +346,7 @@ JNIEXPORT jstring JNICALL Java_com_envi_wispr_mnn_MnnNative_loadModel(JNIEnv* en
 }
 
 // Prefill once, then decode one token per step so an abort lands between tokens (#531 plan §3.1). contextLimit bounds
-// prompt plus output tokens; a prompt that cannot fit is refused rather than truncated.
+// prompt plus output tokens; output is clamped to remaining room, and a prompt that leaves none is refused.
 JNIEXPORT jstring JNICALL Java_com_envi_wispr_mnn_MnnNative_generate(JNIEnv* env, jobject, jstring jSystem,
                                                                     jstring jUser, jint maxTokens, jint contextLimit) {
     g_last[0] = END_REFUSED;
@@ -357,7 +357,11 @@ JNIEXPORT jstring JNICALL Java_com_envi_wispr_mnn_MnnNative_generate(JNIEnv* env
     const std::vector<int> ids = g_llm->tokenizer_encode(g_llm->apply_chat_template(messages));
     g_last[2] = static_cast<int32_t>(ids.size());
     if (ids.empty()) return toJava(env, "ERROR: empty prompt");
-    if (static_cast<int64_t>(ids.size()) + maxTokens > contextLimit) return toJava(env, "ERROR: prompt exceeds context");
+    if (contextLimit <= 0 || ids.size() >= static_cast<size_t>(contextLimit)) {
+        return toJava(env, "ERROR: prompt exceeds context");
+    }
+    const int32_t effectiveMaxTokens = static_cast<int32_t>(
+        std::min<size_t>(static_cast<size_t>(maxTokens), static_cast<size_t>(contextLimit) - ids.size()));
     if (g_abort.load()) {
         g_last[0] = END_ABORTED;
         return toJava(env, "ERROR: aborted");
@@ -380,7 +384,7 @@ JNIEXPORT jstring JNICALL Java_com_envi_wispr_mnn_MnnNative_generate(JNIEnv* env
     while (true) {
         if (context->status == LlmStatus::INTERNAL_ERROR) { end = END_ENGINE_ERROR; break; }
         if (g_llm->stoped()) { end = END_STOP; break; }
-        if (context->gen_seq_len >= maxTokens) { end = END_CAP; break; }
+        if (context->gen_seq_len >= effectiveMaxTokens) { end = END_CAP; break; }
         if (g_abort.load()) { end = END_ABORTED; break; }
         g_llm->generate(1);
 #ifdef EW_MNN_TEST_SWITCHES

@@ -20,10 +20,10 @@ internal object NeutralLinks {
     private val www = "(?:www|w\\s+w\\s+w|wu\\s+wu\\s+wu|uve\\s+doble\\s+uve\\s+doble\\s+uve\\s+doble|triple\\s+w|we\\s+we\\s+we|вэ\\s+вэ\\s+вэ|dáblio\\s+dáblio\\s+dáblio|vu\\s+vu\\s+vu)"
     private val endings = setOf("com", "org", "io", "co", "dev", "me", "net", "edu", "gov", "ai", "app", "xyz", "br", "it", "ру") + CleanupReferenceTables.countryCodeTLDs
     private val urlTokenTail = "[^\\s<>\"\\u00AB\\u00BB\\u201E\\u201C\\u201D\\u2019]"
-    private val dnsHost = "(?:[\\p{L}\\p{N}](?:[\\p{L}\\p{M}\\p{N}-]*[\\p{L}\\p{N}])?\\.)+(?:[\\p{L}]{2,}|xn--[a-z0-9-]{2,})"
-    private val bareUrlHost = "(?:$dnsHost|localhost|\\d{1,3}(?:\\.\\d{1,3}){3}|\\[[0-9a-f:]+\\])"
+    private val dnsHost = "(?:[\\p{L}\\p{N}](?:[\\p{L}\\p{M}\\p{N}-]*[\\p{L}\\p{M}\\p{N}])?\\.)+(?:(?:[\\p{L}][\\p{M}]*){2,}|xn--[a-z0-9-]{2,})"
+    private val bareUrlHost = "(?:$dnsHost|localhost|\\d{1,3}(?:\\.\\d{1,3}){3}|\\[[0-9a-f:.]+\\])"
     private val writtenUrlPattern = cleaningRegex(
-        "(?:[a-z][a-z0-9+.-]*://|mailto:)$urlTokenTail+|(?<![\\p{L}\\p{M}\\p{N}_.@/:-])www\\.$dnsHost(?::\\d{1,5})?(?:[/?#]$urlTokenTail*)?|(?<![\\p{L}\\p{M}\\p{N}_.@/:-])$bareUrlHost(?::\\d{1,5})?[/?#]$urlTokenTail*",
+        "(?:[a-z][a-z0-9+.-]*://|mailto:)$urlTokenTail+|(?<![\\p{L}\\p{M}\\p{N}_.@/:-])www\\.$dnsHost(?::\\d{1,5})?(?:[/?#]$urlTokenTail*)?|(?<![\\p{L}\\p{M}\\p{N}_.@/:-])$bareUrlHost(?::\\d{1,5})?(?:/$urlTokenTail*|[?#]$urlTokenTail+)",
         RegexOption.IGNORE_CASE,
     )
     private val dashWords = CleanupReferenceTables.neutralDashWords
@@ -50,7 +50,17 @@ internal object NeutralLinks {
                 else -> break
             }
         }
-        if (end >= match.range.first) match.range.first..end else null
+        if (end < match.range.first) return@mapNotNull null
+        val trimmed = text.substring(match.range.first, end + 1)
+        val hasSchemeOrWww = "://" in trimmed ||
+            trimmed.startsWith("mailto:", ignoreCase = true) ||
+            trimmed.startsWith("www.", ignoreCase = true)
+        // A bare host ending only in sentence punctuation (`info.verbena.es?`, `done.Next?!`)
+        // is not a URL once trailing punctuation is trimmed.
+        if (!hasSchemeOrWww && '/' !in trimmed && '?' !in trimmed && '#' !in trimmed) {
+            return@mapNotNull null
+        }
+        match.range.first..end
     }.toList()
     internal fun guardedDotAlt(words: Collection<String>): String {
         val tails = queryWords.mapNotNull { query -> words.firstOrNull { query.startsWith("$it ", true) }?.let { query.substring(it.length + 1) } }

@@ -376,18 +376,8 @@ private fun DictionaryLearningControls(
         DictionaryConsent.State.STOPPING -> R.string.dictionary_learning_stopping
         DictionaryConsent.State.SAVE_ON_FAILED, DictionaryConsent.State.SAVE_OFF_FAILED -> R.string.dictionary_setting_failed
     }
-    val hasActions = state != DictionaryConsent.State.STOPPING
-    val multipleActions = when (state) {
-        DictionaryConsent.State.OFF, DictionaryConsent.State.SAVE_ON_FAILED ->
-            onRemoveFiles != null && filesRetained && removal != "removing"
-        DictionaryConsent.State.STOPPING -> false
-        DictionaryConsent.State.READY -> !useReady && onRetry != null
-        DictionaryConsent.State.MODELS_MISSING -> onRetry != null
-        DictionaryConsent.State.PREPARING, DictionaryConsent.State.SAVE_OFF_FAILED -> false
-    }
     AdaptiveLearningControlsLayout(
-        hasActions = hasActions,
-        multipleActions = multipleActions,
+        showActions = state != DictionaryConsent.State.STOPPING,
         info = {
             Column {
                 Text(stringResource(R.string.dictionary_learning_title), style = MaterialTheme.typography.titleMedium)
@@ -913,11 +903,16 @@ internal fun DictionaryScreen(
 
     if (showNewEditor || editTarget != null) {
         val target = editTarget
+        // Snapshot the heard forms shown when the editor opened so a fix learned while away is merged
+        // by CustomTermRepository.promoteLearned instead of being treated as user-removed.
+        val shownLearnedHeard by rememberSaveable(target?.key, stateSaver = StringListSaver) {
+            mutableStateOf(target?.heardForms.orEmpty())
+        }
         CustomTermEditorDialog(
             record = target?.record,
             // A learned word opens prefilled with its spelling and heard forms; saving makes it the user's own.
-            learned = target?.takeIf { it.record == null }?.let { CustomTerm(it.spelling, it.heardForms) },
-            learnedHeard = target?.heardForms.orEmpty(),
+            learned = target?.takeIf { it.record == null }?.let { CustomTerm(it.spelling, shownLearnedHeard) },
+            learnedHeard = shownLearnedHeard,
             onDismiss = {
                 showNewEditor = false
                 editTarget = null
@@ -926,7 +921,7 @@ internal fun DictionaryScreen(
                 when {
                     target == null -> onAdd(term)
                     target.record != null -> onEdit(target.record, term)
-                    else -> onEditLearned(target.key, target.heardForms, term)
+                    else -> onEditLearned(target.key, shownLearnedHeard, term)
                 }
                 showNewEditor = false
                 editTarget = null
@@ -946,7 +941,6 @@ internal fun DictionaryScreen(
             confirmButton = {
                 TextButton(onClick = {
                     selected = selected - entry.key
-                    if (editTarget?.key == entry.key) editTarget = null
                     onDelete(setOf(entry.key))
                     deleteTarget = null
                 }) { Text("Delete") }
@@ -961,7 +955,6 @@ internal fun DictionaryScreen(
             text = { Text("This permanently removes the selected words from this phone.") },
             confirmButton = {
                 TextButton(onClick = {
-                    if (editTarget?.key in selected) editTarget = null
                     onDelete(selected)
                     selected = emptySet()
                     confirmBulkDelete = false
@@ -1339,17 +1332,14 @@ private fun VocabularyImportDialog(onDismiss: () -> Unit, onImport: (String) -> 
 }
 
 internal const val DICTIONARY_LEARNING_STACK_FONT_SCALE = 1.35f
-internal const val DICTIONARY_LEARNING_STACK_WIDTH_DP = 320f
-internal const val DICTIONARY_LEARNING_MULTI_ACTION_STACK_WIDTH_DP = 400f
+internal const val DICTIONARY_LEARNING_STACK_WIDTH_DP = 360f
 internal const val MAX_SAVEABLE_IMPORT_DRAFT_CHARS = 64_000
 
 internal fun shouldStackDictionaryLearningControls(
     fontScale: Float,
     availableWidthDp: Float,
-    multipleActions: Boolean,
 ): Boolean = fontScale >= DICTIONARY_LEARNING_STACK_FONT_SCALE ||
-    availableWidthDp < DICTIONARY_LEARNING_STACK_WIDTH_DP ||
-    (multipleActions && availableWidthDp < DICTIONARY_LEARNING_MULTI_ACTION_STACK_WIDTH_DP)
+    availableWidthDp < DICTIONARY_LEARNING_STACK_WIDTH_DP
 
 internal val StringListSaver: Saver<List<String>, ArrayList<String>> = Saver(
     save = { ArrayList(it) },
@@ -1405,8 +1395,7 @@ private fun rememberSaveableEntryTarget(
 
 @Composable
 private fun AdaptiveLearningControlsLayout(
-    hasActions: Boolean,
-    multipleActions: Boolean,
+    showActions: Boolean,
     info: @Composable () -> Unit,
     actions: @Composable () -> Unit,
 ) {
@@ -1415,7 +1404,6 @@ private fun AdaptiveLearningControlsLayout(
         val stack = shouldStackDictionaryLearningControls(
             fontScale = density.fontScale,
             availableWidthDp = maxWidth.value,
-            multipleActions = multipleActions,
         )
         if (stack) {
             Column(
@@ -1423,7 +1411,7 @@ private fun AdaptiveLearningControlsLayout(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 info()
-                if (hasActions) {
+                if (showActions) {
                     FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -1440,7 +1428,7 @@ private fun AdaptiveLearningControlsLayout(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Box(Modifier.weight(1f)) { info() }
-                if (hasActions) {
+                if (showActions) {
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),

@@ -116,30 +116,26 @@ class SettingsAndDictionaryAccessibilityTest {
      * copy beside action buttons at high font scales or narrow dialog widths.
      */
     @Test
-    fun dictionaryLearningControlsStacksAdaptivelyForScaleWidthAndActionCount() {
+    fun dictionaryLearningControlsStacksAdaptivelyForScaleAndWidth() {
         assertFalse(
-            "single action on wide dialog at 1.0x stays inline",
-            shouldStackDictionaryLearningControls(fontScale = 1.0f, availableWidthDp = 320f, multipleActions = false),
+            "wide dialog (>= 360 dp) at 1.0x stays inline",
+            shouldStackDictionaryLearningControls(fontScale = 1.0f, availableWidthDp = 360f),
         )
         assertFalse(
-            "two actions on tablet/landscape width (>= 400 dp) at 1.0x stays inline",
-            shouldStackDictionaryLearningControls(fontScale = 1.0f, availableWidthDp = 400f, multipleActions = true),
+            "just below font threshold on wide dialog stays inline",
+            shouldStackDictionaryLearningControls(fontScale = 1.34f, availableWidthDp = 420f),
         )
         assertTrue(
-            "1.35x font scale stacks even for single action on wide dialog",
-            shouldStackDictionaryLearningControls(fontScale = 1.35f, availableWidthDp = 500f, multipleActions = false),
+            "1.35x font scale stacks even on wide dialog",
+            shouldStackDictionaryLearningControls(fontScale = 1.35f, availableWidthDp = 500f),
         )
         assertTrue(
             "2.0x font scale stacks",
-            shouldStackDictionaryLearningControls(fontScale = 2.0f, availableWidthDp = 500f, multipleActions = true),
+            shouldStackDictionaryLearningControls(fontScale = 2.0f, availableWidthDp = 500f),
         )
         assertTrue(
-            "narrow phone dialog (< 320 dp, e.g. 360 dp phone at 0.94x minus padding) stacks even for 1 action",
-            shouldStackDictionaryLearningControls(fontScale = 1.0f, availableWidthDp = 298f, multipleActions = false),
-        )
-        assertTrue(
-            "two actions on portrait phone dialog (< 400 dp) stacks so status text is not crushed",
-            shouldStackDictionaryLearningControls(fontScale = 1.0f, availableWidthDp = 347f, multipleActions = true),
+            "portrait phone dialog (< 360 dp inner width, e.g. 360-412 dp phone at 0.94x minus padding) stacks",
+            shouldStackDictionaryLearningControls(fontScale = 1.0f, availableWidthDp = 347f),
         )
     }
 
@@ -303,6 +299,8 @@ class SettingsAndDictionaryAccessibilityTest {
         assertTrue(screenBody.contains("var showImportPicker by rememberSaveable"))
         assertTrue(screenBody.contains("var showContactsPreview by rememberSaveable"))
         assertTrue(screenBody.contains("LaunchedEffect(showContactsPreview)"))
+        assertTrue(screenBody.contains("val shownLearnedHeard by rememberSaveable(target?.key, stateSaver = StringListSaver)"))
+        assertTrue(screenBody.contains("onEditLearned(target.key, shownLearnedHeard, term)"))
 
         val editorBody = dictionary
             .substringAfter("private fun CustomTermEditorDialog(")

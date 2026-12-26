@@ -9,10 +9,17 @@ import com.envi.wispr.snippets.newSnippet
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -25,9 +32,11 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Product Outcome (P2-2): snippet import drafts (>65,536 chars), format selection, review batches,
- * checkbox choices, and validated export snapshots survive rotation in [SnippetTransferViewModel],
- * and [writeSnippetExport] deletes incomplete SAF documents on every failure or cancellation path.
+ * checkbox choices, in-flight file/preview/commit work, and validated export snapshots survive
+ * rotation in [SnippetTransferViewModel], and [writeSnippetExport] / [SnippetTransferViewModel.finishExport]
+ * delete incomplete SAF documents on every failure, busy collision, or cancellation path.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class SnippetTransferActionsTest {
 
     private fun sampleLibrary(trigger: String = "sig", expansion: String = "Best regards"): SnippetLibrary =
@@ -73,6 +82,87 @@ class SnippetTransferActionsTest {
         viewModel.dismissReview()
         assertNull(viewModel.review)
         assertTrue(viewModel.selected.isEmpty())
+    }
+
+    @Test
+    fun viewModelImportFilePreviewSwitchAndCommitRunOnViewModelScopeAndSurviveCompositionChurn() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        try {
+            val viewModel = SnippetTransferViewModel(ioDispatcher = dispatcher, defaultDispatcher = dispatcher)
+            viewModel.startImport()
+
+            // File load runs inside viewModelScope and publishes review directly onto the ViewModel.
+            viewModel.importFile(SnippetLibrary()) {
+                SnippetFormat.CSV to "trigger,expansion\nhello,world\nbye,see you"
+            }
+            assertTrue("busy immediately when import starts", viewModel.busy)
+            advanceUntilIdle()
+            assertFalse(viewModel.busy)
+            assertFalse(viewModel.importing)
+            val review = viewModel.review
+            assertNotNull(review)
+            assertEquals(2, review!!.candidates.size)
+            assertEquals(2, viewModel.selected.size)
+
+            // Deselect one candidate and commit through viewModelScope.
+            val kept = review.candidates.first()
+            val dropped = review.candidates.last()
+            viewModel.toggleSelection(dropped.id, checked = false)
+            var committed = SnippetLibrary()
+            viewModel.commitSelected { batch, chosen ->
+                committed = batch.commit(SnippetLibrary(), chosen)
+            }
+            advanceUntilIdle()
+            assertNull(viewModel.review)
+            assertEquals("Imported 1 snippets.", viewModel.notice)
+            assertEquals(listOf(kept.trigger), committed.snippets.map { it.trigger })
+
+            // Pasted preview + ambiguous format switch also execute in viewModelScope.
+            viewModel.startImport()
+            viewModel.updatePasted("alpha,beta")
+            viewModel.previewPasted(SnippetLibrary())
+            advanceUntilIdle()
+            val ambiguous = viewModel.review
+            assertNotNull(ambiguous)
+            viewModel.switchAmbiguousFormat("alpha,beta", SnippetFormat.CSV, SnippetLibrary())
+            advanceUntilIdle()
+            assertEquals(SnippetFormat.CSV, viewModel.review?.readAs)
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun viewModelFinishExportWhileBusyDeletesEmptyDocumentAndReportsDeleteRefusal() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        try {
+            val viewModel = SnippetTransferViewModel(ioDispatcher = dispatcher, defaultDispatcher = dispatcher)
+            val snapshot = sampleLibrary("alpha", "Original")
+            viewModel.stageExport(snapshot)
+            // Keep ViewModel busy with a pending import task.
+            viewModel.importFile(SnippetLibrary()) { SnippetFormat.CSV to "trigger,expansion\na,b" }
+            assertTrue(viewModel.busy)
+
+            val deleteCalls = AtomicInteger(0)
+            viewModel.finishExport(
+                openOutput = { ByteArrayOutputStream() },
+                deleteIncomplete = {
+                    deleteCalls.incrementAndGet()
+                    false
+                },
+            )
+            advanceUntilIdle()
+            assertEquals(1, deleteCalls.get())
+            val error = viewModel.consumeError()
+            assertNotNull(error)
+            assertTrue(error!!.contains("Another snippet transfer is still running"))
+            assertTrue(error.contains("An incomplete file may remain"))
+            assertNull("export snapshot was consumed and cleared", viewModel.takeExportSnapshot())
+        } finally {
+            Dispatchers.resetMain()
+        }
     }
 
     @Test

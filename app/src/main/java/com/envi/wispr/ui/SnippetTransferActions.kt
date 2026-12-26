@@ -15,6 +15,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.envi.wispr.snippets.*
 import kotlinx.coroutines.CancellationException
@@ -28,11 +29,16 @@ import java.io.IOException
 import java.io.OutputStream
 
 /**
- * Retains transient snippet import, review, selection, and pending export snapshot state across
- * configuration changes in one place so rotation never wipes pasted text, review choices, or the
- * validated export snapshot, and process death clears the entire session cleanly together.
+ * Retains transient snippet import, review, selection, pending export snapshot, and in-flight
+ * transfer work across configuration changes so rotation never drops an in-progress cloud file
+ * load, pasted text, review choices, or the validated export snapshot.
  */
-internal class SnippetTransferViewModel : ViewModel() {
+internal class SnippetTransferViewModel internal constructor(
+    private val ioDispatcher: CoroutineDispatcher,
+    private val defaultDispatcher: CoroutineDispatcher,
+) : ViewModel() {
+    constructor() : this(Dispatchers.IO, Dispatchers.Default)
+
     var importing by mutableStateOf(false)
         private set
     var pasted by mutableStateOf("")
@@ -45,7 +51,14 @@ internal class SnippetTransferViewModel : ViewModel() {
         private set
     var exportSnapshot by mutableStateOf<SnippetLibrary?>(null)
         private set
+    var busy by mutableStateOf(false)
+        private set
     var notice by mutableStateOf("")
+        private set
+    var pendingError by mutableStateOf<String?>(null)
+        private set
+    var pendingExportLaunch by mutableStateOf(false)
+        private set
 
     fun startImport() {
         pasted = ""
@@ -95,6 +108,135 @@ internal class SnippetTransferViewModel : ViewModel() {
         exportSnapshot = null
         return staged
     }
+
+    fun consumeError(): String? {
+        val message = pendingError
+        pendingError = null
+        return message
+    }
+
+    fun consumeExportLaunch(): Boolean {
+        if (!pendingExportLaunch) return false
+        pendingExportLaunch = false
+        return true
+    }
+
+    fun failExportLaunch() {
+        takeExportSnapshot()
+        pendingError = "Couldn't read or write the snippet file. Check the file and try again."
+    }
+
+    private fun perform(action: suspend () -> Unit) {
+        if (busy) return
+        busy = true
+        viewModelScope.launch {
+            try {
+                action()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: IllegalArgumentException) {
+                pendingError = error.message ?: "Couldn't read these snippets."
+            } catch (_: Exception) {
+                pendingError = "Couldn't read or write the snippet file. Check the file and try again."
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun importFile(
+        current: SnippetLibrary,
+        readDocument: () -> Pair<SnippetFormat, String>,
+    ) {
+        perform {
+            val batch = withContext(ioDispatcher) {
+                val (kind, content) = readDocument()
+                SnippetTransfer.preview(content, kind, current)
+            }
+            openReview(batch)
+        }
+    }
+
+    fun previewPasted(current: SnippetLibrary) {
+        val input = pasted
+        val kind = format
+        perform {
+            val batch = withContext(defaultDispatcher) { SnippetTransfer.preview(input, kind, current) }
+            openReview(batch)
+        }
+    }
+
+    fun switchAmbiguousFormat(input: String, next: SnippetFormat, current: SnippetLibrary) {
+        perform {
+            val nextBatch = withContext(defaultDispatcher) {
+                SnippetTransfer.preview(input, next, current).copy(ambiguousInput = input)
+            }
+            openReview(nextBatch)
+        }
+    }
+
+    fun commitSelected(commit: suspend (SnippetImport, Set<String>) -> Unit) {
+        val batch = review ?: return
+        val chosen = selected
+        if (chosen.isEmpty()) return
+        perform {
+            commit(batch, chosen)
+            notice = "Imported " + chosen.size + " snippets."
+            dismissReview()
+        }
+    }
+
+    fun prepareExport(current: SnippetLibrary) {
+        perform {
+            withContext(defaultDispatcher) { SnippetTransfer.validateLibrary(current) }
+            stageExport(current)
+            pendingExportLaunch = true
+        }
+    }
+
+    fun cancelExport() {
+        takeExportSnapshot()
+    }
+
+    fun finishExport(
+        openOutput: () -> OutputStream?,
+        deleteIncomplete: () -> Boolean,
+    ) {
+        val snapshot = takeExportSnapshot()
+        // UNDISPATCHED matches DictionaryScreen: enter try/finally synchronously so ViewModel clearance
+        // cannot abandon the empty SAF document the system picker just created.
+        if (busy) {
+            viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                val outcome = writeSnippetExport(
+                    snapshot = null,
+                    openOutput = openOutput,
+                    deleteIncomplete = deleteIncomplete,
+                    ioDispatcher = ioDispatcher,
+                    missingSnapshotMessage = "Another snippet transfer is still running. Tap Export again.",
+                )
+                if (outcome is SnippetExportOutcome.Failed) pendingError = outcome.message
+            }
+            return
+        }
+        busy = true
+        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                when (
+                    val outcome = writeSnippetExport(
+                        snapshot = snapshot,
+                        openOutput = openOutput,
+                        deleteIncomplete = deleteIncomplete,
+                        ioDispatcher = ioDispatcher,
+                    )
+                ) {
+                    SnippetExportOutcome.Saved -> notice = "Snippets exported."
+                    is SnippetExportOutcome.Failed -> pendingError = outcome.message
+                }
+            } finally {
+                busy = false
+            }
+        }
+    }
 }
 
 internal sealed interface SnippetExportOutcome {
@@ -112,12 +254,13 @@ internal suspend fun writeSnippetExport(
     openOutput: () -> OutputStream?,
     deleteIncomplete: () -> Boolean,
     ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    missingSnapshotMessage: String = "Couldn't finish exporting snippets after restart. Tap Export again.",
 ): SnippetExportOutcome {
     var completed = false
     var failureMessage: String? = null
     try {
         if (snapshot == null) {
-            failureMessage = "Couldn't finish exporting snippets after restart. Tap Export again."
+            failureMessage = missingSnapshotMessage
         } else {
             withContext(ioDispatcher) {
                 SnippetTransfer.validateLibrary(snapshot)
@@ -157,23 +300,15 @@ internal fun SnippetTransferActions(
     transferViewModel: SnippetTransferViewModel = viewModel(),
 ) {
     val context = LocalContext.current.applicationContext
-    val scope = rememberCoroutineScope()
-    var busy by remember { mutableStateOf(false) }
-    fun perform(action: suspend () -> Unit) {
-        if (busy) return
-        busy = true
-        scope.launch {
-            try { action() }
-            catch (e: CancellationException) { throw e }
-            catch (e: IllegalArgumentException) { showError(e.message ?: "Couldn't read these snippets.") }
-            catch (_: Exception) { showError("Couldn't read or write the snippet file. Check the file and try again.") }
-            finally { busy = false }
-        }
+    val busy = transferViewModel.busy
+
+    LaunchedEffect(transferViewModel.pendingError) {
+        transferViewModel.consumeError()?.let(showError)
     }
 
     val readFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) perform {
-            val batch = withContext(Dispatchers.IO) {
+        if (uri != null) {
+            transferViewModel.importFile(current) {
                 val name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
                     if (it.moveToFirst()) it.getString(0) else null
                 }.orEmpty()
@@ -184,56 +319,37 @@ internal fun SnippetTransferActions(
                     else -> SnippetFormat.AUTO
                 }
                 val content = requireNotNull(context.contentResolver.openInputStream(uri)).use { SnippetTransfer.read(it, kind) }
-                SnippetTransfer.preview(content, kind, current)
+                kind to content
             }
-            transferViewModel.openReview(batch)
         }
     }
     val writeFile = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
-        val snapshot = transferViewModel.takeExportSnapshot()
-        if (uri == null) return@rememberLauncherForActivityResult
-        // UNDISPATCHED matches DictionaryScreen: enter try/finally synchronously so scope cancellation
-        // cannot abandon the empty SAF document the system picker just created.
-        if (busy) {
-            scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                withContext(NonCancellable + Dispatchers.IO) {
-                    runCatching { DocumentsContract.deleteDocument(context.contentResolver, uri) }
-                }
-            }
-            return@rememberLauncherForActivityResult
+        if (uri == null) {
+            transferViewModel.cancelExport()
+        } else {
+            transferViewModel.finishExport(
+                openOutput = { context.contentResolver.openOutputStream(uri, "wt") },
+                deleteIncomplete = { DocumentsContract.deleteDocument(context.contentResolver, uri) },
+            )
         }
-        busy = true
-        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+    }
+
+    LaunchedEffect(transferViewModel.pendingExportLaunch) {
+        if (transferViewModel.consumeExportLaunch()) {
             try {
-                when (
-                    val outcome = writeSnippetExport(
-                        snapshot = snapshot,
-                        openOutput = { context.contentResolver.openOutputStream(uri, "wt") },
-                        deleteIncomplete = { DocumentsContract.deleteDocument(context.contentResolver, uri) },
-                    )
-                ) {
-                    SnippetExportOutcome.Saved -> transferViewModel.notice = "Snippets exported."
-                    is SnippetExportOutcome.Failed -> showError(outcome.message)
-                }
-            } finally {
-                busy = false
+                writeFile.launch("EnviousWispr Snippets.json")
+            } catch (_: Exception) {
+                transferViewModel.failExportLaunch()
             }
         }
     }
+
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton(enabled = !busy, onClick = { transferViewModel.startImport() }) { Text("Import") }
-        OutlinedButton(enabled = !busy && current.snippets.isNotEmpty(), onClick = {
-            perform {
-                withContext(Dispatchers.Default) { SnippetTransfer.validateLibrary(current) }
-                transferViewModel.stageExport(current)
-                try {
-                    writeFile.launch("EnviousWispr Snippets.json")
-                } catch (error: Exception) {
-                    transferViewModel.takeExportSnapshot()
-                    throw error
-                }
-            }
-        }) { Text("Export") }
+        OutlinedButton(
+            enabled = !busy && current.snippets.isNotEmpty(),
+            onClick = { transferViewModel.prepareExport(current) },
+        ) { Text("Export") }
     }
     if (transferViewModel.notice.isNotEmpty()) Text(transferViewModel.notice, style = MaterialTheme.typography.bodySmall)
     if (transferViewModel.importing) AlertDialog(
@@ -265,14 +381,10 @@ internal fun SnippetTransferActions(
             }
         },
         confirmButton = {
-            TextButton(enabled = !busy && transferViewModel.pasted.isNotBlank(), onClick = {
-                val input = transferViewModel.pasted
-                val kind = transferViewModel.format
-                perform {
-                    val batch = withContext(Dispatchers.Default) { SnippetTransfer.preview(input, kind, current) }
-                    transferViewModel.openReview(batch)
-                }
-            }) { Text("Review") }
+            TextButton(
+                enabled = !busy && transferViewModel.pasted.isNotBlank(),
+                onClick = { transferViewModel.previewPasted(current) },
+            ) { Text("Review") }
         },
         dismissButton = { TextButton(enabled = !busy, onClick = { transferViewModel.dismissImport() }) { Text("Cancel") } },
     )
@@ -287,14 +399,10 @@ internal fun SnippetTransferActions(
                         item {
                             val next = if (batch.readAs == SnippetFormat.LIST) SnippetFormat.CSV else SnippetFormat.LIST
                             Text(if (batch.readAs == SnippetFormat.LIST) "Reading as a list." else "Reading as CSV.")
-                            TextButton(enabled = !busy, onClick = {
-                                perform {
-                                    val nextBatch = withContext(Dispatchers.Default) {
-                                        SnippetTransfer.preview(input, next, current).copy(ambiguousInput = input)
-                                    }
-                                    transferViewModel.openReview(nextBatch)
-                                }
-                            }) { Text(if (next == SnippetFormat.CSV) "Read as CSV" else "Read as a list") }
+                            TextButton(
+                                enabled = !busy,
+                                onClick = { transferViewModel.switchAmbiguousFormat(input, next, current) },
+                            ) { Text(if (next == SnippetFormat.CSV) "Read as CSV" else "Read as a list") }
                         }
                     }
                     if (batch.skippedLines > 0) item { Text("Skipped rows: " + batch.skippedLines) }
@@ -316,14 +424,14 @@ internal fun SnippetTransferActions(
                 }
             },
             confirmButton = {
-                TextButton(enabled = !busy && selected.isNotEmpty(), onClick = {
-                    val chosen = selected
-                    perform {
-                        context.snippetStore.updateData { batch.commit(it, chosen) }
-                        transferViewModel.notice = "Imported " + chosen.size + " snippets."
-                        transferViewModel.dismissReview()
-                    }
-                }) { Text("Import " + selected.size) }
+                TextButton(
+                    enabled = !busy && selected.isNotEmpty(),
+                    onClick = {
+                        transferViewModel.commitSelected { toCommit, chosen ->
+                            context.snippetStore.updateData { toCommit.commit(it, chosen) }
+                        }
+                    },
+                ) { Text("Import " + selected.size) }
             },
             dismissButton = { TextButton(enabled = !busy, onClick = { transferViewModel.dismissReview() }) { Text("Close") } },
         )

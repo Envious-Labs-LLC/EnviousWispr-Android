@@ -19,10 +19,11 @@ internal object NeutralLinks {
     private val label = "[\\p{L}\\p{N}][\\p{L}\\p{M}\\p{N}_-]*(?<![_-])"
     private val www = "(?:www|w\\s+w\\s+w|wu\\s+wu\\s+wu|uve\\s+doble\\s+uve\\s+doble\\s+uve\\s+doble|triple\\s+w|we\\s+we\\s+we|вэ\\s+вэ\\s+вэ|dáblio\\s+dáblio\\s+dáblio|vu\\s+vu\\s+vu)"
     private val endings = setOf("com", "org", "io", "co", "dev", "me", "net", "edu", "gov", "ai", "app", "xyz", "br", "it", "ру") + CleanupReferenceTables.countryCodeTLDs
-    private val writtenUrlTlds = phrases(endings + CleanupReferenceTables.joinedAddressEndings)
     private val urlTokenTail = "[^\\s<>\"\\u00AB\\u00BB\\u201E\\u201C\\u201D\\u2019]"
+    private val dnsHost = "(?:[\\p{L}\\p{N}](?:[\\p{L}\\p{M}\\p{N}-]*[\\p{L}\\p{N}])?\\.)+(?:[\\p{L}]{2,}|xn--[a-z0-9-]{2,})"
+    private val bareUrlHost = "(?:$dnsHost|localhost|\\d{1,3}(?:\\.\\d{1,3}){3}|\\[[0-9a-f:]+\\])"
     private val writtenUrlPattern = cleaningRegex(
-        "(?:https?://|mailto:)$urlTokenTail+|(?<![\\p{L}\\p{M}\\p{N}_.@/:-])www\\.(?:[\\p{L}\\p{N}-]+\\.)+[\\p{L}]{2,}(?::\\d{1,5})?(?:[/?#]$urlTokenTail*)?|(?<![\\p{L}\\p{M}\\p{N}_.@/:-])(?:[\\p{L}\\p{N}](?:[\\p{L}\\p{M}\\p{N}-]*[\\p{L}\\p{N}])?\\.)+(?:$writtenUrlTlds)(?::\\d{1,5})?[/?#]$urlTokenTail*",
+        "(?:[a-z][a-z0-9+.-]*://|mailto:)$urlTokenTail+|(?<![\\p{L}\\p{M}\\p{N}_.@/:-])www\\.$dnsHost(?::\\d{1,5})?(?:[/?#]$urlTokenTail*)?|(?<![\\p{L}\\p{M}\\p{N}_.@/:-])$bareUrlHost(?::\\d{1,5})?[/?#]$urlTokenTail*",
         RegexOption.IGNORE_CASE,
     )
     private val dashWords = CleanupReferenceTables.neutralDashWords

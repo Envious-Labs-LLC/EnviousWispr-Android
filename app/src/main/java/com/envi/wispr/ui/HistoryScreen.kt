@@ -95,8 +95,8 @@ internal fun HistoryScreen(
     var confirmDeleteAll by rememberSaveable { mutableStateOf(false) }
     var confirmDeleteId by rememberSaveable { mutableStateOf<Long?>(null) }
     val confirmDelete = confirmDeleteId?.let { id -> transcripts.firstOrNull { it.id == id } }
-    LaunchedEffect(confirmDeleteId, transcripts) {
-        if (confirmDeleteId != null && transcripts.isNotEmpty() && transcripts.none { it.id == confirmDeleteId }) {
+    LaunchedEffect(confirmDeleteId, confirmDelete, transcripts) {
+        if (confirmDeleteId != null && transcripts.isNotEmpty() && confirmDelete == null) {
             confirmDeleteId = null
         }
     }

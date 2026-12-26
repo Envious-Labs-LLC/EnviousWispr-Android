@@ -76,17 +76,8 @@ internal fun SnippetsPage() {
                             modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            OutlinedTextField(
-                                value = query,
-                                onValueChange = { query = it },
-                                label = { Text("Search snippets") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            Button(
-                                onClick = { editId = "" },
-                                modifier = Modifier.heightIn(min = 48.dp),
-                            ) { Text("Add") }
+                            SnippetSearchField(query, { query = it }, Modifier.fillMaxWidth())
+                            SnippetAddButton { editId = "" }
                         }
                     } else {
                         Row(
@@ -94,17 +85,8 @@ internal fun SnippetsPage() {
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            OutlinedTextField(
-                                value = query,
-                                onValueChange = { query = it },
-                                label = { Text("Search snippets") },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Button(
-                                onClick = { editId = "" },
-                                modifier = Modifier.heightIn(min = 48.dp),
-                            ) { Text("Add") }
+                            SnippetSearchField(query, { query = it }, Modifier.weight(1f))
+                            SnippetAddButton { editId = "" }
                         }
                     }
                 }
@@ -217,4 +199,27 @@ internal fun SnippetsPage() {
             TextButton(onClick = { error = null; refresh++ }) { Text("OK") }
         })
     }
+}
+
+@Composable
+private fun SnippetSearchField(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    OutlinedTextField(
+        value = query,
+        onValueChange = onQueryChange,
+        label = { Text("Search snippets") },
+        singleLine = true,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun SnippetAddButton(onClick: () -> Unit) {
+    Button(
+        onClick = onClick,
+        modifier = Modifier.heightIn(min = 48.dp),
+    ) { Text("Add") }
 }

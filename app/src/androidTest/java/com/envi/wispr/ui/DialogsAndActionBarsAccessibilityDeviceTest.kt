@@ -3,7 +3,6 @@ package com.envi.wispr.ui
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.requiredHeight
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
@@ -103,19 +102,17 @@ class DialogsAndActionBarsAccessibilityDeviceTest {
             val base = LocalDensity.current
             CompositionLocalProvider(LocalDensity provides Density(base.density, 2.0f)) {
                 EnviousWisprTheme {
-                    Box(Modifier.width(320.dp).requiredHeight(280.dp)) {
-                        QuickAddWordDialog(
-                            spelling = "EnviousWispr",
-                            saving = false,
-                            exactMatch = exactMatch.value,
-                            relatedMatches = listOf(CustomTerm(spelling = "Envious")),
-                            displayError = error.value,
-                            canSave = true,
-                            onSpellingChange = {},
-                            onSave = {},
-                            onDismiss = {},
-                        )
-                    }
+                    QuickAddWordDialog(
+                        spelling = "EnviousWispr",
+                        saving = false,
+                        exactMatch = exactMatch.value,
+                        relatedMatches = listOf(CustomTerm(spelling = "Envious")),
+                        displayError = error.value,
+                        canSave = true,
+                        onSpellingChange = {},
+                        onSave = {},
+                        onDismiss = {},
+                    )
                 }
             }
         }
@@ -275,9 +272,7 @@ class DialogsAndActionBarsAccessibilityDeviceTest {
             val base = LocalDensity.current
             CompositionLocalProvider(LocalDensity provides Density(base.density, 2.0f)) {
                 EnviousWisprTheme {
-                    Box(Modifier.width(320.dp)) {
-                        HowItWorksCards(engine = SpeechEngine.COHERE_SMALL, onDismiss = {})
-                    }
+                    HowItWorksCards(engine = SpeechEngine.COHERE_SMALL, onDismiss = {})
                 }
             }
         }

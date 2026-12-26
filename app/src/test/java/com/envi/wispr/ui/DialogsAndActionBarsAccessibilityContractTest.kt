@@ -69,6 +69,7 @@ class DialogsAndActionBarsAccessibilityContractTest {
         assertTrue(developer.contains("switches.state.collectAsStateWithLifecycle()"))
         assertFalse(developer.contains("collectAsState()"))
         assertTrue(developer.contains("var message by rememberSaveable"))
+        assertTrue(developer.contains("var preparingLog by remember"))
         assertTrue(developer.contains("var result by rememberSaveable"))
         assertTrue(developer.contains("liveRegion = LiveRegionMode.Polite"))
     }

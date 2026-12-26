@@ -49,6 +49,7 @@ internal fun DeveloperPage() {
     val state by switches.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var message by rememberSaveable { mutableStateOf<String?>(null) }
+    var preparingLog by remember { mutableStateOf(false) }
     var logBytes by remember { mutableStateOf(0L) }
     LaunchedEffect(state) { logBytes = withContext(Dispatchers.IO) { logs.liveLogBytes() } }
 
@@ -88,36 +89,47 @@ internal fun DeveloperPage() {
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                FilledTonalButton(onClick = {
-                    message = "Preparing the log…"
-                    scope.launch {
-                        val result = withContext(Dispatchers.IO) { runCatching { logs.shareZip().get() } }
-                        result.onSuccess { built ->
-                            val uri = FileProvider.getUriForFile(context, "${context.packageName}.logs", built.zip)
-                            val send = Intent(Intent.ACTION_SEND).apply {
-                                type = "application/zip"
-                                putExtra(Intent.EXTRA_STREAM, uri)
-                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                FilledTonalButton(
+                    enabled = !preparingLog,
+                    onClick = {
+                        message = null
+                        preparingLog = true
+                        scope.launch {
+                            try {
+                                val result = withContext(Dispatchers.IO) { runCatching { logs.shareZip().get() } }
+                                result.onSuccess { built ->
+                                    val uri = FileProvider.getUriForFile(context, "${context.packageName}.logs", built.zip)
+                                    val send = Intent(Intent.ACTION_SEND).apply {
+                                        type = "application/zip"
+                                        putExtra(Intent.EXTRA_STREAM, uri)
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    context.startActivity(Intent.createChooser(send, "Share log").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                    val unconfirmed = built.statuses.filterValues { it != "written 0" }.keys
+                                    message = "Log ZIP: ${built.zip.length() / 1024} KB." +
+                                        if (unconfirmed.isEmpty()) "" else " Not fully confirmed: ${unconfirmed.joinToString()}."
+                                }.onFailure { message = "The log could not be prepared." }
+                            } finally {
+                                preparingLog = false
                             }
-                            context.startActivity(Intent.createChooser(send, "Share log").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                            val unconfirmed = built.statuses.filterValues { it != "written 0" }.keys
-                            message = "Log ZIP: ${built.zip.length() / 1024} KB." +
-                                if (unconfirmed.isEmpty()) "" else " Not fully confirmed: ${unconfirmed.joinToString()}."
-                        }.onFailure { message = "The log could not be prepared." }
-                    }
-                }) { Text("Share log") }
-                OutlinedButton(onClick = {
-                    scope.launch {
-                        val removed = withContext(Dispatchers.IO) { runCatching { logs.deleteSharedZips().get() }.getOrDefault(0) }
-                        message = "Deleted $removed shared log ZIP(s)."
-                    }
-                }) { Text("Delete shared log ZIPs") }
+                        }
+                    },
+                ) { Text("Share log") }
+                OutlinedButton(
+                    enabled = !preparingLog,
+                    onClick = {
+                        scope.launch {
+                            val removed = withContext(Dispatchers.IO) { runCatching { logs.deleteSharedZips().get() }.getOrDefault(0) }
+                            message = "Deleted $removed shared log ZIP(s)."
+                        }
+                    },
+                ) { Text("Delete shared log ZIPs") }
                 Text(
                     "Delete shared log ZIPs removes only log exports. Shared recording WAVs remain for their stated 24-hour lifetime. An app still opening one would fail.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                message?.let {
+                (if (preparingLog) "Preparing the log…" else message)?.let {
                     Text(
                         it,
                         style = MaterialTheme.typography.bodyMedium,

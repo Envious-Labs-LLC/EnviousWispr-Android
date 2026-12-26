@@ -20,12 +20,11 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.envi.wispr.about.PlayReviewPrompt
-import com.envi.wispr.about.ReviewHeldReason
-import com.envi.wispr.about.ReviewRunLedger
 import com.envi.wispr.about.ReviewVisit
 import com.envi.wispr.about.isRatingVisit
 import com.envi.wispr.about.isUserOpen
 import com.envi.wispr.about.openedByHomeApp
+import com.envi.wispr.about.reviewLedgerHold
 import com.envi.wispr.paste.AccessibilityPermission
 import com.envi.wispr.settings.AppPreferences
 import com.envi.wispr.telemetry.AnalyticsEvent
@@ -347,8 +346,7 @@ class SettingsActivity : ComponentActivity() {
         ),
         prefs = AppPreferences(applicationContext),
         history = TranscriptRepository(EnviousWisprDatabase.get(applicationContext).transcriptDao()),
-        // No journal means no one reported this process's endings: hold rather than guess.
-        ledger = { if (Telemetry.journal == null) ReviewHeldReason.FAILED_TAKE else ReviewRunLedger.RUN.hold },
+        ledger = ::reviewLedgerHold,
     )
 
     override fun onStop() {

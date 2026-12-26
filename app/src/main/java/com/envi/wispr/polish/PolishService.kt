@@ -10,9 +10,12 @@ import com.envi.wispr.processing.ProcessingCheckResult
 import com.envi.wispr.processing.ProcessingCheckStatus
 import com.envi.wispr.processing.IProcessingCheckCallback
 import android.app.Service
+import android.content.ComponentCallbacks2
 import android.content.Intent
 import android.os.IBinder
 import android.os.SystemClock
+import com.envi.wispr.models.EngineCache
+import com.envi.wispr.models.ModelManifest
 import com.envi.wispr.cleanup.CleanupLanguage
 import com.envi.wispr.cleanup.CleanupLanguagePolicy
 import com.envi.wispr.cleanup.CleanupOptions
@@ -98,10 +101,10 @@ class PolishService : Service() {
          * A model load's hard deadline (#344): about six times the slowest load measured on the S26, 10.63 s for the
          * first GPU load while its kernels compile (`polish-engines.md`).
          */
-        private const val MODEL_LOAD_DEADLINE_MS = 60_000L
+        internal const val MODEL_LOAD_DEADLINE_MS = 60_000L
 
         /** How long the orderly close may wait behind the worker before the process ends instead (#344). */
-        private const val ORDERLY_CLOSE_BOUND_MS = 5_000L
+        internal const val ORDERLY_CLOSE_BOUND_MS = 5_000L
         private const val TAG = "PolishService"
 
         /** The take id a request from the legacy, take-less `polishRequest` carries in the local log (#378). */
@@ -201,6 +204,7 @@ class PolishService : Service() {
      */
     private val loadLock = Any()
     @Volatile private var destroyed = false
+    private val coldCacheObservers = mutableListOf<IPolishLoadObserver>()
 
     private val binder = object : IPolishService.Stub() {
         override fun polishRequest(
@@ -344,6 +348,21 @@ class PolishService : Service() {
         override fun isLocalModelReady(): Boolean = modelReady
 
         override fun localModelStatus(): String = modelStatus
+
+        override fun warmUpAndObserveColdCache(policy: PolishPolicy?, observer: IPolishLoadObserver?): Boolean {
+            if (policy !is PolishPolicy.LocalS1) return false
+            return synchronized(loadLock) {
+                if (destroyed || poisoned.get()) return@synchronized false
+                val coldEg1 = policy.model == LocalPolishModel.EG1_MICRO && !eg1CacheBuilt()
+                ensureModelLoaded(policy)
+                val tracked = coldEg1 && modelLoading
+                if (tracked && observer != null) {
+                    coldCacheObservers.removeIf { !it.asBinder().isBinderAlive }
+                    coldCacheObservers += observer
+                }
+                tracked
+            }
+        }
     }
 
     /**
@@ -766,10 +785,26 @@ class PolishService : Service() {
         qualificationRegistry.cancelAll()
         deadlineScheduler.shutdownNow()
         executor.execute {
-            try { activeRuntime?.close() } finally {
+            val closedCleanly = try {
+                activeRuntime?.close()
+                true
+            } catch (error: Throwable) {
+                DebugLogger.error(TAG, "Orderly polish runtime close failed; ending process", error)
+                false
+            } finally {
                 activeRuntime = null
                 activeRuntimeKind = null
                 modelReady = false
+            }
+            if (closedCleanly) {
+                val closeObservers = synchronized(loadLock) {
+                    val list = coldCacheObservers.toList()
+                    coldCacheObservers.clear()
+                    list
+                }
+                closeObservers.forEach { observer -> runCatching { observer.onOrderlyRuntimeClosed() } }
+            } else {
+                endProcess("orderly polish runtime close threw")
             }
         }
         executor.shutdown()
@@ -790,9 +825,8 @@ class PolishService : Service() {
 
     /**
      * Queues the model load once. `modelReady`, `modelLoading` and `modelStatus` are `@Volatile`: written here
-     * under this method's lock or on the single worker, and read from binder threads (#236).
+     * under [loadLock] or on the single worker, and read from binder threads (#236, #711).
      */
-    @Synchronized
     private fun ensureModelLoaded(policy: PolishPolicy.LocalS1) = synchronized(loadLock) {
         if (destroyed || poisoned.get()) return@synchronized
         activeModelLoads.incrementAndGet()
@@ -813,8 +847,30 @@ class PolishService : Service() {
      * starts, so never arms its own deadline, and the owner's fail-open handles the lost process. Every exit,
      * including a throw from model selection, clears [modelLoading] and the deadline.
      */
-    private fun finishWarm() = synchronized(loadLock) {
-        modelLoading = activeModelLoads.decrementAndGet() > 0
+    private fun finishWarm() {
+        val finishedObservers = synchronized(loadLock) {
+            modelLoading = activeModelLoads.decrementAndGet() > 0
+            if (modelLoading) emptyList() else coldCacheObservers.toList()
+        }
+        if (finishedObservers.isNotEmpty()) {
+            val built = eg1CacheBuilt()
+            finishedObservers.forEach { observer -> runCatching { observer.onColdCacheLoadFinished(built) } }
+        }
+    }
+
+    private fun eg1CacheBuilt(): Boolean =
+        EgOneMnnRuntime.cacheBuilt(EngineCache.folder(this, ModelManifest.eg1Micro, MNN_VERSION))
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
+        ) {
+            val observers = synchronized(loadLock) { coldCacheObservers.toList() }
+            observers.forEach { observer -> runCatching { observer.onColdCacheLoadFinished(false) } }
+        }
     }
 
     /** The hash of the local polish revision actually installed (#108, #528), so processing evidence never mixes revisions. */

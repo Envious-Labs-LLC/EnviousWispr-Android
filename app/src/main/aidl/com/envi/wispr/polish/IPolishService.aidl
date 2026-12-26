@@ -1,6 +1,7 @@
 package com.envi.wispr.polish;
 
 import com.envi.wispr.polish.IPolishCallback;
+import com.envi.wispr.polish.IPolishLoadObserver;
 import com.envi.wispr.polish.PolishPolicy;
 import com.envi.wispr.polish.CleanupRequestOptions;
 import com.envi.wispr.processing.IProcessingCheckCallback;
@@ -57,4 +58,7 @@ interface IPolishService {
 
     // Appended for #528. Qualify the selected local polish model without dropping #429 compatibility.
     void qualifyProcessingForModel(long operationId, String backend, String modelWire, IProcessingCheckCallback callback);
+
+    // Appended for #711. Admits an EG-1 Micro load for a dictation take and notifies completion + orderly runtime close.
+    boolean warmUpAndObserveColdCache(in PolishPolicy policy, IPolishLoadObserver observer);
 }

@@ -1633,4 +1633,80 @@ class DictationSessionCoordinatorTest {
         // once (#216: the delivery moved to `SessionFinalizer`, and no row pinned this release before).
         assertEquals("the pinned field is released once", 1, rig.insertion.releases.get())
     }
+
+    /** REVERT: call `speechModelTakeStarted` eagerly on `DEFERRED`; `:asr` hold races ahead of `:polish` exit. */
+    @Test
+    fun deferredBindDefersSpeechHoldUntilOnSpeechBindSucceededAndForwardsMemorySaver() {
+        rig.pipeline.bindResult = PipelineController.BindResult.DEFERRED
+        rig.preferenceStates.value = AppPreferencesState(memorySaverChoice = true)
+        val coordinator = rig.coordinator()
+        startAndGoLive(coordinator)
+
+        assertEquals(true, rig.pipeline.lastMemorySaver)
+        assertTrue("speech hold must not start before deferred bind succeeds: ${rig.host.speechHold}", rig.host.speechHold.isEmpty())
+
+        rig.pipeline.completeDeferredBind(speechOk = true, polishOk = true)
+        assertEquals(1, rig.host.speechHold.count { it.startsWith("started:") })
+
+        val polish = stopAndTranscribe(coordinator, "deferred hello")
+        polish.listener!!.onOutcome(polish.outcome("Deferred hello."))
+        assertEquals(TerminalReason.COMPLETED, rig.endings.awaitOne())
+        rig.host.awaitStopped()
+    }
+
+    /** REVERT: drop `onSpeechBindFailed()` in `STARTING`/`RECORDING` or `PROCESSING`; refused deferred bind stalls forever. */
+    @Test
+    fun deferredSpeechBindFailureSettlesAsrBindFailedInRecordingAndProcessing() {
+        rig.pipeline.bindResult = PipelineController.BindResult.DEFERRED
+        val recCoordinator = rig.coordinator()
+        startAndGoLive(recCoordinator)
+        rig.pipeline.completeDeferredBind(speechOk = false)
+        assertEquals(TerminalReason.ASR_BIND_FAILED, rig.endings.awaitOne())
+        rig.host.awaitStopped()
+        assertTrue(rig.host.events.any { it.startsWith("toast:Speech service could not be connected") })
+
+        val rig2 = DictationSessionRig()
+        try {
+            rig2.pipeline.bindResult = PipelineController.BindResult.DEFERRED
+            val procCoordinator = rig2.coordinator()
+            procCoordinator.onCreated()
+            rig2.command(procCoordinator, DictationSessionService.ACTION_START)
+            rig2.surface.awaitShown()
+            rig2.capture.settle()
+            rig2.command(procCoordinator, DictationSessionService.ACTION_STOP)
+            rig2.log.awaitLine("Waiting for speech service connection")
+            rig2.pipeline.completeDeferredBind(speechOk = false)
+            assertEquals(TerminalReason.ASR_BIND_FAILED, rig2.endings.awaitOne())
+            rig2.host.awaitStopped()
+            rig2.awaitHistoryIdle()
+            assertEquals("asr_error", rig2.dao.rows.values.single().insertionResult)
+        } finally {
+            rig2.close()
+        }
+    }
+
+    /** REVERT: ignore `onPolishBindFailed()`; failed deferred polish leaves deterministic fallback defect unreported. */
+    @Test
+    fun deferredPolishBindFailureFailsOpenToDeterministicText() {
+        rig.polishPolicy = com.envi.wispr.polish.PolishPolicy.LocalS1(
+            com.envi.wispr.polish.S1ControlSettings.DEFAULT,
+            com.envi.wispr.processing.ProcessingPreference.DEFAULT,
+            com.envi.wispr.processing.ProcessingQualification.NONE,
+            com.envi.wispr.polish.LocalPolishModel.EG1_MICRO,
+        )
+        rig.pipeline.bindResult = PipelineController.BindResult.DEFERRED
+        val coordinator = rig.coordinator(languageDetector = { com.envi.wispr.cleanup.DetectedLanguage("en", 1.0f) })
+        startAndGoLive(coordinator)
+        rig.pipeline.completeDeferredBind(speechOk = true, polishOk = false)
+        rig.command(coordinator, DictationSessionService.ACTION_STOP)
+        rig.speech.awaitRequest().onResult("uh check this text")
+        assertEquals(TerminalReason.COMPLETED, rig.endings.awaitOne())
+        rig.host.awaitStopped()
+        rig.awaitHistoryIdle()
+        val row = rig.dao.rows.values.single()
+        assertEquals("check this text", row.finalText)
+        assertEquals("Deterministic fallback", row.polishEngine)
+        assertEquals("SERVICE_UNAVAILABLE", row.polishReason)
+        assertTrue(rig.defects.any { it.first == "polish_service_unavailable" })
+    }
 }

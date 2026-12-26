@@ -30,6 +30,7 @@ import com.envi.wispr.R
  */
 internal class BubbleViews(
     private val context: Context,
+    private val canStartDictation: () -> Boolean,
     private val onBubbleTouch: (MotionEvent) -> Boolean,
     private val onBubbleClick: () -> Unit,
     private val onBubbleHoldToTalk: () -> Unit,
@@ -207,6 +208,17 @@ internal class BubbleViews(
                         info.className = Button::class.java.name
                         info.addAction(
                             AccessibilityNodeInfoCompat.AccessibilityActionCompat(
+                                R.id.action_bubble_hide_for_field,
+                                RecordingAccessibilityOverlay.BUBBLE_HIDE_ACTION_LABEL,
+                            ),
+                        )
+                        if (!canStartDictation()) {
+                            info.isClickable = false
+                            info.removeAction(AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_CLICK)
+                            return
+                        }
+                        info.addAction(
+                            AccessibilityNodeInfoCompat.AccessibilityActionCompat(
                                 AccessibilityNodeInfoCompat.ACTION_CLICK,
                                 RecordingAccessibilityOverlay.BUBBLE_CLICK_ACTION_LABEL,
                             ),
@@ -217,12 +229,6 @@ internal class BubbleViews(
                                 RecordingAccessibilityOverlay.BUBBLE_HOLD_ACTION_LABEL,
                             ),
                         )
-                        info.addAction(
-                            AccessibilityNodeInfoCompat.AccessibilityActionCompat(
-                                R.id.action_bubble_hide_for_field,
-                                RecordingAccessibilityOverlay.BUBBLE_HIDE_ACTION_LABEL,
-                            ),
-                        )
                     }
 
                     override fun performAccessibilityAction(host: View, action: Int, args: Bundle?): Boolean = when (action) {
@@ -230,9 +236,15 @@ internal class BubbleViews(
                             onBubbleHideForField()
                             true
                         }
+                        AccessibilityNodeInfoCompat.ACTION_CLICK ->
+                            canStartDictation() && super.performAccessibilityAction(host, action, args)
                         R.id.action_bubble_hold_to_talk -> {
-                            onBubbleHoldToTalk()
-                            true
+                            if (!canStartDictation()) {
+                                false
+                            } else {
+                                onBubbleHoldToTalk()
+                                true
+                            }
                         }
                         else -> super.performAccessibilityAction(host, action, args)
                     }

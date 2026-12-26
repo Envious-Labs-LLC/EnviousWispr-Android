@@ -61,6 +61,9 @@ internal object BubblePlacement {
     /** Font scale above which the pill widens so enlarged clock and notice text never crowd the rail. */
     const val PILL_FONT_SCALE_THRESHOLD = 1.2f
 
+    private fun maxPillWidth(bounds: BubbleBounds, marginPx: Int): Int =
+        (bounds.usable.width - 2 * marginPx).coerceAtLeast(1)
+
     /**
      * The pill window's width in pixels: [baseWidthPx] up to [PILL_FONT_SCALE_THRESHOLD], growing
      * proportionally above it when [scaleWithFont] is true, and always clamped to the usable screen
@@ -73,7 +76,7 @@ internal object BubblePlacement {
         fontScale: Float,
         scaleWithFont: Boolean,
     ): Int {
-        val maxWidth = (bounds.usable.width - 2 * marginPx).coerceAtLeast(1)
+        val maxWidth = maxPillWidth(bounds, marginPx)
         val safeBase = baseWidthPx.coerceAtLeast(1)
         val desired = if (scaleWithFont && fontScale.isFinite() && fontScale > PILL_FONT_SCALE_THRESHOLD) {
             (safeBase * (fontScale / PILL_FONT_SCALE_THRESHOLD)).roundToInt()
@@ -109,8 +112,7 @@ internal object BubblePlacement {
      */
     fun pillBox(position: BubblePosition, bubble: Box, bounds: BubbleBounds, widthPx: Int, heightPx: Int, marginPx: Int): Box {
         val usable = bounds.usable
-        val maxWidth = (usable.width - 2 * marginPx).coerceAtLeast(1)
-        val width = widthPx.coerceAtMost(maxWidth)
+        val width = widthPx.coerceAtMost(maxPillWidth(bounds, marginPx))
         val minLeft = usable.left + marginPx
         val maxLeft = (usable.right - marginPx - width).coerceAtLeast(minLeft)
         val preferredLeft = when (position.side) {

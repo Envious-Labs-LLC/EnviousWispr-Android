@@ -93,11 +93,12 @@ class BubbleAccessibilityTest {
         assertTrue(column.contains("ellipsize = TextUtils.TruncateAt.END"))
 
         val onChanged = overlay.substringAfter("override fun onChanged(").substringBefore("// ---- rendering")
-        assertTrue("Notice must only update when it changes so elapsed ticks do not repeat announcements", onChanged.contains("if (noticeChanged)"))
-        val showBranch = onChanged.substringAfter("if (noticeChanged)").substringBefore("render()")
-        val visAt = showBranch.indexOf("notice.visibility = View.VISIBLE")
-        val textAt = showBranch.indexOf("notice.text = line")
+        assertTrue("Notice must only update when it changes so elapsed ticks do not repeat announcements", onChanged.contains("if (noticeChanged) updateNotice(line)"))
+        val updateNotice = onChanged.substringAfter("private fun updateNotice(")
+        val visAt = updateNotice.indexOf("notice.visibility = View.VISIBLE")
+        val textAt = updateNotice.indexOf("notice.text = line")
         assertTrue("Notice becomes VISIBLE before updating text so live-region fires reliably", visAt in 0 until textAt)
+        assertFalse("Notice relies on TextView.text without duplicate contentDescription", updateNotice.contains("notice.contentDescription"))
     }
 
     @Test
@@ -128,6 +129,14 @@ class BubbleAccessibilityTest {
         assertTrue(bubble.contains("R.id.action_bubble_hide_for_field"))
         assertTrue(bubble.contains("onBubbleHoldToTalk()"))
         assertTrue(bubble.contains("onBubbleHideForField()"))
+        // Busy bubble keeps Hide for this field available while suppressing start actions.
+        val hideAt = bubble.indexOf("R.id.action_bubble_hide_for_field")
+        val busyGuardAt = bubble.indexOf("if (!canStartDictation())")
+        val clickAt = bubble.indexOf("AccessibilityNodeInfoCompat.ACTION_CLICK")
+        val holdAt = bubble.indexOf("R.id.action_bubble_hold_to_talk")
+        assertTrue("Hide stays available when busy, while start actions are gated on canStartDictation", hideAt in 0 until busyGuardAt && busyGuardAt < clickAt && busyGuardAt < holdAt)
+        assertTrue(bubble.contains("info.removeAction(AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_CLICK)"))
+        assertTrue(overlay.contains("canStartDictation = { snapshot.phase == RecordingOverlayState.Phase.IDLE },"))
     }
 
     /** Minimal Context stub for JVM tests (`unitTests.isReturnDefaultValues = true`); only Kotlin overrides are asserted. */

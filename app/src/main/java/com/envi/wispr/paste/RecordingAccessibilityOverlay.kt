@@ -40,6 +40,7 @@ internal class RecordingAccessibilityOverlay(
     /** The views, built and painted (#360); every touch and click comes back here. */
     private val views = BubbleViews(
         context = service,
+        canStartDictation = { snapshot.phase == RecordingOverlayState.Phase.IDLE },
         onBubbleTouch = ::onTouch,
         onBubbleClick = { perform(gestures.accessibilityTap()) },
         onBubbleHoldToTalk = { perform(gestures.accessibilityHoldToTalk()) },
@@ -214,11 +215,7 @@ internal class RecordingAccessibilityOverlay(
         if (!snapshot.visible) {
             lastElapsedSeconds = -1
             lastNotice = null
-            if (notice.visibility != View.GONE || notice.text.isNotEmpty() || notice.contentDescription != null) {
-                notice.visibility = View.GONE
-                notice.text = ""
-                notice.contentDescription = null
-            }
+            updateNotice(null)
             if (previous.visible != snapshot.visible || previous.phase != snapshot.phase) render()
             return
         }
@@ -246,19 +243,22 @@ internal class RecordingAccessibilityOverlay(
 
         timer.text = ElapsedLabels.clock(snapshot.elapsedSeconds)
         timer.contentDescription = ElapsedLabels.spoken(snapshot.elapsedSeconds)
-        if (noticeChanged) {
-            if (line == null) {
+        if (noticeChanged) updateNotice(line)
+        render()
+    }
+
+    /** Updates the live-region notice text through one path; `TextView.text` is its own spoken label. */
+    private fun updateNotice(line: String?) {
+        if (line == null) {
+            if (notice.visibility != View.GONE || notice.text.isNotEmpty()) {
                 notice.visibility = View.GONE
                 notice.text = ""
-                notice.contentDescription = null
-            } else {
-                // Make visible before updating text/contentDescription so the polite live region announces once.
-                notice.visibility = View.VISIBLE
-                notice.text = line
-                notice.contentDescription = line
             }
+        } else {
+            // Make visible before updating text so an attached polite live region announces once.
+            notice.visibility = View.VISIBLE
+            notice.text = line
         }
-        render()
     }
 
     // ---- rendering: one decision, one window ----

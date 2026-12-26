@@ -117,7 +117,7 @@ class TelemetryStorageDeviceTest {
                 "polishLatencyMs, insertionResult, kept, recovered, interrupted, status, stateChangedAtMs) " +
                 "VALUES ($id, '', '', 1, 0, '', '', 0, '$insertion', 0, 0, 0, '$status', $changedAt)",
         )
-        fun ended(takeId: String, transcriptId: Long?) {
+        suspend fun ended(takeId: String, transcriptId: Long?) {
             dao.admit(entry(takeId))
             if (transcriptId != null) dao.associateTranscript(takeId, transcriptId)
             dao.commitTerminal(takeId, "completed", "COMPLETED", 100L)

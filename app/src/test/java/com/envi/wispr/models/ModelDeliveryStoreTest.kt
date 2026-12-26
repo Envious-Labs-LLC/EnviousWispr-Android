@@ -950,6 +950,52 @@ class ModelDeliveryStoreTest {
         }
     }
 
+    /**
+     * Product Outcome (F5 / Code Review R1 P2): after a user pauses or cancels a `STAGED` download (or adoption),
+     * cold-start `reconcile` must NOT silently promote staging into final until control state returns to `ACTIVE`,
+     * while still rolling back `.old` if final is missing.
+     * REVERT: remove the `ModelDeliveryControlState.ACTIVE` guard in `reconcileLocked`.
+     */
+    @Test fun startupReconcileDoesNotPromotePausedOrCancelledStagingWhilePreservingOldRollback() {
+        val payload = "staged model bytes".toByteArray()
+        val model = descriptor(payload, R2)
+        for (blockedState in listOf(ModelDeliveryControlState.PAUSED, ModelDeliveryControlState.CANCELLED)) {
+            val root = Files.createTempDirectory("f5-reconcile-${blockedState.name.lowercase()}").toFile()
+            try {
+                val store = ModelDeliveryStore(root)
+                assertEquals(
+                    DownloadState.STAGED,
+                    store.download(model, ModelTransport { _, _ -> TransportResponse(ByteArrayInputStream(payload), false) }, admission = { null }).state,
+                )
+                ModelDeliveryControlStore(root).write(model, blockedState)
+
+                val coldStart = ModelDeliveryStore(root)
+                assertFalse("cold-start reconcile must not promote a $blockedState staging download", coldStart.reconcile(model))
+                assertFalse(coldStart.finalDirectory(model).exists())
+                assertTrue("verified staging stays intact for a later Resume", coldStart.hasVerifiedDownload(model))
+
+                // If an interrupted `.old` exists while paused, rollback still restores `.old` without promoting staging.
+                val oldDir = java.io.File(root, ".demo.old").apply {
+                    mkdirs()
+                    java.io.File(this, "model.bin").writeBytes(oldBytes)
+                }
+                assertTrue("rollback of .old still runs when final is absent", coldStart.reconcile(model))
+                assertFalse(oldDir.exists())
+                assertEquals("previous model", java.io.File(root, "demo/model.bin").readText())
+                assertFalse("paused new revision was not promoted", coldStart.isVerified(model))
+                assertTrue(java.io.File(root, "demo/model.bin").delete())
+                assertTrue(java.io.File(root, "demo").delete())
+
+                // Once the user resumes (clearing control state back to ACTIVE), reconcile promotes cleanly.
+                ModelDeliveryControlStore(root).clear(model)
+                assertTrue(coldStart.reconcile(model))
+                assertTrue(coldStart.isVerified(model))
+            } finally {
+                root.deleteRecursively()
+            }
+        }
+    }
+
     // ---- F6: quarantine folders are bounded across failures and deleted on promotion or preflight reclaim
 
     /**

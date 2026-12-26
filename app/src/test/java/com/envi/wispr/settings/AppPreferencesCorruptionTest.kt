@@ -94,6 +94,10 @@ class AppPreferencesCorruptionTest {
 
             assertEquals(AppPreferencesState(), preferences.state.first())
             assertEquals(AppPreferencesState(), preferences.authoritativeState.first())
+            assertEquals(
+                DeveloperStored(unlocked = false, detailedLog = false, keepRecordings = false),
+                preferences.developerStored.first(),
+            )
             assertEquals(1, corruptEvents.size)
 
             preferences.setThemeMode(ThemeMode.DARK)
@@ -134,7 +138,7 @@ class AppPreferencesCorruptionTest {
         val failing = AppPreferences(FailingDataStore(IOException("disk read failure")))
 
         assertEquals(AppPreferencesState(speechProcessingReadError = true), failing.state.first())
-        assertEquals(DeveloperStored(unlocked = false, detailedLog = null, keepRecordings = null), failing.developerStored.first())
+        assertEquals(DeveloperStored(unlocked = false, detailedLog = false, keepRecordings = false), failing.developerStored.first())
         assertEquals(BubbleVisibilityStored(), failing.bubbleVisibilityStored.first())
         assertFalse(failing.dictionaryConsent.first())
         assertEquals(null, failing.readReviewPromptPrefs())
@@ -189,6 +193,15 @@ class AppPreferencesCorruptionTest {
             ),
         )
         assertTrue(ModelDownloadPolicy.anyNetwork(revisionApproved, SAMPLE_MODEL))
+    }
+
+    @Test
+    fun healthyUnsetDeveloperSwitchesKeepNullForBuildDefaults() = runBlocking {
+        val healthyEmpty = AppPreferences(InMemoryDataStore(emptyPreferences()))
+        assertEquals(
+            DeveloperStored(unlocked = false, detailedLog = null, keepRecordings = null),
+            healthyEmpty.developerStored.first(),
+        )
     }
 
     private class InMemoryDataStore(

@@ -9,11 +9,11 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
-import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.preferencesOf
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -136,7 +136,7 @@ internal class AppPreferences internal constructor(
     /**
      * Propagates unrecovered read/decode errors by design (#193) so [com.envi.wispr.ui.SessionPreferencesSource]
      * and app launch telemetry never mistake read failures for saved defaults. Protobuf file corruption is
-     * repaired to empty preferences beforehand by [corruptionHandler] on [enviousWisprDataStore].
+     * repaired to safe default preferences beforehand by [corruptionHandler] on [enviousWisprDataStore].
      */
     val authoritativeState: Flow<AppPreferencesState> = dataStore.data
         .map { mapState(it) }
@@ -445,7 +445,7 @@ internal class AppPreferences internal constructor(
         .catch { exception ->
             if (exception is IOException) {
                 DebugLogger.error(TAG, "Developer settings read failed; using defaults", exception)
-                emit(DeveloperStored(unlocked = false, detailedLog = null, keepRecordings = null))
+                emit(DeveloperStored(unlocked = false, detailedLog = false, keepRecordings = false))
             } else {
                 throw exception
             }
@@ -461,8 +461,6 @@ internal class AppPreferences internal constructor(
             val allowsMobileData = preferences[Keys.MODEL_DOWNLOADS_ON_MOBILE_DATA] ?: false
             val approvedRevisions = preferences[Keys.MOBILE_DATA_APPROVED_REVISIONS].orEmpty()
             allowsMobileData to approvedRevisions
-        } catch (cancelled: CancellationException) {
-            throw cancelled
         } catch (failure: IOException) {
             DebugLogger.error(TAG, "Download policy read failed; using Wi-Fi only", failure)
             false to emptySet()
@@ -584,7 +582,12 @@ internal class AppPreferences internal constructor(
         ): ReplaceFileCorruptionHandler<Preferences> =
             ReplaceFileCorruptionHandler { failure ->
                 onCorrupt(failure)
-                emptyPreferences()
+                // Pin debug switches off after corruption recovery so debuggable builds never silently
+                // re-enable detailed logging or recording retention across a corrupted store reset.
+                preferencesOf(
+                    Keys.DETAILED_LOG to false,
+                    Keys.KEEP_RECORDINGS to false,
+                )
             }
     }
 }

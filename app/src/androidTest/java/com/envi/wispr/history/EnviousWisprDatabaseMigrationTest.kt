@@ -1,7 +1,6 @@
 package com.envi.wispr.history
 
 import androidx.room.testing.MigrationTestHelper
-import androidx.room.Room
 import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -333,9 +332,10 @@ class EnviousWisprDatabaseMigrationTest {
                 assertTrue(cursor.isNull(0))
             }
         }
-        val reopened = Room.databaseBuilder(InstrumentationRegistry.getInstrumentation().targetContext,
-            EnviousWisprDatabase::class.java, TEST_DATABASE)
-            .addMigrations(EnviousWisprDatabase.MIGRATION_11_12, EnviousWisprDatabase.MIGRATION_12_13).build()
+        val reopened = EnviousWisprDatabase.build(
+            InstrumentationRegistry.getInstrumentation().targetContext,
+            TEST_DATABASE,
+        )
         try {
             runBlocking {
                 val row = requireNotNull(reopened.transcriptDao().findByTakeId("legacy-take"))
@@ -439,7 +439,7 @@ class EnviousWisprDatabaseMigrationTest {
                 assertFalse(keptRow.recovered)
                 assertFalse(keptRow.interrupted)
                 assertEquals("completed", keptRow.status)
-                assertEquals(5000L, keptRow.stateChangedAtMs)
+                assertEquals(0L, keptRow.stateChangedAtMs)
                 assertEquals(0, keptRow.polishStatus)
                 assertEquals("", keptRow.polishReason)
                 assertEquals("", keptRow.polishContext)

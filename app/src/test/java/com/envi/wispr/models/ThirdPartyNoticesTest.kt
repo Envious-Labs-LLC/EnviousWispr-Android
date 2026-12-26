@@ -167,6 +167,29 @@ class ThirdPartyNoticesTest {
         )
     }
 
+    @Test
+    fun theShippedNoticesNameLibphonenumberAndPhoneNumberKitWithTheirLicences() {
+        val libphonenumber = shipped.split("\n\n").single { block ->
+            block.lineSequence().firstOrNull()?.trim() == "Google libphonenumber"
+        }
+        assertTrue("in-app notices must pin Google libphonenumber v9.0.40", libphonenumber.contains("Version: v9.0.40"))
+        assertTrue("in-app notices must declare Apache License 2.0 for Google libphonenumber", libphonenumber.contains("License: Apache License 2.0"))
+        assertTrue("in-app notices must keep The Libphonenumber Authors copyright", libphonenumber.contains("Copyright (C) 2009 The Libphonenumber Authors"))
+
+        val phoneNumberKit = shipped.split("\n\n").single { block ->
+            block.lineSequence().firstOrNull()?.trim() == "PhoneNumberKit"
+        }
+        assertTrue("in-app notices must pin PhoneNumberKit 5.0.11", phoneNumberKit.contains("Version: 5.0.11"))
+        assertTrue("in-app notices must declare MIT License for PhoneNumberKit", phoneNumberKit.contains("License: MIT License"))
+
+        val mitSection = shipped.substringAfter("========================================================================\nPhoneNumberKit\n========================================================================")
+            .substringBefore("========================================================================\nWord lists for 12 languages")
+        assertTrue("in-app notices must reproduce PhoneNumberKit MIT header", mitSection.contains("The MIT License (MIT)"))
+        assertTrue("in-app notices must reproduce Roy Marmelstein copyright", mitSection.contains("Copyright (c) 2018 Roy Marmelstein"))
+        assertTrue("in-app notices must reproduce Bruno Guidolim copyright", mitSection.contains("Copyright (c) 2026 Bruno Guidolim and contributors"))
+        assertTrue("in-app notices must reproduce MIT permission text", mitSection.contains("Permission is hereby granted, free of charge"))
+    }
+
     // ---- The notices at the repository root ----
 
     /** #574: every crate Cargo.lock links into the word reader is named, with its licence files, in the app's own notices. */

@@ -109,12 +109,6 @@ class SettingsActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val thirdPartyNotices = runCatching {
-            assets.open("THIRD_PARTY_NOTICES.txt").bufferedReader().use { it.readText() }
-        }.getOrElse { "Third-party notices are unavailable in this build." } + "\n\n" + runCatching {
-            // The Rust crates in the dictionary word reader, generated with the repository notices (#574).
-            assets.open("THIRD_PARTY_NOTICES_RUST.txt").bufferedReader().use { it.readText() }
-        }.getOrElse { "Notices for the dictionary word reader are unavailable in this build." }
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) { polishViewModel.observeProcessingUpdates() }
         }
@@ -291,7 +285,6 @@ class SettingsActivity : ComponentActivity() {
                         bubbleVisibility = bubbleVisibility,
                         storageRefreshTick = storageRefreshTick,
                     ),
-                    licenseNotices = thirdPartyNotices,
                     actions = actions,
                 )
             }

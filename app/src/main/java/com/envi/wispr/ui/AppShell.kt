@@ -44,7 +44,6 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun EnviousWisprApp(
     state: AppUiState,
-    licenseNotices: String,
     actions: AppActions,
 ) {
     if (state.loading) {
@@ -363,7 +362,7 @@ internal fun EnviousWisprApp(
                             )
                         }
                         SettingsPage.Storage -> StoragePage()
-                        SettingsPage.Licenses -> LicensesPage(notices = licenseNotices)
+                        SettingsPage.Licenses -> LicensesPage()
                         SettingsPage.Developer -> DeveloperPage()
                     }
                 }

@@ -9,12 +9,15 @@ import com.envi.wispr.vocabulary.ContactsImportPlan
 import com.envi.wispr.vocabulary.ContactsReadResult
 import com.envi.wispr.vocabulary.ContactsReader
 import com.envi.wispr.vocabulary.CustomTerm
+import com.envi.wispr.vocabulary.CustomTermImportResult
 import com.envi.wispr.vocabulary.CustomTermRecord
 import com.envi.wispr.vocabulary.CustomTermRepository
+import com.envi.wispr.vocabulary.ImportPreview
 import com.envi.wispr.vocabulary.VocabularyTransfer
 import com.envi.wispr.vocabulary.DictionaryListEntry
 import com.envi.wispr.vocabulary.dictionaryListEntries
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -30,6 +33,19 @@ import kotlinx.coroutines.withContext
 
 /** One Allow or Forget all outcome on Dictionary settings; [id] makes a repeated text a new result. */
 internal data class LearningMemoryResult(val id: Long, val message: String, val isError: Boolean)
+
+/**
+ * The body of an Import (audit P1-3): parses up to 2 MB of pasted or opened text against the words already kept and
+ * saves the result, all on [compute] so the Dictionary screen never waits on it. The Room read and write are suspend
+ * calls, safe from any dispatcher. Takes the repository as lambdas because [CustomTermRepository] is a final class
+ * over Room that a JVM test cannot build.
+ */
+internal suspend fun importVocabulary(
+    input: String,
+    existing: suspend () -> List<CustomTerm>,
+    apply: suspend (ImportPreview) -> CustomTermImportResult,
+    compute: CoroutineDispatcher = Dispatchers.Default,
+): CustomTermImportResult = withContext(compute) { apply(VocabularyTransfer.preview(input, existing())) }
 
 /** The Dictionary tab's state (#218). */
 internal data class DictionaryUiState(
@@ -235,9 +251,11 @@ internal class DictionaryViewModel(
 
     fun importCustomTerms(input: String) {
         updateCustomTerms {
-            val existing = customTermRepository.list().map(CustomTermRecord::term)
-            val preview = VocabularyTransfer.preview(input, existing)
-            val result = customTermRepository.applyImport(preview)
+            val result = importVocabulary(
+                input,
+                existing = { customTermRepository.list().map(CustomTermRecord::term) },
+                apply = { customTermRepository.applyImport(it) },
+            )
             buildString {
                 append("Imported ${result.added}")
                 if (result.updated > 0) append("; updated ${result.updated}")

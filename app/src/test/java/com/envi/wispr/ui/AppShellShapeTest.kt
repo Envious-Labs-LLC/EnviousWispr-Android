@@ -35,11 +35,10 @@ class AppShellShapeTest {
 
     @Test fun theRootTakesStatePlusGroupedActions() {
         assertTrue(
-            "EnviousWisprApp's signature is no longer (state: AppUiState, licenseNotices, actions)",
+            "EnviousWisprApp's signature is no longer (state: AppUiState, actions)",
             Regex(
                 """(?ms)^\s*internal\s+fun\s+EnviousWisprApp\s*\(\s*""" +
                     """state:\s*AppUiState,\s*""" +
-                    """licenseNotices:\s*String,\s*""" +
                     """actions:\s*AppActions,\s*\)\s*\{""",
             ).containsMatchIn(shell),
         )

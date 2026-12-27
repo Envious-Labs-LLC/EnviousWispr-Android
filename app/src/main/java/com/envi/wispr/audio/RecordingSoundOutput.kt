@@ -217,6 +217,12 @@ internal object RecordingSoundOutput {
 
         fun play(): Boolean {
             if (closed || !ready || playing) return false
+            val audioManager = manager ?: run { close(); return false }
+            if (audioManager.mode != AudioManager.MODE_NORMAL) {
+                DebugLogger.log("RecordingSounds", "Skipping recording chime while audio mode=${audioManager.mode}")
+                close()
+                return false
+            }
             val output = player ?: return false
             return try {
                 val listener = AudioManager.OnAudioFocusChangeListener { change ->
@@ -229,7 +235,8 @@ internal object RecordingSoundOutput {
                     .setOnAudioFocusChangeListener(listener, handler)
                     .build()
                 focus = request
-                if (manager == null || manager.requestAudioFocus(request) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+                if (audioManager.requestAudioFocus(request) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+                    DebugLogger.log("RecordingSounds", "Audio focus denied")
                     close()
                     false
                 } else {

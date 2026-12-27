@@ -97,11 +97,11 @@ class SilenceStopWiringTest {
         // status the feeder never checks would look like giving up while still processing stale blocks.
         val offer = feedBody("fun offer(buffer: ByteArray, bytesRead: Int, position: Long)")
         assertTrue(offer.contains("if (!ring.offer(pending, READ_BLOCK_BYTES, pendingPosition)) {"))
-        assertTrue("the flag the feeder reads, not a status it ignores", offer.contains("abandon()"))
+        assertTrue("the flag the feeder reads, set without allocating or publishing on the capture thread", offer.contains("detectorAbandoned.set(true)") && !offer.contains("abandon()"))
         assertTrue("and it stops feeding immediately", offer.contains("if (detectorAbandoned.get()) return"))
 
         val feeder = feedBody("private fun feederLoop(")
-        assertTrue("the feeder checks the flag", feeder.contains("detectorAbandoned.get()"))
+        assertTrue("the feeder checks the flag and publishes abandon status off the capture thread", feeder.contains("detectorAbandoned.get()") && feeder.contains("abandon()"))
         assertTrue("after every remote call, because a gap can open while one is in flight",
             feeder.contains("if (shouldStop()) return"))
     }
@@ -113,8 +113,10 @@ class SilenceStopWiringTest {
         listOf("onServiceConnected", "onServiceDisconnected", "onNullBinding", "onBindingDied")
             .forEach { assertTrue("$it must be handled", feed.contains("override fun $it(")) }
 
+        val disconnected = feed.substringAfter("override fun onServiceDisconnected(").substringBefore("}")
         val died = feed.substringAfter("override fun onBindingDied(").substringBefore("}")
         val nulled = feed.substringAfter("override fun onNullBinding(").substringBefore("}")
+        assertTrue("a disconnected binding unbinds because abandon is terminal for this take", disconnected.contains("unbindVad()"))
         assertTrue("a dead binding unbinds", died.contains("unbindVad()"))
         assertTrue("a null binding unbinds", nulled.contains("unbindVad()"))
     }

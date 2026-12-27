@@ -67,6 +67,10 @@ internal sealed interface CaptureEnding {
         const val MANUAL = 2
         const val ERROR = 3
         const val SILENCE = 4
+        /** Mid-take phone/VoIP call interruption or sustained isClientSilenced: transcribes spoken words, skips grace & WarmHold. */
+        const val INTERRUPTED_CALL = 5
+
+        fun isCallInterrupted(reason: Int): Boolean = reason == INTERRUPTED_CALL
 
         /**
          * Exhaustive by construction: every integer maps to a member, and an unknown one maps to
@@ -75,7 +79,7 @@ internal sealed interface CaptureEnding {
         fun fromAidl(reason: Int): CaptureEnding = when (reason) {
             NONE -> StillRunning
             MAX_DURATION -> MaxDuration
-            MANUAL -> Manual
+            MANUAL, INTERRUPTED_CALL -> Manual
             SILENCE -> Silence
             ERROR -> Failure
             else -> Failure

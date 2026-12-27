@@ -2,6 +2,7 @@ package com.envi.wispr.audio
 
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import java.util.Locale
 
 /**
  * Which earbuds a take asked for, as a family and never a name (#656). Android's product name can hold the
@@ -17,7 +18,7 @@ internal enum class EarbudFamily(private val pattern: String? = null) {
     BEATS("beats"),
     GALAXY_BUDS("galaxy buds|buds ?(fe|live|2 pro|3 pro|4 pro)"),
     PIXEL_BUDS("pixel buds"),
-    WATCH("watch"),
+    WATCH("watch|wear ?os|garmin|forerunner|fenix|epix|venu|instinct|amazfit|ticwatch|fitbit|suunto|polar|coros|mi band|galaxy fit"),
     SONY("sony|linkbuds|w[fh]-[a-z0-9]+"),
     BOSE("bose"),
     JBL("jbl"),
@@ -41,8 +42,8 @@ internal enum class EarbudFamily(private val pattern: String? = null) {
 
     companion object {
         fun of(productName: String, phoneModel: String): EarbudFamily {
-            val name = productName.trim().lowercase()
-            if (name.isEmpty() || name == phoneModel.trim().lowercase()) return UNNAMED
+            val name = productName.trim().lowercase(Locale.ROOT)
+            if (name.isEmpty() || name == phoneModel.trim().lowercase(Locale.ROOT)) return UNNAMED
             return entries.firstOrNull { it.regex?.containsMatchIn(name) == true } ?: OTHER
         }
 

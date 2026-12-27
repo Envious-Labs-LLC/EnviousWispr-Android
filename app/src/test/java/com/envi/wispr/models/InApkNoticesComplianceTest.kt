@@ -1,6 +1,5 @@
 package com.envi.wispr.models
 
-import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -17,7 +16,6 @@ class InApkNoticesComplianceTest {
     private val rootNotices by lazy { File("../THIRD-PARTY-NOTICES.txt").readText() }
     private val rootLicense by lazy { File("../LICENSE").readText().trimEnd() }
     private val eg1License by lazy { File("../EG-1-MODEL-LICENSE.txt").readText().trimEnd() }
-    private val gradleFile by lazy { File("build.gradle.kts").readText() }
     private val licensesPage by lazy { File("src/main/java/com/envi/wispr/ui/LicensesPage.kt").readText() }
 
     @Test
@@ -33,22 +31,6 @@ class InApkNoticesComplianceTest {
             licensesPage.contains("Copyright (C) 2026 Envious Labs LLC") &&
                 licensesPage.contains("NO WARRANTY"),
         )
-    }
-
-    @Test
-    fun inApkDepsNoticesContainAllMavenDependenciesAndDeclaredImplementations() {
-        val declared = Regex("""(?:^|\n)\s*implementation\((?:platform\()?"([^"]+:[^"]+)"""")
-            .findAll(gradleFile)
-            .map { it.groupValues[1].split(':').take(2).joinToString(":") }
-            .distinct()
-            .toList()
-        assertTrue("app/build.gradle.kts must declare dependencies", declared.isNotEmpty())
-
-        val rootCoords = mavenRows(rootNotices)
-        val apkCoords = mavenRows(deps)
-        assertEquals("in-APK PART 2 must match root PART 2 dependencies", rootCoords, apkCoords)
-        val missing = declared.filterNot { apkCoords.containsKey(it) }
-        assertTrue("in-APK PART 2 is missing direct implementations: $missing", missing.isEmpty())
     }
 
     @Test
@@ -149,23 +131,5 @@ class InApkNoticesComplianceTest {
             val resolved = File("..", repoRelPath)
             assertTrue("notice references missing asset $repoRelPath", resolved.isFile)
         }
-    }
-
-    private fun mavenRows(text: String): Map<String, String> {
-        val start = text.indexOf("PART 2 -")
-        assertTrue("notices missing PART 2", start >= 0)
-        val after = listOf("PART 3 -", "PART 3B", "PART 4 -").mapNotNull { heading ->
-            text.indexOf(heading, start).takeIf { it > start }
-        }.minOrNull() ?: text.length
-        val row = Regex("""^ {2}(\S+:\S+:\S+) {2,}(\S.*)$""")
-        val rows = linkedMapOf<String, String>()
-        text.substring(start, after).lineSequence()
-            .filter { it.startsWith("  ") && it.isNotBlank() }
-            .forEach { line ->
-                val match = row.matchEntire(line)
-                assertTrue("unparseable Maven row: $line", match != null)
-                rows[match!!.groupValues[1]] = match.groupValues[2].trim()
-            }
-        return rows
     }
 }

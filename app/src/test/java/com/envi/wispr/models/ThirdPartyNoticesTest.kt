@@ -200,6 +200,8 @@ class ThirdPartyNoticesTest {
 
         val listed = mavenRows()
         assertTrue("the root notices must list dependencies", listed.isNotEmpty())
+        val apkNotices = File("src/main/assets/THIRD_PARTY_NOTICES_DEPS.txt").readText()
+        assertEquals("in-APK PART 2 must match root PART 2 dependencies", listed, mavenRows(apkNotices))
         val missing = declared.filterNot { listed.containsKey(it) }
         assertTrue(
             "these dependencies are not in the root notices; rerun scripts/generate-notices.py: $missing",
@@ -251,11 +253,10 @@ class ThirdPartyNoticesTest {
      * rest fall out is how a row with a missing licence column escapes every check that follows: the
      * malformed row is exactly the one worth looking at, and a filter makes it invisible.
      */
-    private fun mavenRows(): Map<String, Pair<String, String>> {
-        val text = rootFile.readText()
+    private fun mavenRows(text: String = rootFile.readText()): Map<String, Pair<String, String>> {
         val start = text.indexOf("PART 2 -")
         assertTrue("the root notices must have a dependency listing", start >= 0)
-        val after = listOf("PART 3 -", "PART 4 -").mapNotNull { heading ->
+        val after = listOf("PART 3 -", "PART 3B", "PART 4 -").mapNotNull { heading ->
             text.indexOf(heading, start).takeIf { it > start }
         }.minOrNull() ?: text.length
         val section = text.substring(start, after)

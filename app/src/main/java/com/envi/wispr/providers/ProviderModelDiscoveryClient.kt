@@ -229,10 +229,11 @@ internal class ProviderModelDiscoveryClient(
         } finally {
             cancelFuturesRegistration.close()
             cancelProbeRegistration.close()
-            probeCancellation.cancel()
-            // Cancel the FIFO tail first. Interrupting a running probe frees its worker
-            // to send another request if the queued probes are still runnable.
+            // Cancel the FIFO tail first before cancelling in-flight sockets. Aborting a running
+            // probe first lets its worker complete normally or dequeue another queued probe before
+            // the tail is marked cancelled.
             futures.asReversed().forEach { it.cancel(true) }
+            probeCancellation.cancel()
         }
         val models = ModelListRules.sort(
             kept.map { row ->

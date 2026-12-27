@@ -1230,13 +1230,7 @@ internal class DictationSessionCoordinator(
         val requested = sessionPreferences.speechEngine
         if (ran == requested) return
         val line = "Used ${ran.historyName} because ${requested.historyName} wasn't ready."
-        if (host.onMainThread()) {
-            if (!destroyed.get()) runCatching { host.toastFromApplication(line) }
-        } else {
-            host.postToMain {
-                if (!destroyed.get()) runCatching { host.toastFromApplication(line) }
-            }
-        }
+        notices.saySpeechFallback(line) { !destroyed.get() }
     }
 
     private fun polishAndPublish(rawText: String) {

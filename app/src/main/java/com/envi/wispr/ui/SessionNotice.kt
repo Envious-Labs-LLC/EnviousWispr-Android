@@ -149,6 +149,17 @@ internal class SessionNoticePresenter(
         host.postToMain { host.toastFromService(line) }
     }
 
+    /** A cross-engine speech fallback notice (#709 W2-02): calm toast on main, never interrupting capture. */
+    fun saySpeechFallback(line: String, shouldShow: () -> Boolean = { true }) {
+        if (host.onMainThread()) {
+            if (shouldShow()) runCatching { host.toastFromApplication(line) }
+        } else {
+            host.postToMain {
+                if (shouldShow()) runCatching { host.toastFromApplication(line) }
+            }
+        }
+    }
+
     /**
      * A refused earbud start (#656): cause-specific toast, silent notification to Microphone settings, and
      * closed-enum reach telemetry, isolated so a failure on one surface never skips the others.

@@ -170,6 +170,10 @@ internal object PostHogSchema {
         "setup_exit" to ValueRule.Closed(lower(SetupExit.entries)),
         "setup_asked" to ValueRule.Closed(lower(SetupPermission.entries)),
 
+        // onboarding.accessibility_guide (#642)
+        "guide_source" to ValueRule.Closed(com.envi.wispr.ui.AccessibilityGuideSource.entries.map { it.wire }.toSet()),
+        "guide_outcome" to ValueRule.Closed(com.envi.wispr.ui.AccessibilityGuideOutcome.entries.map { it.wire }.toSet()),
+
         // onboarding.practice, model_delivery.terminal
         "lesson" to ValueRule.Closed(lower(PracticeLesson.entries)),
         // A practice verdict is reported only once the take ended, never while it is still WORKING.

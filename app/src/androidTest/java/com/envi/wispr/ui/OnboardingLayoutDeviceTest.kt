@@ -105,7 +105,7 @@ class OnboardingLayoutDeviceTest {
         }
         for (h in listOf(559, 560, 561, 280)) {
             compose.runOnIdle { height.value = h; fontScale.value = if (h == 280) 1.5f else 1f }
-            compose.onNodeWithContentDescription("Grant Accessibility").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithContentDescription("Reconnect Accessibility").performScrollTo().assertIsDisplayed()
             compose.onNodeWithText("See how it works").assertIsNotEnabled()
             val footer = compose.onNodeWithText("Set up later")
             if (h < 560) footer.performScrollTo()

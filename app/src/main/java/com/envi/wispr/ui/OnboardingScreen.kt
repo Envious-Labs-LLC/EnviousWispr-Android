@@ -83,6 +83,12 @@ internal fun OnboardingScreen(
         // Turning the phone stops the activity too, and the user is still on the screen.
         if (activity?.isChangingConfigurations != true) leavePermissions(SetupExit.AWAY)
     }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        if (stage == OnboardingStage.PERMISSIONS) model.onPermissionsResumed(autoPaste)
+    }
+    LaunchedEffect(autoPaste) {
+        model.syncAccessibilityReassurance(autoPaste)
+    }
     // Going on is read from the screen, not the button: a lost permission that comes back restores a later step by itself.
     var shownStage by remember { mutableStateOf(stage) }
     LaunchedEffect(stage) {
@@ -187,9 +193,25 @@ internal fun OnboardingScreen(
                                     }
                                 }
                                 Text(if (index == 0) "Both models will be ready before we continue." else "Speech recognition is ready. Finishing AI polish.", Modifier.padding(top = 16.dp), color = muted, fontSize = 12.sp, textAlign = TextAlign.Center)
-                                // The download is a foreground job, so it carries on behind other apps (#642).
-                                // PAUSE also covers waiting for Wi-Fi, when nothing is downloading yet.
-                                if (state?.action == ModelUiAction.PAUSE && !state.offersMobileData) Text("You can use other apps while this downloads.", Modifier.padding(top = 6.dp), color = muted, fontSize = 12.sp, textAlign = TextAlign.Center)
+                                // The download is a foreground job once running, so it carries on behind other apps (#642).
+                                // Queued work (including waiting for Wi-Fi or low storage) has not started a foreground transfer yet.
+                                val transferRunning = state?.transferRunning == true
+                                if (transferRunning) {
+                                    Text("You can use other apps while this downloads.", Modifier.padding(top = 6.dp), color = muted, fontSize = 12.sp, textAlign = TextAlign.Center)
+                                }
+                                when (downloadNotificationPrompt(transferRunning, readiness.notificationsGranted)) {
+                                    DownloadNotificationPrompt.HIDDEN -> Unit
+                                    DownloadNotificationPrompt.OFFER_OPT_IN -> TextButton(onClick = onRequestNotifications) {
+                                        Text("Show download progress in notifications", color = accent, fontSize = 12.sp)
+                                    }
+                                    DownloadNotificationPrompt.GRANTED_CONFIRMATION -> Text(
+                                        "EnviousWispr notifications are allowed.",
+                                        Modifier.padding(top = 4.dp),
+                                        color = muted,
+                                        fontSize = 12.sp,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                }
                                 if (model.downloadMessage.isNotEmpty()) Text(model.downloadMessage, Modifier.padding(top = 12.dp), color = muted)
                             }
                             OnboardingStage.PERMISSIONS -> {
@@ -197,9 +219,26 @@ internal fun OnboardingScreen(
                                 // fake text box on a permissions page terrible. The lips are introduced where they are
                                 // real, beside the practice box.
                                 SetupHeading("Your models are ready.\nLet’s try them.", "Allow EnviousWispr to hear your words and put the polished text where you need it.", muted)
-                                PermissionRow("Microphone", "To hear your voice for transcription.", SetupPermission.MICROPHONE, readiness.microphoneGranted, surface, muted, accent, green) { model.permissionReport.ask(SetupPermission.MICROPHONE); onRequestMicrophone() }
-                                PermissionRow("Accessibility", accessibilityRowCopy(autoPaste), SetupPermission.ACCESSIBILITY, autoPaste == AutoPasteAvailability.LIVE, surface, muted, accent, green) { model.permissionReport.ask(SetupPermission.ACCESSIBILITY); onOpenAccessibility() }
-                                PermissionRow("Notifications", "Recording controls in your notification panel.", SetupPermission.NOTIFICATIONS, readiness.notificationsGranted, surface, muted, accent, green) { model.permissionReport.ask(SetupPermission.NOTIFICATIONS); onRequestNotifications() }
+                                PermissionRow("Microphone", "To hear your voice for transcription.", SetupPermission.MICROPHONE, readiness.microphoneGranted, surface, muted, accent, green) {
+                                    model.clearPendingAccessibilityReturn()
+                                    model.permissionReport.ask(SetupPermission.MICROPHONE)
+                                    onRequestMicrophone()
+                                }
+                                PermissionRow("Accessibility", accessibilityRowCopy(autoPaste), SetupPermission.ACCESSIBILITY, autoPaste == AutoPasteAvailability.LIVE, surface, muted, accent, green, actionLabel = accessibilityRowActionLabel(autoPaste)) {
+                                    model.permissionReport.ask(SetupPermission.ACCESSIBILITY)
+                                    model.markAccessibilityAsked()
+                                    onOpenAccessibility()
+                                }
+                                PermissionRow("Notifications", "Recording controls in your notification panel.", SetupPermission.NOTIFICATIONS, readiness.notificationsGranted, surface, muted, accent, green) {
+                                    model.clearPendingAccessibilityReturn()
+                                    model.permissionReport.ask(SetupPermission.NOTIFICATIONS)
+                                    onRequestNotifications()
+                                }
+                                if (model.accessibilityReassuranceShown && autoPaste == AutoPasteAvailability.NOT_PERMITTED) {
+                                    Surface(color = surface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) {
+                                        Text(ACCESSIBILITY_REASSURANCE_COPY, Modifier.padding(14.dp), color = muted, fontSize = 12.sp, lineHeight = 18.sp)
+                                    }
+                                }
                                 if (!readiness.notificationsGranted) Text("Notifications are optional. You can enable them later.", Modifier.padding(top = 14.dp), color = muted, fontSize = 12.sp, textAlign = TextAlign.Center)
                             }
                             OnboardingStage.PRACTICE -> {
@@ -258,7 +297,9 @@ internal fun OnboardingScreen(
                             OnboardingStage.PERMISSIONS -> {
                                 val ready = permissionsReady
                                 SetupButton("See how it works", fill, ready) { onStepChange(OnboardingStage.DEMO.ordinal) }
-                                if (!ready) Text("Enable Microphone and Accessibility to continue.", Modifier.padding(top = 10.dp).align(Alignment.CenterHorizontally), color = muted, fontSize = 12.sp, textAlign = TextAlign.Center)
+                                permissionsRemainingHint(readiness, autoPaste)?.let { hint ->
+                                    Text(hint, Modifier.padding(top = 10.dp).align(Alignment.CenterHorizontally), color = muted, fontSize = 12.sp, textAlign = TextAlign.Center)
+                                }
                                 TextButton(onClick = { leavePermissions(SetupExit.LATER); onDismiss() }, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("Set up later", color = accent, fontSize = 12.sp) }
                             }
                             OnboardingStage.PRACTICE -> {
@@ -295,7 +336,18 @@ private fun SetupButton(text: String, fill: Color, enabled: Boolean = true, acti
 }
 
 @Composable
-private fun PermissionRow(title: String, description: String, kind: SetupPermission, granted: Boolean, surface: Color, muted: Color, accent: Color, green: Color, action: () -> Unit) {
+private fun PermissionRow(
+    title: String,
+    description: String,
+    kind: SetupPermission,
+    granted: Boolean,
+    surface: Color,
+    muted: Color,
+    accent: Color,
+    green: Color,
+    actionLabel: String = "Grant",
+    action: () -> Unit,
+) {
     Surface(color = surface, shape = RoundedCornerShape(15.dp), modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
         Row(Modifier.padding(13.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             OnboardingPermissionIcon(kind, if (granted) green else accent)
@@ -307,7 +359,7 @@ private fun PermissionRow(title: String, description: String, kind: SetupPermiss
                 } }
                 Text("Granted", color = green, fontSize = 12.sp, fontWeight = FontWeight.Bold)
             }
-            else FilledTonalButton(onClick = action, modifier = Modifier.semantics { contentDescription = "Grant $title" }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp), shape = RoundedCornerShape(10.dp)) { Text("Grant", fontSize = 12.sp) }
+            else FilledTonalButton(onClick = action, modifier = Modifier.semantics { contentDescription = "$actionLabel $title" }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp), shape = RoundedCornerShape(10.dp)) { Text(actionLabel, fontSize = 12.sp) }
         }
     }
 }

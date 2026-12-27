@@ -32,6 +32,7 @@ import com.envi.wispr.models.ModelHealth
 import com.envi.wispr.models.ModelManifest
 import com.envi.wispr.models.ModelStorage
 import com.envi.wispr.models.ModelUiState
+import com.envi.wispr.paste.AutoPasteAvailability
 import com.envi.wispr.paste.OwnFieldAdmission
 import com.envi.wispr.paste.PasteAccessibilityService
 import com.envi.wispr.settings.AppPreferences
@@ -116,6 +117,10 @@ internal class OnboardingViewModel(application: Application, private val saved: 
         private set
     var downloadMessage by mutableStateOf("")
         private set
+    /** Calm post-return reassurance on Permissions after leaving for Accessibility and returning ungranted (#642). */
+    var accessibilityReassuranceShown by mutableStateOf(saved.get<Boolean>(KEY_ACCESSIBILITY_REASSURANCE) ?: false)
+        private set
+    private var awaitingAccessibilityReturn: Boolean = saved.get<Boolean>(KEY_AWAITING_ACCESSIBILITY_RETURN) ?: false
     /** Application-owned tracker for identified practice takes so leaving mid-take never drops telemetry (#560). */
     private val practiceTracker by lazy { ModelBootstrapApplication.takeDelivery(context).practice }
     /** The visible practice take for UI rendering; durable reporting lives in [practiceTracker] (#176, #560). */
@@ -232,6 +237,39 @@ internal class OnboardingViewModel(application: Application, private val saved: 
     fun editDraft(value: TextFieldValue) {
         draft = value
         saved["practice_draft"] = value.text
+    }
+
+    /** Records that the user opened the Accessibility setup route from Permissions (#642). */
+    fun markAccessibilityAsked() {
+        awaitingAccessibilityReturn = true
+        saved[KEY_AWAITING_ACCESSIBILITY_RETURN] = true
+    }
+
+    /** Clears any pending Accessibility return expectation when asking for another permission (#642). */
+    fun clearPendingAccessibilityReturn() {
+        if (!awaitingAccessibilityReturn) return
+        awaitingAccessibilityReturn = false
+        saved[KEY_AWAITING_ACCESSIBILITY_RETURN] = false
+    }
+
+    /** Updates the calm post-return Accessibility reassurance card when Permissions resumes (#642). */
+    fun onPermissionsResumed(autoPaste: AutoPasteAvailability) {
+        val returningFromAccessibility = awaitingAccessibilityReturn
+        clearPendingAccessibilityReturn()
+        updateAccessibilityReassurance(returningFromAccessibility, autoPaste)
+    }
+
+    /** Clears the reassurance card as soon as auto-paste becomes live (#642). */
+    fun syncAccessibilityReassurance(autoPaste: AutoPasteAvailability) {
+        updateAccessibilityReassurance(returningFromAccessibility = false, autoPaste = autoPaste)
+    }
+
+    private fun updateAccessibilityReassurance(returningFromAccessibility: Boolean, autoPaste: AutoPasteAvailability) {
+        val next = nextAccessibilityReassuranceShown(accessibilityReassuranceShown, returningFromAccessibility, autoPaste)
+        if (next != accessibilityReassuranceShown) {
+            accessibilityReassuranceShown = next
+            saved[KEY_ACCESSIBILITY_REASSURANCE] = next
+        }
     }
 
     /**
@@ -384,6 +422,8 @@ internal class OnboardingViewModel(application: Application, private val saved: 
         const val DEMO_ICON_LIMIT = 29 // Prime cap so 29 distinct icons stagger diagonally across 7 columns (#631).
         /** Icons draw at 56 dp; 64 dp of pixels keeps them crisp at that size. */
         const val DEMO_ICON_PX = 64
+        private const val KEY_ACCESSIBILITY_REASSURANCE = "accessibility_reassurance_shown"
+        private const val KEY_AWAITING_ACCESSIBILITY_RETURN = "awaiting_accessibility_return"
     }
 }
 

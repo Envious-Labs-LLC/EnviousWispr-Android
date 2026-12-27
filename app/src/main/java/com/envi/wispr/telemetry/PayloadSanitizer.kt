@@ -64,7 +64,8 @@ internal object PayloadSanitizer {
         "auto_paste_state", "service_bound", "last_service_stop", "previous_exit_reason", "previous_exit_age_h",
         "a11y_shortcut_on", "battery_unrestricted", "background_restricted", "standby_bucket",
         // onboarding, model delivery, providers
-        "setup_exit", "setup_asked", "notifications_granted", "elapsed_s", "lesson", "outcome", "model", "source_host", "bytes_bucket", "duration_s", "first_run",
+        "setup_exit", "setup_asked", "notifications_granted", "guide_source", "guide_outcome", "floating_guide",
+        "elapsed_s", "lesson", "outcome", "model", "source_host", "bytes_bucket", "duration_s", "first_run",
         "provider", "action",
         // Play referral snapshots: publisher campaign labels, never the raw query or advertising IDs.
         "referral_status", "referral_reason", "referral_source", "referral_medium", "referral_campaign", "referral_content",

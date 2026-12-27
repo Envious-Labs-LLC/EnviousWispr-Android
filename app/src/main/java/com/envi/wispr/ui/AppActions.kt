@@ -59,6 +59,7 @@ internal class PermissionActions(
     val onOpenAccessibility: () -> Unit,
     /** Our App info page, where battery use is set (#622). */
     val onOpenAppInfo: () -> Unit,
+    val onOpenOnboardingAccessibility: () -> Unit = onOpenAccessibility,
 )
 
 /** Onboarding progress; read by onboarding and by the Permissions page's continue-setup control. */

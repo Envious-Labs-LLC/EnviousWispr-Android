@@ -133,4 +133,18 @@ class ModelDeliveryUiTest {
         assertEquals(ModelHealth.NOT_READY, paused.health)
     }
 
+    /** #642: only active non-paused RUNNING work sets `transferRunning`; queued and held jobs keep it false. */
+    @Test fun transferRunningIsTrueOnlyForActiveRunningWork() {
+        assertEquals(true, modelUiState(false, "RUNNING").transferRunning)
+        assertEquals(true, modelUiState(false, "RUNNING", progressState = DownloadState.VERIFYING.name).transferRunning)
+        assertEquals(false, modelUiState(false, "ENQUEUED").transferRunning)
+        assertEquals(false, modelUiState(false, "ENQUEUED", waitingForWifi = true).transferRunning)
+        assertEquals(false, modelUiState(false, "RUNNING", controlState = ModelDeliveryControlState.PAUSED.name).transferRunning)
+        assertEquals(false, modelUiState(false, "RUNNING", removing = true).transferRunning)
+        assertEquals(false, modelUiState(false, "FAILED").transferRunning)
+        assertEquals(false, modelUiState(false, "CANCELLED").transferRunning)
+        assertEquals(false, modelUiState(true, "SUCCEEDED").transferRunning)
+        assertEquals(false, modelUiState(false, null).transferRunning)
+    }
+
 }

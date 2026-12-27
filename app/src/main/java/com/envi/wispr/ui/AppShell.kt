@@ -77,7 +77,7 @@ internal fun EnviousWisprApp(
             onDismiss = actions.onboarding.onDismiss,
             onRequestMicrophone = actions.permissions.onRequestMicrophone,
             onRequestNotifications = actions.permissions.onRequestNotifications,
-            onOpenAccessibility = actions.permissions.onOpenAccessibility,
+            onOpenAccessibility = actions.permissions.onOpenOnboardingAccessibility,
             onComplete = actions.onboarding.onComplete,
             look = preferences.bubbleLook,
         )

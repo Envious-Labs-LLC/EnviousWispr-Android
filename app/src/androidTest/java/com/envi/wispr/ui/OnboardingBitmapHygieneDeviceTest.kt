@@ -484,7 +484,7 @@ class OnboardingBitmapHygieneDeviceTest {
 
         // 1a. Unready PERMISSIONS (!microphoneGranted, autoPaste = LIVE): zero icon loads requested.
         compose.onNodeWithContentDescription("Grant Microphone").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("Enable Microphone and Accessibility to continue.").assertExists()
+        compose.onNodeWithText("Allow Microphone to continue.").assertExists()
         compose.onNodeWithText("See how it works").assertIsNotEnabled()
         compose.runOnIdle {
             assertEquals("Unready PERMISSIONS (!mic) must request 0 icon loads", 0, model.demoIconLoadRequests)
@@ -497,7 +497,7 @@ class OnboardingBitmapHygieneDeviceTest {
             stateFlow.value = ReadinessFrame(baseReadiness.copy(microphoneGranted = true), AutoPasteAvailability.NOT_PERMITTED)
         }
         compose.onNodeWithContentDescription("Grant Accessibility").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("Enable Microphone and Accessibility to continue.").assertExists()
+        compose.onNodeWithText("Allow Accessibility to continue.").assertExists()
         compose.onNodeWithText("See how it works").assertIsNotEnabled()
         compose.runOnIdle {
             assertEquals("Unready PERMISSIONS (!autoPaste) must request 0 icon loads", 0, model.demoIconLoadRequests)
@@ -555,7 +555,7 @@ class OnboardingBitmapHygieneDeviceTest {
             stateFlow.value = stateFlow.value.copy(autoPaste = AutoPasteAvailability.SWITCHED_OFF_UNEXPECTEDLY)
         }
         compose.onNodeWithContentDescription("Grant Accessibility").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("Enable Microphone and Accessibility to continue.").assertExists()
+        compose.onNodeWithText("Turn Accessibility back on to continue.").assertExists()
         compose.onNodeWithText("See how it works").assertIsNotEnabled()
         compose.runOnIdle {
             assertTrue("Foreground permission loss must clear iconWall", model.iconWall.snapshot().isEmpty())
@@ -575,7 +575,7 @@ class OnboardingBitmapHygieneDeviceTest {
         stateFlow.value = stateFlow.value.copy(autoPaste = AutoPasteAvailability.SWITCHED_OFF_UNEXPECTEDLY)
         compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
         compose.onNodeWithContentDescription("Grant Accessibility").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("Enable Microphone and Accessibility to continue.").assertExists()
+        compose.onNodeWithText("Turn Accessibility back on to continue.").assertExists()
         compose.onNodeWithText("See how it works").assertIsNotEnabled()
         compose.runOnIdle {
             assertTrue("Background permission loss must clear iconWall on RESUMED", model.iconWall.snapshot().isEmpty())
@@ -614,7 +614,7 @@ class OnboardingBitmapHygieneDeviceTest {
 
         val model = ViewModelProvider(compose.activity)[OnboardingViewModel::class.java]
         compose.onNodeWithText("Access is on. Waiting for the service to connect.").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithContentDescription("Grant Accessibility").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithContentDescription("Reconnect Accessibility").performScrollTo().assertIsDisplayed()
         compose.runOnIdle {
             assertEquals("Cold-start PERMITTED_NOT_RUNNING clamp must issue 0 icon loads", 0, model.demoIconLoadRequests)
             assertTrue(model.iconWall.snapshot().isEmpty())

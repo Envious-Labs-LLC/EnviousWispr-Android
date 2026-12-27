@@ -120,9 +120,9 @@ class TakeStartPrepCacheTest {
 
     @Test
     fun changingTermsInvalidatesMatcherCache() = runBlocking {
-        val alpha = CustomTerm(spelling = "AlphaTerm", aliases = listOf("alpha term"))
-        val beta = CustomTerm(spelling = "BetaTerm", aliases = listOf("beta term"))
-        val alphaEdited = CustomTerm(spelling = "AlphaTerm", aliases = listOf("alfa term"))
+        val alpha = CustomTerm(spelling = "AlphaTerm", aliases = listOf("solar wind"))
+        val beta = CustomTerm(spelling = "BetaTerm", aliases = listOf("cobalt sky"))
+        val alphaEdited = CustomTerm(spelling = "AlphaTerm", aliases = listOf("lunar tide"))
 
         suspend fun compile(terms: List<CustomTerm>): StructuredTermRestorer.Matcher {
             val prepared = preparerFor(sourceFor(terms)).prepare(
@@ -144,10 +144,11 @@ class TakeStartPrepCacheTest {
         assertNotSame(m1, m2)
         assertNotSame(m2, m3)
         assertNotSame(m3, m4)
-        assertEquals("BetaTerm", m2.restore("beta term"))
-        assertEquals("AlphaTerm", m3.restore("alfa term"))
-        assertEquals("alpha term", m3.restore("alpha term"))
-        assertEquals("beta term", m4.restore("beta term"))
+        assertEquals("AlphaTerm", m1.restore("solar wind"))
+        assertEquals("BetaTerm", m2.restore("cobalt sky"))
+        assertEquals("AlphaTerm", m3.restore("lunar tide"))
+        assertEquals("solar wind", m3.restore("solar wind"))
+        assertEquals("cobalt sky", m4.restore("cobalt sky"))
     }
 
     @Test

@@ -43,6 +43,10 @@ class SessionSpeechRebindAndWarmupTest {
         val take1MatcherEntered = CountDownLatch(1)
         val releaseTake1Matcher = CountDownLatch(1)
         val take1MatcherFinished = CountDownLatch(1)
+        val take1PolicyHold = CompletableDeferred<Unit>()
+        // Match production: capture is not bound yet before bindPipelineServices() runs.
+        rig.pipeline.capture = null
+        rig.policyHold = take1PolicyHold
         val coordinator1 = rig.coordinator(
             compileMatcher = {
                 take1MatcherEntered.countDown()
@@ -68,10 +72,13 @@ class SessionSpeechRebindAndWarmupTest {
             rig2.command(coordinator2, DictationSessionService.ACTION_START)
             rig2.surface.awaitShown()
 
-            // Release Take 1's blocked matcher; Take 1 must emit zero preparation defects and never disrupt Take 2.
+            // Release Take 1's blocked matcher; Take 1's outer preparation job was cancelled, so it emits
+            // zero preparation defects, never binds pipeline, and never disrupts Take 2.
             releaseTake1Matcher.countDown()
             assertTrue(take1MatcherFinished.await(10, TimeUnit.SECONDS))
             rig.onMain {}
+            assertTrue("Take 1 policy job was cancelled", rig.policyCancelled)
+            assertTrue("cancelled Take 1 never bound pipeline: ${rig.pipeline.events}", "bind" !in rig.pipeline.events)
             assertTrue(
                 "cancelled Take 1 must emit 0 TakePreparationFailed defects: ${rig.defects}",
                 rig.defects.none { it.first == "take_preparation_failed" },
@@ -81,12 +88,13 @@ class SessionSpeechRebindAndWarmupTest {
             rig2.speech.awaitRequest().onResult("envious whisper rocks")
             rig2.polish.awaitRequest()
             assertEquals("EnviousWispr rocks", rig2.polish.lastRawText)
-            rig2.polish.listener!!.onOutcome(rig2.polish.outcome("EnviousWispr rocks."))
+            rig2.onMain { rig2.polish.listener!!.onOutcome(rig2.polish.outcome("EnviousWispr rocks.")) }
             assertEquals(TerminalReason.COMPLETED, rig2.endings.awaitOne())
             rig2.host.awaitStopped()
             assertEquals(listOf(1L to "EnviousWispr rocks."), rig2.insertion.pastes.toList())
         } finally {
             releaseTake1Matcher.countDown()
+            take1PolicyHold.complete(Unit)
             rig2.close()
         }
     }
@@ -318,7 +326,7 @@ class SessionSpeechRebindAndWarmupTest {
         val previousLocale = Locale.getDefault()
         val trRig = DictationSessionRig()
         try {
-            Locale.setDefault(Locale("tr", "TR"))
+            Locale.setDefault(Locale.forLanguageTag("tr-TR"))
             val captured = CountDownLatch(1)
             val checked = AtomicBoolean(false)
             val trInventory = LearnedUseInventory(
@@ -377,7 +385,7 @@ class SessionSpeechRebindAndWarmupTest {
             ),
         )
         val rescueFileA = java.io.File(rig.rescueDir, "$takeA.words")
-        rescueFileA.writeText("1000:engine=parakeet\nPolished finished words.")
+        rescueFileA.writeText("1000:engine-${SpeechEngine.PARAKEET.id}\nPolished finished words.")
 
         // Subcase B: SIGKILL mid-polish with NO rescue file -> recovery promotes raw originalText into finalText.
         val takeB = "22222222-2222-2222-2222-222222222222"
@@ -415,7 +423,7 @@ class SessionSpeechRebindAndWarmupTest {
             ),
         )
         val rescueFileC = java.io.File(rig.rescueDir, "$takeC.words")
-        rescueFileC.writeText("1000:engine=parakeet\nStale rescue text.")
+        rescueFileC.writeText("1000:engine-${SpeechEngine.PARAKEET.id}\nStale rescue text.")
 
         val recoveryClock = 1_000L + com.envi.wispr.history.TranscriptRepository.STALE_OPEN_ROW_AGE_MS + 1_000L
         val coordinator = com.envi.wispr.history.HistoryRecoveryCoordinator(

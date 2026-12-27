@@ -544,7 +544,11 @@ internal class DictationSessionCoordinator(
             withContext(mainDispatcher) {
                 // Checked BEFORE any fallback is reported or taken (#290): a take cancelled or ended during the wait
                 // reports nothing and freezes nothing.
-                if (destroyed.get() || state.get() != SessionState.STARTING || take.takeId != takeId) {
+                if (state.get() != SessionState.STARTING) {
+                    prepared.jobs.forEach { it.cancel() }
+                    return@withContext
+                }
+                if (destroyed.get() || take.takeId != takeId) {
                     prepared.jobs.forEach { it.cancel() }
                     return@withContext
                 }

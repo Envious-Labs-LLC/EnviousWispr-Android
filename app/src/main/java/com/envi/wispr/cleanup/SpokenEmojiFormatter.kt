@@ -6,7 +6,7 @@ import java.util.Locale
 /** Explicit trigger first, then canonical/synonym lookup, then guarded phonetic lookup. */
 internal object SpokenEmojiFormatter {
     private val trigger = cleaningRegex("\\b(?:emoji|emoticon)\\b", RegexOption.IGNORE_CASE)
-    private val token = cleaningRegex("[\\p{L}\\p{N}'-]+")
+    private val token = cleaningRegex("[\\p{L}\\p{N}'\\u2019-]+")
     private val discussion = setOf("category", "categories", "feature", "features", "name", "names", "symbol", "symbols", "word", "words", "button", "buttons", "glyph", "glyphs", "icon", "icons", "character", "characters", "version", "format", "library", "set", "picker", "keyboard", "meaning", "description", "usage", "shortcode", "unicode", "code")
     private data class Surface(val text: String, val entry: CleanupResources.Emoji)
     private data class Dictionary(val canonical: Map<String, Surface>, val synonyms: Map<String, Surface>, val phonetic: Map<String, List<Surface>>, val longest: Int)
@@ -42,23 +42,30 @@ internal object SpokenEmojiFormatter {
                     val raw = text.substring(start, match.range.first).trimEnd()
                     val normalized = normalize(raw)
                     val exact = pool[normalized] ?: continue
+                    if (crossesSentenceOrLine(text, span.first().range.first, span.last().range.last + 1, match.range.first, exact.entry)) continue
+                    if (normalized in ambiguousExactWords && isAmbiguousProseExact(text, normalized, tokens, tokenCursor, size, cursor, span.first().range.first, match.range.last + 1)) continue
                     chosen = exact; chosenStart = start; break
                 }
                 if (chosen != null) break
             }
             if (chosen == null) {
-                val tail = preceding.filter { it.range.first >= maxOf(cursor, match.range.first - 80) }.takeLast(4)
+                val tail = tailWithinSentence(text, preceding.filter { it.range.first >= maxOf(cursor, match.range.first - 80) }.takeLast(4), match.range.first)
                 for (size in tail.size downTo 1) {
                     val span = tail.takeLast(size)
                     val phrase = span.joinToString(" ") { it.value.lowercase(Locale.ROOT) }
                     val candidates = data.phonetic[StructuredTermRestorer.soundex(phrase.filter(Char::isLetter))].orEmpty()
-                    val byGlyph = candidates.groupBy { it.entry.phrase }.map { (_, forms) ->
-                        forms.maxBy { StructuredTermRestorer.levenshteinSimilarity(phrase, it.text) }
-                    }.map { it to StructuredTermRestorer.levenshteinSimilarity(phrase, it.text) }.sortedByDescending { it.second }
+                    val byGlyph = if (!hasSpaceOnlyGaps(text, span) || isBlockedPhoneticQuery(phrase)) {
+                        emptyList()
+                    } else {
+                        candidates.filter(::isSafePhoneticSurface).groupBy { it.entry.phrase }.map { (_, forms) ->
+                            forms.maxBy { StructuredTermRestorer.levenshteinSimilarity(phrase, it.text) }
+                        }.map { it to StructuredTermRestorer.levenshteinSimilarity(phrase, it.text) }.sortedByDescending { it.second }
+                    }
                     val best = byGlyph.firstOrNull() ?: continue
                     val second = byGlyph.getOrNull(1)?.second ?: 0.0
-                    val distance = ((1.0 - best.second) * maxOf(phrase.length, best.first.text.length)).toInt()
-                    if (best.second - second < 0.05 || distance > 2) continue
+                    val distance = Math.round((1.0 - best.second) * maxOf(phrase.length, best.first.text.length)).toInt()
+                    val maxDistance = if (phrase.length <= 4) 1 else 2
+                    if (best.second - second < 0.05 || distance > maxDistance) continue
                     chosen = best.first; chosenStart = lookStart + span.first().range.first; break
                 }
             }
@@ -73,5 +80,117 @@ internal object SpokenEmojiFormatter {
         }
         if (cursor == 0) return text
         return out.append(text, cursor, text.length).toString()
+    }
+
+    // Ordinary prose words that must never trigger Tier-C phonetic lookup or pollute split-word indexing.
+    private val phoneticStopwords = setOf(
+        "my", "our", "your", "their", "his", "her", "its", "the", "a", "an", "this", "that", "these", "those",
+        "some", "any", "no", "not", "all", "both", "each", "every", "one", "two", "three", "four", "five", "six",
+        "seven", "eight", "nine", "ten", "first", "second", "third", "other", "another", "same", "next", "last",
+        "good", "bad", "best", "better", "worst", "cute", "nice", "great", "cool", "big", "small", "tiny", "short",
+        "long", "new", "old", "empty", "full", "single", "double", "custom", "exact", "real", "add", "drop", "pick",
+        "picking", "send", "use", "put", "delete", "remove", "i", "you", "we", "they", "he", "she", "it", "me", "us",
+        "them", "him", "who", "what", "which", "whose", "whom", "where", "when", "why", "how", "is", "are", "was",
+        "were", "be", "been", "being", "am", "do", "does", "did", "have", "has", "had", "can", "could", "will",
+        "would", "shall", "should", "may", "might", "must", "and", "or", "but", "nor", "yet", "so", "for", "of",
+        "in", "on", "at", "to", "from", "by", "with", "about", "as", "into", "like", "through", "after", "over",
+        "between", "out", "against", "during", "without", "before", "under", "around", "among", "here", "there",
+        "now", "then", "just", "only", "also", "still", "even", "such", "very", "too", "more", "most", "much",
+        "many", "few", "several", "own", "took", "play", "played", "saved", "want", "call", "move", "come", "tried",
+        "form", "line", "text", "test", "home", "today", "keep", "show", "work", "open", "need", "find", "know",
+        "look", "help", "turn", "make", "take", "give", "say", "said", "tell", "told", "ask", "asked", "leave",
+        "left", "right", "kind", "part", "type", "copy", "edit", "view", "file", "list", "page", "menu", "time",
+        "year", "week",
+    )
+    private val leadingProseStopwords = setOf(
+        "a", "an", "the", "this", "that", "my", "your", "our", "their", "his", "her", "its", "some", "any", "no",
+        "and", "or", "to", "of", "in", "on", "for", "with", "is", "are", "was", "were",
+    )
+    private val ambiguousExactWords = setOf("no", "pick", "cool")
+    private val noPrecedingProse = setOf(
+        "have", "has", "had", "got", "get", "see", "seen", "saw", "want", "wanted", "need", "needed", "use",
+        "used", "send", "sent", "add", "added", "with", "without", "is", "are", "was", "were", "there", "find",
+        "found", "keep", "kept", "that's", "there's", "here's", "it's", "isn't", "aren't", "wasn't", "weren't",
+        "don't", "doesn't", "didn't", "can't", "won't", "say", "said", "make", "made", "give", "gave", "leave",
+        "left", "or",
+    )
+    private val pickPrecedingProse = setOf(
+        "to", "can", "could", "will", "would", "should", "may", "might", "must", "please", "just", "go", "let",
+        "lets", "let's", "help", "i", "you", "we", "they",
+    )
+    private val coolPrecedingProse = setOf("a", "an", "the", "this", "that", "some", "any", "very", "really", "so", "pretty", "super")
+    private val boundaryChars = charArrayOf('.', '!', '?', '\u2026', '\n', '\r', '\u2028', '\u2029')
+
+    private fun isSafePhoneticSurface(surface: Surface): Boolean {
+        val full = surface.text == surface.entry.phrase.lowercase(Locale.ROOT) ||
+            surface.entry.synonyms.any { it.lowercase(Locale.ROOT) == surface.text }
+        return surface.text !in phoneticStopwords && if (full) surface.text.length >= 3 else surface.text.length >= 4
+    }
+
+    private fun isBlockedPhoneticQuery(phrase: String): Boolean {
+        if (phrase.length < 3 || !phrase.any(Char::isLetter)) return true
+        val words = phrase.split(' ')
+        if (words.size == 1) return words[0] in phoneticStopwords
+        return words.first() in leadingProseStopwords || words.all { it in phoneticStopwords }
+    }
+
+    private fun hasSpaceOnlyGaps(text: String, span: List<MatchResult>): Boolean =
+        span.zipWithNext().all { (left, right) ->
+            text.substring(left.range.last + 1, right.range.first).all { it == ' ' || it == '\t' }
+        }
+
+    private fun tailWithinSentence(text: String, tail: List<MatchResult>, triggerStart: Int): List<MatchResult> {
+        val lastBoundary = text.substring(0, triggerStart).lastIndexOfAny(boundaryChars)
+        return if (lastBoundary < 0) tail else tail.filter { it.range.first > lastBoundary }
+    }
+
+    private fun crossesSentenceOrLine(text: String, spanStart: Int, spanEnd: Int, triggerStart: Int, entry: CleanupResources.Emoji?): Boolean {
+        if (text.substring(spanEnd, triggerStart).any { it in boundaryChars }) return true
+        val interior = text.substring(spanStart, spanEnd)
+        if (interior.any { it in "?\u2026\n\r\u2028\u2029" }) return true
+        if (interior.any { it in ".!" }) {
+            val collapsed = interior.replace(cleaningRegex("\\s+"), " ").trim()
+            val surfaces = entry?.let { listOf(it.phrase) + it.synonyms }.orEmpty()
+            val matchesPunct = if ('!' in interior) {
+                collapsed in surfaces.map { it.replace(cleaningRegex("\\s+"), " ").trim() }
+            } else {
+                val lower = collapsed.lowercase(Locale.ROOT)
+                lower in surfaces.map { it.lowercase(Locale.ROOT).replace(cleaningRegex("\\s+"), " ").trim() }
+            }
+            if (!matchesPunct) return true
+        }
+        return false
+    }
+
+    private fun isAmbiguousProseExact(
+        text: String,
+        normalized: String,
+        tokens: List<MatchResult>,
+        tokenCursor: Int,
+        size: Int,
+        cursor: Int,
+        spanStart: Int,
+        triggerEnd: Int,
+    ): Boolean {
+        val prevTokenObj = tokens.getOrNull(tokenCursor - size - 1)?.takeIf { it.range.first >= cursor }
+        val prevToken = prevTokenObj?.takeIf {
+            !text.substring(it.range.last + 1, spanStart).any { ch -> ch in boundaryChars }
+        }?.value?.replace('\u2019', '\'')?.lowercase(Locale.ROOT)
+        val afterTrigger = text.substring(triggerEnd)
+        val gapToNextWord = afterTrigger.takeWhile {
+            it.isWhitespace() || it in ",;:—–-\u00A0\u202F"
+        }
+        val nextWord = if (gapToNextWord.any { it == '\n' || it == '\r' || it == '\u2028' || it == '\u2029' }) {
+            null
+        } else {
+            token.find(afterTrigger.substring(gapToNextWord.length))?.takeIf { it.range.first == 0 }?.value?.lowercase(Locale.ROOT)
+        }
+        if (nextWord != null) return true
+        return when (normalized) {
+            "no" -> prevToken in noPrecedingProse
+            "pick" -> prevToken in pickPrecedingProse
+            "cool" -> prevToken in coolPrecedingProse
+            else -> false
+        }
     }
 }

@@ -255,6 +255,9 @@ class ModelBootstrapApplication : Application() {
     @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_BACKGROUND || level == TRIM_MEMORY_RUNNING_CRITICAL || level == TRIM_MEMORY_RUNNING_LOW) {
+            EngineBindings.revokeColdCacheHold("trim-memory")
+        }
         when {
             level >= TRIM_MEMORY_COMPLETE || level == TRIM_MEMORY_RUNNING_CRITICAL -> {
                 speechKeepAlive?.memoryCritical()

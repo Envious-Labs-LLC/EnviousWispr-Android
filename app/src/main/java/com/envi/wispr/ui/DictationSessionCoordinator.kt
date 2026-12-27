@@ -621,7 +621,7 @@ internal class DictationSessionCoordinator(
     }
 
     private fun bindPipelineServices() {
-        val outcome = pipeline.bind(this, sessionPreferences.speechEngine)
+        val outcome = pipeline.bind(this, sessionPreferences.speechEngine, memorySaver = sessionPreferences.memorySaver)
         when (outcome.result) {
             PipelineController.BindResult.BOUND -> {
                 // #37: only after the take's own speech bind succeeded, so the hold never creates `:asr` itself.
@@ -633,6 +633,7 @@ internal class DictationSessionCoordinator(
                     polish?.bindRefused()
                 }
             }
+            PipelineController.BindResult.DEFERRED -> Unit
             PipelineController.BindResult.AUDIO_BIND_FAILED -> {
                 pipeline.stopAudioService()
                 showError(TerminalReason.AUDIO_BIND_FAILED)
@@ -687,6 +688,29 @@ internal class DictationSessionCoordinator(
     override fun onSpeechConnected() {
         log.log("Speech service connected")
         sendSpeechRequest?.invoke()
+    }
+
+    override fun onSpeechBindSucceeded() {
+        val seen = state.get()
+        if (destroyed.get() || take.arbiter.committed != null) return
+        if (seen == SessionState.STARTING || seen == SessionState.RECORDING || seen == SessionState.PROCESSING) {
+            host.speechModelTakeStarted(take.takeId)
+        }
+    }
+
+    override fun onSpeechBindFailed() {
+        if (destroyed.get() || take.arbiter.committed != null) return
+        when (state.get()) {
+            SessionState.STARTING, SessionState.RECORDING -> handleServiceFailure(TerminalReason.ASR_BIND_FAILED)
+            SessionState.PROCESSING -> {
+                closeSpeechWait()
+                if (take.arbiter.commitNow(TerminalReason.ASR_BIND_FAILED)) {
+                    take.history.markStatus(TranscriptEntity.STATUS_ASR_ERROR, insertionResult = "asr_error")
+                    endAsFailure(TerminalReason.ASR_BIND_FAILED)
+                }
+            }
+            SessionState.CANCELLING, SessionState.FINISHING, SessionState.ERROR, SessionState.IDLE -> Unit
+        }
     }
 
     override fun onSpeechDisconnected() {
@@ -744,6 +768,14 @@ internal class DictationSessionCoordinator(
     override fun onPolishConnected() {
         // Memory saver (#621, #639): local polish loads when its turn comes, never at connect beside the speech model.
         polish?.connected(sessionPreferences.policy, warm = !sessionPreferences.deferLocalPolish)
+    }
+
+    override fun onPolishBindFailed() {
+        val seen = state.get()
+        if (seen != SessionState.STARTING && seen != SessionState.RECORDING && seen != SessionState.PROCESSING) return
+        if (destroyed.get() || take.arbiter.committed != null) return
+        take.log.warn("Polish service did not bind; this take publishes the deterministic text")
+        polish?.bindRefused()
     }
 
     /**

@@ -136,8 +136,8 @@ private suspend fun <T : Any> engineReply(
         }
         val reply: (T?) -> Unit = { result -> main.post { finish(result) } }
         connection = object : ServiceConnection {
-            override fun onServiceConnected(name: ComponentName, binder: IBinder) {
-                if (!continuation.isActive || !canSend()) {
+            override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+                if (binder == null || !continuation.isActive || !canSend()) {
                     finish(null)
                     return
                 }
@@ -146,9 +146,9 @@ private suspend fun <T : Any> engineReply(
                     .onFailure { finish(null) }
             }
 
-            override fun onServiceDisconnected(name: ComponentName) = finish(null)
-            override fun onBindingDied(name: ComponentName) = finish(null)
-            override fun onNullBinding(name: ComponentName) = finish(null)
+            override fun onServiceDisconnected(name: ComponentName?) = finish(null)
+            override fun onBindingDied(name: ComponentName?) = finish(null)
+            override fun onNullBinding(name: ComponentName?) = finish(null)
         }
         continuation.invokeOnCancellation { main.post { EngineBindings.unbind(connection) } }
         if (!canSend() ||

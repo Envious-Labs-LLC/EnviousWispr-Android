@@ -27,6 +27,7 @@ class CleanupTransportTest {
             override fun qualifyProcessing(id: Long, backend: String?, callback: com.envi.wispr.processing.IProcessingCheckCallback?) = error("unused qualification")
             override fun qualifyProcessingForModel(id: Long, backend: String?, modelWire: String?, callback: com.envi.wispr.processing.IProcessingCheckCallback?) = error("unused qualification")
             override fun cancelQualification(id: Long) = Unit
+            override fun warmUpAndObserveColdCache(policy: PolishPolicy?, observer: IPolishLoadObserver?) = false
         }
         val options = CleanupOptions(false, false, true, EnglishSpelling.BRITISH, setOf("center", "kennedy"))
         val proxy = PipelineBindings.polishProxy(service) { it.run() }

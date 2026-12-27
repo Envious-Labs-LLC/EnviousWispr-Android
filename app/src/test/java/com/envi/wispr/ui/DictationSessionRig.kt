@@ -993,17 +993,32 @@ internal class DictationSessionRig {
         @Volatile var bindPolish = true
         /** False: polish binds but never connects, so its link stays null (#234). */
         @Volatile var connectPolish = true
+        @Volatile var lastMemorySaver: Boolean? = null
         @Volatile override var polish: PolishLink? = null
         @Volatile var listener: PipelineController.Listener? = null
+        @Volatile private var deferredSpeech: SpeechLink? = null
         val events = CopyOnWriteArrayList<String>()
         private val speechPeers = CopyOnWriteArrayList<SpeechLink>().also { peers -> speech?.let { peers += it } }
         fun finishSpeechFixture() { speechPeers.filterIsInstance<FakeSpeech>().distinct().forEach { it.finishFixture() } }
 
-        override fun bind(listener: PipelineController.Listener, engine: com.envi.wispr.asr.SpeechEngine): PipelineController.BindOutcome {
+        override fun bind(
+            listener: PipelineController.Listener,
+            engine: com.envi.wispr.asr.SpeechEngine,
+            memorySaver: Boolean,
+        ): PipelineController.BindOutcome {
             this.listener = listener
+            lastMemorySaver = memorySaver
             (speech as? FakeSpeech)?.reopenForBinding()
             speech?.let { if (!speechPeers.contains(it)) speechPeers += it }
             events += "bind"
+            if (bindResult == PipelineController.BindResult.DEFERRED) {
+                if (speech != null) {
+                    deferredSpeech = speech
+                    speech = null
+                }
+                mainExecutor.execute { run("post") { listener.onCaptureConnected() } }
+                return PipelineController.BindOutcome(PipelineController.BindResult.DEFERRED, polishBound = false)
+            }
             if (bindResult != PipelineController.BindResult.BOUND) return PipelineController.BindOutcome(bindResult, polishBound = false)
             mainExecutor.execute {
                 run("post") {
@@ -1013,6 +1028,20 @@ internal class DictationSessionRig {
                 }
             }
             return PipelineController.BindOutcome(bindResult, polishBound = bindPolish)
+        }
+
+        /** Simulates deferred `:asr`/`:polish` bind completion or failure on main after a `:polish` barrier (#711). */
+        fun completeDeferredBind(speechOk: Boolean = true, polishOk: Boolean = true) = onMain {
+            if (speechOk) {
+                if (connectSpeech && speech == null) speech = deferredSpeech
+                listener?.onSpeechBindSucceeded()
+                if (connectSpeech) listener?.onSpeechConnected()
+            } else {
+                listener?.onSpeechBindFailed()
+                return@onMain
+            }
+            if (!polishOk) listener?.onPolishBindFailed()
+            else if (connectPolish) connectPolishNow()
         }
 
         /** Main thread: the link first, then the callback, as `PipelineBindings` does. */

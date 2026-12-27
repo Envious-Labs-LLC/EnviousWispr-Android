@@ -133,8 +133,14 @@ internal interface PipelineController {
         fun onSpeechConnected()
         fun onSpeechDisconnected()
         fun onSpeechBindingDied()
+        /** Deferred `:asr` bind after a `:polish` retirement barrier succeeded on main (#711). */
+        fun onSpeechBindSucceeded() = Unit
+        /** Deferred `:asr` bind after a `:polish` retirement barrier failed or timed out (#711). */
+        fun onSpeechBindFailed() = Unit
         fun onPolishConnected()
         fun onPolishDisconnected()
+        /** Deferred `:polish` bind after a `:polish` retirement barrier was refused (#711). */
+        fun onPolishBindFailed() = Unit
     }
 
     val capture: CaptureLink?
@@ -146,7 +152,7 @@ internal interface PipelineController {
      * speech decide whether the take can run ([BindOutcome.result]); polish is a limb, so its refusal is a
      * separate fact the owner records and the take goes on to the deterministic text (#234).
      */
-    fun bind(listener: Listener, engine: SpeechEngine): BindOutcome
+    fun bind(listener: Listener, engine: SpeechEngine, memorySaver: Boolean = false): BindOutcome
 
     /** Unbinds whatever is bound and clears the links. Idempotent. */
     fun unbind()
@@ -160,7 +166,7 @@ internal interface PipelineController {
     /** `stopService` on the capture service, for the paths that stop it rather than let it hold the earbuds. */
     fun stopAudioService()
 
-    enum class BindResult { BOUND, AUDIO_BIND_FAILED, ASR_BIND_FAILED }
+    enum class BindResult { BOUND, DEFERRED, AUDIO_BIND_FAILED, ASR_BIND_FAILED }
 
     /** What [bind] reports: whether the heart's two services bound, and separately whether polish did. */
     data class BindOutcome(val result: BindResult, val polishBound: Boolean)

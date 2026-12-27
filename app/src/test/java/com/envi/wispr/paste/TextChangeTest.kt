@@ -6,7 +6,10 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** #589: the undo guard's span rule, with the first "John" (5..9) as the confirmed fix. */
+/**
+ * Product Outcome (#589): the undo guard's span rule (first "John" 5..9 as confirmed fix), clear-to-hint
+ * Send detection, delta tracking, and folded U+00A0 no-op comparison.
+ */
 class TextChangeTest {
     private fun change(before: String, after: String, from: Int, added: Int, removed: Int) =
         checkNotNull(TextChange.fromEvent(before, after, from, added, removed))

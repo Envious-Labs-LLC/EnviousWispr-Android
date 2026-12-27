@@ -1,5 +1,7 @@
 package com.envi.wispr.vocabulary
 
+import com.envi.wispr.cleanup.CleanupReferenceTables
+import java.util.Locale
 import kotlin.math.abs
 
 /**
@@ -24,21 +26,20 @@ internal object StructuredTermRestorer {
         "a", "at", "on", "of", "we", "you", "it",
     )
     private val reservedTriggerWords = setOf("emoji", "emoticon")
-    private val knownDomainSuffixes = setOf(
+    private val knownDomainSuffixes = CleanupReferenceTables.countryCodeTLDs + setOf(
         "com", "org", "net", "edu", "gov", "mil", "int", "info", "biz", "name",
         "pro", "coop", "museum", "aero", "jobs", "mobi", "travel", "tel", "asia", "cat", "xxx",
         "io", "co", "dev", "app", "xyz", "me", "tv", "cc", "ai", "tech",
         "online", "site", "store", "shop", "cloud", "live", "life", "world", "media", "news",
         "agency", "studio", "design", "digital", "email", "expert", "guide", "help",
         "network", "software", "systems", "tools", "works", "so", "academy",
-        "us", "uk", "ca", "au", "de", "fr", "jp", "cn", "in", "br", "ru", "es",
-        "it", "nl", "se", "no", "dk", "fi", "pl", "ch", "at", "be", "pt", "gr",
-        "ie", "nz", "sg", "hk", "tw", "kr", "mx", "ar", "za", "il", "ae", "sa",
-        "tr", "id", "my", "th", "ph", "vn", "eu", "uy", "cl", "pe", "ec", "ve", "cr",
+        "us", "ca", "au", "jp", "cn", "in", "br", "it", "no", "at", "be", "tr",
+        "nz", "sg", "hk", "tw", "kr", "mx", "ar", "za", "il", "ae", "sa",
+        "id", "my", "th", "ph", "vn", "uy", "cl", "pe", "ec", "ve", "cr",
     )
 
     private data class Surface(val value: String, val term: CustomTerm) {
-        val key = value.lowercase()
+        val key = value.lowercase(Locale.ROOT)
         val tokenCount = value.split(" ").size
         val joined = value.replace(" ", "")
     }
@@ -141,7 +142,7 @@ internal object StructuredTermRestorer {
         }
 
         private fun addJoined(surface: Surface, replaceOwner: Boolean) {
-            val key = surface.joined.lowercase()
+            val key = surface.joined.lowercase(Locale.ROOT)
             if (key.length < 3) return
             if (replaceOwner) exactJoined[key] = mutableListOf(surface)
             else exactJoined.getOrPut(key) { mutableListOf() }.add(surface)
@@ -161,10 +162,10 @@ internal object StructuredTermRestorer {
                 for (count in minOf(3, tokens.size - start) downTo 1) {
                     val window = tokens.subList(start, start + count)
                     if (!isWhitespaceSeparated(current, window)) continue
-                    if (window.any { it.value.lowercase() in reservedTriggerWords }) continue
+                    if (window.any { it.value.lowercase(Locale.ROOT) in reservedTriggerWords }) continue
                     val raw = current.substring(window.first().range.first, window.last().range.last + 1)
                     val joined = window.joinToString("") { it.value }
-                    val owner = exactOwner(exactJoined[joined.lowercase()].orEmpty(), joined) ?: continue
+                    val owner = exactOwner(exactJoined[joined.lowercase(Locale.ROOT)].orEmpty(), joined) ?: continue
                     val canonicalJoined = owner.term.spelling.replace(" ", "")
                     // Pass 0 owns the key but deliberately declines an already-correct
                     // canonical, allowing the ordinary alias passes to decide it.
@@ -200,10 +201,10 @@ internal object StructuredTermRestorer {
                 for (count in minOf(maxMultiSpan, tokens.size - start) downTo 2) {
                     val window = tokens.subList(start, start + count)
                     if (!isWhitespaceSeparated(current, window)) continue
-                    if (window.any { it.value.lowercase() in reservedTriggerWords }) continue
+                    if (window.any { it.value.lowercase(Locale.ROOT) in reservedTriggerWords }) continue
                     val raw = window.joinToString(" ") { it.value }
                     val domain = splitDomainSuffix(window.last().value)
-                    if (domain?.bare?.lowercase() in reservedTriggerWords) continue
+                    if (domain?.bare?.lowercase(Locale.ROOT) in reservedTriggerWords) continue
                     val peeled = domain?.let { split ->
                         window.dropLast(1).joinToString(" ", postfix = " ") { it.value } + split.bare
                     }
@@ -216,8 +217,8 @@ internal object StructuredTermRestorer {
                             multiWord = true,
                         )
                     } else {
-                        val rawOwner = exactOwner(exactMulti[raw.lowercase()].orEmpty(), raw)
-                        val peeledOwner = peeled?.let { exactOwner(exactMulti[it.lowercase()].orEmpty(), it) }
+                        val rawOwner = exactOwner(exactMulti[raw.lowercase(Locale.ROOT)].orEmpty(), raw)
+                        val peeledOwner = peeled?.let { exactOwner(exactMulti[it.lowercase(Locale.ROOT)].orEmpty(), it) }
                         rawOwner?.let { FuzzyChoice.Candidate(ChosenSurface(ScoredSurface(it, 1.0), false)) }
                             ?: peeledOwner?.let { FuzzyChoice.Candidate(ChosenSurface(ScoredSurface(it, 1.0), true)) }
                             ?: FuzzyChoice.None
@@ -256,11 +257,11 @@ internal object StructuredTermRestorer {
             var current = text
             tokenRegex.findAll(current).toList().asReversed().forEach { token ->
                 val raw = token.value
-                if (raw.lowercase() in reservedTriggerWords) return@forEach
+                if (raw.lowercase(Locale.ROOT) in reservedTriggerWords) return@forEach
                 val domain = splitDomainSuffix(raw)
-                if (domain?.bare?.lowercase() in reservedTriggerWords) return@forEach
-                val rawOwner = exactOwner(exactSingle[raw.lowercase()].orEmpty(), raw)
-                val peeledOwner = domain?.let { exactOwner(exactSingle[it.bare.lowercase()].orEmpty(), it.bare) }
+                if (domain?.bare?.lowercase(Locale.ROOT) in reservedTriggerWords) return@forEach
+                val rawOwner = exactOwner(exactSingle[raw.lowercase(Locale.ROOT)].orEmpty(), raw)
+                val peeledOwner = domain?.let { exactOwner(exactSingle[it.bare.lowercase(Locale.ROOT)].orEmpty(), it.bare) }
                 val owner = rawOwner ?: peeledOwner ?: return@forEach
                 val replacement = place(
                     raw,
@@ -284,9 +285,9 @@ internal object StructuredTermRestorer {
             tokenRegex.findAll(current).toList().asReversed().forEach { token ->
                 val raw = token.value
                 if (raw.length < 3) return@forEach
-                if (raw.lowercase() in reservedTriggerWords) return@forEach
+                if (raw.lowercase(Locale.ROOT) in reservedTriggerWords) return@forEach
                 val domain = splitDomainSuffix(raw)
-                if (domain?.bare?.lowercase() in reservedTriggerWords) return@forEach
+                if (domain?.bare?.lowercase(Locale.ROOT) in reservedTriggerWords) return@forEach
                 val outcome = chooseSingleFuzzy(raw, domain?.bare, domain != null)
                 if (outcome is FuzzyChoice.None) return@forEach
                 val replacement = when (outcome) {
@@ -367,7 +368,7 @@ internal object StructuredTermRestorer {
             domainOnly: Boolean,
             multiWord: Boolean,
         ): FuzzyOutcome {
-            val normalized = raw.lowercase()
+            val normalized = raw.lowercase(Locale.ROOT)
             var best: ScoredSurface? = null
             var second: ScoredSurface? = null
             candidates.forEach { candidate ->
@@ -510,7 +511,7 @@ internal object StructuredTermRestorer {
         if (trimmed.last() != '.') return true
         val word = trimmed.dropLast(1).takeLastWhile { it.isLetter() }
         if (word.length == 1 && word[0].isUpperCase()) return false
-        return word.lowercase() !in titles
+        return word.lowercase(Locale.ROOT) !in titles
     }
 
     private sealed interface Aligned {
@@ -585,7 +586,7 @@ internal object StructuredTermRestorer {
      * by letter ("İ" is a capital "i"); distinct lowercase letters ("ı" and "i") are never a case difference.
      */
     private fun hasSameLetters(heard: String, entry: String): Boolean {
-        if (heard.lowercase() == entry) return true
+        if (heard.lowercase(Locale.ROOT) == entry) return true
         val spoken = heard.codePoints().toArray()
         val wanted = entry.codePoints().toArray()
         return spoken.size == wanted.size && spoken.indices.all { Character.toLowerCase(spoken[it]) == wanted[it] }
@@ -593,7 +594,7 @@ internal object StructuredTermRestorer {
 
     /** Case-only when the words pair up in order with identical separators and each has [hasSameLetters]. */
     private fun isCaseOnly(spoken: IntArray, heardWords: List<IntRange>, wanted: IntArray, entryWords: List<IntRange>): Boolean {
-        if (String(spoken, 0, spoken.size).lowercase() == String(wanted, 0, wanted.size)) return true
+        if (String(spoken, 0, spoken.size).lowercase(Locale.ROOT) == String(wanted, 0, wanted.size)) return true
         if (heardWords.size != entryWords.size) return false
         fun gaps(codePoints: IntArray, words: List<IntRange>): List<String> {
             val bounds = listOf(-1) + words.flatMap { listOf(it.first, it.last) } + listOf(codePoints.size)
@@ -625,8 +626,8 @@ internal object StructuredTermRestorer {
     fun restore(text: String, terms: List<CustomTerm>): String = compile(terms).restore(text)
 
     fun score(candidate: String, target: String): Double {
-        val left = candidate.lowercase()
-        val right = target.lowercase()
+        val left = candidate.lowercase(Locale.ROOT)
+        val right = target.lowercase(Locale.ROOT)
         return levenshteinSimilarity(left, right) * 0.40 +
             bigramDice(left, right) * 0.40 +
             soundexScore(left, right) * 0.20
@@ -675,7 +676,7 @@ internal object StructuredTermRestorer {
     private fun soundexScore(left: String, right: String): Double = if (soundex(left) == soundex(right)) 1.0 else 0.0
 
     internal fun soundex(value: String): String {
-        val lower = value.lowercase()
+        val lower = value.lowercase(Locale.ROOT)
         val first = lower.firstOrNull() ?: return "0000"
         fun digit(character: Char): Char? = when (character) {
             in "bfpv" -> '1'
@@ -706,14 +707,14 @@ internal object StructuredTermRestorer {
         if (labels.any(String::isEmpty)) return null
         val last = labels.last()
         val plausible = last.all(Char::isLetter) ||
-            (last.lowercase().startsWith("xn--") && last.drop(4).isNotEmpty() && last.drop(4).all { it.isLetterOrDigit() || it == '-' })
+            (last.lowercase(Locale.ROOT).startsWith("xn--") && last.drop(4).isNotEmpty() && last.drop(4).all { it.isLetterOrDigit() || it == '-' })
         if (!plausible || labels.any { label -> label.any { !it.isLetterOrDigit() && it != '-' } }) return null
         return DomainSplit(value.substring(0, dot), value.substring(dot))
     }
 
     private fun isDomainShaped(value: String): Boolean {
         val split = splitDomainSuffix(value) ?: return false
-        val last = split.suffix.substringAfterLast('.').lowercase()
+        val last = split.suffix.substringAfterLast('.').lowercase(Locale.ROOT)
         return last.startsWith("xn--") || last.any { it.code > 127 } || last in knownDomainSuffixes
     }
 }

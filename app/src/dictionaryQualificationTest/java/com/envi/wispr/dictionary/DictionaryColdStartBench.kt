@@ -24,7 +24,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * #574 Phase A step A2: cold-start timing of the later-use check through the real bound worker.
+ * Harness Contract (#574 Phase A step A2): opt-in cold-start timing bench of the later-use check through the real bound worker.
  * Each trial kills the :dictionary process first (process restart condition), then replays a take on the clock:
  * take start -> (take length) -> Stop -> (Stop-to-prepared-text) -> the shipped checkDictionaryUse with its 800 ms
  * deadline. Arms, interleaved ABCD/DCBA on one device:

@@ -8,18 +8,22 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -28,10 +32,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.envi.wispr.models.ModelHealth
 import com.envi.wispr.models.ModelUiState
@@ -39,6 +47,7 @@ import com.envi.wispr.polish.LocalPolishModel
 import com.envi.wispr.polish.S1ControlSettings
 import com.envi.wispr.providers.PolishMode
 import com.envi.wispr.providers.Provider
+import com.envi.wispr.providers.disclosure
 import com.envi.wispr.ui.theme.brandCardBorder
 
 /** Which write the tab is waiting on, so its failure lands under the rung that started it. */
@@ -80,14 +89,28 @@ internal fun PolishScreen(
     // finished and a sequence the new view model can never reach (the setup page's rule from #67).
     var target by rememberSaveable { mutableStateOf<Int?>(null) }
     var targetKindName by rememberSaveable { mutableStateOf<String?>(null) }
+    // Pending provider reactivation confirmation: saveable so rotation keeps the disclosure dialog open,
+    // declared ABOVE the loading gate so process death clears any stale restored prompt.
+    var pendingCloudActivationName by rememberSaveable { mutableStateOf<String?>(null) }
     if (settings.loading) {
-        LaunchedEffect(target) { if (target != null) { target = null; targetKindName = null } }
+        LaunchedEffect(target, pendingCloudActivationName) {
+            if (target != null) { target = null; targetKindName = null }
+            if (pendingCloudActivationName != null) pendingCloudActivationName = null
+        }
         ScreenContainer(subtitle = "Clean up and rewrite your dictation with AI.") {
             Text("Checking polish settings", style = MaterialTheme.typography.bodyMedium)
         }
         return
     }
     val targetKind = targetKindName?.let { name -> WriteKind.entries.firstOrNull { it.name == name } }
+    val pendingCloudProvider = pendingCloudActivationName
+        ?.let { name -> Provider.entries.firstOrNull { it.name == name } }
+        ?.takeIf { pending -> PolishLadder.canConfirmCloudReactivation(pending, settings) }
+    LaunchedEffect(pendingCloudActivationName, pendingCloudProvider) {
+        if (pendingCloudActivationName != null && pendingCloudProvider == null) {
+            pendingCloudActivationName = null
+        }
+    }
     // Navigation state, saveable: none of it can assert a fact the key draft alone supported.
     var cloudSetup by rememberSaveable { mutableStateOf(false) }
     var browsedName by rememberSaveable { mutableStateOf<String?>(null) }
@@ -146,22 +169,23 @@ internal fun PolishScreen(
 
     ScreenContainer(subtitle = "Clean up and rewrite your dictation with AI.") {
         RungHeader("1 · WHERE POLISH RUNS")
-        Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+        ChoiceTileGroup(labels = listOf("Off", "This phone", "Cloud")) {
             RungOneButton(
                 label = "Off", selected = rungOne == RungOne.OFF, enabled = !saving,
-                onClick = { cloudSetup = false; start(WriteKind.MODE) { onSetMode(PolishMode.OFF) } },
+                onClick = { pendingCloudActivationName = null; cloudSetup = false; start(WriteKind.MODE) { onSetMode(PolishMode.OFF) } },
                 modifier = Modifier.weight(1f),
             ) { OffGlyph(it) }
             RungOneButton(
                 label = "This phone", selected = rungOne == RungOne.THIS_PHONE, enabled = !saving,
-                onClick = { cloudSetup = false; start(WriteKind.MODE) { onSetMode(PolishMode.OFFLINE_S1) } },
+                onClick = { pendingCloudActivationName = null; cloudSetup = false; start(WriteKind.MODE) { onSetMode(PolishMode.OFFLINE_S1) } },
                 modifier = Modifier.weight(1f),
             ) { PhoneGlyph(it) }
             RungOneButton(
                 label = "Cloud", selected = rungOne == RungOne.CLOUD, enabled = !saving,
                 onClick = {
                     when (PolishLadder.cloudTap(settings)) {
-                        CloudTap.ACTIVATE -> start(WriteKind.MODE) { onSetMode(PolishMode.PROVIDER) }
+                        CloudTap.ALREADY_ACTIVE -> Unit
+                        CloudTap.CONFIRM_REACTIVATION -> pendingCloudActivationName = settings.provider.name
                         CloudTap.SETUP -> cloudSetup = true
                     }
                 },
@@ -206,22 +230,28 @@ internal fun PolishScreen(
                             val selectedRuntime = com.envi.wispr.polish.S1RuntimeKind.runtimeKindFor(selectedLocalModel)
                             val selectedContextId = com.envi.wispr.processing.ProcessingEnvironment.s1ContextId(selectedLocalModel.descriptor(), selectedRuntime)
                             val selectedImplemented = com.envi.wispr.processing.ProcessingEnvironment.implementedBackends(selectedRuntime, selectedLocalModel)
+                            val selectedQualification = settings.s1Qualification.takeIf { it.contextId == selectedContextId }
                             ProcessingPreferenceCard(
                                 model = "S1-mini", preference = settings.s1Processing,
                                 modelReady = s1State.health == com.envi.wispr.models.ModelHealth.READY,
                                 implemented = selectedImplemented,
-                                qualified = settings.s1Qualification.takeIf { it.contextId == selectedContextId }?.backends ?: emptySet(),
+                                qualified = selectedQualification?.backends ?: emptySet(),
                                 checks = settings.processingChecks, enabled = !saving,
                                 error = settings.processingReadError ?: writeError?.takeIf { errorKind == WriteKind.S1_PROCESSING },
                                 onSave = { next -> start(WriteKind.S1_PROCESSING) { onSetProcessing(next) } },
                                 onCheck = onCheckProcessing, latestResult = latestPolishResult,
                                 onRetry = if (s1State.health == com.envi.wispr.models.ModelHealth.READY &&
-                                    (settings.s1Processing.automatic || settings.s1Qualification.contextId == selectedContextId &&
-                                        (settings.s1Qualification.backends + settings.s1Qualification.failedAtRevision.keys).any { it in selectedImplemented })) {
+                                    (settings.s1Processing.automatic || selectedQualification != null &&
+                                        (selectedQualification.backends + selectedQualification.failedAtRevision.keys).any { it in selectedImplemented })) {
                                     { next -> start(WriteKind.S1_PROCESSING) { onSetProcessing(next) } }
                                 } else null,
                                 onCloseChecks = onCancelProcessingChecks,
                                 inline = true,
+                                qualification = settings.s1Qualification,
+                                contextId = selectedContextId,
+                                latestObservation = settings.latestProcessingResult,
+                                runtimeNote = if (selectedRuntime == com.envi.wispr.polish.S1RuntimeKind.PORTABLE_CPU) com.envi.wispr.polish.S1RuntimeKind.reason else null,
+                                modelId = selectedLocalModel.wire,
                             )
                         }
                         LocalPolishModel.EG1_MICRO -> Eg1Strengths()
@@ -255,20 +285,77 @@ internal fun PolishScreen(
             }
         }
     }
+
+    if (pendingCloudProvider != null) {
+        CloudReactivationDialog(
+            provider = pendingCloudProvider,
+            endpointLine = PolishLadder.cloudReactivationEndpointLine(pendingCloudProvider, settings.endpoint),
+            confirmEnabled = !saving,
+            onDismiss = { pendingCloudActivationName = null },
+            onConfirm = {
+                if (!saving && PolishLadder.canConfirmCloudReactivation(pendingCloudProvider, settings)) {
+                    pendingCloudActivationName = null
+                    cloudSetup = false
+                    start(WriteKind.MODE) { onSetMode(PolishMode.PROVIDER) }
+                }
+            },
+        )
+    }
 }
 
 @Composable
-internal fun RungHeader(text: String, error: Boolean = false) {
+private fun CloudReactivationDialog(
+    provider: Provider,
+    endpointLine: String?,
+    confirmEnabled: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(PolishLadder.CLOUD_REACTIVATION_TITLE) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(provider.disclosure().summary, style = MaterialTheme.typography.bodyMedium)
+                if (endpointLine != null) {
+                    Text(
+                        endpointLine,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(PolishLadder.CLOUD_REACTIVATION_DISMISS) }
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm, enabled = confirmEnabled) { Text(PolishLadder.CLOUD_REACTIVATION_CONFIRM) }
+        },
+    )
+}
+
+@Composable
+internal fun RungHeader(text: String, error: Boolean = false, modifier: Modifier = Modifier) {
     Text(
         text,
         style = MaterialTheme.typography.labelSmall,
         color = if (error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+        modifier = modifier.semantics { heading() },
     )
 }
 
 @Composable
 internal fun ErrorLine(text: String) {
-    Text(text, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+    Text(
+        text,
+        color = MaterialTheme.colorScheme.error,
+        style = MaterialTheme.typography.bodySmall,
+        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+    )
 }
 
 @Composable
@@ -281,7 +368,7 @@ private fun QuietCard(text: String) {
     }
 }
 
-/** One of the three equal rung-1 buttons: a fixed height so a two-line label cannot make one taller. */
+/** One of the three rung-1 mode buttons, sized with at least 72 dp height so larger text scales cleanly. */
 @Composable
 private fun RungOneButton(
     label: String,
@@ -291,16 +378,31 @@ private fun RungOneButton(
     modifier: Modifier = Modifier,
     glyph: @Composable (Color) -> Unit,
 ) {
+    val stacked = LocalChoiceTilesStacked.current
     val fg = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
     Surface(
-        modifier = modifier.height(72.dp).selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick),
+        modifier = modifier
+            .heightIn(min = 72.dp)
+            .let { if (stacked) it else it.fillMaxHeight() }
+            .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick),
         shape = RoundedCornerShape(14.dp),
         color = if (selected) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surfaceVariant,
         border = brandCardBorder(selected = selected),
     ) {
-        Column(Modifier.padding(horizontal = 10.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            glyph(fg)
-            Text(label, style = MaterialTheme.typography.labelLarge, color = fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (stacked) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                glyph(fg)
+                Text(label, style = MaterialTheme.typography.labelLarge, color = fg)
+            }
+        } else {
+            Column(Modifier.padding(horizontal = 10.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                glyph(fg)
+                Text(label, style = MaterialTheme.typography.labelLarge, color = fg)
+            }
         }
     }
 }

@@ -3,6 +3,7 @@ package com.envi.wispr.ui
 import com.envi.wispr.providers.DiscoveredModel
 import com.envi.wispr.providers.ModelAccess
 import com.envi.wispr.providers.Provider
+import java.util.Locale
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -137,12 +138,12 @@ class ModelListPresentationTest {
     }
 
     /**
-     * Product Outcome. Hiding rows makes them unreachable unless the search offers the typed id, and the
-     * rows hidden are exactly the ones a power user is most likely to know by name (#104).
+     * Product Outcome. Hiding rows makes them unreachable unless the search offers an unknown typed id,
+     * while an explicitly probe-refused UNAVAILABLE model is never offered as a selectable bypass row.
      */
     @Test fun aSearchThatMatchesNothingStillLetsYouTypeAModelId() {
-        val typed = ModelListPresentation.present(Provider.OPENAI, models, "gpt-5.6-sol", "")
-        assertEquals(listOf("gpt-5.6-sol"), typed.map { it.id })
+        val typed = ModelListPresentation.present(Provider.OPENAI, models, "gpt-5.9-custom", "")
+        assertEquals(listOf("gpt-5.9-custom"), typed.map { it.id })
         assertTrue(typed.single().typed)
         assertTrue(typed.single().selectable)
 
@@ -152,6 +153,39 @@ class ModelListPresentationTest {
 
         // Rubbish is not offered as a model id.
         assertTrue(ModelListPresentation.present(Provider.OPENAI, models, "  ", "").none { it.typed })
+    }
+
+    /**
+     * Product Outcome (polish-feedback-ux P1-3): typing the exact id of a model that probing explicitly
+     * marked UNAVAILABLE must not synthesize a selectable typed row that bypasses the lock.
+     */
+    @Test fun searchingExactNameOfProbeRefusedUnavailableModelDoesNotOfferSelectableTypedRow() {
+        val list = listOf(
+            DiscoveredModel("gemini-3.5-transcribe", "Gemini 3.5 Transcribe", ModelAccess.UNAVAILABLE, false),
+            DiscoveredModel("gemini-2.5-flash", "Gemini 2.5 Flash", ModelAccess.AVAILABLE, true),
+        )
+        assertEquals(
+            emptyList<ModelRow>(),
+            ModelListPresentation.present(Provider.GEMINI, list, "gemini-3.5-transcribe", ""),
+        )
+        val previous = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale.forLanguageTag("tr-TR"))
+            assertEquals(
+                emptyList<ModelRow>(),
+                ModelListPresentation.present(Provider.GEMINI, list, "GEMINI-3.5-TRANSCRIBE", ""),
+            )
+        } finally {
+            Locale.setDefault(previous)
+        }
+
+        // Control: an unknown custom id is still offered as a selectable typed row, while non-ASCII/space ids are refused.
+        val unknown = ModelListPresentation.present(Provider.OPENAI, models, "gpt-5.9-custom", "")
+        assertEquals(listOf("gpt-5.9-custom"), unknown.map { it.id })
+        assertTrue(unknown.single().typed)
+        assertTrue(unknown.single().selectable)
+        assertEquals(emptyList<ModelRow>(), ModelListPresentation.present(Provider.OPENAI, models, "gpt-5\u200Bcustom", ""))
+        assertEquals(emptyList<ModelRow>(), ModelListPresentation.present(Provider.OPENAI, models, "gpt 5 custom", ""))
     }
 
     /** The provider's own date beats the table, because a date we typed cannot be fresher than theirs. */

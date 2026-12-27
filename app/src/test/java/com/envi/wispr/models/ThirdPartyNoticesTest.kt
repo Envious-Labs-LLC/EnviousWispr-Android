@@ -82,11 +82,7 @@ class ThirdPartyNoticesTest {
         // The failing shape is not an absent revision, it is a SECOND one left behind beside the right
         // one. Anything shaped like a full commit hash has to be a revision something still pins.
         val known = ModelManifest.all.map { it.pinnedRevision }.toSet() + SUBMODULE_LLAMA_CPP + SUBMODULE_MNN + WORD_LIST_SOURCE
-        // PART 3B reproduces each Rust crate's own licence files verbatim; links inside them are not our pins.
-        val root = rootFile.readText().let { text ->
-            val crates = text.indexOf("PART 3B")
-            if (crates < 0) text else text.substring(0, crates) + text.substring(text.indexOf("PART 4 - FULL LICENCE TEXTS", crates))
-        }
+        val root = rootOwnSections()
         listOf("the shipped notices" to shipped, "the root notices" to root)
             .forEach { (label, text) ->
                 val named = Regex("[0-9a-f]{40}").findAll(text).map { it.value }.toSet()
@@ -120,11 +116,7 @@ class ThirdPartyNoticesTest {
         assertTrue("the committed copy of llama.cpp's licence must exist", committed.isFile())
         val declared = committed.readLines().first { it.isNotBlank() }.trim()
 
-        // PART 3B reproduces each Rust crate's own licence files verbatim; links inside them are not our pins.
-        val root = rootFile.readText().let { text ->
-            val crates = text.indexOf("PART 3B")
-            if (crates < 0) text else text.substring(0, crates) + text.substring(text.indexOf("PART 4 - FULL LICENCE TEXTS", crates))
-        }
+        val root = rootOwnSections()
         listOf("the shipped notices" to shipped, "the root notices" to root)
             .forEach { (label, text) ->
                 val entries = text.split("\n\n")
@@ -165,6 +157,29 @@ class ThirdPartyNoticesTest {
             submodule.readText(),
             File("../scripts/license-texts/MIT-llama.cpp.txt").readText(),
         )
+    }
+
+    @Test
+    fun theShippedNoticesNameLibphonenumberAndPhoneNumberKitWithTheirLicences() {
+        val libphonenumber = shipped.split("\n\n").single { block ->
+            block.lineSequence().firstOrNull()?.trim() == "Google libphonenumber"
+        }
+        assertTrue("in-app notices must pin Google libphonenumber v9.0.40", libphonenumber.contains("Version: v9.0.40"))
+        assertTrue("in-app notices must declare Apache License 2.0 for Google libphonenumber", libphonenumber.contains("License: Apache License 2.0"))
+        assertTrue("in-app notices must keep The Libphonenumber Authors copyright", libphonenumber.contains("Copyright (C) 2009 The Libphonenumber Authors"))
+
+        val phoneNumberKit = shipped.split("\n\n").single { block ->
+            block.lineSequence().firstOrNull()?.trim() == "PhoneNumberKit"
+        }
+        assertTrue("in-app notices must pin PhoneNumberKit 5.0.11", phoneNumberKit.contains("Version: 5.0.11"))
+        assertTrue("in-app notices must declare MIT License for PhoneNumberKit", phoneNumberKit.contains("License: MIT License"))
+
+        val mitSection = shipped.substringAfter("========================================================================\nPhoneNumberKit\n========================================================================")
+            .substringBefore("========================================================================\nWord lists for 12 languages")
+        assertTrue("in-app notices must reproduce PhoneNumberKit MIT header", mitSection.contains("The MIT License (MIT)"))
+        assertTrue("in-app notices must reproduce Roy Marmelstein copyright", mitSection.contains("Copyright (c) 2018 Roy Marmelstein"))
+        assertTrue("in-app notices must reproduce Bruno Guidolim copyright", mitSection.contains("Copyright (c) 2026 Bruno Guidolim and contributors"))
+        assertTrue("in-app notices must reproduce MIT permission text", mitSection.contains("Permission is hereby granted, free of charge"))
     }
 
     // ---- The notices at the repository root ----
@@ -208,6 +223,8 @@ class ThirdPartyNoticesTest {
 
         val listed = mavenRows()
         assertTrue("the root notices must list dependencies", listed.isNotEmpty())
+        val apkNotices = File("src/main/assets/THIRD_PARTY_NOTICES_DEPS.txt").readText()
+        assertEquals("in-APK PART 2 must match root PART 2 dependencies", listed, mavenRows(apkNotices))
         val missing = declared.filterNot { listed.containsKey(it) }
         assertTrue(
             "these dependencies are not in the root notices; rerun scripts/generate-notices.py: $missing",
@@ -241,9 +258,14 @@ class ThirdPartyNoticesTest {
         // These ship inside the APK without a Maven coordinate, so nothing in the dependency listing can
         // account for them and only a named entry can. ONNX Runtime has been a Maven dependency since #374.
         val text = rootFile.readText()
-        listOf("onnx-asr audio front end", "llama.cpp", "MNN").forEach { component ->
+        listOf("onnx-asr audio front end", "llama.cpp", "MNN", "Google libphonenumber").forEach { component ->
             assertTrue("the root notices must name $component", text.contains(component))
         }
+        val libphonenumberBlock = text.split("\n\n").single { block ->
+            block.lineSequence().any { it.trim() == "Google libphonenumber" }
+        }
+        assertTrue("Google libphonenumber must pin v9.0.40", libphonenumberBlock.contains("Version: v9.0.40"))
+        assertTrue("Google libphonenumber must declare Apache License 2.0", libphonenumberBlock.contains("License: Apache License 2.0"))
         assertTrue(
             "the root notices must pin llama.cpp at the commit this checkout builds",
             text.contains(SUBMODULE_LLAMA_CPP),
@@ -259,11 +281,10 @@ class ThirdPartyNoticesTest {
      * rest fall out is how a row with a missing licence column escapes every check that follows: the
      * malformed row is exactly the one worth looking at, and a filter makes it invisible.
      */
-    private fun mavenRows(): Map<String, Pair<String, String>> {
-        val text = rootFile.readText()
+    private fun mavenRows(text: String = rootFile.readText()): Map<String, Pair<String, String>> {
         val start = text.indexOf("PART 2 -")
         assertTrue("the root notices must have a dependency listing", start >= 0)
-        val after = listOf("PART 3 -", "PART 4 -").mapNotNull { heading ->
+        val after = listOf("PART 3 -", "PART 3B", "PART 4 -").mapNotNull { heading ->
             text.indexOf(heading, start).takeIf { it > start }
         }.minOrNull() ?: text.length
         val section = text.substring(start, after)
@@ -280,6 +301,19 @@ class ThirdPartyNoticesTest {
                 assertTrue("$module is listed twice, as '$previous' and again", previous == null)
             }
         return rows
+    }
+
+    /**
+     * Root notices excluding PART 3B (Rust crates) and PART 5 (verbatim embedded JAR/AAR notices and upstream model
+     * links), which reproduce external texts verbatim and carry external commit URLs rather than app pins.
+     */
+    private fun rootOwnSections(): String {
+        val text = rootFile.readText()
+        val withoutPart3B = text.indexOf("PART 3B").let { crates ->
+            if (crates < 0) text else text.substring(0, crates) + text.substring(text.indexOf("PART 4 - FULL LICENCE TEXTS", crates))
+        }
+        val part5 = withoutPart3B.indexOf("PART 5 - EMBEDDED")
+        return if (part5 < 0) withoutPart3B else withoutPart3B.substring(0, part5)
     }
 
     private companion object {

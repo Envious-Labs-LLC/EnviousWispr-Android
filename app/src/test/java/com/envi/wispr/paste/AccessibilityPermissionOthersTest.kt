@@ -4,6 +4,10 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+/**
+ * Product Outcome: detects other enabled accessibility services (failing closed on malformed entries)
+ * so shared-accessibility gating suppresses the rating card.
+ */
 class AccessibilityPermissionOthersTest {
     private val own = "com.envi.wispr"
     private val ours = "com.envi.wispr/com.envi.wispr.paste.PasteAccessibilityService"

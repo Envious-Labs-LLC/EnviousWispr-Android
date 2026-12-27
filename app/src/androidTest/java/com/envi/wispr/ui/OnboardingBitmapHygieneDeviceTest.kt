@@ -24,9 +24,15 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -41,6 +47,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.envi.wispr.asr.SpeechEngine
 import com.envi.wispr.paste.AutoPasteAvailability
 import com.envi.wispr.paste.BubbleLook
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -425,16 +432,21 @@ class OnboardingBitmapHygieneDeviceTest {
     }
     // Readiness + auto-paste frame emitted through collectAsStateWithLifecycle() matching SettingsActivity.
     private data class ReadinessFrame(val readiness: AppReadiness, val autoPaste: AutoPasteAvailability)
+
+    private fun readyOnboardingModels(microphoneGranted: Boolean = false): AppReadiness = AppReadiness(
+        speechModelReady = true,
+        speechEnginesReady = setOf(SpeechEngine.PARAKEET),
+        polishModelReady = true,
+        onboardingPolishModelReady = true,
+        modelsChecked = true,
+        microphoneGranted = microphoneGranted,
+    )
+
     @Test
     fun demoIconsAreClearedAndGarbageCollectibleWhileActivityIsStoppedBeforeRestart() = withLauncherIconFixture {
         val stageStep = mutableStateOf(OnboardingStage.PERMISSIONS.ordinal)
         val showBaselineOnly = mutableStateOf(true)
-        val baseReadiness = AppReadiness(
-            speechModelReady = true,
-            polishModelReady = true,
-            onboardingPolishModelReady = true,
-            microphoneGranted = false,
-        )
+        val baseReadiness = readyOnboardingModels(microphoneGranted = false)
         val stateFlow = MutableStateFlow(ReadinessFrame(baseReadiness, AutoPasteAvailability.LIVE))
         var backgroundColor = Color.Unspecified
         compose.setContent {
@@ -478,7 +490,7 @@ class OnboardingBitmapHygieneDeviceTest {
 
         // 1a. Unready PERMISSIONS (!microphoneGranted, autoPaste = LIVE): zero icon loads requested.
         compose.onNodeWithContentDescription("Grant Microphone").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("Enable Microphone and Accessibility to continue.").assertExists()
+        compose.onNodeWithText("Allow Microphone to continue.").assertExists()
         compose.onNodeWithText("See how it works").assertIsNotEnabled()
         compose.runOnIdle {
             assertEquals("Unready PERMISSIONS (!mic) must request 0 icon loads", 0, model.demoIconLoadRequests)
@@ -491,7 +503,7 @@ class OnboardingBitmapHygieneDeviceTest {
             stateFlow.value = ReadinessFrame(baseReadiness.copy(microphoneGranted = true), AutoPasteAvailability.NOT_PERMITTED)
         }
         compose.onNodeWithContentDescription("Grant Accessibility").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("Enable Microphone and Accessibility to continue.").assertExists()
+        compose.onNodeWithText("Allow Accessibility to continue.").assertExists()
         compose.onNodeWithText("See how it works").assertIsNotEnabled()
         compose.runOnIdle {
             assertEquals("Unready PERMISSIONS (!autoPaste) must request 0 icon loads", 0, model.demoIconLoadRequests)
@@ -549,7 +561,7 @@ class OnboardingBitmapHygieneDeviceTest {
             stateFlow.value = stateFlow.value.copy(autoPaste = AutoPasteAvailability.SWITCHED_OFF_UNEXPECTEDLY)
         }
         compose.onNodeWithContentDescription("Grant Accessibility").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("Enable Microphone and Accessibility to continue.").assertExists()
+        compose.onNodeWithText("Turn Accessibility back on to continue.").assertExists()
         compose.onNodeWithText("See how it works").assertIsNotEnabled()
         compose.runOnIdle {
             assertTrue("Foreground permission loss must clear iconWall", model.iconWall.snapshot().isEmpty())
@@ -569,7 +581,7 @@ class OnboardingBitmapHygieneDeviceTest {
         stateFlow.value = stateFlow.value.copy(autoPaste = AutoPasteAvailability.SWITCHED_OFF_UNEXPECTEDLY)
         compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
         compose.onNodeWithContentDescription("Grant Accessibility").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("Enable Microphone and Accessibility to continue.").assertExists()
+        compose.onNodeWithText("Turn Accessibility back on to continue.").assertExists()
         compose.onNodeWithText("See how it works").assertIsNotEnabled()
         compose.runOnIdle {
             assertTrue("Background permission loss must clear iconWall on RESUMED", model.iconWall.snapshot().isEmpty())
@@ -579,12 +591,7 @@ class OnboardingBitmapHygieneDeviceTest {
 
     @Test
     fun coldStartPracticeRestoreDuringServiceConnectWindowIssuesZeroDemoIconLoads() = withLauncherIconFixture {
-        val readyModelsAndMic = AppReadiness(
-            speechModelReady = true,
-            polishModelReady = true,
-            onboardingPolishModelReady = true,
-            microphoneGranted = true,
-        )
+        val readyModelsAndMic = readyOnboardingModels(microphoneGranted = true)
         val stateFlow = MutableStateFlow(ReadinessFrame(readyModelsAndMic, AutoPasteAvailability.PERMITTED_NOT_RUNNING))
         compose.setContent {
             MaterialTheme {
@@ -608,7 +615,7 @@ class OnboardingBitmapHygieneDeviceTest {
 
         val model = ViewModelProvider(compose.activity)[OnboardingViewModel::class.java]
         compose.onNodeWithText("Access is on. Waiting for the service to connect.").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithContentDescription("Grant Accessibility").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithContentDescription("Reconnect Accessibility").performScrollTo().assertIsDisplayed()
         compose.runOnIdle {
             assertEquals("Cold-start PERMITTED_NOT_RUNNING clamp must issue 0 icon loads", 0, model.demoIconLoadRequests)
             assertTrue(model.iconWall.snapshot().isEmpty())
@@ -1027,8 +1034,15 @@ class OnboardingBitmapHygieneDeviceTest {
         assertPosterCanvasRenderedNonBackgroundPixels(surfaceColor)
 
         // Switching scenes via dot before tapping Play under Reduce Motion must stay poster-only (zero clip/TextureView).
+        // Verify dot buttons meet >= 48dp touch target bounds and decorative circle glyphs are cleared from semantics.
+        compose.onAllNodesWithText("○").assertCountEquals(0)
+        compose.onAllNodesWithText("●").assertCountEquals(0)
+        val slide1Bounds = compose.onNodeWithContentDescription("Slide 1 of 4: On your device. On your terms.").getUnclippedBoundsInRoot()
+        assertTrue("Slide 1 dot width must be >= 48dp", slide1Bounds.right - slide1Bounds.left >= 48.dp)
+        assertTrue("Slide 1 dot height must be >= 48dp", slide1Bounds.bottom - slide1Bounds.top >= 48.dp)
+
         val initialPoster = posterHolder.snapshot()
-        compose.onAllNodesWithText("○")[0].performClick()
+        compose.onNodeWithContentDescription("Slide 2 of 4: Offline. Still ready.").performClick()
         compose.waitUntil(timeoutMillis = 10_000) {
             val nextPoster = posterHolder.snapshot()
             nextPoster != null && nextPoster !== initialPoster
@@ -1556,7 +1570,7 @@ class OnboardingBitmapHygieneDeviceTest {
         val fixtureBitmap = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply {
             eraseColor(0xFF00E57A.toInt())
         }.asImageBitmap()
-        val readiness = AppReadiness(speechModelReady = true, polishModelReady = true, onboardingPolishModelReady = true)
+        val readiness = readyOnboardingModels()
         compose.mainClock.autoAdvance = false
         try {
             compose.setContent {
@@ -1789,5 +1803,51 @@ class OnboardingBitmapHygieneDeviceTest {
             reloadGateRef.getAndSet(null)?.countDown()
             boundsHoldReleaseRef.getAndSet(null)?.countDown()
         }
+    }
+
+    @Test
+    fun welcomeStoryRecreationPreservesRestoredSlideIntoWelcomeVideoHost() {
+        val restorationTester = StateRestorationTester(compose)
+        val posterHolder = ClearablePosterHolder()
+        var currentHost: WelcomeVideoHost? = null
+        val preparedResIds = mutableListOf<Int>()
+        restorationTester.setContent {
+            MaterialTheme {
+                CompositionLocalProvider(LocalReducedMotionOverride provides true) {
+                    OnboardingWelcomeStoryContent(
+                        surface = MaterialTheme.colorScheme.surface,
+                        foreground = MaterialTheme.colorScheme.onBackground,
+                        muted = MaterialTheme.colorScheme.onSurfaceVariant,
+                        accent = MaterialTheme.colorScheme.primary,
+                        posterHolder = posterHolder,
+                        prepareMedia = { _, _, videoRes, onPrepared ->
+                            preparedResIds += videoRes
+                            onPrepared()
+                        },
+                        onHost = { currentHost = it },
+                    )
+                }
+            }
+        }
+
+        compose.waitUntil(timeoutMillis = 10_000) { currentHost != null }
+        compose.onNodeWithContentDescription("Slide 2 of 4: Offline. Still ready.").performClick()
+        compose.waitForIdle()
+        assertEquals(1, currentHost!!.index)
+
+        currentHost = null
+        restorationTester.emulateSavedInstanceStateRestore()
+        compose.waitUntil(timeoutMillis = 10_000) { currentHost != null }
+        compose.waitForIdle()
+
+        assertEquals(1, currentHost!!.index)
+        compose.onNodeWithText("Offline. Still ready.").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Slide 2 of 4: Offline. Still ready.")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Selected, true))
+
+        compose.onNodeWithText("Play").performClick()
+        compose.waitForIdle()
+        assertEquals(1, currentHost!!.index)
+        assertEquals(listOf(com.envi.wispr.R.raw.onboarding_offline), preparedResIds)
     }
 }

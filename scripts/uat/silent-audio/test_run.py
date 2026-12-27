@@ -151,8 +151,17 @@ if 'app_process' in command:
         if word == 'GO': time.sleep(script['speech_s'])
         say(answer)
     sys.exit(0)
-for word in ('toggle', 'stop', 'cancel'):
-    if '--ez ' + word + ' true' in command: did(word)
+if '-a android.intent.action.ASSIST' in command and 'com.envi.wispr/.ui.VoiceInputActivity' in command:
+    did('toggle')
+if 'content://com.envi.wispr.devlog' in command:
+    if '--method status' in command:
+        say(script['devlog_status'])
+    elif '--method stopDictation' in command:
+        did('stop')
+        say(script['stop_response'])
+    elif '--method cancelDictation' in command:
+        did('cancel')
+        say(script['cancel_response'])
 if 'volume' in command: say('volume is 7 in range [0..15]')
 if 'media.audio_policy' in command: say(script['policy'])
 say('SILENT_RC=0')
@@ -162,12 +171,16 @@ say('SILENT_RC=0')
 class WholeTake(unittest.TestCase):
     """`run.run()` itself, with a fake phone. `did` is what reached it, in order."""
 
-    def take(self, start, stop=(), dump=NO_HEADSET, before=(), speech_s=0.0):
+    def take(self, start, stop=(), dump=NO_HEADSET, before=(), speech_s=0.0,
+             devlog_status='Result: Bundle[{detailedLog=false, keepRecordings=false, dictationControl=stop,cancel}]',
+             stop_response='Result: Bundle[{dispatched=true, alreadyIdle=false}]',
+             cancel_response='Result: Bundle[{dispatched=true, alreadyIdle=false}]'):
         with tempfile.TemporaryDirectory(prefix='silent-test-') as temp:
             temp = Path(temp)
             (temp / 'did.txt').touch()
             (temp / 'script.json').write_text(json.dumps(
-                {'before': before, 'start': start, 'stop': stop, 'policy': dump, 'speech_s': speech_s}))
+                {'before': before, 'start': start, 'stop': stop, 'policy': dump, 'speech_s': speech_s,
+                 'devlog_status': devlog_status, 'stop_response': stop_response, 'cancel_response': cancel_response}))
             for tool in ('adb', 'jdk/bin/javac', 'sdk/build-tools/34.0.0/d8'):
                 path = temp / tool
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -225,6 +238,24 @@ class WholeTake(unittest.TestCase):
     def test_the_take_before_this_one_is_not_judged(self):
         error, _, _, _ = self.take([STARTED, SUBMIX], [COMPLETED, INSERTED], before=[NO_SPEECH])
         self.assertIsNone(error)
+
+    def test_a_build_without_devlog_dictation_control_is_refused_before_opening_the_mic(self):
+        error, did, _, _ = self.take(
+            [STARTED, SUBMIX],
+            [COMPLETED, INSERTED],
+            devlog_status='Result: Bundle[{detailedLog=false, keepRecordings=false}]',
+        )
+        self.assertIn('dictationControl=stop,cancel', error or '')
+        self.assertEqual(did, [])
+
+    def test_a_live_stop_dispatch_failure_is_not_ignored(self):
+        error, did, _, _ = self.take(
+            [STARTED, SUBMIX, SUBMIX_LIVE],
+            [COMPLETED, INSERTED],
+            stop_response='Result: Bundle[{dispatched=false, alreadyIdle=false}]',
+        )
+        self.assertIn('stopDictation failed', error or '')
+        self.assertIn('cancel', did)
 
 
 def fast_clock(times):

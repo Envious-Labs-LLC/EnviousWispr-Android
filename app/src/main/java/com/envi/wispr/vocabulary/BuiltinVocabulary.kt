@@ -1,5 +1,7 @@
 package com.envi.wispr.vocabulary
 
+import java.util.Locale
+
 /** The same runtime defaults shipped by EnviousWispr on macOS. User terms win by spelling. */
 internal object BuiltinVocabulary {
     val terms: List<CustomTerm> = listOf(
@@ -25,9 +27,9 @@ internal object BuiltinVocabulary {
     )
 
     fun withUserTerms(userTerms: List<CustomTerm>): List<CustomTerm> {
-        val userSpellings = userTerms.map { it.spelling.trim().lowercase() }.toSet()
+        val userSpellings = userTerms.map { it.spelling.trim().lowercase(Locale.ROOT) }.toSet()
         // The Mac matcher resolves ordinary alias collisions with the later term.
         // Built-ins therefore load first so a user's saved term remains authoritative.
-        return terms.filter { it.spelling.lowercase() !in userSpellings } + userTerms
+        return terms.filter { it.spelling.lowercase(Locale.ROOT) !in userSpellings } + userTerms
     }
 }

@@ -46,7 +46,6 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -121,13 +120,15 @@ internal fun SettingsSearchDialog(
                     item(key = "header") {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
                                 "Search settings",
                                 style = MaterialTheme.typography.titleMedium,
-                                modifier = Modifier.semantics { heading() },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .semantics { heading() },
                             )
                             TextButton(
                                 onClick = onDismiss,
@@ -258,8 +259,6 @@ private fun SettingsSearchResultRow(
                 result.entry.breadcrumb,
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.primary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
             )
             Text(
                 result.entry.title,
@@ -269,8 +268,6 @@ private fun SettingsSearchResultRow(
                 result.entry.description,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
             )
             result.matchedHint?.let { hint ->
                 Text(

@@ -3,6 +3,10 @@ package com.envi.wispr.dictionary
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
+/**
+ * Product Outcome: selects 1 vs 4 threads for dictionary micro-check priming and scoring, re-measures
+ * periodically, and survives state encoding and malformed persisted data.
+ */
 class MicroThreadChoiceTest {
     @Test fun triesTheRuleFirstThenTheOtherThenKeepsTheFaster() {
         var state = MicroThreadChoice.State()

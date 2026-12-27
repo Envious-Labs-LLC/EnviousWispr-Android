@@ -2,12 +2,14 @@ package com.envi.wispr.ui
 
 import android.content.Intent
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 /**
- * Observability contract (issue #176, plan §11.2): the surface a take reports is what the launch
- * named, the side button is read from its action, and a missing or garbage name is `unknown`, never
- * defaulted to a real surface. Expected values are literal wire strings.
+ * Observability contract (issue #176, plan §11.2, F-02): the exported Assist trampoline maps
+ * `ACTION_ASSIST` to `TriggerSource.ASSIST` (and rejects every other action), while the non-exported
+ * internal trampoline reads the surface from its extra and maps missing or garbage names to `unknown`,
+ * never defaulting to a real surface. Expected values are literal wire strings.
  */
 class TriggerSourceTest {
 
@@ -30,19 +32,22 @@ class TriggerSourceTest {
     }
 
     @Test
-    fun theLauncherReadsTheSideButtonFromItsActionAndEveryOtherSurfaceFromItsExtra() {
-        // The side button: Android delivers ACTION_ASSIST with no extra of ours.
-        assertEquals(TriggerSource.ASSIST, VoiceInputActivity.triggerOf(Intent.ACTION_ASSIST, null))
-        // The tile and the app name themselves.
-        assertEquals(TriggerSource.TILE, VoiceInputActivity.triggerOf(null, "tile"))
-        assertEquals(TriggerSource.APP, VoiceInputActivity.triggerOf(Intent.ACTION_MAIN, "app"))
-        // A harness `am start` with neither: unknown, and stays unknown.
-        assertEquals(TriggerSource.UNKNOWN, VoiceInputActivity.triggerOf(null, null))
-        assertEquals(TriggerSource.UNKNOWN, VoiceInputActivity.triggerOf(Intent.ACTION_VIEW, null))
-        // An extra wins over the action, so a surface that launches through the assist path still names itself.
-        assertEquals(TriggerSource.APP, VoiceInputActivity.triggerOf(Intent.ACTION_ASSIST, "app"))
-        // A garbage extra does not fall back to the action's answer.
-        assertEquals(TriggerSource.UNKNOWN, VoiceInputActivity.triggerOf(Intent.ACTION_ASSIST, "garbage"))
+    fun theExportedAssistLauncherReadsAssistOnlyAndInternalLauncherReadsTheExtra() {
+        // Exported side-button trampoline: only ACTION_ASSIST is admitted, always as ASSIST.
+        val assist = VoiceInputActivity.resolveExternalCommand(Intent.ACTION_ASSIST)
+        assertEquals(TriggerSource.ASSIST, assist?.trigger)
+        assertEquals(DictationSessionService.ACTION_TOGGLE, assist?.action)
+        assertNull(assist?.requestToken)
+        assertNull(VoiceInputActivity.resolveExternalCommand(null))
+        assertNull(VoiceInputActivity.resolveExternalCommand(Intent.ACTION_MAIN))
+        assertNull(VoiceInputActivity.resolveExternalCommand(Intent.ACTION_VIEW))
+
+        // Non-exported internal trampoline: the tile and the app name themselves via extra.
+        assertEquals(TriggerSource.TILE, InternalVoiceLauncherActivity.triggerOf("tile"))
+        assertEquals(TriggerSource.APP, InternalVoiceLauncherActivity.triggerOf("app"))
+        // Absent or garbage extra stays unknown, never guessed.
+        assertEquals(TriggerSource.UNKNOWN, InternalVoiceLauncherActivity.triggerOf(null))
+        assertEquals(TriggerSource.UNKNOWN, InternalVoiceLauncherActivity.triggerOf("garbage"))
     }
 
     @Test

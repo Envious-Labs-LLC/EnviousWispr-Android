@@ -152,6 +152,7 @@ class Eg1LocalPolishUiDeviceTest {
             val request = checkNotNull(queued.constraints.requiredNetworkRequest)
             assertTrue("Wi-Fi remains required", request.hasTransport(NetworkCapabilities.TRANSPORT_WIFI))
             assertTrue("Wi-Fi via a VPN is eligible", !request.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN))
+            assertTrue("Wi-Fi-only waits for validated Wi-Fi", request.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED))
         } finally {
             workManager.cancelUniqueWork(workName).result.get(10, TimeUnit.SECONDS)
             ModelDeliveryControlStore(ModelStorage.root(context)).clear(ModelManifest.eg1Micro)

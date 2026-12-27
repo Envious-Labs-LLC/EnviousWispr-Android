@@ -5,7 +5,7 @@ import org.junit.Test
 import java.io.File
 
 /**
- * Play's Accessibility API policy treats a general-purpose dictation app that declares
+ * Drift Guard: Play's Accessibility API policy treats a general-purpose dictation app that declares
  * `isAccessibilityTool="true"` as misrepresenting an assistive tool, which gets the listing rejected or
  * pulled (`.claude/rules/content-brand.md` RULE: the-accessibility-disclosure-is-policy-not-copy). The
  * declaration is a compliance surface, not a style choice, so a flip to `true` or a silent removal must

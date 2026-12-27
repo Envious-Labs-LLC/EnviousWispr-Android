@@ -76,7 +76,7 @@ internal object SentrySchema {
         AppDefect.PolishWatchdogTimeout, AppDefect.PolishServiceUnavailable, AppDefect.PolishPolicyUnreadable,
         AppDefect.PolishServiceDied, AppDefect.PolishCallFailed, AppDefect.TakePreparationFailed, AppDefect.HistorySaveTimedOut,
         AppDefect.HistoryQueueOverloaded, is AppDefect.HistoryContractViolation,
-        AppDefect.PolishPreparationFailed, AppDefect.SilenceWriterExitWedged, AppDefect.SilentTrackReleaseUnconfirmed, AppDefect.DebugProbe,
+        AppDefect.PolishPreparationFailed, AppDefect.SilenceWriterExitWedged, AppDefect.SilentTrackReleaseUnconfirmed, AppDefect.RecoveryStoreQuarantined, AppDefect.DebugProbe,
         -> defect.semanticId
     }
 
@@ -88,7 +88,7 @@ internal object SentrySchema {
         AppDefect.PolishWatchdogTimeout, AppDefect.PolishServiceUnavailable, AppDefect.PolishPolicyUnreadable,
         AppDefect.PolishServiceDied, AppDefect.PolishCallFailed, AppDefect.TakePreparationFailed, AppDefect.HistorySaveTimedOut,
         AppDefect.HistoryQueueOverloaded, AppDefect.HistoryContractViolation(null),
-        AppDefect.PolishPreparationFailed, AppDefect.SilenceWriterExitWedged, AppDefect.SilentTrackReleaseUnconfirmed, AppDefect.DebugProbe,
+        AppDefect.PolishPreparationFailed, AppDefect.SilenceWriterExitWedged, AppDefect.SilentTrackReleaseUnconfirmed, AppDefect.RecoveryStoreQuarantined, AppDefect.DebugProbe,
     )
 
     /** The event messages a defect may carry: its semantic id and nothing else. */
@@ -179,6 +179,8 @@ internal object SentrySchema {
         "kind" to Shape.OneOf(setOf(com.envi.wispr.ui.DictationSessionCoordinator.KIND_TIMEOUT, com.envi.wispr.ui.DictationSessionCoordinator.KIND_ERROR)),
         // A pending defect's detail: the capture release note or a VAD call name.
         "detail" to Shape.OneOf(setOf("capture_release", "start", "processBlock", "finish")),
+        // Closed reason token for protected-recovery allocator quarantine (`RecoveryStoreCore`).
+        "recovery_reason" to Shape.OneOf(setOf("oversized_alias", "orphan_cap_exceeded", "orphan_delete_failed", "quarantined_marker")),
     )
 
     /** The verdict for [value] under [key]. */

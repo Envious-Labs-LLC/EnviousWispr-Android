@@ -8,6 +8,7 @@ import com.envi.wispr.providers.ModelAccess
 import com.envi.wispr.providers.ModelListCache
 import com.envi.wispr.providers.PolishMode
 import com.envi.wispr.providers.Provider
+import com.envi.wispr.providers.ProviderCancellation
 import com.envi.wispr.providers.ProviderConfigurationRepository
 import com.envi.wispr.providers.ProviderDiscovery
 import com.envi.wispr.providers.ProviderKeyCheck
@@ -72,6 +73,7 @@ class PolishSettingsViewModelTest {
         // Main is reset whatever fails first, so one stuck row never hands its dispatcher to the next row.
         try {
             discoverer.releaseAll()
+            secrets.releaseAll()
             settingsPrefs.releaseAll()
             cachePrefs.releaseAll()
             if (::viewModel.isInitialized) {
@@ -126,14 +128,15 @@ class PolishSettingsViewModelTest {
         val old = com.envi.wispr.processing.ProcessingObservation("old", 1, 100, "local", com.envi.wispr.polish.PolishReason.POLISHED, pref, oldUsage, 1)
         settingsPrefs.values["s1_processing_qualification"] = com.envi.wispr.processing.ProcessingQualification.of(ctx, setOf(gpu, cpu)).encode()
         settingsPrefs.values["latest_processing_result"] = old.encode()
-        // The fourth store read belongs to a later, non-processing projection. The processing snapshot is already captured.
-        val laterRead = settingsPrefs.holdRead(4)
+        // Pause after loadProcessingDetails() has captured its atomic snapshot (during storedProviders,
+        // which does not hold PROCESSING_LOCK), then mutate processing state concurrently.
+        val afterProcessing = secrets.holdNextStoredProviders()
         val load = build()
-        laterRead.awaitEntered()
+        afterProcessing.awaitEntered()
         val repository = ProviderConfigurationRepository(settingsPrefs, secrets) { _, _ -> ProviderKeyCheck.Accepted }
         val failed = com.envi.wispr.processing.ProcessingUsage(cpu, ctx, pref, true, "gpu", loadStamp = com.envi.wispr.processing.ProcessingEvidenceStamp(1, 200), generationStamp = com.envi.wispr.processing.ProcessingEvidenceStamp(1, 210))
         repository.recordProcessing(com.envi.wispr.processing.ProcessingObservation("new", 2, 200, "local", com.envi.wispr.polish.PolishReason.POLISHED, pref, failed, 2))
-        laterRead.release(); awaitDone(load)
+        afterProcessing.release(); awaitDone(load)
         val ui = viewModel.settings.value
         assertEquals("old", ui.latestProcessingResult!!.takeId)
         assertTrue(gpu in ui.s1Qualification.backends)
@@ -150,7 +153,7 @@ class PolishSettingsViewModelTest {
         val runtime = com.envi.wispr.polish.S1RuntimeKind.runtimeKindFor(model)
         val ctx = com.envi.wispr.processing.ProcessingEnvironment.s1ContextId(model.descriptor(), runtime)
         val implemented = com.envi.wispr.processing.ProcessingEnvironment.implementedBackends(runtime, model)
-        val pref = com.envi.wispr.processing.ProcessingPreference.DEFAULT.custom(implemented.toList())
+        val pref = com.envi.wispr.processing.ProcessingPreference.DEFAULT.custom()
         settingsPrefs.values["s1_processing"] = pref.encode()
         awaitDone(build())
         fun show(id: String, reason: com.envi.wispr.polish.PolishReason): Map<com.envi.wispr.processing.ProcessingBackend, com.envi.wispr.processing.ProcessingCheckStatus?> {
@@ -176,7 +179,7 @@ class PolishSettingsViewModelTest {
         val runtime = com.envi.wispr.polish.S1RuntimeKind.runtimeKindFor(model)
         val ctx = com.envi.wispr.processing.ProcessingEnvironment.s1ContextId(model.descriptor(), runtime)
         val route = com.envi.wispr.processing.ProcessingEnvironment.implementedBackends(runtime, model).first()
-        val pref = com.envi.wispr.processing.ProcessingPreference.DEFAULT.custom(listOf(route))
+        val pref = com.envi.wispr.processing.ProcessingPreference.DEFAULT.custom()
         settingsPrefs.values["s1_processing"] = pref.encode()
         awaitDone(build())
         // No check client in this rig, so a check answers RUNTIME_FAILED at once.
@@ -196,9 +199,7 @@ class PolishSettingsViewModelTest {
     }
 
     @Test fun switchingLocalPolishModelPersistsSelectionPreservesS1PreferenceAndClearsChecks() {
-        val customOrder = com.envi.wispr.processing.ProcessingPreference.DEFAULT.custom(
-            listOf(com.envi.wispr.processing.ProcessingBackend.GPU, com.envi.wispr.processing.ProcessingBackend.CPU),
-        )
+        val customOrder = com.envi.wispr.processing.ProcessingPreference.DEFAULT.custom()
         val s1Ctx = com.envi.wispr.processing.ProcessingEnvironment.s1ContextId(
             com.envi.wispr.polish.LocalPolishModel.S1_MINI.descriptor(),
             com.envi.wispr.polish.S1RuntimeKind.PORTABLE_CPU,
@@ -328,8 +329,8 @@ class PolishSettingsViewModelTest {
         val older = discoverer.hold("draft-1")
         val newer = discoverer.hold("draft-2")
         val (_, olderJob) = tap { viewModel.discoverModels(Provider.OPENAI, "draft-1") }
-        val (latest, _) = tap { viewModel.discoverModels(Provider.OPENAI, "draft-2") }
         older.awaitEntered()
+        val (latest, _) = tap { viewModel.discoverModels(Provider.OPENAI, "draft-2") }
         newer.awaitEntered()
         older.release(ProviderDiscovery.Listed(emptyList(), fetchedAt = 1L))
         awaitDone(olderJob)
@@ -409,6 +410,46 @@ class PolishSettingsViewModelTest {
         assertNull("an older Check wrote the cache under a newer one", ModelListCache(cachePrefs).read(Provider.OPENAI))
     }
 
+    /**
+     * Product Outcome (W2-01: NET-03, NET-07): non-ASCII draft keys refuse cleanly without invoking
+     * discovery, unexpected discoverer throws never crash viewModelScope, and starting a new discovery
+     * cancels the previous ProviderCancellation for that provider.
+     */
+    @Test fun nonAsciiDraftRefusesWithoutTransportThrowingDiscovererDoesNotCrashAndNewDiscoveryCancelsPrevious() {
+        awaitDone(build())
+
+        // Non-ASCII draft fails immediately without calling discoverer.
+        val callsBefore = discoverer.callCount()
+        val (_, badJob) = tap { viewModel.discoverModels(Provider.OPENAI, "sk-\u200Babc") }
+        awaitDone(badJob)
+        assertEquals("invalid non-ASCII draft must never call discoverer", callsBefore, discoverer.callCount())
+        assertEquals(ProviderDiscoveryUiState.Phase.FAILED, viewModel.providerDiscovery.value.phase)
+        assertNotNull(viewModel.providerDiscovery.value.line)
+
+        // Unexpected discoverer exception produces FAILED cleanly instead of crashing viewModelScope.
+        val throwingGate = discoverer.hold("draft-throw")
+        val (_, throwJob) = tap { viewModel.discoverModels(Provider.OPENAI, "draft-throw") }
+        throwingGate.awaitEntered()
+        throwingGate.releaseFailure(IllegalArgumentException("unexpected transport error"))
+        awaitDone(throwJob)
+        assertEquals(ProviderDiscoveryUiState.Phase.FAILED, viewModel.providerDiscovery.value.phase)
+
+        // Overlapping discovery for the same provider cancels the previous ProviderCancellation.
+        val first = discoverer.hold("draft-first")
+        val second = discoverer.hold("draft-second")
+        val (_, firstJob) = tap { viewModel.discoverModels(Provider.OPENAI, "draft-first") }
+        first.awaitEntered()
+        assertFalse(first.cancellation!!.isCancelled)
+        val (_, secondJob) = tap { viewModel.discoverModels(Provider.OPENAI, "draft-second") }
+        assertTrue("starting a newer discovery must cancel the previous ProviderCancellation", first.cancellation!!.isCancelled)
+        second.awaitEntered()
+        first.release(ProviderDiscovery.Listed(listOf(model("gpt-old")), fetchedAt = 1L))
+        awaitDone(firstJob)
+        second.release(ProviderDiscovery.Listed(listOf(model("gpt-new")), fetchedAt = 2L))
+        awaitDone(secondJob)
+        assertEquals(listOf("gpt-new"), viewModel.providerDiscovery.value.models.map { it.id })
+    }
+
     /** The deadlines are real: a job that never finishes fails the row instead of hanging the suite. */
     @Test fun aSignalThatNeverComesFailsInsteadOfHanging() {
         val never = Job()
@@ -465,15 +506,24 @@ class PolishSettingsViewModelTest {
         class Gate {
             val hold = Hold()
             @Volatile var answer: ProviderDiscovery = ProviderDiscovery.Listed(emptyList(), 0L)
+            @Volatile var failure: Throwable? = null
+            @Volatile var cancellation: ProviderCancellation? = null
             fun awaitEntered() = hold.awaitEntered()
             fun release(result: ProviderDiscovery) {
                 answer = result
+                hold.release()
+            }
+            fun releaseFailure(error: Throwable) {
+                failure = error
                 hold.release()
             }
         }
 
         private val armed = ConcurrentHashMap<String, ConcurrentLinkedQueue<Gate>>()
         private val all = ConcurrentLinkedQueue<Gate>()
+        private val calls = java.util.concurrent.atomic.AtomicInteger()
+
+        fun callCount(): Int = calls.get()
 
         fun hold(apiKey: String): Gate = Gate().also { gate ->
             armed.getOrPut(apiKey) { ConcurrentLinkedQueue() }.add(gate)
@@ -482,19 +532,39 @@ class PolishSettingsViewModelTest {
 
         fun releaseAll() = all.forEach { it.hold.release() }
 
-        override fun discoverModels(provider: Provider, apiKey: String): ProviderDiscovery {
+        override fun discoverModels(provider: Provider, apiKey: String): ProviderDiscovery =
+            discoverModels(provider, apiKey, ProviderCancellation())
+
+        override fun discoverModels(
+            provider: Provider,
+            apiKey: String,
+            cancellation: ProviderCancellation,
+        ): ProviderDiscovery {
+            calls.incrementAndGet()
             val gate = checkNotNull(armed[apiKey]?.poll()) { "no held discovery armed for this key" }
+            gate.cancellation = cancellation
             gate.hold.enter()
+            gate.failure?.let { throw it }
             return gate.answer
         }
     }
 
     private class FakeSecrets : SecretStore {
         private val keys = ConcurrentHashMap<Provider, String>()
+        private var nextStoredProvidersHold: Hold? = null
+        private val holds = ConcurrentLinkedQueue<Hold>()
+
+        @Synchronized fun holdNextStoredProviders(): Hold = Hold().also { nextStoredProvidersHold = it; holds.add(it) }
+        fun releaseAll() = holds.forEach { it.release() }
+        @Synchronized private fun takeStoredProvidersHold(): Hold? = nextStoredProvidersHold.also { nextStoredProvidersHold = null }
+
         override fun put(provider: Provider, secret: String) { keys[provider] = secret }
         override fun get(provider: Provider): String? = keys[provider]
         override fun remove(provider: Provider) { keys.remove(provider) }
-        override fun storedProviders(): Set<Provider> = keys.keys.toSet()
+        override fun storedProviders(): Set<Provider> {
+            takeStoredProvidersHold()?.enter()
+            return keys.keys.toSet()
+        }
     }
 
     /**

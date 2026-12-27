@@ -811,7 +811,7 @@ internal object SettingsSearchCatalog {
             target = SettingsSearchTarget.Page(SettingsPage.Developer, sectionHint = "Detailed log"),
             kind = SettingsSearchEntryKind.SETTING,
             title = "Detailed log",
-            description = "Write detailed dictation steps and words to a private 50 MB log file on this phone",
+            description = "Write detailed dictation steps and words to a private $DETAILED_LOG_CAP_MB MB log file on this phone",
             breadcrumb = "Developer · Detailed log",
             developerOnly = true,
             keywords = listOf("verbose", "trace", "log", "ring", "buffer", "debug"),
@@ -839,9 +839,45 @@ internal object SettingsSearchCatalog {
             keywords = listOf("zip", "export", "share", "delete", "diagnostics", "log"),
             synonymPhrases = listOf("share log", "delete shared log"),
         ),
-    ) + if (com.envi.wispr.BuildConfig.DICTIONARY_LEARNING_AVAILABLE) {
-        // The section exists only in builds with dictionary learning, so search names it only there.
+    ) + if (com.envi.wispr.BuildConfig.DICTIONARY_LEARNING_AVAILABLE) dictionaryLearningEntries() else emptyList()
+
+    /**
+     * The sections that exist only in builds with dictionary learning, so search names them only there: the gear
+     * beside Add, Import and Export that opens Dictionary settings, and the Developer notice preview. A function,
+     * not a property, so `SettingsSearchTest` can check them against the screen's strings in builds where they are off.
+     */
+    internal fun dictionaryLearningEntries(): List<SettingsSearchEntry> =
         listOf(
+            SettingsSearchEntry(
+                id = "dictionary-settings",
+                target = SettingsSearchTarget.Tab(AppDestination.Dictionary, sectionHint = "Dictionary settings"),
+                kind = SettingsSearchEntryKind.DESTINATION,
+                title = "Dictionary settings",
+                description = "Tap the gear beside Add, Import and Export in Dictionary to open its settings",
+                breadcrumb = "Dictionary · Settings",
+                keywords = listOf("gear", "settings", "options", "dictionary", "learning", "vocabulary"),
+                synonymPhrases = listOf("dictionary settings", "dictionary options"),
+            ),
+            SettingsSearchEntry(
+                id = "dictionary-self-learning",
+                target = SettingsSearchTarget.Tab(AppDestination.Dictionary, sectionHint = "Dictionary settings"),
+                kind = SettingsSearchEntryKind.SETTING,
+                title = "Self-Learning Dictionary",
+                description = "Turn on learning in Dictionary settings so a word you fix after dictating is remembered",
+                breadcrumb = "Dictionary · Settings",
+                keywords = listOf("learn", "learning", "corrections", "fixes", "edits", "remember", "automatic", "self"),
+                synonymPhrases = listOf("learn from my edits", "learn my corrections", "self learning"),
+            ),
+            SettingsSearchEntry(
+                id = "dictionary-learning-memory",
+                target = SettingsSearchTarget.Tab(AppDestination.Dictionary, sectionHint = "Dictionary settings"),
+                kind = SettingsSearchEntryKind.ACTION,
+                title = "Learning memory",
+                description = "See fixes you deleted or undid in Dictionary settings, then Allow one again or Forget all",
+                breadcrumb = "Dictionary · Settings",
+                keywords = listOf("blocked", "allow", "forget", "undo", "deleted", "memory", "learned"),
+                synonymPhrases = listOf("learning memory", "blocked words", "forget all", "allow again"),
+            ),
             SettingsSearchEntry(
                 id = "developer-preview-notices",
                 target = SettingsSearchTarget.Page(SettingsPage.Developer, sectionHint = "Preview notices"),
@@ -854,7 +890,4 @@ internal object SettingsSearchCatalog {
                 synonymPhrases = listOf("preview notices", "added to dictionary"),
             ),
         )
-    } else {
-        emptyList()
-    }
 }

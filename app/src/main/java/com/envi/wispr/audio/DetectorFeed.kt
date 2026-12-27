@@ -8,8 +8,10 @@ import android.os.IBinder
 import com.envi.wispr.debug.DebugLogger
 import com.envi.wispr.vad.ISilenceVadService
 import com.envi.wispr.vad.SilenceVadService
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.locks.LockSupport
 
 /**
  * The silence detector's feed for ONE take: the ring the capture thread stages whole blocks into, the
@@ -48,8 +50,8 @@ internal class DetectorFeed(
          */
         const val RING_BLOCKS = 8
 
-        /** How long the feeder waits when there is nothing to do. It is not the capture thread. */
-        const val FEEDER_IDLE_MS = 20L
+        /** Safety park ceiling when waiting on connection or next block; woken via LockSupport.unpark. */
+        const val FEEDER_PARK_MAX_MS = 250L
 
         /** The production [bind]: the detector process, bound with auto-create. */
         fun bindingThrough(context: Context): (ServiceConnection) -> Boolean = { connection ->
@@ -73,6 +75,8 @@ internal class DetectorFeed(
     private var pendingPosition: Long = 0L
 
     private val detectorAbandoned = AtomicBoolean(false)
+    /** Set only on ring overflow so feederLoop publishes abandon status off the capture thread without firing on normal close. */
+    private val overflowed = AtomicBoolean(false)
     private val silenceStatus = AtomicInteger(
         if (ring == null) AudioCaptureService.SILENCE_STATUS_DISABLED else AudioCaptureService.SILENCE_STATUS_PREPARING,
     )
@@ -118,10 +122,13 @@ internal class DetectorFeed(
             if (pendingBytes == READ_BLOCK_BYTES) {
                 pendingBytes = 0
                 if (!ring.offer(pending, READ_BLOCK_BYTES, pendingPosition)) {
-                    // Flag only. The feeder notices and does the logging, off this thread.
-                    abandon()
+                    // The feeder publishes overflow status off the capture thread.
+                    overflowed.set(true)
+                    detectorAbandoned.set(true)
+                    LockSupport.unpark(feederThread)
                     return
                 }
+                LockSupport.unpark(feederThread)
             }
         }
     }
@@ -142,11 +149,13 @@ internal class DetectorFeed(
                 return
             }
             vadService = ISilenceVadService.Stub.asInterface(binder)
+            LockSupport.unpark(feederThread)
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
             vadService = null
             abandon()
+            unbindVad()
         }
 
         override fun onNullBinding(name: ComponentName?) {
@@ -184,6 +193,7 @@ internal class DetectorFeed(
 
         if (!bound) {
             vadConnection = null
+            runCatching { unbind(connection) }
             abandon()
             DebugLogger.warn(tag, "Auto-stop unavailable: detector service could not be bound")
             return
@@ -220,6 +230,9 @@ internal class DetectorFeed(
         var reportedAbandon = false
 
         fun shouldStop(): Boolean {
+            if (overflowed.compareAndSet(true, false) && !closed.get()) {
+                abandon()
+            }
             if (detectorAbandoned.get()) {
                 if (!reportedAbandon) {
                     reportedAbandon = true
@@ -227,14 +240,14 @@ internal class DetectorFeed(
                 }
                 return true
             }
-            return !stillLive()
+            return !stillLive() || Thread.currentThread().isInterrupted
         }
 
         try {
             while (!shouldStop()) {
                 val remote = vadService
                 if (remote == null) {
-                    Thread.sleep(FEEDER_IDLE_MS)
+                    LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(FEEDER_PARK_MAX_MS))
                     continue
                 }
 
@@ -268,7 +281,7 @@ internal class DetectorFeed(
 
                 val length = ring.poll(block)
                 if (length <= 0) {
-                    Thread.sleep(FEEDER_IDLE_MS)
+                    LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(FEEDER_PARK_MAX_MS))
                     continue
                 }
 
@@ -317,6 +330,7 @@ internal class DetectorFeed(
      */
     fun abandon() {
         detectorAbandoned.set(true)
+        LockSupport.unpark(feederThread)
         while (true) {
             val previous = silenceStatus.get()
             val next = when (previous) {
@@ -356,7 +370,10 @@ internal class DetectorFeed(
     fun close(unbindNow: Boolean) {
         if (closed.compareAndSet(false, true)) {
             detectorAbandoned.set(true)
-            feederThread?.let { runCatching { interrupt(it) } }
+            feederThread?.let {
+                runCatching { interrupt(it) }
+                LockSupport.unpark(it)
+            }
         }
         if (unbindNow) runCatching { unbindVad() }
     }

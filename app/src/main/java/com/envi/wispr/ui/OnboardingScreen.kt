@@ -26,7 +26,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
-import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -84,6 +83,12 @@ internal fun OnboardingScreen(
         // Turning the phone stops the activity too, and the user is still on the screen.
         if (activity?.isChangingConfigurations != true) leavePermissions(SetupExit.AWAY)
     }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        if (stage == OnboardingStage.PERMISSIONS) model.onPermissionsResumed(autoPaste)
+    }
+    LaunchedEffect(autoPaste) {
+        model.syncAccessibilityReassurance(autoPaste)
+    }
     // Going on is read from the screen, not the button: a lost permission that comes back restores a later step by itself.
     var shownStage by remember { mutableStateOf(stage) }
     LaunchedEffect(stage) {
@@ -92,9 +97,10 @@ internal fun OnboardingScreen(
         }
         shownStage = stage
     }
-    // Back goes ONE screen back, and at the welcome it is Android's own back (the app closes); it never
-    // skips setup (founder, phone pass of build 121). "Set up later" is the one way to dismiss setup.
-    BackHandler(enabled = stage != OnboardingStage.WELCOME) {
+    // Back goes ONE screen back, and at the welcome (or during a readiness fallback behind the saved step)
+    // it is Android's own back so saved progress is preserved and setup is never skipped (founder, phone pass
+    // of build 121). "Set up later" is the one way to dismiss setup.
+    BackHandler(enabled = onboardingAllowsStepBack(step, stage)) {
         leavePermissions(SetupExit.BACK)
         onStepChange(when (stage) {
             OnboardingStage.PRACTICE -> OnboardingStage.DEMO.ordinal
@@ -110,12 +116,14 @@ internal fun OnboardingScreen(
         if (warming) model.warmEngines()
         onStopOrDispose { if (warming) model.coolEngines() }
     }
-    // The practice box is admitted to the accessibility service only while the practice stage is on
-    // screen AND in front, so the floating lips can appear beside it and nowhere else in the app, and a
-    // take made in another app while setup waits in the background is never counted as practice.
-    LifecycleResumeEffect(stage) {
+    // The practice box is admitted to the accessibility service while the practice stage is started (visible),
+    // not only resumed: launching translucent VoiceInputActivity (side button, Quick Settings tile, or bubble
+    // fallback) pauses SettingsActivity without stopping it, so ON_START/ON_STOP keeps PRACTICE_FIELD_ID
+    // admitted across that handoff while Home/app-switch still withdraws it and EditorTargetTracker's
+    // isInFocusedWindow check plus snapshot.targetFieldId == PRACTICE_FIELD_ID exclude split-screen takes.
+    LifecycleStartEffect(stage) {
         if (stage == OnboardingStage.PRACTICE) model.enterPractice()
-        onPauseOrDispose { if (stage == OnboardingStage.PRACTICE) model.leavePractice() }
+        onStopOrDispose { if (stage == OnboardingStage.PRACTICE) model.leavePractice() }
     }
     // The demo's first scene is a wall of the phone's own app icons; they prefetch on Permissions once
     // required setup permissions are live (#631), stay loaded through the Apps demo scene while started,
@@ -139,6 +147,9 @@ internal fun OnboardingScreen(
                 val pageScroll = rememberScrollState()
                 val bodyScroll = rememberScrollState()
                 val wholePageScroll = shortWindow && stage != OnboardingStage.DEMO
+                // Current-only card health (#108): a previous speech revision mid-update must not hide its card.
+                val activeDownloadIndex = if (downloads.firstOrNull()?.health == ModelHealth.READY) 1 else 0
+                val activeDownload = downloads.getOrNull(activeDownloadIndex)
                 Column(Modifier.fillMaxSize().then(if (wholePageScroll) Modifier.verticalScroll(pageScroll) else Modifier),
                     horizontalAlignment = Alignment.CenterHorizontally) {
                     if (!shortWindow) OnboardingLips(Modifier.size(if (stage == OnboardingStage.PRACTICE || stage == OnboardingStage.DEMO) 84.dp else 140.dp),
@@ -161,9 +172,8 @@ internal fun OnboardingScreen(
                                 if (model.downloadMessage.isNotBlank()) Text(model.downloadMessage, Modifier.padding(top = 12.dp), color = muted, textAlign = TextAlign.Center)
                             }
                             OnboardingStage.DOWNLOADS -> {
-                                // Current-only card health (#108): a previous speech revision mid-update must not hide its card.
-                                val index = if (downloads.firstOrNull()?.health == ModelHealth.READY) 1 else 0
-                                val state = downloads.getOrNull(index)
+                                val index = activeDownloadIndex
+                                val state = activeDownload
                                 val descriptor = if (index == 0) ModelManifest.parakeet else ModelManifest.s1
                                 SetupHeading(if (index == 0) "First, get your\nwords right." else "Less cleanup.\nMore ready to send.",
                                     if (index == 0) "${descriptor.displayName} recognizes your speech in 25 languages, even offline. The foundation for polished text."
@@ -183,9 +193,25 @@ internal fun OnboardingScreen(
                                     }
                                 }
                                 Text(if (index == 0) "Both models will be ready before we continue." else "Speech recognition is ready. Finishing AI polish.", Modifier.padding(top = 16.dp), color = muted, fontSize = 12.sp, textAlign = TextAlign.Center)
-                                // The download is a foreground job, so it carries on behind other apps (#642).
-                                // PAUSE also covers waiting for Wi-Fi, when nothing is downloading yet.
-                                if (state?.action == ModelUiAction.PAUSE && !state.offersMobileData) Text("You can use other apps while this downloads.", Modifier.padding(top = 6.dp), color = muted, fontSize = 12.sp, textAlign = TextAlign.Center)
+                                // The download is a foreground job once running, so it carries on behind other apps (#642).
+                                // Queued work (including waiting for Wi-Fi or low storage) has not started a foreground transfer yet.
+                                val transferRunning = state?.transferRunning == true
+                                if (transferRunning) {
+                                    Text("You can use other apps while this downloads.", Modifier.padding(top = 6.dp), color = muted, fontSize = 12.sp, textAlign = TextAlign.Center)
+                                }
+                                when (downloadNotificationPrompt(transferRunning, readiness.notificationsGranted)) {
+                                    DownloadNotificationPrompt.HIDDEN -> Unit
+                                    DownloadNotificationPrompt.OFFER_OPT_IN -> TextButton(onClick = onRequestNotifications) {
+                                        Text("Show download progress in notifications", color = accent, fontSize = 12.sp)
+                                    }
+                                    DownloadNotificationPrompt.GRANTED_CONFIRMATION -> Text(
+                                        "EnviousWispr notifications are allowed.",
+                                        Modifier.padding(top = 4.dp),
+                                        color = muted,
+                                        fontSize = 12.sp,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                }
                                 if (model.downloadMessage.isNotEmpty()) Text(model.downloadMessage, Modifier.padding(top = 12.dp), color = muted)
                             }
                             OnboardingStage.PERMISSIONS -> {
@@ -193,9 +219,26 @@ internal fun OnboardingScreen(
                                 // fake text box on a permissions page terrible. The lips are introduced where they are
                                 // real, beside the practice box.
                                 SetupHeading("Your models are ready.\nLet’s try them.", "Allow EnviousWispr to hear your words and put the polished text where you need it.", muted)
-                                PermissionRow("Microphone", "To hear your voice for transcription.", SetupPermission.MICROPHONE, readiness.microphoneGranted, surface, muted, accent, green) { model.permissionReport.ask(SetupPermission.MICROPHONE); onRequestMicrophone() }
-                                PermissionRow("Accessibility", accessibilityRowCopy(autoPaste), SetupPermission.ACCESSIBILITY, autoPaste == AutoPasteAvailability.LIVE, surface, muted, accent, green) { model.permissionReport.ask(SetupPermission.ACCESSIBILITY); onOpenAccessibility() }
-                                PermissionRow("Notifications", "Recording controls in your notification panel.", SetupPermission.NOTIFICATIONS, readiness.notificationsGranted, surface, muted, accent, green) { model.permissionReport.ask(SetupPermission.NOTIFICATIONS); onRequestNotifications() }
+                                PermissionRow("Microphone", "To hear your voice for transcription.", SetupPermission.MICROPHONE, readiness.microphoneGranted, surface, muted, accent, green) {
+                                    model.clearPendingAccessibilityReturn()
+                                    model.permissionReport.ask(SetupPermission.MICROPHONE)
+                                    onRequestMicrophone()
+                                }
+                                PermissionRow("Accessibility", accessibilityRowCopy(autoPaste), SetupPermission.ACCESSIBILITY, autoPaste == AutoPasteAvailability.LIVE, surface, muted, accent, green, actionLabel = accessibilityRowActionLabel(autoPaste)) {
+                                    model.permissionReport.ask(SetupPermission.ACCESSIBILITY)
+                                    model.markAccessibilityAsked()
+                                    onOpenAccessibility()
+                                }
+                                PermissionRow("Notifications", "Recording controls in your notification panel.", SetupPermission.NOTIFICATIONS, readiness.notificationsGranted, surface, muted, accent, green) {
+                                    model.clearPendingAccessibilityReturn()
+                                    model.permissionReport.ask(SetupPermission.NOTIFICATIONS)
+                                    onRequestNotifications()
+                                }
+                                if (model.accessibilityReassuranceShown && autoPaste == AutoPasteAvailability.NOT_PERMITTED) {
+                                    Surface(color = surface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) {
+                                        Text(ACCESSIBILITY_REASSURANCE_COPY, Modifier.padding(14.dp), color = muted, fontSize = 12.sp, lineHeight = 18.sp)
+                                    }
+                                }
                                 if (!readiness.notificationsGranted) Text("Notifications are optional. You can enable them later.", Modifier.padding(top = 14.dp), color = muted, fontSize = 12.sp, textAlign = TextAlign.Center)
                             }
                             OnboardingStage.PRACTICE -> {
@@ -243,17 +286,20 @@ internal fun OnboardingScreen(
                             OnboardingStage.DEMO -> Unit
                             OnboardingStage.WELCOME -> SetupButton("Get Started!", fill, action = model::startSetup)
                             OnboardingStage.DOWNLOADS -> {
-                                val active = downloads.getOrNull(if (downloads.firstOrNull()?.health == ModelHealth.READY) 1 else 0)
-                                val action = active?.action
-                                SetupButton(when (action) { ModelUiAction.PAUSE -> "Pause download"; ModelUiAction.RESUME -> "Resume download"; ModelUiAction.DOWNLOAD, ModelUiAction.RETRY, ModelUiAction.REPAIR, ModelUiAction.REMOVE, ModelUiAction.UPDATE, ModelUiAction.CANCEL, ModelUiAction.NONE, null -> "Retry download" }, fill, active != null) {
+                                val action = activeDownload?.action
+                                SetupButton(when (action) { ModelUiAction.PAUSE -> "Pause download"; ModelUiAction.RESUME -> "Resume download"; ModelUiAction.DOWNLOAD, ModelUiAction.RETRY, ModelUiAction.REPAIR, ModelUiAction.REMOVE, ModelUiAction.UPDATE, ModelUiAction.CANCEL, ModelUiAction.NONE, null -> "Retry download" }, fill, activeDownload != null) {
                                     if (action == ModelUiAction.PAUSE) model.pauseDownloads() else model.resumeDownloads()
                                 }
-                                TextButton(onClick = { model.resumeDownloads(mobileData = true) }, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("Use mobile data", color = accent, fontSize = 12.sp) }
+                                if (activeDownload?.offersMobileData == true) {
+                                    TextButton(onClick = model::useMobileData, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("Use mobile data", color = accent, fontSize = 12.sp) }
+                                }
                             }
                             OnboardingStage.PERMISSIONS -> {
                                 val ready = permissionsReady
                                 SetupButton("See how it works", fill, ready) { onStepChange(OnboardingStage.DEMO.ordinal) }
-                                if (!ready) Text("Enable Microphone and Accessibility to continue.", Modifier.padding(top = 10.dp).align(Alignment.CenterHorizontally), color = muted, fontSize = 12.sp, textAlign = TextAlign.Center)
+                                permissionsRemainingHint(readiness, autoPaste)?.let { hint ->
+                                    Text(hint, Modifier.padding(top = 10.dp).align(Alignment.CenterHorizontally), color = muted, fontSize = 12.sp, textAlign = TextAlign.Center)
+                                }
                                 TextButton(onClick = { leavePermissions(SetupExit.LATER); onDismiss() }, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("Set up later", color = accent, fontSize = 12.sp) }
                             }
                             OnboardingStage.PRACTICE -> {
@@ -290,7 +336,18 @@ private fun SetupButton(text: String, fill: Color, enabled: Boolean = true, acti
 }
 
 @Composable
-private fun PermissionRow(title: String, description: String, kind: SetupPermission, granted: Boolean, surface: Color, muted: Color, accent: Color, green: Color, action: () -> Unit) {
+private fun PermissionRow(
+    title: String,
+    description: String,
+    kind: SetupPermission,
+    granted: Boolean,
+    surface: Color,
+    muted: Color,
+    accent: Color,
+    green: Color,
+    actionLabel: String = "Grant",
+    action: () -> Unit,
+) {
     Surface(color = surface, shape = RoundedCornerShape(15.dp), modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
         Row(Modifier.padding(13.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             OnboardingPermissionIcon(kind, if (granted) green else accent)
@@ -302,7 +359,7 @@ private fun PermissionRow(title: String, description: String, kind: SetupPermiss
                 } }
                 Text("Granted", color = green, fontSize = 12.sp, fontWeight = FontWeight.Bold)
             }
-            else FilledTonalButton(onClick = action, modifier = Modifier.semantics { contentDescription = "Grant $title" }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp), shape = RoundedCornerShape(10.dp)) { Text("Grant", fontSize = 12.sp) }
+            else FilledTonalButton(onClick = action, modifier = Modifier.semantics { contentDescription = "$actionLabel $title" }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp), shape = RoundedCornerShape(10.dp)) { Text(actionLabel, fontSize = 12.sp) }
         }
     }
 }

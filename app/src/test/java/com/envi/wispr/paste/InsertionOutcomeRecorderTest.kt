@@ -27,7 +27,11 @@ import org.junit.Test
  * or one insertion is reported twice. Each row names its mutation.
  */
 class InsertionOutcomeRecorderTest {
-    private class OutcomeDao(private val answer: Int) : TranscriptDao {
+    private class OutcomeDao(
+        private val answer: Int,
+        var updateStatusAnswer: Int = 1,
+        var failStatusUpdates: Boolean = false,
+    ) : TranscriptDao {
         val outcomes = mutableListOf<String>()
         val statusUpdates = mutableListOf<String>()
         /** The timings each outcome write carried (#378 D8): insertion, then end to end. */
@@ -46,8 +50,9 @@ class InsertionOutcomeRecorderTest {
         override suspend fun deleteById(id: Long): Int = 1
         override suspend fun deleteWordlessRows(): Int = 0
         override suspend fun updateStatus(id: Long, status: String, stateChangedAtMs: Long, interrupted: Boolean, insertionResult: String?): Int {
+            if (failStatusUpdates) throw IllegalStateException("db write failed")
             statusUpdates += "$id:$status:$insertionResult:$interrupted"
-            return 1
+            return updateStatusAnswer
         }
         override suspend fun finalize(id: Long, originalText: String, finalText: String, speechEngine: String, polishEngine: String, polishLatencyMs: Long, insertionResult: String, durationMs: Long, stateChangedAtMs: Long, polishReason: String, polishStatus: Int, polishContext: String, captureDevice: String, status: String, interrupted: Boolean, liveAfterMs: Long?, asrMs: Long?, snippetWordSpacing: Boolean?): Int = 1
         override suspend fun finalizeInsertionOutcome(id: Long, status: String, result: String, stateChangedAtMs: Long, interrupted: Boolean, insertionMs: Long?, endToEndMs: Long?): Int {
@@ -57,6 +62,7 @@ class InsertionOutcomeRecorderTest {
         }
         override suspend fun recoverStaleDrafts(cutoffMs: Long, nowMs: Long): Int = 0
         override suspend fun recoverStaleProcessingRows(cutoffMs: Long, nowMs: Long): Int = 0
+        override suspend fun promoteInterruptedRawCheckpoints(): Int = 0
         override suspend fun recoverStaleReadyRows(cutoffMs: Long, nowMs: Long): Int = 0
         override suspend fun staleReadyRowIds(cutoffMs: Long): List<Long> = emptyList()
         override suspend fun promoteUnroutedToReady(id: Long, nowMs: Long): Int = 1
@@ -73,6 +79,7 @@ class InsertionOutcomeRecorderTest {
     private val crumbs = mutableListOf<Map<String, String?>>()
     private val warnings = mutableListOf<String>()
     private val terminals = mutableListOf<Pair<String, String>>()
+    private val clearedRecoveryIds = mutableListOf<Long>()
 
     private fun recorder(
         dao: OutcomeDao,
@@ -88,6 +95,7 @@ class InsertionOutcomeRecorderTest {
         capture = { events += it },
         outcomeTrail = { crumbs += it },
         warn = { warnings += it },
+        onRecoveryUncertainCleared = { clearedRecoveryIds += it },
         onTerminal = onTerminal,
         onDeliverySaved = onDeliverySaved,
     )
@@ -279,5 +287,71 @@ class InsertionOutcomeRecorderTest {
         assertEquals("a landed retry counts", 2, savedWhenTold.size)
         recorder(dao, onDeliverySaved = tell).record(retry.copy(result = InsertionResults.COPY_ONLY))
         assertEquals("a retry left on the clipboard does not", 2, savedWhenTold.size)
+    }
+
+    /**
+     * P2-3: Clears leaked uncertain markers when a recovered row was already deleted (`updated == 0`),
+     * when a fresh `INSERTION_FAILED` retry had no prior uncertain warning, and when an unverified
+     * retry targets a deleted row — while keeping the marker on DB errors or prior uncertain flags.
+     */
+    @Test
+    fun recoveryClearsUncertainMarkersOnDeletedRowsAndFreshInsertionFailed() {
+        val baseRetry = InsertionEnding(
+            row = HistoryRow.Saved,
+            takeId = null,
+            targetPackage = "com.google.android.gm",
+            status = TranscriptEntity.STATUS_COMPLETED,
+            result = InsertionResults.COMMITTED,
+            interrupted = false,
+            clipboard = null,
+            latencyMs = 120L,
+            recoveryTranscriptId = 31L,
+            recoveryHadPriorUncertain = false,
+        )
+
+        // 1. Deleted row (markRecoveredInsertion returns 0 without throwing): clears marker, does not count delivery.
+        var deliveries = 0
+        val deletedDao = OutcomeDao(answer = 1, updateStatusAnswer = 0)
+        recorder(deletedDao, onDeliverySaved = { deliveries++ }).record(baseRetry)
+        assertEquals(listOf(31L), clearedRecoveryIds)
+        assertEquals(0, deliveries)
+
+        // 2. DB failure (markRecoveredInsertion throws): keeps marker and does not count delivery.
+        clearedRecoveryIds.clear()
+        val failingDao = OutcomeDao(answer = 1, failStatusUpdates = true)
+        recorder(failingDao, onDeliverySaved = { deliveries++ }).record(baseRetry)
+        assertTrue(clearedRecoveryIds.isEmpty())
+        assertEquals(0, deliveries)
+        assertTrue(warnings.isNotEmpty())
+
+        // 3. Fresh INSERTION_FAILED without prior uncertain flag: clears marker (even if queue rejects).
+        clearedRecoveryIds.clear()
+        val freshFailed = baseRetry.copy(
+            recoveryTranscriptId = 32L,
+            status = TranscriptEntity.STATUS_INSERTION_INTERRUPTED,
+            result = InsertionResults.INSERTION_FAILED,
+            interrupted = true,
+            recoveryHadPriorUncertain = false,
+        )
+        recorder(OutcomeDao(answer = 1)).record(freshFailed)
+        recorder(OutcomeDao(answer = 1), admitted = Enqueued.REJECTED).record(freshFailed.copy(recoveryTranscriptId = 33L))
+        assertEquals(listOf(32L, 33L), clearedRecoveryIds)
+
+        // 4. INSERTION_FAILED WITH prior uncertain flag: preserves marker.
+        clearedRecoveryIds.clear()
+        recorder(OutcomeDao(answer = 1)).record(freshFailed.copy(recoveryTranscriptId = 34L, recoveryHadPriorUncertain = true))
+        assertTrue(clearedRecoveryIds.isEmpty())
+
+        // 5. Unverified recovery on a deleted row (markRecoveryUnverified returns 0): clears marker.
+        clearedRecoveryIds.clear()
+        val unverifiedDeleted = baseRetry.copy(
+            recoveryTranscriptId = 35L,
+            status = TranscriptEntity.STATUS_INSERTION_INTERRUPTED,
+            result = InsertionResults.UNVERIFIED_NOT_COPIED,
+            interrupted = true,
+        )
+        recorder(OutcomeDao(answer = 1, updateStatusAnswer = 0)).record(unverifiedDeleted)
+        assertEquals(listOf(35L), clearedRecoveryIds)
+        com.envi.wispr.ui.HistoryInsertionRecovery.resetSessionRecoveredForTest()
     }
 }

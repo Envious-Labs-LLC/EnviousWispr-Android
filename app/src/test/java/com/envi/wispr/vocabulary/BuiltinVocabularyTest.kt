@@ -5,6 +5,10 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+/**
+ * Product Outcome: verifies the 11 built-in vocabulary terms, user spelling overrides, and
+ * pending-alias inclusion when saving a custom term.
+ */
 class BuiltinVocabularyTest {
     @Test
     fun macDefaultsArePresentAndUserSpellingOverridesThem() {

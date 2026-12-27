@@ -77,11 +77,17 @@ internal interface EditorWrites {
     fun readSurrounding(beforeChars: Int, afterChars: Int): SurroundingWindow?
 
     /**
-     * Whether the pinned editor's window holds input focus right now, read uncached (#592). Checked
-     * immediately before [stageClipboard] so focus lost after [locateTarget] returns [Tick.Waiting]
-     * without burning the attempt's one unread-safe clipboard staging.
+     * Whether the pinned editor is still present with the exact text and selection snapshot the paste
+     * payload was composed against ([expectedBaseline], [expectedSelection]) AND its window holds
+     * uncached input focus right now (#592). Checked immediately before [stageClipboard] so focus
+     * loss, a vanished node, or a moved caret/changed draft after [locateTarget] returns
+     * [Tick.Waiting] without overwriting the user's clipboard or burning the attempt's one
+     * unread-safe staging.
      */
-    fun targetWindowFocused(): Boolean
+    fun pasteTargetReady(
+        expectedBaseline: String?,
+        expectedSelection: EditorSelection?,
+    ): Boolean
 
     /**
      * Puts [payload] on the clipboard for the paste route, taking the restore snapshot immediately
@@ -117,6 +123,18 @@ internal interface EditorWrites {
      * behind the one liveness check [commit] makes. An empty range is a plain commit.
      */
     fun commitOver(start: Int, end: Int, payload: String): CommitOutcome = CommitOutcome.SESSION_CHANGED
+
+    /**
+     * Selects [[start], [end]) on the pinned node for a PASTE full-stop join and verifies read-back
+     * while [expectedBaseline] still holds; returns `false` (leaving selection untouched/collapsed) otherwise.
+     */
+    fun selectRange(expectedBaseline: String?, start: Int, end: Int): Boolean = false
+
+    /**
+     * Collapses an abandoned PASTE join selection back to [join.end] iff the pinned node still holds our
+     * selection. Returns `true` when nothing remains to restore (collapsed or already moved away).
+     */
+    fun abandonJoinSelection(expectedBaseline: String?, join: PendingFullStop.Join): Boolean = true
 
     /** A fresh raw read of the pinned node; `null` when it cannot be refreshed. */
     fun readTarget(): EditorRead?
@@ -252,6 +270,11 @@ internal class InsertionAttempt(
     private var casingOpen: Boolean = false
     private var casingText: String? = null
 
+    // Active PASTE-route join being staged/pasted so `writePaste` stays untouched across #742.
+    private var activePasteJoin: PendingFullStop.Join? = null
+    // A PASTE-route join selection whose rollback could not reach the node while unfocused.
+    private var unrestoredJoinSelection: Pair<String?, PendingFullStop.Join>? = null
+
     /** The dictation as it should read at the seam asked about. False when nobody waits for it any more. */
     fun casingAnswered(text: String?): Boolean {
         if (!casingOpen) return false
@@ -280,6 +303,17 @@ internal class InsertionAttempt(
         if (expired()) return Tick.Expired(false)
 
         val baseline = AccessibilityInsertionRules.baseline(target.read)
+        unrestoredJoinSelection?.let { (prevBaseline, prevJoin) ->
+            unrestoredJoinSelection = null
+            if (baseline == prevBaseline &&
+                target.selection == EditorSelection(prevJoin.start, prevJoin.end)
+            ) {
+                if (!abandonJoinSelection(prevBaseline, prevJoin)) {
+                    unrestoredJoinSelection = prevBaseline to prevJoin
+                }
+                return Tick.Waiting
+            }
+        }
         // After a focus action the COMMIT route is off (see [refocusTried]); PASTE needs no input session.
         val chosen = InsertionRoutePolicy.select(!refocusTried && commitEligible())
         if (editor.requiresVerifiedCommit && chosen != InsertionRoute.COMMIT) {
@@ -287,14 +321,16 @@ internal class InsertionAttempt(
             return Tick.Expired(false)
         }
         route = chosen
+        val activePendingStop = pendingFullStop?.takeIf { smartInsertion }
         return when (chosen) {
             InsertionRoute.COMMIT -> {
                 // The pipe's own read composes the payload, so the seam is repaired against what
                 // the editor really holds around the caret even when the node exposes no text. A
                 // window the composer cannot use falls back to the node read, as the paste route.
-                val window = readSurrounding()?.takeIf { it.composable }
+                val window = readSurrounding()?.anchorTo(baseline, target.selection)?.takeIf { it.composable }
                 if (expired()) return Tick.Expired(false)
-                val join = window?.let { pendingFullStop?.joinWith(text, it, baseline?.length) }
+                val joinEval = activePendingStop?.evaluate(text, window, baseline?.length)
+                val join = (joinEval as? PendingFullStop.Evaluation.Ready)?.join
                 if (join != null && !composing()) {
                     return writeCommit(target, baseline, join.payload, window, placeholder = null, join = join)
                 }
@@ -302,9 +338,14 @@ internal class InsertionAttempt(
                 val existing = window?.let { it.before + it.selected + it.after } ?: baseline
                 val selection = window?.let { EditorSelection(it.before.length, it.before.length + it.selected.length) }
                     ?: target.selection
-                // The last Casual take still owes its full stop here, so this one opens a new sentence.
-                val owesFullStop = join != null || pendingFullStop != null && (window == null || !pendingFullStop.recognisable)
-                val plan = payloadFor(existing, selection, opensSentence = owesFullStop) ?: return Tick.Waiting
+                // The last Casual take still owes its full stop unless we affirmatively saw the draft or caret move away.
+                val owesFullStop = joinEval?.owesFullStop == true
+                val plan = payloadFor(
+                    existing,
+                    selection,
+                    opensSentence = owesFullStop,
+                    capitalizeOwedStart = owesFullStop && join == null,
+                ) ?: return Tick.Waiting
                 val atDocumentEnd = AccessibilityInsertionRules.isCompleteDocumentEndCommitWindow(
                     beforeText = baseline,
                     selection = target.selection,
@@ -320,7 +361,36 @@ internal class InsertionAttempt(
                 )
             }
             InsertionRoute.PASTE -> {
-                val plan = payloadFor(baseline, target.selection, opensSentence = pendingFullStop != null) ?: return Tick.Waiting
+                val pasteWindow = nodeJoinWindow(baseline, target.selection)
+                val joinEval = activePendingStop?.evaluate(text, pasteWindow, baseline?.length)
+                val join = (joinEval as? PendingFullStop.Evaluation.Ready)?.join
+                if (join != null) {
+                    val selected = join.start == join.end || selectForJoin(baseline, join.start, join.end)
+                    if (selected) {
+                        val joinSelection = EditorSelection(join.start, join.end)
+                        val joinTarget = TargetState(target.read, joinSelection)
+                        val joinPlan = InsertionText.SmartPayloadPlan(join.payload, changesDictatedText = true)
+                        activePasteJoin = join
+                        val tick = try {
+                            writePaste(joinTarget, baseline, joinPlan)
+                        } finally {
+                            activePasteJoin = null
+                        }
+                        if (!written && tick !is Tick.Verified) {
+                            if (!abandonJoinSelection(baseline, join)) {
+                                unrestoredJoinSelection = baseline to join
+                            }
+                        }
+                        return tick
+                    }
+                }
+                val owesFullStop = joinEval?.owesFullStop == true
+                val plan = payloadFor(
+                    baseline,
+                    target.selection,
+                    opensSentence = owesFullStop,
+                    capitalizeOwedStart = owesFullStop,
+                ) ?: return Tick.Waiting
                 writePaste(target, baseline, plan)
             }
         }
@@ -377,10 +447,13 @@ internal class InsertionAttempt(
         baseline: String?,
         plan: InsertionText.SmartPayloadPlan,
     ): Tick {
-        // Re-check before staging (#592): if window focus left after locateTarget (for instance during
-        // commitEligible), wait without touching the clipboard so returning on a later tick still gets
-        // the first staging rather than failing Android 10+ primaryClip ownership read-back.
-        if (!targetWindowFocused()) return Tick.Waiting
+        // Re-check before staging (#592): if the pinned node vanished, its text or selection moved
+        // since locateTarget, or its window lost uncached input focus (for instance during
+        // commitEligible), wait without touching the clipboard so returning on a later tick still
+        // gets the first staging rather than failing Android 10+ primaryClip ownership read-back.
+        val ready = pasteTargetReady(baseline, located.selection)
+        if (expired()) return Tick.Expired(false)
+        if (!ready) return Tick.Waiting
         // The first staging of the attempt writes without a read; a staging on a later tick (after
         // TARGET_GONE or CONTEXT_CHANGED) needs confirmed ownership inside the port, and refuses
         // otherwise, so ACTION_PASTE can never deliver a clip that is not ours.
@@ -392,6 +465,7 @@ internal class InsertionAttempt(
             beforeWasHint = located.read.isShowingHintText,
             selection = located.selection,
             insertedText = plan.text,
+            join = activePasteJoin,
         )
         verification = record
         val outcome = try {
@@ -430,19 +504,33 @@ internal class InsertionAttempt(
      * A join is proved by a read that shows it at its exact place, the connection's or the node's, or not at all. Its text
      * starts with a mark nobody spoke, so it teaches nothing.
      */
-    private fun judgeJoin(join: PendingFullStop.Join): Tick {
-        var window = readSurrounding()
+    private fun judgeJoin(record: Verification, join: PendingFullStop.Join): Tick {
+        var window = if (record.action == AccessibilityInsertionRules.Action.COMMIT) readSurrounding() else null
         var judgement = window?.let { AccessibilityInsertionRules.judgeJoin(join, it) } ?: Judgement.UNREADABLE
         evidence = if (judgement == Judgement.UNREADABLE) Evidence.UNREADABLE else Evidence.SURROUNDING
         if (judgement != Judgement.VERIFIED) {
-            val node = nodeWindow(readNode())
-            if (node != null && AccessibilityInsertionRules.judgeJoin(join, node) == Judgement.VERIFIED) {
+            val node = nodeWindow(readNode())?.let { whole ->
+                val suffix = record.beforeText?.takeIf { join.end in 0..it.length }?.substring(join.end).orEmpty()
+                if (suffix.isNotEmpty() && suffix.isBlank() && foldSpaces(whole.before).endsWith(foldSpaces(suffix))) {
+                    whole.copy(
+                        before = whole.before.dropLast(suffix.length),
+                        after = whole.before.takeLast(suffix.length),
+                    )
+                } else {
+                    whole
+                }
+            }
+            val byNode = node?.let { AccessibilityInsertionRules.judgeJoin(join, it) }
+            if (byNode == Judgement.VERIFIED ||
+                (judgement == Judgement.UNREADABLE && byNode != null && byNode != Judgement.UNREADABLE)
+            ) {
                 window = node
-                judgement = Judgement.VERIFIED
+                judgement = byNode
                 evidence = Evidence.NODE
             }
         }
         lastJudgement = judgement
+        if (judgement == Judgement.MISS) sawMiss = true
         observationRejection = "casual_join"
         if (judgement == Judgement.VERIFIED) landedWindow = window
         lastMissShape = if (judgement == Judgement.VERIFIED) null else {
@@ -462,14 +550,27 @@ internal class InsertionAttempt(
     private fun nodeWindow(read: EditorRead?): SurroundingWindow? =
         read?.takeUnless { it.isShowingHintText }?.text?.let { SurroundingWindow(it, "", "", 0) }
 
-    /** Where a commit the node vouched for landed, only when it was written at the end of the field and is still there. */
+    /** Where a write the node vouched for landed, only when it was written at the end of the field and is still there. */
     private fun landedAtEnd(record: Verification, read: EditorRead?): SurroundingWindow? = nodeWindow(read)?.takeIf {
-        record.action == AccessibilityInsertionRules.Action.COMMIT && record.beforeWindow?.after?.isBlank() == true &&
-            foldSpaces(it.before).trimEnd().endsWith(foldSpaces(record.insertedText).trimEnd())
+        val expected = foldSpaces(record.join?.payload ?: record.insertedText).trimEnd()
+        val endKnown = when (record.action) {
+            AccessibilityInsertionRules.Action.COMMIT -> record.beforeWindow?.let { bw ->
+                bw.after.isBlank() &&
+                    (record.placeholderText != null || record.beforeText == null ||
+                        (bw.offset >= 0 && bw.coversDocumentEnd(record.beforeText.length)))
+            } == true
+            AccessibilityInsertionRules.Action.PASTE -> {
+                val before = record.beforeText
+                val sel = record.selection
+                before != null && sel != null && !(before.isNotEmpty() && sel == EditorSelection(0, 0)) &&
+                    sel.end == before.length
+            }
+        }
+        endKnown && expected.isNotEmpty() && foldSpaces(it.before).trimEnd().endsWith(expected)
     }
 
     private fun judge(record: Verification): Tick {
-        record.join?.let { return judgeJoin(it) }
+        record.join?.let { return judgeJoin(record, it) }
         // The commit route's first evidence is a second read off the same connection; the node judge
         // decides only when the windows cannot (`AccessibilityInsertionRules.judgeWindow`).
         val window = if (record.action == AccessibilityInsertionRules.Action.COMMIT) readSurrounding() else null
@@ -482,7 +583,9 @@ internal class InsertionAttempt(
             lastJudgement = byWindow
             if (byWindow == Judgement.MISS) sawMiss = true
             evidence = Evidence.SURROUNDING
-            if (byWindow == Judgement.VERIFIED) landedWindow = window
+            if (byWindow == Judgement.VERIFIED) {
+                landedWindow = window.takeIf { it.offset >= 0 } ?: landedAtEnd(record, readNode())
+            }
             if (captureObservation && byWindow == Judgement.VERIFIED) {
                 observation = AccessibilityInsertionRules.windowObservation(record, window) { observationRejection = it }
                 // A placeholder baseline came from the connection alone: the node, read after the write, must show what
@@ -611,8 +714,18 @@ internal class InsertionAttempt(
      * see [commitLandedButUnreadable]; every other expiry keeps the clipboard fallback. The early
      * path in [verdict] normally trusts first; this covers a deadline reached before the grace.
      */
-    private fun expiredTick(): Tick =
-        if (commitLandedButUnreadable()) trustedCommit() else Tick.Expired(written)
+    private fun expiredTick(): Tick {
+        unrestoredJoinSelection?.let { (prevBaseline, prevJoin) ->
+            unrestoredJoinSelection = null
+            abandonJoinSelection(prevBaseline, prevJoin)
+        }
+        verification?.let { record ->
+            if (record.action == AccessibilityInsertionRules.Action.PASTE) {
+                record.join?.let { abandonJoinSelection(record.beforeText, it) }
+            }
+        }
+        return if (commitLandedButUnreadable()) trustedCommit() else Tick.Expired(written)
+    }
 
     /**
      * Trust a commit on expiry ONLY when it was the COMMIT route, the input connection accepted it
@@ -645,6 +758,7 @@ internal class InsertionAttempt(
         baseline: String?,
         selection: EditorSelection?,
         opensSentence: Boolean,
+        capitalizeOwedStart: Boolean = false,
     ): InsertionText.SmartPayloadPlan? {
         if (!smartInsertion || baseline == null || selection == null) {
             return InsertionText.SmartPayloadPlan(text, false)
@@ -654,7 +768,37 @@ internal class InsertionAttempt(
         }
         if (seam != null && askCasing(seam)) return null
         val dictation = casingText?.takeIf { seam == casingAsked } ?: text
-        return InsertionText.smartPayloadPlan(baseline, dictation, selection.start, selection.end)
+        return InsertionText.smartPayloadPlan(
+            baseline,
+            dictation,
+            selection.start,
+            selection.end,
+            opensSentence = capitalizeOwedStart,
+        )
+    }
+
+    private fun nodeJoinWindow(baseline: String?, selection: EditorSelection?): SurroundingWindow? {
+        if (baseline == null || selection == null) return null
+        if (selection.start !in 0..baseline.length || selection.end !in selection.start..baseline.length) return null
+        if (baseline.isNotEmpty() && selection == EditorSelection(0, 0)) return null
+        return SurroundingWindow(
+            before = baseline.substring(0, selection.start),
+            selected = baseline.substring(selection.start, selection.end),
+            after = baseline.substring(selection.end),
+            offset = 0,
+        )
+    }
+
+    private fun selectForJoin(baseline: String?, start: Int, end: Int): Boolean = try {
+        editor.selectRange(baseline, start, end)
+    } catch (_: Exception) {
+        false
+    }
+
+    private fun abandonJoinSelection(baseline: String?, join: PendingFullStop.Join): Boolean = try {
+        editor.abandonJoinSelection(baseline, join)
+    } catch (_: Exception) {
+        false
     }
 
     /**
@@ -711,8 +855,11 @@ internal class InsertionAttempt(
         true
     }
 
-    private fun targetWindowFocused(): Boolean = try {
-        editor.targetWindowFocused()
+    private fun pasteTargetReady(
+        expectedBaseline: String?,
+        expectedSelection: EditorSelection?,
+    ): Boolean = try {
+        editor.pasteTargetReady(expectedBaseline, expectedSelection)
     } catch (error: Exception) {
         false
     }

@@ -129,4 +129,48 @@ class BubbleGestureControllerTest {
         idle = false
         assertEquals(emptyList<BubbleCommand>(), controller.accessibilityTap())
     }
+
+    /**
+     * Row 9: the accessibility hold-to-talk action mints a held-tagged take with haptic feedback, but does not
+     * switch the pill to compact mode because there is no finger release to stop the take.
+     */
+    @Test fun theAccessibilityHoldActionStartsAHeldTaggedTakeWithoutCompactTrap() {
+        val request = BubbleRequestToken("e", 1L, held = true)
+        assertEquals(
+            listOf(BubbleCommand.HoldHaptic, BubbleCommand.StartDictation(request)),
+            controller.accessibilityHoldToTalk(),
+        )
+        assertFalse("pill must stay in full mode with Stop/Cancel buttons", controller.isHeldTake(request))
+        idle = false
+        assertEquals(emptyList<BubbleCommand>(), controller.accessibilityHoldToTalk())
+        assertEquals(1, minted.size)
+    }
+
+    /** Row 10: the accessibility hide action hides the bubble for the current field and ends any idle drag cleanly. */
+    @Test fun theAccessibilityHideActionHidesForFieldAndCleansUpIdleDrag() {
+        assertEquals(
+            listOf(BubbleCommand.HideForField, BubbleCommand.Render),
+            controller.accessibilityHideForField(),
+        )
+        // If an idle drag was in flight, hide cleans up the drag box and removes the hide target first.
+        controller.down(950f, 420f, 0L)
+        controller.move(700f, 820f, 50L)
+        assertEquals(
+            listOf(BubbleCommand.DisarmHoldTimer, BubbleCommand.RemoveHideTarget, BubbleCommand.HideForField, BubbleCommand.Render),
+            controller.accessibilityHideForField(),
+        )
+        assertNull("drag cleared", controller.dragBox)
+    }
+
+    /** Row 11: invoking hide-for-field does not cancel an active physical hold's request. */
+    @Test fun theAccessibilityHideActionDoesNotCancelAnActiveHold() {
+        controller.down(950f, 420f, 0L)
+        controller.holdTimeout(500L)
+        val request = BubbleRequestToken("e", 1L, held = true)
+        assertEquals(
+            listOf(BubbleCommand.HideForField, BubbleCommand.Render),
+            controller.accessibilityHideForField(),
+        )
+        assertEquals(listOf(BubbleCommand.Stop(request)), controller.up(900L))
+    }
 }

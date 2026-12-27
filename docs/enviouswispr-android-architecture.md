@@ -1,10 +1,12 @@
+> **Historical target architecture (August 2026), updated against `origin/main` (`1d96cc53`).** This document records the original migration target alongside live updates for processes, packages, entry points, storage, UI structure, and insertion policy. For operator architecture notes, see `.claude/knowledge/architecture.md` and [the synced parity contract](enviouswispr-android-parity-spec.md).
+
 # EnviousWispr Android Architecture
 
 ## Decision
 
-Build one offline-first Android product with one dictation heart and several native control surfaces. The main app, floating recording overlay, Quick Settings tile, persistent notification, and Samsung side-button app shortcut all send commands to the same session coordinator. EnviousWispr never replaces the user's keyboard. None of those surfaces owns recording, transcription, cleanup, polish, history, or insertion logic.
+Build one offline-first Android product with one dictation heart and several native control surfaces. The floating lips bubble, Samsung side-button app shortcut, Quick Settings tile, persistent notification, and in-app button all send commands to the same session owner (`DictationSessionService` / `DictationSessionCoordinator`). EnviousWispr never replaces the user's keyboard. None of those surfaces owns recording, transcription, cleanup, polish, history, or insertion logic.
 
-This design targets the outcomes in `docs/enviouswispr-android-parity-spec.md`, which is pinned to macOS `main` at `544dae8be7ff07e7c1d7a5c2656d353711aaeed2`. The design is not evidence that those contracts are wired or shipped.
+This design targets the outcomes in [the synced parity contract](enviouswispr-android-parity-spec.md), which tracks macOS parity goals. Implementation status lives in the codebase and [the maintenance guide](maintenance.md).
 
 ## Product boundaries
 
@@ -19,125 +21,118 @@ This design targets the outcomes in `docs/enviouswispr-android-parity-spec.md`, 
 ## Runtime shape
 
 ```text
-App / Side button / Overlay / Tile / Notification
+Lips Bubble / Side Button / Floating Recorder / Tile / Notification / App
                          |
                          v
-                 DictationCoordinator
+              DictationSessionService
+                         |
+                         v
+             DictationSessionCoordinator
        +-----------------+------------------+
        |                 |                  |
        v                 v                  v
-  AudioEngine       TranscriptPipeline   InsertionEngine
-       |          ASR -> cleanup -> polish     |
+CaptureSessionController  TakePolishController  AccessibilityInsertionRunner
+(:audio + :vad)           (:asr -> :polish)     (PasteAccessibilityService)
        |                 |                     |
-       +-------> Recovery + History <----------+
+       +------> RecoveryAudioStore + Room <----+
                          |
                          v
-                 ReadinessRepository
+                AutoPasteReadiness
 ```
 
 ### Process policy
 
 | Process | Owns | Lifetime |
 |---|---|---|
-| Main app | Compose UI, repositories, Room, DataStore, coordinator facade | Only while a visible surface or active session needs it |
-| `:audio` | microphone routing, pre-roll, VAD, PCM spool | Foreground only while capturing or explicitly warm |
-| `:asr` | selected ASR adapter and streaming/final decode | Bound while warm or decoding, then unload by policy |
-| `:polish` | S1-mini and safe local polish | Bound only while warm or polishing, then unload by policy |
+| Main app | Compose UI, repositories, Room (v13), Preferences DataStore, `DictationSessionService` / `DictationSessionCoordinator`, `PasteAccessibilityService` | While a visible surface, accessibility binding, or active session needs it |
+| `:audio` | `AudioCaptureService`: microphone routing, Bluetooth warm hold, live gate, PCM spool | Bound while capturing or holding a Bluetooth route |
+| `:vad` | `SilenceVadService`: Silero VAD on ONNX Runtime for end-of-take silence stop | Bound while silence stop is active |
+| `:asr` | `AsrService`: Parakeet Ultra and optional Cohere Small on ONNX Runtime | Bound while warm or decoding, then unload by policy |
+| `:polish` | `PolishService`: EG-1 Micro (MNN CPU), S1-mini (GenieX GPU/CPU or portable llama.cpp CPU), and cloud polish calls | Bound only while warm or polishing, then unload by policy |
+| `:dictionary` | `DictionaryEngineService`: opt-in Self-Learning Dictionary candidate inference (`#574`, enabled when `dictionaryLearning` is true) | Bound only when learning checks run |
+| `:dictionaryEdit` | `DictionaryEditService`: opt-in post-dictation edit watcher (`#574`, enabled when `dictionaryLearning` is true) | Bound only during post-dictation edit watch |
 
-Cloud polish uses cancellable repository calls from the main process. Keys stay behind an Android Keystore-backed secret store and never enter logs, Room, DataStore, saved state, or intents.
+Both local and cloud polish calls run inside `:polish` (`PolishService`) under the policy snapshot passed per request. Provider keys stay behind `AndroidKeystoreSecretStore` and never enter logs, Room, DataStore, saved state, or intents.
 
 ## Dictation state machine
 
-The coordinator exposes one immutable `DictationSessionState` as a `StateFlow`. Commands are serialized through one coroutine scope and every state transition is recorded with a monotonic session ID.
+`DictationSessionCoordinator` drives the session state machine (`IDLE`, `STARTING`, `RECORDING`, `PROCESSING`, `CANCELLING`, `FINISHING`, `ERROR`) and publishes active surface phase (`DictationSurfaceState.Phase`: `IDLE`, `LISTENING`, `PROCESSING`). Commands are serialized on the coordinator owner and every take gets an immutable session context and monotonic take identity.
 
 ```text
-Idle
-  -> Preparing
-  -> Recording <-> LockedHandsFree
-  -> FinalizingAudio
-  -> Transcribing
-  -> Cleaning
-  -> Polishing
-  -> ReadyToInsert
-  -> Inserting
-  -> Completed
+IDLE
+  -> STARTING
+  -> RECORDING
+  -> PROCESSING (ASR -> cleanup / vocabulary -> optional polish)
+  -> FINISHING (History persistence + target insertion)
+  -> IDLE
 
-Any active state -> Cancelling -> Cancelled
-Any limb failure -> last successful text -> ReadyToInsert
-Fatal heart failure -> RecoverableError with captured audio retained
+Active take -> CANCELLING -> IDLE
+Any limb failure -> last successful text -> FINISHING
+Fatal heart failure -> ERROR with protected recovery audio retained where eligible
 ```
 
 Rules:
 
 - Only one session can own the microphone.
-- Start is idempotent. Stop and cancel use compare-and-set semantics.
+- Start is idempotent. Stop and cancel resolve through a single terminal arbiter.
 - Every long-running limb has a deadline and cancellation path.
-- An editor snapshot is captured at start and checked again before insertion.
-- The recovery spool is admitted before recording becomes user-visible.
-- A History draft is created before ASR and finalized atomically after insertion or copy-only completion.
-- UI surfaces render coordinator state. They never invent their own phase.
-
-Initial deadlines are measured on the S26 Ultra and adjusted from real receipts:
-
-- bind/readiness: 3 seconds before an actionable retry state
-- audio finalization: 3 seconds
-- ASR final decode: max of 15 seconds or 2 times audio duration
-- local polish: 15 seconds
-- cloud polish: 20 seconds
-- insertion acknowledgement: 2 seconds
+- An editor snapshot is pinned once at admission and checked again before insertion.
+- Protected recovery capture is admitted before capture failure can lose spoken words.
+- Rescued words are saved ahead of delivery and reconciled with Room History.
+- UI surfaces render coordinator and `DictationSurfaceState` updates; they never invent their own phase.
 
 ## Layers and package ownership
 
+Gradle modules in `settings.gradle.kts`: `:app` (`com.envi.wispr`), `:llama-android` (portable `llama.cpp` JNI), `:mnn-android` (Alibaba MNN JNI for EG-1 Micro), and `:accelerator-benchmark` (experimental CPU/GPU/NPU benchmarks), plus the `native/dictionary-tokenizer/` Rust crate (`libwispr_dictionary_tokenizer.so`, `(external)`).
+
+Top-level packages under `app/src/main/java/com/envi/wispr/`:
+
 ```text
 com.envi.wispr
-  app/                 application graph and startup
-  ui/
-    shell/             edge-to-edge adaptive app shell
-    home/              readiness and primary record action
-    history/           adaptive list/detail history
-    words/             Dictionary terms
-    models/            ASR and polish setup
-    settings/          focused settings destinations
-    onboarding/        resumable setup and practice dictation
-    components/        reusable Material 3 Expressive components
-    theme/             dynamic color, fallback tokens, type, shape, motion
-  dictation/           coordinator, state machine, session commands
-  audio/               routing, capture, pre-roll, VAD, sound cues
-  asr/                 adapter contract, model capability registry
-  cleanup/             deterministic text transformations and validation
-  polish/              local and cloud provider adapters
-  insertion/           smart seam planner and insertion routes
-  overlay/             floating recording overlay controller
-  shortcuts/           side-button app shortcut, tile and notification entry
-  history/             Room entities, DAO, repository, recovery spool
-  vocabulary/          Room entities, import/export, contacts
-  models/              manifest, downloads, checksums, storage, unload policy
-  settings/            Proto DataStore schema and repository
-  secrets/             Keystore-backed provider credentials
-  diagnostics/         content-free readiness, metrics, bounded debug logs
+  about/         ReleaseNotes, Play review prompt, rating link
+  asr/           AsrService, ParakeetEngine, CohereEngine, SpeechModelKeepAlive
+  audio/         AudioCaptureService, TakeRoute, WarmHoldOwner, PCM spool
+  casing/        12-language ContinuationCasing and capital context model
+  cleanup/       DeterministicCleanup, PolishPipeline, TextSafety
+  debug/         Content-free local logs, DeveloperLogProvider, ZIP export
+  device/        DeviceTier capability classification and RAM tiers
+  dictionary/    DictionaryEngineService, DictionaryEditService (#574)
+  feedback/      Voluntary Sentry feedback UI, diagnostics preview, worker
+  history/       EnviousWisprDatabase (Room v13), TranscriptRepository, recovery
+  insertion/     Clipboard policy, smart seam and spacing planning
+  models/        ModelManifest, ModelDeliveryWorker, storage, notifications
+  paste/         PasteAccessibilityService, AccessibilityBubbleHost, insertion runner, overlay
+  polish/        PolishService, EG-1 Micro (MNN), S1-mini (GenieX / llama.cpp)
+  privacy/       PrivacyDisclosures copy and URL constants
+  process/       EngineDeadline shared across :asr and :polish
+  processing/    Automatic/Custom compute route candidates and evidence
+  providers/     Cloud adapters, HttpProviderTransport, AndroidKeystoreSecretStore
+  recovery/      RecoveryAudioStore encrypted spool and claims
+  settings/      AppPreferences (Preferences DataStore), SpeechModelUnload, MemorySaver
+  shortcuts/     DictationTileService, DictationNotificationController, BubbleRequests
+  snippets/      SnippetStore, spoken shortcut matching, import/export
+  telemetry/     PostHog and Sentry sanitizers, schema, TakeJournal
+  text/          Shared text normalization and boundary helpers
+  ui/            AppShell, AppNavigation, DictationSessionService, DictationSessionCoordinator, ViewModels, screens
+  vad/           SilenceVadService (Silero VAD on ONNX Runtime)
+  vocabulary/    CustomTermDao, StructuredTermRestorer, Contacts import, DictionaryViewModel
 ```
 
-The current AIDL services remain usable during migration. Their contracts move behind Kotlin repository interfaces so UI code never binds to AIDL directly.
+All top-level declarations under `com.envi.wispr` stay `internal` or `private` except the Android-instantiated manifest components and WorkManager workers explicitly listed in `scripts/visibility-allowlist.txt` (enforced by `scripts/check-visibility.py`).
 
 ## Sources of truth
 
 | Data | Source of truth |
 |---|---|
-| Settings and onboarding progress | Proto DataStore |
-| Transcript history and recovery metadata | Room |
-| Structured custom terms | Room |
-| Provider secrets | Android Keystore-backed encrypted storage |
-| Model catalog | Versioned manifest bundled with the app |
-| Model installation state | Verified app-private files plus Room metadata |
-| Active dictation | `DictationCoordinator` state and encrypted recovery spool |
+| Settings and onboarding progress | Preferences DataStore (`settings/AppPreferences.kt`) |
+| Transcript history and take journal | Room v13 (`history/EnviousWisprDatabase.kt`: `transcripts`, `custom_terms`, `take_journal`, `deleted_takes`, `learned_dictionary_pairs`) |
+| Custom terms and learned dictionary pairs | Room (`vocabulary/CustomTermDao.kt`, `vocabulary/LearnedDictionaryPair.kt`) |
+| Spoken snippets | `snippets/SnippetStore.kt` |
+| Provider secrets | `AndroidKeystoreSecretStore` (`providers/AndroidKeystoreSecretStore.kt`) |
+| Model catalog | `models/ModelManifest.kt` (compiled manifest with pinned revisions, byte counts, SHA-256) |
+| Model installation state | Verified app-private files plus stored metadata |
+| Active dictation and rescued words | `DictationSessionCoordinator` state, `RescuedWords`, and `RecoveryAudioStore` (`no_backup/protected-recovery.v1`) |
 | Editor context | Ephemeral Accessibility node identity and bounded selection context, never persisted as content |
-
-Room tables start with:
-
-- `transcript`: original, deterministic, polished and final text; timestamps; engine/provider/model; language; duration; insertion result; recovered/interrupted/kept flags.
-- `custom_term`: exact value, aliases, category, priority, force-replace, case sensitivity, source, source identity, enabled, use count.
-- `model_install`: manifest ID, version, checksum, bytes, state, last verified, failure.
-- `recovery_item`: spool identity, state, expiry and linked transcript. Audio bytes stay in an encrypted app-private file, not the database.
 
 No dictated content, surrounding text, API key, or contact data enters diagnostics or telemetry.
 
@@ -145,15 +140,15 @@ No dictated content, surrounding text, API key, or contact data enters diagnosti
 
 Every stage returns both text and an outcome. A stage may enrich text but may not erase the last valid result.
 
-1. ASR produces raw text and observed language.
-2. Deterministic cleanup applies enabled filler, inverse text normalization, spoken punctuation, and emoji rules.
-3. Vocabulary correction applies exact terms, aliases, case rules, priority, and force-replace rules.
-4. Optional polish receives bounded instructions, vocabulary, and allowed editor context.
-5. Output safety rejects blank, truncated, duplicated, structurally unsafe, or meaning-shifted results and falls back.
-6. Smart insertion plans capitalization, prefix/suffix spacing, trailing space, seam de-duplication, and replacement range.
-7. Accessibility returns to the tracked editor and picks exactly one insertion route before it writes. On API 33+ with an eligible field it commits the text through the accessibility input connection, which needs no clipboard and shows no "Copied" toast. Otherwise it requests `ACTION_PASTE`. If neither route is eligible, copy-only is the final safe fallback with a clear Paste action. It writes once and judges success from the editor's own text, never from the caret. It never uses `ACTION_SET_TEXT`.
+1. ASR (`AsrService`) produces raw text and observed language.
+2. Spoken Snippets (`SnippetExpansion`) and structured vocabulary correction (`StructuredTermRestorer`) run before polish, and vocabulary correction restores custom spellings again after polish.
+3. `DeterministicCleanup` applies enabled filler removal, inverse text normalization, spoken punctuation, and emoji rules inside `PolishPipeline`.
+4. Optional polish (`PolishService`: local EG-1 Micro / S1-mini or cloud provider) runs under the session's policy snapshot and custom vocabulary hints.
+5. `TextSafety` output validation rejects blank, truncated, duplicated, structurally unsafe, or meaning-shifted results and falls back to the deterministic result.
+6. Smart insertion plans capitalization, continuation casing (`ContinuationCasing`), prefix/suffix spacing, trailing space, seam de-duplication, and replacement range.
+7. Accessibility returns to the tracked editor and picks exactly one insertion route before it writes. On API 33+ with an eligible field it commits the text through the accessibility input connection, which needs no clipboard and shows no "Copied" toast. Otherwise it requests `ACTION_PASTE`. If neither route is eligible, copy-only is the final safe fallback with a clear Paste action. It writes once and judges success from the editor's own text, never from the caret. It never uses `ACTION_SET_TEXT` (external).
 
-The selected target editor is represented by a non-content identity token. Password, payment, OTP, and other sensitive fields default to copy-only or no-context behavior.
+The selected target editor is represented by a non-content identity token. There is no sensitive-field insertion refusal by product decision (PR #540, 2026-11-17); password fields only hide the idle floating bubble by default (#523).
 
 ## Model delivery
 
@@ -173,22 +168,22 @@ The UI reports Downloading, Paused, Verifying, Ready, Update available, Repair n
 
 ## Native control surfaces
 
-### Samsung side button and floating overlay
+### Floating lips bubble, Samsung side button, and overlay
 
-- The primary user path is a double-press of the Samsung side button mapped directly to `VoiceInputActivity` through Samsung's Open app shortcut.
-- The assistant entry opens a transparent floating recorder over the current app while Gboard or the user's chosen keyboard remains unchanged.
-- The overlay shows the current phase, cancel/stop, hands-free lock, level history, and optional partial text.
-- The Accessibility service continuously remembers only the last focused editable node identity. It ignores EnviousWispr's own windows and never stores surrounding text in diagnostics.
-- After the overlay closes, bounded event-assisted retries wait for the original package, window, field and cursor to return before inserting.
-- Password and other sensitive fields refuse automatic insertion. A stale, missing or unsupported target keeps the transcript on the clipboard and shows a clear Paste action.
-- Optional Quick Settings and notification controls call the same coordinator without changing the primary side-button experience.
+- The primary user path is the floating lips bubble accessibility overlay beside the focused text field (primary since #135). Secondary paths are the Samsung side-button double-press (mapped to `VoiceInputActivity` via `ACTION_ASSIST`), the Quick Settings tile (`DictationTileService`), the active notification, and the in-app button.
+- `VoiceInputActivity` launches a transparent trampoline over the current app while Gboard or the user's chosen keyboard remains unchanged.
+- `RecordingAccessibilityOverlay` renders the compact hold pill or full tap pill (cancel/stop, live audio level rail, elapsed timer, and status/advisory notices; no hands-free lock gesture and no live partial transcript yet).
+- `PasteAccessibilityService` remembers only the last focused editable node identity (and bounded direct child traversal for tier-2 editors such as Samsung Notes). It ignores EnviousWispr's own windows and never stores surrounding text in diagnostics.
+- After capture finishes, bounded event-assisted retries in `AccessibilityInsertionRunner` wait for the original package, window, field, and cursor to return before inserting.
+- There is no sensitive-field insertion refusal (PR #540); password fields hide the idle bubble by default (#523). A stale, missing or unsupported target keeps the transcript on the clipboard and shows a clear Paste action.
+- Quick Settings and notification controls call the same `DictationSessionService` / `DictationSessionCoordinator` owner.
 
 ### Quick Settings and notification
 
-- Both call the same start/stop/cancel coordinator commands as the side button.
-- The microphone foreground notification exists only while recording or explicitly warm.
-- The notification always exposes Stop and Cancel during capture.
-- Quick Settings reflects real readiness and recording state.
+- Both call the same start/stop/cancel commands as the floating bubble and side button.
+- The microphone foreground notification exists only while a dictation session is active.
+- The notification exposes Stop and Cancel during capture.
+- Quick Settings (`DictationTileService`) reflects `DictationSurfaceState` readiness and recording state.
 
 ## App UI
 
@@ -201,14 +196,14 @@ The four tabs in the bottom bar are:
 3. Transcription
 4. AI Polish
 
-There is no Home destination. A hamburger in the top left opens a drawer holding every settings page, each of which opens full screen with a back control and the system back gesture. A microphone button in the top bar starts a dictation from inside the app; the side button remains the primary entry point.
+There is no Home destination. A hamburger in the top left opens a drawer holding every settings page, each of which opens full screen with a back control and the system back gesture. A microphone button in the top bar starts a dictation from inside the app; the floating lips bubble remains the primary entry point.
 
-The drawer holds What's New, Appearance, Microphone, Sounds, Clipboard, Permissions and Open Source Licenses, grouped as macOS `SettingsGroup` groups them. Live Preview, Controls, Privacy, Diagnostics and Updates are macOS pages with no Android surface yet, so they have no row.
+The drawer holds APP (What's New, Appearance), RECORD (Microphone, Sounds), OUTPUT (Snippets, Clipboard), and SYSTEM (Permissions, Privacy, Storage, Open Source Licenses, plus hidden Developer when unlocked), with Memory and processing reachable from the Transcription tab. Live Preview, Controls, and standalone Diagnostics/Updates pages remain unbuilt.
 
 ### Material 3 Expressive rules
 
-- Use Material 3 `1.4.0` stable and Material 3 Adaptive `1.3.0` stable, with a compatible stable Compose BOM verified before implementation.
-- Enable dynamic color on Android 12+ and use a deliberate Envious purple fallback in light and dark themes.
+- Use Material 3 through the pinned Compose BOM in `app/build.gradle.kts` (Material 3 Adaptive is not currently used).
+- Dynamic color defaults OFF so the Envious purple palette ships by default, with an opt-in "Use Galaxy colours" toggle on Appearance.
 - Draw edge-to-edge and consume status, navigation, cutout, gesture, and IME insets at the component that needs them.
 - Use Material Symbols as local vector assets, not the retired all-icons library.
 - Use expressive shapes, container transforms, emphasized motion, honest progress, and action-oriented system haptics.
@@ -220,12 +215,14 @@ The drawer holds What's New, Appearance, Microphone, Sounds, Clipboard, Permissi
 
 - No periodic timer, amplitude poll, accessibility traversal, binder, wake lock, or resident model at idle.
 - Audio levels are pushed from the capture process during an active session, not polled by each surface.
-- Warm readiness has Off, 10 seconds, 30 seconds, 60 seconds, and Always options. Always includes an explicit battery warning.
-- Only one heavy inference process is resident by default. The coordinator unloads before switching engines when memory headroom is unsafe.
+- Bluetooth warm hold (`WarmHoldOwner`) keeps the earbud link open for an opt-in 30 seconds after a take; speech model idle retention (`SpeechModelUnload` / `SpeechModelKeepAlive`) offers Never, Immediately, 2, 5, 10, 15, and 60 minutes, while `:polish` unloads with its process.
+- Only one heavy inference process stays resident by default (`MemorySaver` releases `:asr` before loading local `:polish` below 6,800 MiB total RAM unless the user overrides it).
 - WorkManager downloads require storage headroom and use user-visible progress. Optional constraints are deliberate, not silently surprising.
-- Recovery audio has a bounded retention policy and is deleted after success unless debug audio retention is explicitly enabled.
+- Protected recovery audio has bounded retention and is deleted after success unless Developer audio retention is explicitly enabled.
 
 ## Migration slices
+
+> **Historical rollout sequence (August 2026).** Slices 1 through 7 below describe the original incremental migration sequence; live parity tracking and current priorities live in [the parity contract](enviouswispr-android-parity-spec.md) and [the maintenance guide](maintenance.md).
 
 Each slice must leave the current spoken POC usable.
 
@@ -248,7 +245,7 @@ Each slice must leave the current spoken POC usable.
 - Performance: idle baseline, ten short dictations, two-minute dictation, engine swap, model unload and overnight idle.
 - Visual critic: portrait, landscape, split screen, light, dark, dynamic color, keyboard visible and supported font/display sizes.
 
-Parity is not complete until all 103 contract rows have evidence and the final critic finds no missing outcome, unsafe fallback, battery leak, stale target insertion, accessibility blocker, or unpolished surface.
+Track parity against the 103 rows in [the parity contract](enviouswispr-android-parity-spec.md), noting rows explicitly marked decided against (`PAR-016`, `PAR-050`, `PAR-055`, `PAR-088`) and maintenance-mode priorities in [the maintenance guide](maintenance.md).
 
 ## Official implementation references
 

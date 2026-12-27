@@ -10,6 +10,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.SystemClock
 import android.os.VibrationEffect
@@ -55,7 +56,7 @@ internal class AccessibilityInsertionRunner(
      * Android attaches the context, and the recorder reads it only when an ending is recorded (review round 1).
      */
     private val outcomes: InsertionOutcomeRecorder = InsertionOutcomeRecorder.forProcess(service),
-    private val onObservedInsertion: ((String, ObservedInsertion, EditorInputSession.Captured) -> Unit)? = null,
+    private val onObservedInsertion: ((String, ObservedInsertion, EditorInputSession.Captured?, Long) -> Unit)? = null,
 ) {
     internal companion object {
         const val TAG = "PasteService"
@@ -93,6 +94,8 @@ internal class AccessibilityInsertionRunner(
         val recoveryTranscriptId: Long? = null,
         /** True when [recoveryTranscriptId] already carried an uncertain-delivery warning before this retry. */
         val recoveryHadPriorUncertain: Boolean = false,
+        /** Input session generation when this insertion was queued (#602), for opt-out checks on PASTE watches. */
+        val startGeneration: Long = 0L,
         val clipboardOwnershipToken: String = UUID.randomUUID().toString(),
     ) {
         lateinit var attempt: InsertionAttempt
@@ -176,6 +179,7 @@ internal class AccessibilityInsertionRunner(
             takeAcceptedAtMs = acceptedAtMs,
             recoveryTranscriptId = recoveryTranscriptId,
             recoveryHadPriorUncertain = recoveryHadPriorUncertain,
+            startGeneration = inputSession()?.generation ?: 0L,
         )
         // A caller-supplied snapshot is honoured; otherwise the paste route takes its own immediately
         // before the first staging (#141, review round 3).
@@ -284,18 +288,13 @@ internal class AccessibilityInsertionRunner(
                 val observed = attempt.observation
                 val owner = pending.takeId
                 val verifiedSession = pending.commitSession?.takeIf { tick.route == InsertionRoute.COMMIT }
-                if (observed != null && owner != null && verifiedSession != null) {
-                    runCatching { onObservedInsertion?.invoke(owner, observed, verifiedSession) }
+                val skipReason = observationArmSkipReason(tick.route, attempt.evidence, verifiedSession != null, observed != null, attempt.observationRejection)
+                if (skipReason == null && observed != null && owner != null) {
+                    runCatching { onObservedInsertion?.invoke(owner, observed, verifiedSession, pending.startGeneration) }
                         .onFailure { DebugLogger.log("DictionaryEdit", "Arming threw: check=arm_threw type=${it.javaClass.simpleName}", owner) }
                 } else if (onObservedInsertion != null && attempt.captureObservation) {
                     // Content-free: the check that withheld the watch, by the condition the code tested.
-                    val missing = when {
-                        tick.route != InsertionRoute.COMMIT -> "route_not_commit route=${tick.route}"
-                        verifiedSession == null -> "no_verified_commit_session"
-                        observed == null -> "no_observation reason=${attempt.observationRejection ?: "not_attempted"} evidence=${attempt.evidence}"
-                        else -> "no_take_owner"
-                    }
-                    DebugLogger.log("DictionaryEdit", "Not watching: check=$missing", owner)
+                    DebugLogger.log("DictionaryEdit", "Not watching: check=${skipReason ?: "no_take_owner"}", owner)
                 }
                 if (attempt.verification?.join != null) DebugLogger.log(TAG, "Casual mode joined this take to the last one", owner)
                 rememberFullStop(pending)
@@ -375,22 +374,27 @@ internal class AccessibilityInsertionRunner(
 
     private fun logOutcome(pending: PendingInsertion, outcome: InsertionOutcomeLine.Outcome, target: String?) {
         val attempt = pending.attempt
-        // #378: the take id travels to the local log file as a field; logcat's line is unchanged.
-        DebugLogger.log(
-            TAG,
-            InsertionOutcomeLine.format(
-                api = Build.VERSION.SDK_INT,
-                route = attempt.route,
-                written = attempt.written,
-                returned = attempt.returned,
-                evidence = attempt.evidence,
-                outcome = outcome,
-                attempts = attempt.attempts,
-                elapsedMs = SystemClock.elapsedRealtime() - pending.startedAtMs,
-                overrun = attempt.overrun,
-                targetPackage = target,
-            ),
-            pending.takeId,
+        val elapsedMs = SystemClock.elapsedRealtime() - pending.startedAtMs
+        fun formatLine(includeTargetPackage: Boolean) = InsertionOutcomeLine.format(
+            api = Build.VERSION.SDK_INT,
+            route = attempt.route,
+            written = attempt.written,
+            returned = attempt.returned,
+            evidence = attempt.evidence,
+            outcome = outcome,
+            attempts = attempt.attempts,
+            elapsedMs = elapsedMs,
+            overrun = attempt.overrun,
+            targetPackage = target,
+            includeTargetPackage = includeTargetPackage,
+        )
+        // #378: the take id travels to the local log file as a field; debug logcat and Detailed local logs
+        // keep the target package while release logcat redacts it.
+        DebugLogger.logWithLocalDetail(
+            tag = TAG,
+            takeId = pending.takeId,
+            releaseLogcatMessage = { formatLine(includeTargetPackage = false) },
+            detailedMessage = { formatLine(includeTargetPackage = true) },
         )
     }
 
@@ -578,7 +582,13 @@ internal class AccessibilityInsertionRunner(
 
         override fun commitSessionLive(): Boolean = liveCommitSession() != null
 
-        override fun targetWindowFocused(): Boolean = tracker.pinnedWindowFocused()
+        override fun pasteTargetReady(
+            expectedBaseline: String?,
+            expectedSelection: AccessibilityInsertionRules.EditorSelection?,
+        ): Boolean =
+            tracker.withPinnedNode(requireWindowFocus = true) { node ->
+                snapshotMatches(node, expectedBaseline, expectedSelection)
+            } == true && tracker.pinnedWindowFocused()
 
         override fun stageClipboard(payload: String): Boolean {
             val clipboard = service.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -626,13 +636,11 @@ internal class AccessibilityInsertionRunner(
             var asked = false
             return try {
                 tracker.withPinnedNode(requireWindowFocus = true) { node ->
-                    // The SAME derivation as locateTarget, so a null text compares equal to itself.
-                    val now = snapshotOf(node)
                     when {
                         // The payload was composed against a snapshot; a moved caret or a changed
                         // draft since then means a smart seam repair may now be wrong, so nothing
                         // is written and the attempt prepares again.
-                        now.baseline != expectedBaseline || now.selection != expectedSelection ->
+                        !snapshotMatches(node, expectedBaseline, expectedSelection) ->
                             PasteOutcome.CONTEXT_CHANGED
                         // Read AFTER staging: a standard EditText advertises ACTION_PASTE only
                         // while the clipboard holds something.
@@ -657,6 +665,60 @@ internal class AccessibilityInsertionRunner(
             }
         }
 
+        override fun selectRange(expectedBaseline: String?, start: Int, end: Int): Boolean {
+            if (expectedBaseline == null || start < 0 || start >= end || end > expectedBaseline.length) return false
+            return runCatching {
+                tracker.withPinnedNode(requireWindowFocus = true) { node ->
+                    if (!tracker.pinnedWindowFocused()) return@withPinnedNode false
+                    val before = snapshotOf(node)
+                    val collapsed = AccessibilityInsertionRules.EditorSelection(end, end)
+                    if (before.baseline != expectedBaseline || before.selection != collapsed) return@withPinnedNode false
+                    val args = Bundle().apply {
+                        putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, start)
+                        putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, end)
+                    }
+                    if (!node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, args)) return@withPinnedNode false
+                    if (!node.refresh()) return@withPinnedNode false
+                    val after = snapshotOf(node)
+                    if (after.baseline == expectedBaseline &&
+                        after.selection == AccessibilityInsertionRules.EditorSelection(start, end)
+                    ) {
+                        true
+                    } else {
+                        if (after.baseline == expectedBaseline && after.selection != collapsed && tracker.pinnedWindowFocused()) {
+                            val restore = Bundle().apply {
+                                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, end)
+                                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, end)
+                            }
+                            node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, restore)
+                        }
+                        false
+                    }
+                } == true
+            }.getOrDefault(false)
+        }
+
+        override fun abandonJoinSelection(expectedBaseline: String?, join: PendingFullStop.Join): Boolean {
+            if (join.start == join.end) return true
+            return runCatching {
+                tracker.withPinnedNode(requireWindowFocus = true) { node ->
+                    if (!tracker.pinnedWindowFocused()) return@withPinnedNode false
+                    val now = snapshotOf(node)
+                    if (now.baseline == expectedBaseline &&
+                        now.selection == AccessibilityInsertionRules.EditorSelection(join.start, join.end)
+                    ) {
+                        val restore = Bundle().apply {
+                            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, join.end)
+                            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, join.end)
+                        }
+                        node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, restore)
+                    } else {
+                        true
+                    }
+                } == true
+            }.getOrDefault(false)
+        }
+
         override fun readTarget(): AccessibilityInsertionRules.EditorRead? =
             tracker.withPinnedNode(requireWindowFocus = pending.recoveryTranscriptId != null) { node ->
                 AccessibilityInsertionRules.EditorRead(node.text?.toString(), node.isShowingHintText, node.hintText?.toString())
@@ -673,6 +735,13 @@ internal class AccessibilityInsertionRunner(
             node.textSelectionStart,
             node.textSelectionEnd,
         )
+
+    /** One snapshot equality check shared by pre-stage validation and the paste write boundary. */
+    private fun snapshotMatches(
+        node: AccessibilityNodeInfo,
+        expectedBaseline: String?,
+        expectedSelection: AccessibilityInsertionRules.EditorSelection?,
+    ): Boolean = snapshotOf(node) == AccessibilityInsertionRules.Snapshot(expectedBaseline, expectedSelection)
 
     private fun restorePreviousClipboardIfSafe(pending: PendingInsertion) {
         if (!pending.clipboardOverwritten) return
@@ -869,4 +938,15 @@ internal class AccessibilityInsertionRunner(
             vibrator.vibrate(VibrationEffect.createPredefined(effect))
         }.onFailure { error -> DebugLogger.warn(TAG, "Result haptic unavailable: ${error.javaClass.simpleName}") }
     }
+}
+
+/** Pure observation-arming gate at `Tick.Verified` (#602): COMMIT with session or NODE-verified PASTE. */
+internal fun observationArmSkipReason(
+    route: InsertionRoute, evidence: InsertionAttempt.Evidence,
+    hasCommitSession: Boolean, hasObservation: Boolean, observationRejection: String?,
+): String? = when {
+    route == InsertionRoute.COMMIT && !hasCommitSession -> "no_verified_commit_session"
+    route == InsertionRoute.PASTE && evidence != InsertionAttempt.Evidence.NODE -> "paste_not_node_verified evidence=$evidence"
+    !hasObservation -> "no_observation reason=${observationRejection ?: "not_attempted"} evidence=$evidence"
+    else -> null
 }

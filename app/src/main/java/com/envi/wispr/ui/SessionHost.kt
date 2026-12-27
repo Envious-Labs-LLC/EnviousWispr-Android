@@ -37,14 +37,15 @@ internal interface SessionHost {
 
     fun showPolishNotice(notice: PolishFailureNotice)
 
+    /** Silent notification carrying the full earbud-refusal reason and a tap path to Microphone settings (#656). */
+    fun showEarbudRefusalNotice(notice: EarbudRefusalNotice): EarbudGuidanceNoticeResult =
+        EarbudGuidanceNoticeResult.NOTIFICATIONS_OFF
+
     /** @return whether the words reached the clipboard. */
     fun copyToClipboard(text: String): Boolean
 
     /** The permission fact plus the paste service's liveness, read only at a start or a fallback. */
     fun autoPasteAvailability(): AutoPasteAvailability
-
-    /** `stopForeground(STOP_FOREGROUND_REMOVE)` then dismiss the notification. */
-    fun removeForegroundAndDismiss()
 
     /**
      * #37 "Unload model after": the take's own speech bind succeeded ([speechModelTakeStarted]), its transcript arrived
@@ -70,7 +71,7 @@ internal interface SessionHost {
      */
     fun onTakeDeliveryTerminal(takeId: String, result: String)
 
-    /** `stopSelf()`. Separate from [removeForegroundAndDismiss] because the owner resets state between them. */
+    /** `stopSelf()`. Foreground removal and notification dismissal run in [DictationSessionService.onDestroy]. */
     fun stopSelfNow()
 
     /** The Service's one `Handler(Looper.getMainLooper())`: FIFO on the main looper. */

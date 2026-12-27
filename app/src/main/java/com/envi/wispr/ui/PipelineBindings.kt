@@ -21,6 +21,7 @@ import com.envi.wispr.audio.IAudioSpectrumListener
 import com.envi.wispr.audio.ITakeListener
 import com.envi.wispr.polish.IPolishCallback
 import com.envi.wispr.polish.IPolishService
+import com.envi.wispr.polish.LocalPolishModel
 import com.envi.wispr.polish.PolishOutcome
 import com.envi.wispr.polish.PolishPolicy
 import com.envi.wispr.polish.PolishService
@@ -42,6 +43,8 @@ internal class PipelineBindings(
     private val appContext: Context,
     private val mainHandler: Handler,
     private val log: SessionLog,
+    private val postToMain: (Runnable) -> Unit = { mainHandler.post(it) },
+    private val bindAudioService: (Context, ServiceConnection) -> Boolean = ::bindTakeAudioService,
 ) : PipelineController {
     @Volatile override var capture: CaptureLink? = null
         private set
@@ -54,8 +57,7 @@ internal class PipelineBindings(
 
     private var listener: PipelineController.Listener? = null
     private var audioBound = false
-    private var asrBound = false
-    private var polishBound = false
+    @Volatile private var bindMemorySaver = false
 
     private val audioConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
@@ -67,12 +69,22 @@ internal class PipelineBindings(
             capture = null
             listener?.onCaptureDisconnected()
         }
+
+        override fun onBindingDied(name: ComponentName?) {
+            releaseAudioBinding()
+            listener?.onCaptureDisconnected()
+        }
+
+        override fun onNullBinding(name: ComponentName?) {
+            releaseAudioBinding()
+            listener?.onCaptureDisconnected()
+        }
     }
 
     private val asrConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
             clearSpeech()
-            speech = speechProxy(IAsrService.Stub.asInterface(binder), mainHandler::post)
+            speech = speechProxy(IAsrService.Stub.asInterface(binder), postToMain)
             listener?.onSpeechConnected()
         }
 
@@ -81,13 +93,24 @@ internal class PipelineBindings(
             listener?.onSpeechDisconnected()
         }
 
-        override fun onBindingDied(name: ComponentName?) { clearSpeech() }
-        override fun onNullBinding(name: ComponentName?) { clearSpeech() }
+        override fun onBindingDied(name: ComponentName?) {
+            releaseSpeechBinding()
+            listener?.onSpeechBindingDied()
+        }
+
+        override fun onNullBinding(name: ComponentName?) {
+            releaseSpeechBinding()
+            listener?.onSpeechBindingDied()
+        }
     }
 
     private val polishConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
-            polish = polishProxy(IPolishService.Stub.asInterface(binder), mainHandler::post)
+            polish = PolishProxy(
+                service = IPolishService.Stub.asInterface(binder),
+                post = postToMain,
+                onWarmUp = ::warmUpPolishForTake,
+            )
             listener?.onPolishConnected()
         }
 
@@ -95,22 +118,100 @@ internal class PipelineBindings(
             polish = null
             listener?.onPolishDisconnected()
         }
+
+        override fun onBindingDied(name: ComponentName?) {
+            polish = null
+            listener?.onPolishDisconnected()
+        }
+
+        override fun onNullBinding(name: ComponentName?) {
+            polish = null
+            listener?.onPolishDisconnected()
+        }
     }
 
-    override fun bind(listener: PipelineController.Listener, engine: SpeechEngine): PipelineController.BindOutcome {
+    private fun warmUpPolishForTake(service: IPolishService, policy: PolishPolicy) {
+        if (policy is PolishPolicy.LocalS1 && policy.model == LocalPolishModel.EG1_MICRO) {
+            val observer = EngineBindings.createColdCacheObserver(polishConnection)
+            if (observer != null) {
+                val coldStarted = try {
+                    service.warmUpAndObserveColdCache(policy, observer)
+                } catch (error: Throwable) {
+                    EngineBindings.clearColdCacheBuild(polishConnection)
+                    throw error
+                }
+                if (coldStarted) {
+                    EngineBindings.armColdCacheBuild(polishConnection, bindMemorySaver)
+                } else {
+                    EngineBindings.clearColdCacheBuild(polishConnection)
+                }
+                return
+            }
+        }
+        service.warmUpWithPolicy(policy)
+    }
+
+    override fun bind(listener: PipelineController.Listener, engine: SpeechEngine, memorySaver: Boolean): PipelineController.BindOutcome {
         this.listener = listener
-        // The take-sized interface with a fresh identity per bind (#220), so this binding is its own epoch.
-        val audioIntent = AudioCaptureService.takeBindIntent(appContext)
-        audioBound = runCatching {
-            appContext.bindService(audioIntent, audioConnection, Context.BIND_AUTO_CREATE)
-        }.getOrDefault(false)
-        if (!audioBound) return PipelineController.BindOutcome(PipelineController.BindResult.AUDIO_BIND_FAILED, polishBound = false)
+        this.bindMemorySaver = memorySaver
+        audioBound = bindAudioService(appContext, audioConnection)
+        if (!audioBound) {
+            // Android asks for unbindService even when bindService returned false so the connection does not leak.
+            runCatching { appContext.unbindService(audioConnection) }
+            return PipelineController.BindOutcome(PipelineController.BindResult.AUDIO_BIND_FAILED, polishBound = false)
+        }
 
-        // Through the engine registry (#108): a take holds a swap permit, so these are never refused for a swap.
-        asrBound = EngineBindings.bind(appContext, EngineBindings.Engine.SPEECH, asrConnection, Context.BIND_AUTO_CREATE, engine) { asrBound = false; clearSpeech() }
-        if (!asrBound) return PipelineController.BindOutcome(PipelineController.BindResult.ASR_BIND_FAILED, polishBound = false)
+        // Through the engine registry (#108, #711): Memory Saver revokes any cold polish hold and waits for exit off-main.
+        val speechDisp = EngineBindings.bindForResult(
+            context = appContext,
+            engine = EngineBindings.Engine.SPEECH,
+            connection = asrConnection,
+            flags = Context.BIND_AUTO_CREATE,
+            speechEngine = engine,
+            revokeColdPolishHold = memorySaver,
+            onDeferredBound = {
+                this.listener?.onSpeechBindSucceeded()
+            },
+            onBindFailed = {
+                clearSpeech()
+                EngineBindings.unbind(polishConnection)
+                this.listener?.onSpeechBindFailed()
+            },
+            onRevoked = {
+                clearSpeech()
+            },
+        )
+        if (speechDisp == EngineBindings.BindDisposition.REFUSED) {
+            return PipelineController.BindOutcome(PipelineController.BindResult.ASR_BIND_FAILED, polishBound = false)
+        }
 
-        polishBound = EngineBindings.bind(appContext, EngineBindings.Engine.POLISH, polishConnection, Context.BIND_AUTO_CREATE) { polishBound = false }
+        var deferredPolishBound = false
+        val polishDisp = EngineBindings.bindForResult(
+            context = appContext,
+            engine = EngineBindings.Engine.POLISH,
+            connection = polishConnection,
+            flags = Context.BIND_AUTO_CREATE,
+            revokeColdPolishHold = false,
+            onDeferredBound = { deferredPolishBound = true },
+            onBindFailed = {
+                polish = null
+                this.listener?.onPolishBindFailed()
+            },
+            onRevoked = {},
+        )
+        val polishBound = polishDisp == EngineBindings.BindDisposition.BOUND_IMMEDIATE || deferredPolishBound
+
+        val deferred = speechDisp == EngineBindings.BindDisposition.DEFERRED ||
+            polishDisp == EngineBindings.BindDisposition.DEFERRED
+        if (deferred) {
+            if (speechDisp == EngineBindings.BindDisposition.BOUND_IMMEDIATE) {
+                postToMain(Runnable { this.listener?.onSpeechBindSucceeded() })
+            }
+            if (polishDisp == EngineBindings.BindDisposition.REFUSED) {
+                postToMain(Runnable { this.listener?.onPolishBindFailed() })
+            }
+            return PipelineController.BindOutcome(PipelineController.BindResult.DEFERRED, polishBound)
+        }
         // A refused polish bind does not stop the take (#234): the owner records it and publishes the
         // deterministic text; unbind skips what never bound.
         return PipelineController.BindOutcome(PipelineController.BindResult.BOUND, polishBound)
@@ -118,20 +219,39 @@ internal class PipelineBindings(
 
     override fun unbind() {
         clearSpeech()
-        if (audioBound) runCatching { appContext.unbindService(audioConnection) }
-        if (asrBound) EngineBindings.unbind(asrConnection)
-        if (polishBound) EngineBindings.unbind(polishConnection)
-        audioBound = false
-        asrBound = false
-        polishBound = false
-        capture = null
+        releaseAudioBinding()
+        EngineBindings.unbind(asrConnection)
+        EngineBindings.unbind(polishConnection)
         polish = null
     }
 
+    private fun releaseAudioBinding() {
+        capture = null
+        if (audioBound) {
+            audioBound = false
+            runCatching { appContext.unbindService(audioConnection) }
+        }
+    }
+
     override fun releaseSpeech() {
+        releaseSpeechBinding()
+    }
+
+    override fun rebindSpeech(engine: SpeechEngine): Boolean {
+        releaseSpeechBinding()
+        return EngineBindings.bind(
+            context = appContext,
+            engine = EngineBindings.Engine.SPEECH,
+            connection = asrConnection,
+            flags = Context.BIND_AUTO_CREATE,
+            speechEngine = engine,
+            onRevoked = { clearSpeech() },
+        )
+    }
+
+    private fun releaseSpeechBinding() {
         clearSpeech()
-        if (asrBound) EngineBindings.unbind(asrConnection)
-        asrBound = false
+        EngineBindings.unbind(asrConnection)
     }
 
     private fun clearSpeech() {
@@ -264,6 +384,14 @@ internal class PipelineBindings(
     }
 
     internal companion object {
+        private fun bindTakeAudioService(appContext: Context, conn: ServiceConnection): Boolean {
+            // The take-sized interface with a fresh identity per bind (#220), so this binding is its own epoch.
+            val audioIntent = AudioCaptureService.takeBindIntent(appContext)
+            return runCatching {
+                appContext.bindService(audioIntent, conn, Context.BIND_AUTO_CREATE)
+            }.getOrDefault(false)
+        }
+
         /** The production speech proxy; `androidTest` binds the real `:asr` through it (#253). */
         fun speechProxy(service: IAsrService, post: (Runnable) -> Unit): SpeechLink = SpeechProxy(service, post)
         /** Drain reports local RPC/control return only, never native retirement. */
@@ -274,8 +402,12 @@ internal class PipelineBindings(
     }
 
     /** Same Stub contract as [SpeechProxy], through [PostingPolishListener]. */
-    private class PolishProxy(private val service: IPolishService, private val post: (Runnable) -> Unit) : PolishLink {
-        override fun warmUpWithPolicy(policy: PolishPolicy) = service.warmUpWithPolicy(policy)
+    private class PolishProxy(
+        private val service: IPolishService,
+        private val post: (Runnable) -> Unit,
+        private val onWarmUp: (IPolishService, PolishPolicy) -> Unit = { s, p -> s.warmUpWithPolicy(p) },
+    ) : PolishLink {
+        override fun warmUpWithPolicy(policy: PolishPolicy) = onWarmUp(service, policy)
 
         override fun polishRequestWithCleanupForTake(
             requestId: Long,

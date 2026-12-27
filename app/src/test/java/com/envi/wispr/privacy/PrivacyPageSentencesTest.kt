@@ -1,22 +1,60 @@
 package com.envi.wispr.privacy
 
+import com.envi.wispr.providers.CustomVocabularyFormatter
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Product Outcome: the constants the Privacy page renders (`PrivacyDisclosures`); the rendered page is not checked.
- * The offline constant is compared whole; the telemetry constant is checked for one exact clause. The offline promise (#308): audio never leaves the phone,
- * and the words stay unless the user connects their own provider; it replaces the deleted per-provider table's OFFLINE
- * row and pins the copy the Play Data Safety audio answer relies on (MUTATION m7); whether that answer is true is not
- * checked here. What usage reports name (#622).
+ * Product Outcome: the constants the Privacy page renders (`PrivacyDisclosures`); the rendered page itself is checked
+ * by `CloudDisclosureAndPrivacyPageDeviceTest`. The offline constant and policy fallback hint are compared whole; the
+ * telemetry constant is checked for exact clauses. When this fails, the Privacy page misstates what leaves the phone
+ * for cloud polish, omits the fallback URL when no browser is available, or carries forbidden dashes.
  */
 class PrivacyPageSentencesTest {
     @Test fun theOnDeviceSentenceIsTodays() {
         assertEquals(
             "Your voice stays on this phone. Audio never leaves it. Your dictated words stay here too, unless you " +
-                "connect your own AI provider for cloud polish; then the selected text goes straight to that provider under your key.",
+                "connect a cloud AI provider or self-hosted server for polish; then your dictated text and up to 50 saved custom words, " +
+                "along with any aliases for those words, go straight to that provider or server.",
             PrivacyDisclosures.ON_DEVICE_SUMMARY,
         )
+    }
+
+    /** Binding check: changing `CustomVocabularyFormatter.MAX_WORDS` must force a deliberate Privacy page copy review. */
+    @Test fun onDeviceSummaryMatchesCustomVocabularyFormatterCap() {
+        assertEquals(50, CustomVocabularyFormatter.MAX_WORDS)
+        assertTrue(
+            PrivacyDisclosures.ON_DEVICE_SUMMARY.contains(
+                "up to ${CustomVocabularyFormatter.MAX_WORDS} saved custom words, along with any aliases for those words",
+            ),
+        )
+    }
+
+    @Test fun thePolicyUnavailableHintNamesThePolicyAddress() {
+        assertEquals(
+            "Could not open a browser on this phone. Read the policy at enviouswispr.com/privacy-policy.",
+            PrivacyDisclosures.POLICY_UNAVAILABLE_HINT,
+        )
+        val bareUrl = PrivacyDisclosures.POLICY_URL.removePrefix("https://").removeSuffix("/")
+        assertTrue(PrivacyDisclosures.POLICY_UNAVAILABLE_HINT.contains(bareUrl))
+    }
+
+    /** GR-NO-DASHES: no Privacy page disclosure constant carries an em-dash or en-dash. */
+    @Test fun noPrivacyDisclosureCarriesEmOrEnDash() {
+        val all = listOf(
+            PrivacyDisclosures.ON_DEVICE_SUMMARY,
+            PrivacyDisclosures.CONTACTS_IMPORT,
+            PrivacyDisclosures.TELEMETRY_SUMMARY,
+            PrivacyDisclosures.DETAILED_LOG,
+            PrivacyDisclosures.FEEDBACK,
+            PrivacyDisclosures.TELEMETRY_VENDORS,
+            PrivacyDisclosures.POLICY_UNAVAILABLE_HINT,
+        )
+        all.forEach { sentence ->
+            assertFalse("privacy copy carries a dash: $sentence", sentence.contains('—') || sentence.contains('–'))
+        }
     }
 
     /** #656: the summary names the earbud facts a dictation row carries. */

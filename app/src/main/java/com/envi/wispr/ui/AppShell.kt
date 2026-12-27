@@ -35,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalView
 import androidx.lifecycle.compose.LifecycleStartEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.envi.wispr.insertion.ClipboardInsertionPolicy
 import com.envi.wispr.paste.PasteAccessibilityService
 import com.envi.wispr.polish.LocalPolishModel
@@ -44,7 +45,6 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun EnviousWisprApp(
     state: AppUiState,
-    licenseNotices: String,
     actions: AppActions,
 ) {
     if (state.loading) {
@@ -77,7 +77,7 @@ internal fun EnviousWisprApp(
             onDismiss = actions.onboarding.onDismiss,
             onRequestMicrophone = actions.permissions.onRequestMicrophone,
             onRequestNotifications = actions.permissions.onRequestNotifications,
-            onOpenAccessibility = actions.permissions.onOpenAccessibility,
+            onOpenAccessibility = actions.permissions.onOpenOnboardingAccessibility,
             onComplete = actions.onboarding.onComplete,
             look = preferences.bubbleLook,
         )
@@ -87,6 +87,8 @@ internal fun EnviousWisprApp(
     var destinationName by rememberSaveable { mutableStateOf(AppDestination.History.name) }
     val destination = AppRoutes.destination(destinationName)
     var settingsPageName by rememberSaveable { mutableStateOf<String?>(null) }
+    var microphoneRefusalCauseName by rememberSaveable { mutableStateOf<String?>(null) }
+    val pendingRoute by actions.shell.pendingRoute.collectAsStateWithLifecycle()
     // The AI Polish snackbar shows each completed write once. The memory lives HERE, above the animated
     // screen body, because the tab is removed while a settings page shows and a value inside it would be
     // reborn with the tab and replay the message (#67, `PolishSnackbarPolicy`).
@@ -116,10 +118,24 @@ internal fun EnviousWisprApp(
     val scope = rememberCoroutineScope()
     val view = LocalView.current
 
+    // One path for every settings page transition so the Microphone recovery banner stays in sync (#656).
+    val openSettingsPage: (SettingsPage?, String?) -> Unit = { page, causeWire ->
+        settingsPageName = page?.name
+        microphoneRefusalCauseName = if (page == SettingsPage.Microphone) causeWire else null
+    }
     // Only armed while a settings page is open, so the system back gesture on a tab still leaves the
     // app rather than being swallowed by a handler with nothing to close.
-    val closePages = { settingsPageName = null }
+    val closePages = { openSettingsPage(null, null) }
     BackHandler(enabled = settingsPage != null, onBack = closePages)
+
+    LaunchedEffect(pendingRoute) {
+        val route = pendingRoute ?: return@LaunchedEffect
+        openSettingsPage(route.page, route.earbudRefusalCause?.wire)
+        searchOpen = false
+        feedbackOpen = false
+        if (drawerState.isOpen) scope.launch { drawerState.close() }
+        actions.shell.onConsumeRoute(route.id)
+    }
 
     LaunchedEffect(providerSettings.writeSequence, providerSettings.message, destination) {
         val decision = PolishSnackbarPolicy.decide(lastShownWriteSequence, providerSettings.writeSequence, providerSettings.message)
@@ -157,7 +173,7 @@ internal fun EnviousWisprApp(
                     }
                 },
                 onPick = { page ->
-                    settingsPageName = page.name
+                    openSettingsPage(page, if (page == SettingsPage.Microphone) microphoneRefusalCauseName else null)
                     scope.launch { drawerState.close() }
                 },
                 onOpenSearch = {
@@ -216,7 +232,7 @@ internal fun EnviousWisprApp(
                             onKeep = actions.history.onKeep,
                             onDelete = actions.history.onDelete,
                             onDeleteAll = actions.history.onDeleteAll,
-                            onRetryInsert = { transcript, manualSwitch ->
+                            onRetryInsert = { transcript, manualSwitch, onResult ->
                                 PasteAccessibilityService.insertFromHistory(
                                     transcriptId = transcript.id,
                                     text = transcript.finalText,
@@ -227,6 +243,7 @@ internal fun EnviousWisprApp(
                                         snippetWordSpacing = transcript.snippetWordSpacing,
                                     ),
                                     manualSwitch = manualSwitch,
+                                    onResult = onResult,
                                 )
                             },
                             onFallbackToManualSwitch = PasteAccessibilityService::extendRecoveryTimeout,
@@ -271,7 +288,7 @@ internal fun EnviousWisprApp(
                             readiness = readiness,
                             preferences = preferences,
                             onSpeechEngineChanged = actions.transcription.onSpeechEngineChanged,
-                            onOpenMemoryAndProcessing = { settingsPageName = SettingsPage.MemoryAndProcessing.name },
+                            onOpenMemoryAndProcessing = { openSettingsPage(SettingsPage.MemoryAndProcessing, null) },
                             onRefreshReadiness = actions.shell.onRefreshReadiness,
                             onFillerRemovalChanged = actions.transcription.onFillerRemovalChanged,
                             onEmojiFormatterChanged = actions.transcription.onEmojiFormatterChanged,
@@ -316,6 +333,8 @@ internal fun EnviousWisprApp(
                             onRequestMicrophone = actions.permissions.onRequestMicrophone,
                             onInputDevicePickChanged = actions.microphone.onInputDevicePickChanged,
                             onKeepEarbudsReadyChanged = actions.microphone.onKeepEarbudsReadyChanged,
+                            refusalCause = EarbudRefusalCause.fromWire(microphoneRefusalCauseName),
+                            onDismissRefusalNotice = { microphoneRefusalCauseName = null },
                         )
                         SettingsPage.Sounds -> SoundsPage(preferences, actions.sounds)
                         SettingsPage.MemoryAndProcessing -> MemoryAndProcessingPage(
@@ -344,7 +363,7 @@ internal fun EnviousWisprApp(
                                 closePages()
                                 if (tab == AppDestination.History) actions.history.onOpen()
                             },
-                            onOpenStorage = { settingsPageName = SettingsPage.Storage.name },
+                            onOpenStorage = { openSettingsPage(SettingsPage.Storage, null) },
                             onRequestMicrophone = actions.permissions.onRequestMicrophone,
                             onRequestNotifications = actions.permissions.onRequestNotifications,
                             onOpenAccessibility = actions.permissions.onOpenAccessibility,
@@ -363,7 +382,7 @@ internal fun EnviousWisprApp(
                             )
                         }
                         SettingsPage.Storage -> StoragePage()
-                        SettingsPage.Licenses -> LicensesPage(notices = licenseNotices)
+                        SettingsPage.Licenses -> LicensesPage()
                         SettingsPage.Developer -> DeveloperPage()
                     }
                 }
@@ -382,12 +401,12 @@ internal fun EnviousWisprApp(
                 val target = picked.entry.target
                 when (target) {
                     is SettingsSearchTarget.Tab -> {
-                        settingsPageName = null
+                        openSettingsPage(null, null)
                         destinationName = target.destination.name
                         if (target.destination == AppDestination.History) actions.history.onOpen()
                     }
                     is SettingsSearchTarget.Page -> {
-                        settingsPageName = target.page.name
+                        openSettingsPage(target.page, if (target.page == SettingsPage.Microphone) microphoneRefusalCauseName else null)
                     }
                 }
                 target.sectionHint?.let { hint ->

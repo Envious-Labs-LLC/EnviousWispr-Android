@@ -88,6 +88,9 @@ internal sealed class AppDefect(val fingerprint: String, val semanticId: String,
      */
     object SilentTrackReleaseUnconfirmed : AppDefect("silent_track_release_unconfirmed", "audio.silent_track_release_unconfirmed")
 
+    /** Protected-recovery allocator entered quarantine due to unrecoverable alias/layout uncertainty. */
+    object RecoveryStoreQuarantined : AppDefect("recovery_store_quarantined", "recovery.store_quarantined")
+
     /** A debug-only defect to prove the pipe end to end; never raised on a release build. */
     object DebugProbe : AppDefect("debug_probe", "debug.probe")
 
@@ -97,7 +100,7 @@ internal sealed class AppDefect(val fingerprint: String, val semanticId: String,
             VadCallWedged("test"), LocalPolishDeadline, PolishProtocolViolation, CaptureStillRunningAfterStop,
             CaptureReleaseWedged, AsrDecodeFailed(null), AsrEngineOpenFailed, AsrOverLimit, CleanupRecovered, LocalPolishFailed, PolishUnexpected,
             PolishWatchdogTimeout, PolishServiceUnavailable, PolishPolicyUnreadable, PolishServiceDied, PolishCallFailed,
-            TakePreparationFailed, HistorySaveTimedOut, HistoryQueueOverloaded, HistoryContractViolation(null), PolishPreparationFailed, SilenceWriterExitWedged, SilentTrackReleaseUnconfirmed, DebugProbe,
+            TakePreparationFailed, HistorySaveTimedOut, HistoryQueueOverloaded, HistoryContractViolation(null), PolishPreparationFailed, SilenceWriterExitWedged, SilentTrackReleaseUnconfirmed, RecoveryStoreQuarantined, DebugProbe,
         )
     }
 }

@@ -23,8 +23,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * Component qualification: active ORT invocation cancellation, exact complete words and retained-model reuse.
- * Real IPC: exact callback identity, callback-process death and orderly service generation turnover.
+ * Product Outcome & Harness Contract (component qualification): active ORT invocation cancellation, exact complete words and retained-model reuse.
+ * Real IPC: exact callback identity, callback-process death and orderly service generation turnover (with omission controls).
  * This bypasses recording/polish/insertion. Recorder/editor UAT and native-site mutation controls are separate.
  * JNI residency is NOT graph/kernel progress. No universal speed/cancellation or physical-power-loss claim.
  */

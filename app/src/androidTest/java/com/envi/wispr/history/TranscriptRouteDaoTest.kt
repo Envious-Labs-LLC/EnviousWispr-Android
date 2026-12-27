@@ -14,7 +14,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * The real SQL behind #235's neutral row, on Room: the JVM rig mirrors these queries, and this is the one
+ * Product Outcome: the real SQL behind #235's neutral row, on Room: the JVM rig mirrors these queries, and this is the one
  * place their predicates run for real. A neutral row takes an insertion outcome, a scheduled handoff promotes
  * it only while it is still neutral and pending, and recovery reads a stale neutral row as delivery unknown,
  * a stale ready row as an interrupted paste, and leaves a resolved or young row alone.

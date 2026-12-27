@@ -110,14 +110,36 @@ class TelemetryStorageDeviceTest {
     }
 
     @Test
-    fun pruningRemovesOldEndedTakesButKeepsOpenOnesAndTheKeepList() = runBlocking {
-        dao.admit(entry("ended-old")); dao.commitTerminal("ended-old", "completed", "COMPLETED", 100L)
-        dao.admit(entry("ended-kept")); dao.commitTerminal("ended-kept", "completed", "COMPLETED", 100L)
+    fun pruningRemovesOldEndedTakesButKeepsOpenOnesAndTakesWhoseHistoryRowIsStillLive() = runBlocking {
+        val sql = db.openHelper.writableDatabase
+        fun transcript(id: Long, status: String, insertion: String, changedAt: Long) = sql.execSQL(
+            "INSERT INTO transcripts (id, originalText, finalText, createdAtMs, durationMs, speechEngine, polishEngine, " +
+                "polishLatencyMs, insertionResult, kept, recovered, interrupted, status, stateChangedAtMs) " +
+                "VALUES ($id, '', '', 1, 0, '', '', 0, '$insertion', 0, 0, 0, '$status', $changedAt)",
+        )
+        suspend fun ended(takeId: String, transcriptId: Long?) {
+            dao.admit(entry(takeId))
+            if (transcriptId != null) dao.associateTranscript(takeId, transcriptId)
+            dao.commitTerminal(takeId, "completed", "COMPLETED", 100L)
+        }
+        ended("ended-old", null)
+        transcript(1L, "completed", "inserted", changedAt = 100L)
+        ended("ended-old-row", 1L)
+        transcript(2L, "ready_for_insertion", "pending", changedAt = 100L)
+        ended("pending-insertion", 2L)
         dao.admit(entry("still-open"))
-        assertEquals(1, dao.prune(cutoffMs = 500L, keep = listOf("ended-kept")))
+        // More recent History rows than SQLite's 999 host-variable limit: the old bound keep list failed here.
+        for (n in 0 until 1_500) {
+            transcript(1_000L + n, "completed", "inserted", changedAt = 900L)
+            ended("recent-$n", 1_000L + n)
+        }
+        assertEquals(2, dao.pruneExpired(cutoffMs = 500L))
         assertNull(dao.find("ended-old"))
-        assertNotNull(dao.find("ended-kept"))
+        assertNull(dao.find("ended-old-row"))
+        assertNotNull(dao.find("pending-insertion"))
         assertNotNull(dao.find("still-open"))
+        assertNotNull(dao.find("recent-0"))
+        assertNotNull(dao.find("recent-1499"))
     }
 
     // ---- PendingDefectsTest

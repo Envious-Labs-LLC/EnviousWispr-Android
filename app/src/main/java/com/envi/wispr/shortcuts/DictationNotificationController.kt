@@ -14,6 +14,9 @@ import com.envi.wispr.insertion.InsertionOutcomeMessages
 import com.envi.wispr.paste.AutoPasteAvailability
 import com.envi.wispr.polish.PolishFailureNotice
 import com.envi.wispr.ui.DictationSessionService
+import com.envi.wispr.ui.EarbudGuidanceLinkActivity
+import com.envi.wispr.ui.EarbudGuidanceNoticeResult
+import com.envi.wispr.ui.EarbudRefusalNotice
 import com.envi.wispr.ui.SettingsActivity
 
 internal object DictationNotificationController {
@@ -23,6 +26,10 @@ internal object DictationNotificationController {
     /** A polish that did not do its job (#77): its own channel, silent, and its own id beside the session's. */
     private const val POLISH_CHANNEL_ID = "polish_problems"
     const val POLISH_NOTIFICATION_ID = 1003
+
+    /** A refused earbud start (#656): its own silent channel, auto-cancel, opening Microphone settings on tap. */
+    private const val MICROPHONE_CHANNEL_ID = "microphone_problems"
+    const val EARBUD_REFUSAL_NOTIFICATION_ID = 1004
 
     /**
      * @param clipboard the user's frozen clipboard settings, or null when they have not been read
@@ -53,6 +60,20 @@ internal object DictationNotificationController {
             includeStop = false,
             includeCancel = true,
         )
+    }
+
+    /** Minimal fallback notification when rich notification construction throws during FGS promotion. */
+    fun minimal(context: Context): Notification {
+        runCatching { ensureChannel(context) }
+        return NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_wispr_mic)
+            .setContentTitle("EnviousWispr")
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .setOnlyAlertOnce(true)
+            .setOngoing(true)
+            .build()
     }
 
     /** Replace the ongoing notification without requesting a new foreground-service type. */
@@ -107,6 +128,60 @@ internal object DictationNotificationController {
         )
     }
 
+    /**
+     * Why connected earbuds could not start and how to switch (#656): silent, auto-cancel, fixed id so
+     * repeat refusals update in place, and tapping opens Microphone settings via [EarbudGuidanceLinkActivity].
+     */
+    fun showEarbudRefusalNotice(
+        context: Context,
+        notice: EarbudRefusalNotice,
+    ): EarbudGuidanceNoticeResult = runCatching {
+        val notifications = NotificationManagerCompat.from(context)
+        if (!notifications.areNotificationsEnabled()) return@runCatching EarbudGuidanceNoticeResult.NOTIFICATIONS_OFF
+        val manager = context.getSystemService(NotificationManager::class.java)
+        if (manager != null) {
+            ensureMicrophoneChannel(manager)
+            val channel = manager.getNotificationChannel(MICROPHONE_CHANNEL_ID)
+            if (channel != null && channel.importance == NotificationManager.IMPORTANCE_NONE) {
+                return@runCatching EarbudGuidanceNoticeResult.NOTIFICATIONS_OFF
+            }
+        }
+        val open = PendingIntent.getActivity(
+            context,
+            REQUEST_OPEN_MICROPHONE,
+            EarbudGuidanceLinkActivity.intent(context, notice.cause),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notification = NotificationCompat.Builder(context, MICROPHONE_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_wispr_mic)
+            .setContentTitle(notice.notificationTitle)
+            .setContentText(notice.notificationDetail)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(notice.notificationDetail))
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setOnlyAlertOnce(true)
+            .setAutoCancel(true)
+            .setContentIntent(open)
+            .addAction(R.drawable.ic_wispr_mic, notice.actionLabel, open)
+            .build()
+        notifications.notify(EARBUD_REFUSAL_NOTIFICATION_ID, notification)
+        EarbudGuidanceNoticeResult.POSTED
+    }.getOrDefault(EarbudGuidanceNoticeResult.POST_FAILED)
+
+    private fun ensureMicrophoneChannel(manager: NotificationManager) {
+        manager.createNotificationChannel(
+            NotificationChannel(
+                MICROPHONE_CHANNEL_ID,
+                "Microphone problems",
+                NotificationManager.IMPORTANCE_LOW,
+            ).apply {
+                description = "Why earbuds or a microphone could not start, and how to switch"
+                setSound(null, null)
+                enableVibration(false)
+            },
+        )
+    }
+
     private fun build(
         context: Context,
         title: String,
@@ -121,6 +196,7 @@ internal object DictationNotificationController {
             .setContentText(detail)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setOnlyAlertOnce(true)
             .setOngoing(true)
 
@@ -181,4 +257,5 @@ internal object DictationNotificationController {
     private const val REQUEST_STOP = 11
     private const val REQUEST_CANCEL = 12
     private const val REQUEST_OPEN_APP = 13
+    private const val REQUEST_OPEN_MICROPHONE = 14
 }

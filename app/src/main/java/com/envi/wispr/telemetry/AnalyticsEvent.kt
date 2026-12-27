@@ -5,6 +5,9 @@ import com.envi.wispr.audio.InputRouteKind
 import com.envi.wispr.audio.InputRouteReason
 import com.envi.wispr.paste.InsertionHandoff
 import com.envi.wispr.polish.PolishReason
+import com.envi.wispr.ui.EarbudGuidanceAction
+import com.envi.wispr.ui.EarbudGuidanceNoticeResult
+import com.envi.wispr.ui.EarbudRefusalCause
 import com.envi.wispr.ui.TerminalReason
 import com.envi.wispr.ui.TriggerSource
 
@@ -30,10 +33,11 @@ internal sealed class AnalyticsEvent(val name: String) {
          */
         val NAMES: Set<String> = setOf(
             "app.launched", "install_referrer.received", "dictation.terminal", "insertion.terminal", "dictation.interrupted", "dictation.refused",
-            "onboarding.stage_reached", "onboarding.permissions_left", "onboarding.completed", "onboarding.practice", "model_delivery.terminal",
+            "onboarding.stage_reached", "onboarding.permissions_left", "onboarding.accessibility_guide", "onboarding.completed", "onboarding.practice", "model_delivery.terminal",
             "settings.changed", "api_key.changed", "api_key.validation_completed",
             "review_prompt.requested", "review_prompt.held", "review_link.opened",
             "review_notice.result", "review_notice.opened",
+            "earbud_guidance.shown", "earbud_guidance.opened",
         )
     }
 
@@ -240,6 +244,8 @@ internal sealed class AnalyticsEvent(val name: String) {
         val accessibilityGranted: Boolean,
         val notificationsGranted: Boolean,
         val asked: String?,
+        val serviceBound: Boolean,
+        val autoPasteState: String,
     ) : AnalyticsEvent("onboarding.permissions_left") {
         override fun properties(): Map<String, Any?> = mapOf(
             "setup_exit" to exit,
@@ -247,6 +253,23 @@ internal sealed class AnalyticsEvent(val name: String) {
             "accessibility_granted" to accessibilityGranted,
             "notifications_granted" to notificationsGranted,
             "setup_asked" to asked,
+            AutoPasteLaunchFacts.SERVICE_BOUND to serviceBound,
+            AutoPasteLaunchFacts.AUTO_PASTE_STATE to autoPasteState,
+        )
+    }
+
+    /** Closing or completing the accessibility disclosure/guide (#642): source, outcome, PiP eligibility, and shortcut state. */
+    class OnboardingAccessibilityGuide(
+        val source: com.envi.wispr.ui.AccessibilityGuideSource,
+        val outcome: com.envi.wispr.ui.AccessibilityGuideOutcome,
+        val floatingGuide: Boolean,
+        val shortcutOn: Boolean?,
+    ) : AnalyticsEvent("onboarding.accessibility_guide") {
+        override fun properties(): Map<String, Any?> = mapOf(
+            "guide_source" to source.wire,
+            "guide_outcome" to outcome.wire,
+            "floating_guide" to floatingGuide,
+            AutoPasteLaunchFacts.SHORTCUT_ON to shortcutOn,
         )
     }
 
@@ -316,5 +339,29 @@ internal sealed class AnalyticsEvent(val name: String) {
     /** The rating notification was tapped (#671): [opened] is whether the Play listing (or its web page) was handed off. */
     class ReviewNoticeOpened(val opened: Boolean) : AnalyticsEvent("review_notice.opened") {
         override fun properties(): Map<String, Any?> = mapOf("opened" to opened)
+    }
+
+    /** Once per refused earbud start (#656): the diagnosed cause and whether the silent guidance notification posted. */
+    class EarbudGuidanceShown(
+        override val takeId: String,
+        val cause: EarbudRefusalCause,
+        val result: EarbudGuidanceNoticeResult,
+    ) : AnalyticsEvent("earbud_guidance.shown") {
+        override fun properties(): Map<String, Any?> = mapOf(
+            "take_id" to takeId,
+            "earbud_refusal_cause" to cause.wire,
+            "result" to result.wire,
+        )
+    }
+
+    /** The silent earbud-refusal notification or its Microphone settings action was tapped (#656). */
+    class EarbudGuidanceOpened(
+        val cause: EarbudRefusalCause,
+        val action: EarbudGuidanceAction,
+    ) : AnalyticsEvent("earbud_guidance.opened") {
+        override fun properties(): Map<String, Any?> = mapOf(
+            "earbud_refusal_cause" to cause.wire,
+            "action" to action.wire,
+        )
     }
 }

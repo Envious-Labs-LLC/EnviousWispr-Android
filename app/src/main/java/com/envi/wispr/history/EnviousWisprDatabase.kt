@@ -6,6 +6,7 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.envi.wispr.debug.DebugLogger
 import com.envi.wispr.telemetry.TakeJournalDao
 import com.envi.wispr.telemetry.TakeJournalEntry
 import com.envi.wispr.vocabulary.CustomTermDao
@@ -28,13 +29,54 @@ internal abstract class EnviousWisprDatabase : RoomDatabase() {
         @Volatile
         private var instance: EnviousWisprDatabase? = null
 
+        internal fun build(
+            context: Context,
+            name: String = "enviouswispr.db",
+        ): EnviousWisprDatabase {
+            return Room.databaseBuilder(
+                context.applicationContext,
+                EnviousWisprDatabase::class.java,
+                name,
+            ).addMigrations(*ALL_MIGRATIONS)
+                .addCallback(SECURE_DELETE_CALLBACK)
+                .build()
+        }
+
         fun get(context: Context): EnviousWisprDatabase {
             return instance ?: synchronized(this) {
-                instance ?: Room.databaseBuilder(
-                    context.applicationContext,
-                    EnviousWisprDatabase::class.java,
-                    "enviouswispr.db",
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13).build().also { database -> instance = database }
+                instance ?: build(context).also { database -> instance = database }
+            }
+        }
+
+        internal val SECURE_DELETE_CALLBACK = object : RoomDatabase.Callback() {
+            override fun onOpen(db: SupportSQLiteDatabase) {
+                super.onOpen(db)
+                enableSecureDelete(db)
+            }
+        }
+
+        internal fun enableSecureDelete(db: SupportSQLiteDatabase) {
+            if (db.isReadOnly) return
+            runCatching {
+                db.query("PRAGMA secure_delete = ON")?.use { it.moveToFirst() }
+            }.onFailure { error ->
+                DebugLogger.warn("EnviousWisprDatabase", "Unable to enable secure_delete: ${error.javaClass.simpleName}")
+            }
+        }
+
+        internal fun reclaimDeletedSpaceIfOpen() {
+            val db = instance ?: return
+            reclaimDeletedSpace(db.openHelper.writableDatabase)
+        }
+
+        internal fun reclaimDeletedSpace(db: SupportSQLiteDatabase) {
+            if (db.inTransaction() || db.isReadOnly) return
+            runCatching {
+                db.query("PRAGMA wal_checkpoint(TRUNCATE)")?.use { it.moveToFirst() }
+                db.execSQL("VACUUM")
+                db.query("PRAGMA wal_checkpoint(TRUNCATE)")?.use { it.moveToFirst() }
+            }.onFailure { error ->
+                DebugLogger.warn("EnviousWisprDatabase", "Post-delete compaction skipped: ${error.javaClass.simpleName}")
             }
         }
 
@@ -187,5 +229,20 @@ internal abstract class EnviousWisprDatabase : RoomDatabase() {
                 )
             }
         }
+
+        internal val ALL_MIGRATIONS = arrayOf(
+            MIGRATION_1_2,
+            MIGRATION_2_3,
+            MIGRATION_3_4,
+            MIGRATION_4_5,
+            MIGRATION_5_6,
+            MIGRATION_6_7,
+            MIGRATION_7_8,
+            MIGRATION_8_9,
+            MIGRATION_9_10,
+            MIGRATION_10_11,
+            MIGRATION_11_12,
+            MIGRATION_12_13,
+        )
     }
 }

@@ -16,9 +16,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -188,6 +189,7 @@ internal fun HowItWorksCards(engine: SpeechEngine, onDismiss: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FilmCardView(
     card: FilmCard,
@@ -237,16 +239,21 @@ private fun FilmCardView(
                     Box(Modifier.size(7.dp).background(if (it == page) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant, CircleShape))
                 }
             }
-            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            FlowRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 if (page < count - 1) {
                     OutlinedButton(onClick = onDone, modifier = Modifier.heightIn(min = 48.dp)) { Text("Got it") }
-                    Spacer(Modifier.weight(1f))
                 }
                 if (page > 0) TextButton(onClick = onBack, modifier = Modifier.heightIn(min = 48.dp)) { Text("Back") }
                 if (page < count - 1) {
                     Button(onClick = onNext, modifier = Modifier.heightIn(min = 48.dp), colors = brandButtonColors()) { Text("Next") }
                 } else {
-                    Button(onClick = onDone, modifier = Modifier.weight(1f).heightIn(min = 48.dp), colors = brandButtonColors()) { Text("Got it") }
+                    Button(onClick = onDone, modifier = Modifier.heightIn(min = 48.dp), colors = brandButtonColors()) { Text("Got it") }
                 }
             }
         }

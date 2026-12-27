@@ -19,7 +19,9 @@ import com.envi.wispr.providers.ModelListCache
 import com.envi.wispr.providers.ModelListRules
 import com.envi.wispr.providers.PolishMode
 import com.envi.wispr.providers.Provider
+import com.envi.wispr.providers.ProviderCancellation
 import com.envi.wispr.providers.ProviderConfigurationRepository
+import com.envi.wispr.providers.ProviderConfigurationValidator
 import com.envi.wispr.providers.ProviderDiscovery
 import com.envi.wispr.providers.ProviderKeyCheck
 import com.envi.wispr.providers.ProviderKeyRefusedException
@@ -33,8 +35,10 @@ import com.envi.wispr.telemetry.Telemetry
 import com.envi.wispr.ui.ProviderDiscoveryApplyPolicy
 import com.envi.wispr.ui.discoveryLine
 import com.envi.wispr.ui.keyCheckLine
+import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -152,6 +156,11 @@ internal class PolishSettingsViewModel(
         }
     }
     override fun onCleared() {
+        activeDiscoveryJobs.values.forEach { (job, cancellation) ->
+            cancellation.cancel()
+            job.cancel()
+        }
+        activeDiscoveryJobs.clear()
         processingClient?.close()
         super.onCleared()
     }
@@ -164,6 +173,7 @@ internal class PolishSettingsViewModel(
     // settings mutex): only the latest discovery per provider may touch the UI or the cache (#84).
     private var nextDiscoverySequence = 0
     private val latestDiscoveryByProvider = HashMap<Provider, Int>()
+    private val activeDiscoveryJobs = HashMap<Provider, Pair<Job, ProviderCancellation>>()
     /** A draft-key result waits here per provider, under its sequence, until a Save carrying that sequence succeeds. */
     private val draftResults = HashMap<Provider, Pair<Int, ProviderDiscovery.Listed>>()
 
@@ -306,7 +316,7 @@ internal class PolishSettingsViewModel(
             // cache, never the stale one.
             afterWrite = { succeeded ->
                 // Never the key: the provider, what was done and whether it landed (macOS #1173).
-                Telemetry.capture(AnalyticsEvent.ApiKeyChanged(provider.name.lowercase(), if (suppliedKey) ApiKeyTelemetry.ACTION_SAVE else ApiKeyTelemetry.ACTION_MODEL_CHANGE, if (succeeded) ApiKeyTelemetry.RESULT_SUCCESS else ApiKeyTelemetry.RESULT_FAILED))
+                Telemetry.capture(AnalyticsEvent.ApiKeyChanged(provider.name.lowercase(Locale.ROOT), if (suppliedKey) ApiKeyTelemetry.ACTION_SAVE else ApiKeyTelemetry.ACTION_MODEL_CHANGE, if (succeeded) ApiKeyTelemetry.RESULT_SUCCESS else ApiKeyTelemetry.RESULT_FAILED))
                 when (ProviderDiscoveryApplyPolicy.afterSave(succeeded, suppliedKey, discoverySequence, draftResults[provider]?.first)) {
                     ProviderDiscoveryApplyPolicy.CacheAction.PROMOTE -> {
                         val listed = draftResults.remove(provider)?.second
@@ -346,7 +356,7 @@ internal class PolishSettingsViewModel(
      */
     fun removeProviderKey(provider: Provider): Int = updateProviderSettings(
         afterWrite = { succeeded ->
-            Telemetry.capture(AnalyticsEvent.ApiKeyChanged(provider.name.lowercase(), ApiKeyTelemetry.ACTION_REMOVE, if (succeeded) ApiKeyTelemetry.RESULT_SUCCESS else ApiKeyTelemetry.RESULT_FAILED))
+            Telemetry.capture(AnalyticsEvent.ApiKeyChanged(provider.name.lowercase(Locale.ROOT), ApiKeyTelemetry.ACTION_REMOVE, if (succeeded) ApiKeyTelemetry.RESULT_SUCCESS else ApiKeyTelemetry.RESULT_FAILED))
             if (succeeded) {
                 draftResults.remove(provider)
                 withContext(Dispatchers.IO) { modelCache.clear(provider) }
@@ -394,9 +404,13 @@ internal class PolishSettingsViewModel(
     fun discoverModels(provider: Provider, apiKeyDraft: String?): Int {
         val sequence = ++nextDiscoverySequence
         latestDiscoveryByProvider[provider] = sequence
-        // The draft is judged RAW first (a control character refuses, never trims away), then trimmed once,
+        activeDiscoveryJobs.remove(provider)?.let { (previousJob, previousCancellation) ->
+            previousCancellation.cancel()
+            previousJob.cancel()
+        }
+        // The draft is judged RAW first (invalid characters refuse, never trim away), then trimmed once,
         // the same rule the repository applies on Save.
-        val draftInvalid = apiKeyDraft?.any(Char::isISOControl) == true
+        val draftInvalid = apiKeyDraft != null && !ProviderConfigurationValidator.hasValidApiKeyChars(apiKeyDraft)
         val draft = apiKeyDraft?.trim()?.takeIf(String::isNotEmpty)
         val usingDraft = draft != null || draftInvalid
         val previous = providerDiscoveryState.value.takeIf { it.provider == provider && !usingDraft }
@@ -410,72 +424,88 @@ internal class PolishSettingsViewModel(
             fromCache = previous?.fromCache == true,
             usedStoredKey = previous?.usedStoredKey == true,
         )
-        viewModelScope.launch {
-            val usedStoredKey = !usingDraft
-            val outcome = if (draftInvalid) {
-                ProviderDiscovery.Refused(ProviderKeyCheck.Unverified(PolishFailure.BAD_REQUEST))
-            } else withContext(Dispatchers.IO) {
-                // A stored-key Check reaches THIS provider's credential, not the selected one's (#103).
-                // Reading it through `load()` meant Refresh only ever worked on the active provider, so on
-                // any other connected tile it refused with no key while the key sat in the Keystore.
-                //
-                // The stored key is never named here: the repository runs the discovery with it and hands
-                // back only the listing, so no shape of this call can reach the plaintext
-                // (keystore-security.md RULE: plaintext-never-leaves-the-store).
-                if (draft != null) discoverer.discoverModels(provider, draft)
-                else providerRepository.discoverModelsWithStoredKey(provider, discoverer)
-                    ?: ProviderDiscovery.Refused(ProviderKeyCheck.Unverified(PolishFailure.BAD_REQUEST))
-            }
-            val name = provider.capabilities().displayName
-            Telemetry.capture(AnalyticsEvent.ApiKeyValidationCompleted(provider.name.lowercase(), ApiKeyTelemetry.keyCheckToken(outcome)))
-            // The class of defect this closes: a completion judged on state read BEFORE a suspension. There
-            // are three suspensions in this coroutine (the discovery itself, the cache read for the merge,
-            // the cache write), and after EACH the completion re-asks both questions on the state as it is
-            // now: is this still the latest Check for the provider, and is its page still the active one.
-            fun appliesNow() = ProviderDiscoveryApplyPolicy.isLatest(sequence, latestDiscoveryByProvider[provider]) &&
-                ProviderDiscoveryApplyPolicy.appliesToActivePage(provider, providerDiscoveryState.value.provider)
-            when (outcome) {
-                is ProviderDiscovery.Listed -> {
-                    if (outcome.models.isEmpty()) {
-                        // A discovery hiccup, never a reason to drop what the cache holds.
-                        if (appliesNow()) providerDiscoveryState.value = providerDiscoveryState.value.copy(phase = ProviderDiscoveryUiState.Phase.LISTED, line = "No models this key can use for polish.")
-                        return@launch
+        val cancellation = ProviderCancellation()
+        val job = viewModelScope.launch {
+            try {
+                val usedStoredKey = !usingDraft
+                val outcome = if (draftInvalid) {
+                    ProviderDiscovery.Refused(ProviderKeyCheck.Unverified(PolishFailure.BAD_REQUEST))
+                } else try {
+                    withContext(Dispatchers.IO) {
+                        // A stored-key Check reaches THIS provider's credential, not the selected one's (#103).
+                        // Reading it through `load()` meant Refresh only ever worked on the active provider, so on
+                        // any other connected tile it refused with no key while the key sat in the Keystore.
+                        //
+                        // The stored key is never named here: the repository runs the discovery with it and hands
+                        // back only the listing, so no shape of this call can reach the plaintext
+                        // (keystore-security.md RULE: plaintext-never-leaves-the-store).
+                        if (draft != null) discoverer.discoverModels(provider, draft, cancellation)
+                        else providerRepository.discoverModelsWithStoredKey(provider, discoverer, cancellation)
+                            ?: ProviderDiscovery.Refused(ProviderKeyCheck.Unverified(PolishFailure.BAD_REQUEST))
                     }
-                    // Only a stored-key discovery borrows the saved credential's cached access.
-                    val merged = if (ProviderDiscoveryApplyPolicy.mergesWithCache(usedStoredKey)) {
-                        val cached = withContext(Dispatchers.IO) { modelCache.read(provider)?.models.orEmpty() }
-                        ModelListRules.sort(ModelListRules.mergeAccess(outcome.models, cached))
-                    } else {
-                        ModelListRules.sort(outcome.models)
-                    }
-                    val listed = ProviderDiscovery.Listed(merged, outcome.fetchedAt)
-                    // A stored-key list is cached even if the user has moved on, but never over a newer
-                    // Check's result for the same provider.
-                    if (ProviderDiscoveryApplyPolicy.isLatest(sequence, latestDiscoveryByProvider[provider]) &&
-                        ProviderDiscoveryApplyPolicy.writesCacheNow(usedStoredKey, true)
-                    ) {
-                        withContext(Dispatchers.IO) { modelCache.write(provider, ModelListCache.Entry(listed.fetchedAt, listed.models)) }
-                    }
-                    if (!appliesNow()) return@launch
-                    if (!usedStoredKey) draftResults[provider] = sequence to listed
-                    providerDiscoveryState.value = ProviderDiscoveryUiState(
-                        provider = provider,
-                        sequence = sequence,
-                        phase = ProviderDiscoveryUiState.Phase.LISTED,
-                        models = merged,
-                        fetchedAt = listed.fetchedAt,
-                        fromCache = false,
-                        usedStoredKey = usedStoredKey,
-                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    ProviderDiscovery.Refused(ProviderKeyCheck.Unverified(PolishFailure.UNEXPECTED))
                 }
-                is ProviderDiscovery.Refused -> if (appliesNow()) {
-                    providerDiscoveryState.value = providerDiscoveryState.value.copy(
-                        sequence = sequence,
-                        phase = ProviderDiscoveryUiState.Phase.FAILED,
-                        line = discoveryLine(outcome.verdict, name) ?: "Couldn't check the key with $name.",
-                    )
+                val name = provider.capabilities().displayName
+                Telemetry.capture(AnalyticsEvent.ApiKeyValidationCompleted(provider.name.lowercase(Locale.ROOT), ApiKeyTelemetry.keyCheckToken(outcome)))
+                // The class of defect this closes: a completion judged on state read BEFORE a suspension. There
+                // are three suspensions in this coroutine (the discovery itself, the cache read for the merge,
+                // the cache write), and after EACH the completion re-asks both questions on the state as it is
+                // now: is this still the latest Check for the provider, and is its page still the active one.
+                fun appliesNow() = ProviderDiscoveryApplyPolicy.isLatest(sequence, latestDiscoveryByProvider[provider]) &&
+                    ProviderDiscoveryApplyPolicy.appliesToActivePage(provider, providerDiscoveryState.value.provider)
+                when (outcome) {
+                    is ProviderDiscovery.Listed -> {
+                        if (outcome.models.isEmpty()) {
+                            // A discovery hiccup, never a reason to drop what the cache holds.
+                            if (appliesNow()) providerDiscoveryState.value = providerDiscoveryState.value.copy(phase = ProviderDiscoveryUiState.Phase.LISTED, line = "No models this key can use for polish.")
+                            return@launch
+                        }
+                        // Only a stored-key discovery borrows the saved credential's cached access.
+                        val merged = if (ProviderDiscoveryApplyPolicy.mergesWithCache(usedStoredKey)) {
+                            val cached = withContext(Dispatchers.IO) { modelCache.read(provider)?.models.orEmpty() }
+                            ModelListRules.sort(ModelListRules.mergeAccess(outcome.models, cached))
+                        } else {
+                            ModelListRules.sort(outcome.models)
+                        }
+                        val listed = ProviderDiscovery.Listed(merged, outcome.fetchedAt)
+                        // A stored-key list is cached even if the user has moved on, but never over a newer
+                        // Check's result for the same provider.
+                        if (ProviderDiscoveryApplyPolicy.isLatest(sequence, latestDiscoveryByProvider[provider]) &&
+                            ProviderDiscoveryApplyPolicy.writesCacheNow(usedStoredKey, true)
+                        ) {
+                            withContext(Dispatchers.IO) { modelCache.write(provider, ModelListCache.Entry(listed.fetchedAt, listed.models)) }
+                        }
+                        if (!appliesNow()) return@launch
+                        if (!usedStoredKey) draftResults[provider] = sequence to listed
+                        providerDiscoveryState.value = ProviderDiscoveryUiState(
+                            provider = provider,
+                            sequence = sequence,
+                            phase = ProviderDiscoveryUiState.Phase.LISTED,
+                            models = merged,
+                            fetchedAt = listed.fetchedAt,
+                            fromCache = false,
+                            usedStoredKey = usedStoredKey,
+                        )
+                    }
+                    is ProviderDiscovery.Refused -> if (appliesNow()) {
+                        providerDiscoveryState.value = providerDiscoveryState.value.copy(
+                            sequence = sequence,
+                            phase = ProviderDiscoveryUiState.Phase.FAILED,
+                            line = discoveryLine(outcome.verdict, name) ?: "Couldn't check the key with $name.",
+                        )
+                    }
+                }
+            } finally {
+                if (activeDiscoveryJobs[provider]?.second === cancellation) {
+                    activeDiscoveryJobs.remove(provider)
                 }
             }
+        }
+        if (job.isActive) {
+            activeDiscoveryJobs[provider] = job to cancellation
         }
         return sequence
     }

@@ -1,5 +1,7 @@
 package com.envi.wispr.feedback
 
+import com.envi.wispr.debug.DebugLogger
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
@@ -14,6 +16,7 @@ internal class FeedbackStore(
     companion object {
         const val MAX_REPORTS = 50
         const val MAX_BYTES = 2 * 1024 * 1024
+        internal const val CORRUPT_SUFFIX = ".corrupt"
         // All feedback workers and UI use main process. Every store instance shares this document lock.
         private val lock = Any()
     }
@@ -58,9 +61,30 @@ internal class FeedbackStore(
     }
     private fun load(): FeedbackDocument {
         if (!file.exists()) return FeedbackDocument()
-        require(file.length() <= MAX_BYTES) { "Feedback storage exceeds limit" }
-        return FeedbackDocument.read(JSONObject(file.readText(Charsets.UTF_8)))
+        return try {
+            require(file.length() <= MAX_BYTES) { "Feedback storage exceeds limit" }
+            val text = file.readText(Charsets.UTF_8)
+            FeedbackDocument.read(JSONObject(text))
+        } catch (error: Exception) {
+            if (!isCorruptStateError(error)) throw error
+            quarantineCorruptFile(error)
+            FeedbackDocument()
+        }
     }
+    private fun isCorruptStateError(error: Exception): Boolean =
+        error is JSONException || error is IllegalArgumentException || error is IllegalStateException
+
+    private fun quarantineCorruptFile(cause: Exception) {
+        val quarantine = file.parentFile?.let { File(it, file.name + CORRUPT_SUFFIX) } ?: File(file.name + CORRUPT_SUFFIX)
+        try {
+            Files.move(file.toPath(), quarantine.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        } catch (moveError: Exception) {
+            cause.addSuppressed(moveError)
+            throw cause
+        }
+        DebugLogger.warn("FeedbackStore", "Quarantined corrupt feedback state: ${cause.javaClass.simpleName}")
+    }
+
     private fun commit(doc: FeedbackDocument) {
         val bytes = doc.json().toString().toByteArray(Charsets.UTF_8)
         require(bytes.size <= MAX_BYTES) { "Feedback storage is full" }

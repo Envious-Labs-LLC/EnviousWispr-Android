@@ -73,6 +73,23 @@ internal object InputDeviceResolver {
     fun communicationSinkFor(target: InputDeviceCandidate, sinks: List<InputDeviceCandidate>): InputDeviceCandidate? =
         sinks.firstOrNull { it.isSink && it.name == target.name && it.type == target.type }
 
+    /**
+     * When an LE Audio (`TYPE_BLE_HEADSET`) link is refused, find a same-name classic SCO
+     * (`TYPE_BLUETOOTH_SCO`) input source and communication sink pair to fall back to.
+     */
+    fun bluetoothScoFallbackFor(
+        target: InputDeviceCandidate,
+        sources: List<InputDeviceCandidate>,
+        sinks: List<InputDeviceCandidate>,
+    ): Pair<InputDeviceCandidate, InputDeviceCandidate>? {
+        if (target.type != AudioDeviceInfo.TYPE_BLE_HEADSET || target.name.isBlank()) return null
+        val scoSource = sources.firstOrNull {
+            isMicrophone(it) && it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO && it.name == target.name
+        } ?: return null
+        val scoSink = communicationSinkFor(scoSource, sinks) ?: return null
+        return scoSource to scoSink
+    }
+
     /** True when routing this target needs the two Bluetooth calls; wired, USB and built-in need none. */
     fun needsBluetoothRoute(target: InputDeviceCandidate): Boolean =
         InputRouteKind.of(target.type) == InputRouteKind.BLUETOOTH

@@ -6,6 +6,7 @@ import android.content.Intent
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
+import android.media.AudioRecordingConfiguration
 import android.media.AudioRouting
 import android.media.MediaRecorder
 import android.os.Handler
@@ -22,6 +23,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
@@ -79,6 +81,7 @@ class AudioCaptureService : Service() {
         internal const val TERMINAL_REASON_MANUAL = CaptureEnding.MANUAL
         internal const val TERMINAL_REASON_ERROR = CaptureEnding.ERROR
         internal const val TERMINAL_REASON_SILENCE = CaptureEnding.SILENCE
+        internal const val TERMINAL_REASON_INTERRUPTED_CALL = CaptureEnding.INTERRUPTED_CALL
 
         /** Why the last start returned false. A start that never began is not a `CaptureEnding`. */
         internal const val START_FAILURE_NONE = 0
@@ -86,6 +89,84 @@ class AudioCaptureService : Service() {
         internal const val START_FAILURE_OTHER = 2
         /** The earbuds are connected and Android would only record from the phone; the founder's rule refuses that. */
         internal const val START_FAILURE_EARBUDS = 3
+        /** A phone call or ringtone holds the audio path. */
+        internal const val START_FAILURE_CALL_ACTIVE = 4
+
+        /** Sustained `isClientSilenced` debounce before treating a silenced capture as interrupted (P0-1). */
+        internal const val SILENCED_DEBOUNCE_MS = 500L
+
+        /** Consecutive zero-byte reads from a stalled HAL before failing the capture loop cleanly (P1-4). */
+        internal const val MAX_CONSECUTIVE_ZERO_READS = 10
+
+        /** Bounded flush wait in `onDestroy` after `finishOnCaptureClosed` was signalled (CR-P0-2). */
+        internal const val RECOVERY_FLUSH_JOIN_MS = 500L
+
+        /**
+         * Monotonic epoch incremented BEFORE each production take creates its PCM file on disk so an
+         * earlier take's off-lock sweep aborts after `listFiles()` if a newer take opened a file.
+         */
+        private val productionTakeEpoch = AtomicLong(0L)
+
+        /**
+         * Sweeps stale production capture files in [dir] other than [keep], aborting immediately if
+         * [currentEpoch] advanced past [expectedEpoch] after `listFiles()` (prevents a delayed sweep
+         * from deleting a subsequent take's newly opened PCM file).
+         */
+        internal fun sweepProductionFiles(
+            dir: File,
+            keep: String,
+            expectedEpoch: Long,
+            currentEpoch: () -> Long,
+        ): Pair<Int, Int> {
+            val entries = dir.listFiles() ?: return 0 to 0
+            if (currentEpoch() != expectedEpoch) return 0 to 0
+            var removed = 0
+            var failed = 0
+            entries.forEach { entry ->
+                if (entry.name == keep || !CaptureFiles.isSweptAtTakeStart(entry.name)) return@forEach
+                if (entry.delete()) removed++ else failed++
+            }
+            return removed to failed
+        }
+
+        /** Full-scale magnitude of signed 16-bit PCM (`abs(Short.MIN_VALUE)` = 32,768). */
+        private const val PCM_FULL_SCALE = 32_768f
+
+        internal fun isCallAudioMode(mode: Int): Boolean =
+            mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_RINGTONE
+
+        /**
+         * Zero-allocation average & peak magnitude calculation for little-endian PCM16, normalised to `0f..1f`
+         * against [PCM_FULL_SCALE] (`32_768f`) so `Short.MIN_VALUE` clamps cleanly to `1f`.
+         * High 32 bits carry average level bits; low 32 bits carry peak level bits.
+         */
+        internal fun computePcmLevels(buffer: ByteArray, bytesRead: Int): Long {
+            var sum = 0L
+            var peak = 0
+            var i = 0
+            while (i + 1 < bytesRead) {
+                val sample = (buffer[i].toInt() and 0xFF) or
+                    (buffer[i + 1].toInt() shl 8)
+                val magnitude = abs(sample)
+                sum += magnitude
+                if (magnitude > peak) peak = magnitude
+                i += PcmAudio.BYTES_PER_SAMPLE
+            }
+            val numSamples = bytesRead / PcmAudio.BYTES_PER_SAMPLE
+            val average = if (numSamples > 0) {
+                ((sum.toFloat() / numSamples) / PCM_FULL_SCALE).coerceAtMost(1f)
+            } else 0f
+            val peakLevel = (peak.toFloat() / PCM_FULL_SCALE).coerceAtMost(1f)
+            return (average.toRawBits().toLong() shl 32) or (peakLevel.toRawBits().toLong() and 0xFFFF_FFFFL)
+        }
+
+        internal fun unpackAverageLevel(packed: Long): Float = Float.fromBits((packed ushr 32).toInt())
+
+        internal fun unpackPeakLevel(packed: Long): Float = Float.fromBits(packed.toInt())
+
+        internal fun callInterruptionOutcome(liveVisible: Boolean): Pair<Int, Int?> =
+            if (liveVisible) TERMINAL_REASON_INTERRUPTED_CALL to null
+            else TERMINAL_REASON_ERROR to START_FAILURE_CALL_ACTIVE
 
         /** `getLiveState`: what the session owner waits on before it opens the pill. */
         internal const val LIVE_WAITING = 0
@@ -104,6 +185,95 @@ class AudioCaptureService : Service() {
 
         /** The fallback stop lands this long after the grace window, for a read the window cannot end. */
         internal const val STOP_GRACE_FALLBACK_MS = 150L
+    }
+
+    /**
+     * Capture-thread helper (zero allocation): bounds consecutive zero-byte reads from a dead HAL
+     * ([MAX_CONSECUTIVE_ZERO_READS]) and carries a trailing odd byte across reads so 16-bit PCM
+     * sample framing stays aligned for the file, detector, spectrum, and recovery writer.
+     */
+    internal class PcmReadAligner {
+        private var consecutiveZeroReads = 0
+        private var hasCarry = false
+        private var carryByte: Byte = 0
+
+        /** Validates [rawRead], throws on negative or sustained zeros, and returns aligned even bytes in [buffer]. */
+        fun accept(buffer: ByteArray, rawRead: Int): Int {
+            if (rawRead < 0) throw IOException("AudioRecord.read failed: $rawRead")
+            if (rawRead == 0) {
+                if (++consecutiveZeroReads >= MAX_CONSECUTIVE_ZERO_READS) {
+                    throw IOException("AudioRecord.read returned 0 ten times")
+                }
+                return 0
+            }
+            consecutiveZeroReads = 0
+            if (!hasCarry) {
+                if ((rawRead and 1) == 0) return rawRead
+                carryByte = buffer[rawRead - 1]
+                hasCarry = true
+                return rawRead - 1
+            }
+            if ((rawRead and 1) != 0) {
+                check(rawRead < buffer.size) { "Odd read filled odd-sized PCM buffer" }
+                System.arraycopy(buffer, 0, buffer, 1, rawRead)
+                buffer[0] = carryByte
+                hasCarry = false
+                return rawRead + 1
+            }
+            val nextCarry = buffer[rawRead - 1]
+            System.arraycopy(buffer, 0, buffer, 1, rawRead - 1)
+            buffer[0] = carryByte
+            carryByte = nextCarry
+            return rawRead
+        }
+    }
+
+    /**
+     * Debounces `AudioRecordingConfiguration.isClientSilenced` on the route scheduler so transient focus
+     * blips (< [delayMs]) do not abort a live dictation while sustained silencing interrupts cleanly.
+     */
+    internal class SilencedDebounce(
+        private val scheduler: RouteScheduler,
+        private val delayMs: Long = SILENCED_DEBOUNCE_MS,
+        private val onDebounced: () -> Unit,
+    ) {
+        private var pending: Runnable? = null
+        private var fired = false
+        private var closed = false
+
+        @Synchronized
+        fun onSilencedChanged(silenced: Boolean) {
+            if (closed || fired) return
+            if (silenced) {
+                if (pending != null) return
+                val task = object : Runnable {
+                    override fun run() {
+                        val shouldFire = synchronized(this@SilencedDebounce) {
+                            if (closed || fired || pending !== this) false
+                            else {
+                                pending = null
+                                fired = true
+                                true
+                            }
+                        }
+                        if (shouldFire) onDebounced()
+                    }
+                }
+                pending = task
+                scheduler.postDelayed(task, delayMs)
+            } else {
+                pending?.let { runCatching { scheduler.removeCallbacks(it) } }
+                pending = null
+            }
+        }
+
+        @Synchronized
+        fun cancel() {
+            if (closed) return
+            closed = true
+            pending?.let { runCatching { scheduler.removeCallbacks(it) } }
+            pending = null
+        }
     }
 
     /** Every native and file resource for one take has one owner and one lifetime. */
@@ -140,6 +310,17 @@ class AudioCaptureService : Service() {
 
         /** The stretch after a stop request in which the loop reads on and files the tail (#419). */
         val grace = StopGraceWindow()
+
+        /** Capture-thread-only zero-read guard and odd-byte carry across `AudioRecord.read` calls. */
+        val pcmAligner = PcmReadAligner()
+
+        /** Delayed fallback stop posted when a manual stop grace window opens; removed on release/destroy. */
+        @Volatile var graceFallbackRunnable: Runnable? = null
+
+        /** Mid-take call / silenced watchers, registered after capture starts and removed on release/destroy. */
+        @Volatile var silencedDebounce: SilencedDebounce? = null
+        @Volatile var recordingCallback: AudioManager.AudioRecordingCallback? = null
+        @Volatile var modeListener: AudioManager.OnModeChangedListener? = null
     }
 
     private val sessionLock = Any()
@@ -212,6 +393,8 @@ class AudioCaptureService : Service() {
      */
     @Volatile private var lastSilenceStatus = SILENCE_STATUS_DISABLED
     @Volatile private var terminalReason = TERMINAL_REASON_NONE
+    /** Set only after `finishOnCaptureClosed` was signalled, so `onDestroy` can wait boundedly for the daemon flush. */
+    @Volatile private var pendingRecoveryFlush: RecoveryAudioWriter? = null
     private val tokens = AtomicLong(0L)
 
     /**
@@ -262,6 +445,11 @@ class AudioCaptureService : Service() {
             keepAlive = { startService(Intent(this, AudioCaptureService::class.java)) },
             // A new take keeps the service; every other end lets it go once no session is open.
             onIdle = { if (session == null) stopSelf() },
+            readAudioMode = { runCatching { audioManager.mode }.getOrDefault(AudioManager.MODE_NORMAL) },
+            addModeListener = { audioManager.addOnModeChangedListener({ routeHandler.post(it) }, it) },
+            removeModeListener = { audioManager.removeOnModeChangedListener(it) },
+            readCurrentCommDevice = { runCatching { audioManager.communicationDevice }.getOrNull() },
+            readAvailableCommDevices = { runCatching { audioManager.availableCommunicationDevices }.getOrNull() },
         )
         takeEvents = TakeEventPublisher(takeListener.listener, TAG).also { it.start() }
     }
@@ -403,15 +591,25 @@ class AudioCaptureService : Service() {
                 return false
             }
             lastStartFailure = START_FAILURE_NONE
+            pendingRecoveryFlush = null
             takeEvents.resetTicks()
 
             val audioManager = getSystemService(AUDIO_SERVICE) as AudioManager
+            // This process's log for the take (#378), before its first line.
+            val takeLog = TakeLog(takeId.ifEmpty { UNTRACKED_TAKE }, TAG)
+            // Refuse before acquiring the recorder lease or disturbing an active call's Bluetooth route (P0-1).
+            val initialMode = runCatching { audioManager.mode }.getOrDefault(AudioManager.MODE_NORMAL)
+            if (isCallAudioMode(initialMode)) {
+                takeLog.warn("Refusing capture start while audio mode=$initialMode")
+                lastStartFailure = START_FAILURE_CALL_ACTIVE
+                stopSelf()
+                publishStartRefused(takeId, lastStartFailure)
+                return false
+            }
             // Filled in once the listener exists; the hold removes exactly this one and no other.
             val routingListener = AtomicReference<Pair<AudioRecord, AudioRouting.OnRoutingChangedListener>?>(null)
             // Minted once: it names the lease, the file and the session (#212, #213).
             val token = nextCaptureToken()
-            // This process's log for the take (#378), before its first line.
-            val takeLog = TakeLog(takeId.ifEmpty { UNTRACKED_TAKE }, TAG)
 
             // The process's one recorder (#115 review, F3): a previous Service instance's capture thread may
             // still hold it, and `session` cannot see across instances. Acquired BEFORE the route hold and the
@@ -494,7 +692,9 @@ class AudioCaptureService : Service() {
                 // cacheDir is app-internal and shared by this package's processes. It is
                 // excluded from user backups and is less exposed than shared storage.
                 // One file per capture (#212, #221): a late answer for an ended take can only delete its
-                // own recording.
+                // own recording. Advance the epoch BEFORE opening the file on disk so any queued earlier
+                // sweep observes the newer epoch after `listFiles()` and never deletes this take's file.
+                val sweepEpoch = if (CaptureFiles.isProductionTake(takeId)) productionTakeEpoch.incrementAndGet() else 0L
                 val file = File(cacheDir, CaptureFiles.nameFor(takeId, token))
                 // There is no active session under sessionLock, so no writer can own this
                 // path. Remove a partial take left by process death before opening a new one.
@@ -503,6 +703,9 @@ class AudioCaptureService : Service() {
                 }
                 output = FileOutputStream(file)
                 record.startRecording()
+                check(record.sampleRate == SAMPLE_RATE && record.channelCount == 1 && record.audioFormat == ENCODING) {
+                    "Unexpected AudioRecord format: rate=${record.sampleRate} channels=${record.channelCount} encoding=${record.audioFormat}"
+                }
                 // The route is the target from the first read when the preferred device was set first
                 // (V2, 2026-09-16: routedDevice already the SCO source at startRecording).
                 record.routedDevice?.let { effective.observe(it.type, it.productName?.toString().orEmpty()) }
@@ -589,24 +792,64 @@ class AudioCaptureService : Service() {
                     return false
                 }
                 newSession.picture.start(stillLive = { session === newSession && !newSession.stopRequested })
-                if (route.needsBluetooth) {
-                    takeRoute.watchSink(audioManager, routeHandler)
-                    takeRoute.reportEarbuds(audioManager, record.audioSessionId) { takeEvents.publishEarbudFacts(takeId, it) }
-                    takeRoute.armDeadline(
-                        audioManager = audioManager,
-                        locked = { block -> synchronized(sessionLock) { block() } },
-                        stillWaiting = { session === newSession && isRecording.get() && takeRoute.gate.state == LiveGate.State.WAITING },
-                        onRefused = {
-                            lastStartFailure = START_FAILURE_EARBUDS
-                            endTakeLocked(newSession, TERMINAL_REASON_ERROR)
-                        },
-                    )
+                val silencedDebounce = SilencedDebounce(routeScheduler) { onCallOrSilencedInterruption(newSession) }
+                newSession.silencedDebounce = silencedDebounce
+                val ownSessionId = record.audioSessionId
+                val recordingCallback = object : AudioManager.AudioRecordingCallback() {
+                    override fun onRecordingConfigChanged(configs: MutableList<AudioRecordingConfiguration>?) {
+                        val silenced = configs?.firstOrNull { it.clientAudioSessionId == ownSessionId }?.isClientSilenced == true
+                        silencedDebounce.onSilencedChanged(silenced)
+                    }
+                }
+                val modeListener = AudioManager.OnModeChangedListener { mode ->
+                    if (isCallAudioMode(mode)) onCallOrSilencedInterruption(newSession)
+                }
+                newSession.recordingCallback = recordingCallback
+                newSession.modeListener = modeListener
+                runCatching { audioManager.registerAudioRecordingCallback(recordingCallback, routeHandler) }
+                    .onFailure {
+                        newSession.recordingCallback = null
+                        takeLog.warn("Audio recording callback not registered: ${it.javaClass.simpleName}")
+                    }
+                runCatching { audioManager.addOnModeChangedListener({ routeHandler.post(it) }, modeListener) }
+                    .onFailure {
+                        newSession.modeListener = null
+                        takeLog.warn("Audio mode listener not registered: ${it.javaClass.simpleName}")
+                    }
+                // Reconcile once after registering so a call/silence transition during setup is not missed.
+                val postRegisterMode = runCatching { audioManager.mode }.getOrDefault(AudioManager.MODE_NORMAL)
+                if (isCallAudioMode(postRegisterMode)) {
+                    onCallOrSilencedInterruption(newSession)
                 } else {
-                    takeRoute.markLive()
+                    val alreadySilenced = runCatching {
+                        audioManager.activeRecordingConfigurations
+                            .firstOrNull { it.clientAudioSessionId == ownSessionId }?.isClientSilenced == true
+                    }.getOrDefault(false)
+                    if (alreadySilenced) silencedDebounce.onSilencedChanged(true)
+                }
+                if (isRecording.get()) {
+                    if (route.needsBluetooth) {
+                        takeRoute.watchSink(audioManager, routeHandler)
+                        takeRoute.reportEarbuds(audioManager, record.audioSessionId) { takeEvents.publishEarbudFacts(takeId, it) }
+                        takeRoute.armDeadline(
+                            audioManager = audioManager,
+                            locked = { block -> synchronized(sessionLock) { block() } },
+                            stillWaiting = { session === newSession && isRecording.get() && takeRoute.gate.state == LiveGate.State.WAITING },
+                            onWaitingTick = { takeEvents.offerTick(takeId, 0L) },
+                            onRefused = {
+                                lastStartFailure = START_FAILURE_EARBUDS
+                                endTakeLocked(newSession, TERMINAL_REASON_ERROR)
+                            },
+                        )
+                    } else {
+                        takeRoute.markLive()
+                    }
                 }
                 // After capture started and lastAudioFile names this take: never on the trigger-to-capture
-                // path, and never while the legacy getter still points at a file about to go (#212).
-                if (CaptureFiles.isProductionTake(takeId)) sweepEarlierTakeFiles(keep = file.name)
+                // path, never under sessionLock, and never while the legacy getter still points at an old file (#212).
+                if (CaptureFiles.isProductionTake(takeId)) {
+                    routeHandler.post { sweepEarlierTakeFiles(keep = file.name, expectedEpoch = sweepEpoch) }
+                }
                 return thread.isAlive && session === newSession && isRecording.get()
             } catch (e: SecurityException) {
                 takeLog.error("RECORD_AUDIO permission not granted", e)
@@ -621,6 +864,7 @@ class AudioCaptureService : Service() {
     }
 
     private fun captureLoop(active: CaptureSession) {
+        runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO) }
         val buffer = active.readBuffer
         try {
             while ((isRecording.get() || active.grace.isOpen(SystemClock.elapsedRealtime())) && session === active) {
@@ -653,8 +897,9 @@ class AudioCaptureService : Service() {
                 // Explicit, because the three-argument overload's blocking behaviour is a default
                 // rather than a statement, and this loop's timing depends on it.
                 val requested = minOf(buffer.size.toLong(), remaining).toInt()
-                val bytesRead = active.record.read(buffer, 0, requested, AudioRecord.READ_BLOCKING)
-                if (bytesRead < 0) throw IOException("AudioRecord.read failed: $bytesRead")
+                val rawRead = active.record.read(buffer, 0, requested, AudioRecord.READ_BLOCKING)
+                val bytesRead = active.pcmAligner.accept(buffer, rawRead)
+                if (rawRead > 0) active.route.anyReadReturned = true
                 if (bytesRead == 0) continue
                 // The heartbeat, live or not, BEFORE the gate branch: its arrival is liveness to the owner
                 // (#115). One primitive comparison here; the publisher's worker makes the binder call.
@@ -690,23 +935,10 @@ class AudioCaptureService : Service() {
                 active.picture.offer(buffer, bytesRead, position)
                 active.recovery.get()?.offer(buffer, bytesRead, position)
 
-                var sum = 0L
-                var peak = 0
-                for (i in 0 until bytesRead step PcmAudio.BYTES_PER_SAMPLE) {
-                    if (i + 1 < bytesRead) {
-                        val sample = (buffer[i].toInt() and 0xFF) or
-                            (buffer[i + 1].toInt() shl 8)
-                        val magnitude = abs(sample)
-                        sum += magnitude
-                        if (magnitude > peak) peak = magnitude
-                    }
-                }
-                val numSamples = bytesRead / PcmAudio.BYTES_PER_SAMPLE
-                currentAmplitude = if (numSamples > 0) {
-                    (sum.toFloat() / numSamples) / Short.MAX_VALUE
-                } else 0f
+                val packedLevels = computePcmLevels(buffer, bytesRead)
+                currentAmplitude = unpackAverageLevel(packedLevels)
                 // No allocation, one compare per read: the take's peak, kept for the reader at stop.
-                val peakLevel = peak.toFloat() / Short.MAX_VALUE
+                val peakLevel = unpackPeakLevel(packedLevels)
                 if (peakLevel > takePeakAmplitude) takePeakAmplitude = peakLevel
             }
         } catch (e: Exception) {
@@ -729,13 +961,8 @@ class AudioCaptureService : Service() {
      * the owner (an answer discarded at close, a process death). Legacy captures are never swept: a
      * separately installed client may still hold that path across an unbind (#212).
      */
-    private fun sweepEarlierTakeFiles(keep: String) {
-        var removed = 0
-        var failed = 0
-        cacheDir.listFiles()?.forEach { entry ->
-            if (entry.name == keep || !CaptureFiles.isSweptAtTakeStart(entry.name)) return@forEach
-            if (entry.delete()) removed++ else failed++
-        }
+    private fun sweepEarlierTakeFiles(keep: String, expectedEpoch: Long) {
+        val (removed, failed) = sweepProductionFiles(cacheDir, keep, expectedEpoch) { productionTakeEpoch.get() }
         if (removed + failed > 0) DebugLogger.log(TAG, "Removed $removed earlier capture files; $failed could not be removed")
     }
 
@@ -828,6 +1055,30 @@ class AudioCaptureService : Service() {
         }
     }
 
+    /** Route-thread callback when a phone/VoIP call or sustained silencing interrupts [active] (P0-1). */
+    private fun onCallOrSilencedInterruption(active: CaptureSession) {
+        synchronized(sessionLock) {
+            if (session !== active || !isRecording.get()) return
+            val (reason, failure) = callInterruptionOutcome(active.liveVisible)
+            if (failure != null) lastStartFailure = failure
+            endTakeLocked(active, reason)
+        }
+    }
+
+    /** Under [sessionLock]. Cancels debounce and unregisters call/silenced callbacks idempotently. */
+    private fun stopCallWatchersLocked(active: CaptureSession) {
+        active.silencedDebounce?.cancel()
+        val audioManager = runCatching { getSystemService(AUDIO_SERVICE) as AudioManager }.getOrNull()
+        active.recordingCallback?.let { cb ->
+            active.recordingCallback = null
+            runCatching { audioManager?.unregisterAudioRecordingCallback(cb) }
+        }
+        active.modeListener?.let { listener ->
+            active.modeListener = null
+            runCatching { audioManager?.removeOnModeChangedListener(listener) }
+        }
+    }
+
     /**
      * Signal the reader to finish. The reader performs the one final native release.
      *
@@ -847,8 +1098,10 @@ class AudioCaptureService : Service() {
         if (active.grace.wasArmed) {
             // A read the window cannot end (a stalled recorder) is unblocked by the stop() it used to get
             // immediately, only later. Stopping a recorder the loop already released is a no-op here.
+            val fallback = Runnable { runCatching { active.record.stop() } }
+            active.graceFallbackRunnable = fallback
             routeHandler.postDelayed(
-                { runCatching { active.record.stop() } },
+                fallback,
                 STOP_GRACE_MS + STOP_GRACE_FALLBACK_MS,
             )
         } else {
@@ -883,15 +1136,22 @@ class AudioCaptureService : Service() {
         var resourcesClosed = false
         synchronized(sessionLock) {
             if (session !== active) return
+            active.graceFallbackRunnable?.let { routeHandler.removeCallbacks(it) }
+            active.graceFallbackRunnable = null
+            stopCallWatchersLocked(active)
             active.route.stopWatching()
             // Capture-loop endings (cap, byte ceiling, error) reach here with the recorder still active.
             active.route.observeFinal(active.record)
             // The one handoff point every ending reaches: a manual stop, the silence stop and both caps
-            // may keep the earbuds warm; an error ending and teardown release everything.
-            holding = warmHoldOwner.eligible(active.route, active.endingClaim.ending, active.keepEarbudsReady, destroyed) &&
+            // may keep the earbuds warm; call interruptions, errors and teardown release everything.
+            holding = !CaptureEnding.isCallInterrupted(active.endingClaim.reason) &&
+                warmHoldOwner.eligible(active.route, active.endingClaim.ending, active.keepEarbudsReady, destroyed) &&
                 warmHoldOwner.start(active.route)
             resourcesClosed = closeResources(active, keepRoute = holding)
-            active.recovery.get()?.finishOnCaptureClosed(active.bytesWritten, resourcesClosed)
+            active.recovery.get()?.let { writer ->
+                writer.finishOnCaptureClosed(active.bytesWritten, resourcesClosed)
+                pendingRecoveryFlush = writer
+            }
             lastSilenceStatus = active.detector.status
             session = null
             if (captureThread === Thread.currentThread()) captureThread = null
@@ -988,6 +1248,10 @@ class AudioCaptureService : Service() {
         synchronized(sessionLock) {
             session?.let { active ->
                 active.grace.cancel()
+                active.graceFallbackRunnable?.let { routeHandler.removeCallbacks(it) }
+                active.graceFallbackRunnable = null
+                stopCallWatchersLocked(active)
+                active.route.stopWatching()
                 runCatching { active.record.stop() }
             }
         }
@@ -1017,6 +1281,14 @@ class AudioCaptureService : Service() {
         // pushes nothing.
         takeEvents.close()
         listenerSlots.clearAll()
+        // Bounded flush wait ONLY after `finishOnCaptureClosed` was signalled, so the daemon
+        // `ProtectedRecordingWriter` flushes its final encrypted frame before process exit without ANR (CR-P0-2).
+        val recoveryToFlush = synchronized(sessionLock) {
+            pendingRecoveryFlush.also { pendingRecoveryFlush = null }
+        }
+        if (recoveryToFlush != null) {
+            runCatching { recoveryToFlush.completion.get(RECOVERY_FLUSH_JOIN_MS, TimeUnit.MILLISECONDS) }
+        }
         super.onDestroy()
     }
 }

@@ -39,6 +39,13 @@ internal object CasualEnding {
         return remaining
     }
 
+    /** Default sentence-ending full stop for [language] when a casual model already omitted it. */
+    fun defaultFullStopFor(language: String?): Char = when (CleanupLanguagePolicy.baseCode(language)) {
+        "zh", "ja" -> '\u3002'
+        "hi" -> '\u0964'
+        else -> '.'
+    }
+
     /** Applies Casual mode once using exact cleanup provenance ([languageCode] and [spokenFinalFullStop]). */
     fun applyWithProvenance(
         text: String,

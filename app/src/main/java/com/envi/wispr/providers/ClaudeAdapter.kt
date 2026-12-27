@@ -114,14 +114,14 @@ internal object ClaudeAdapter : ProviderAdapter {
         rateLimitFailure = rateLimitFailure,
     )
 
-    /** A rate limit or an outage on Anthropic's side says nothing against the model: it stays available (macOS `probeClaude`). */
+    /** A rate limit or an outage on Anthropic's side proves nothing about the model: leave it unverified so cached verdicts survive. */
     override fun probeOutcome(status: Int?, body: String?, reply: ModelListRules.ProbeReply): ProbeOutcome = ProbeVerdicts.classify(
         status = status,
         body = body,
         reply = reply,
         keyRejectedByBody = { errorSignal(400, it) == ProviderErrorSignal.KEY_REJECTED },
-        rateLimitAccess = { ModelAccess.AVAILABLE },
-        serverErrorAccess = ModelAccess.AVAILABLE,
+        rateLimitAccess = { ModelAccess.UNVERIFIED },
+        serverErrorAccess = ModelAccess.UNVERIFIED,
     )
 
     override fun filterModelRows(rows: List<ListedModel>): List<ListedModel> = ModelListRules.filter(rows) { true }

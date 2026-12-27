@@ -1,12 +1,13 @@
 package com.envi.wispr.feedback
 
 import android.content.Context
+import androidx.compose.runtime.mutableStateOf
 import com.envi.wispr.BuildConfig
 import com.envi.wispr.telemetry.Telemetry
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import androidx.compose.runtime.mutableStateOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -22,46 +23,92 @@ internal data class FeedbackFormState(
 )
 
 /** One process-owned feedback draft/submission, matching Mac FeedbackSubmission.shared. Contains no window references. */
-internal class FeedbackController private constructor(context: Context) {
+internal class FeedbackController internal constructor(
+    private val store: FeedbackStore,
+    mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val loadSnapshot: () -> String? = { null },
+    private val defaultConsent: () -> Boolean = { Telemetry.status().postHog },
+    private val telemetryStatus: () -> Telemetry.Status = { Telemetry.status() },
+    private val feedbackDestination: () -> FeedbackDestination? = { FeedbackDestination.parse(BuildConfig.TELEMETRY_SENTRY_DSN) },
+    private val scheduleDelivery: (String) -> Unit = {},
+    private val isOnline: () -> Boolean = { true },
+    private val feedbackContext: () -> FeedbackContext = { FeedbackDiagnostics.context() },
+    private val graphemeCount: (String) -> Int = ::feedbackGraphemes,
+) {
+    private constructor(context: Context) : this(
+        store = FeedbackDelivery.store(context.applicationContext),
+        loadSnapshot = { FeedbackDiagnostics.snapshot(context.applicationContext, FeedbackDiagnostics.context()) },
+        scheduleDelivery = { id -> FeedbackDelivery.schedule(context.applicationContext, id) },
+        isOnline = {
+            try {
+                context.applicationContext
+                    .getSystemService(android.net.ConnectivityManager::class.java)
+                    .activeNetwork != null
+            } catch (_: Exception) {
+                true
+            }
+        },
+    )
+
     companion object {
+        internal const val UNAVAILABLE_PROBLEM = "Feedback isn't available right now. Your message will stay here."
+        internal const val UNDELIVERED_PROBLEM = "A saved report couldn't be delivered. It is still on this phone."
+
         @Volatile private var instance: FeedbackController? = null
         fun of(context: Context): FeedbackController = instance ?: synchronized(this) {
             instance ?: FeedbackController(context.applicationContext).also { instance = it }
         }
     }
-    private val app = context.applicationContext
-    private val store = FeedbackDelivery.store(app)
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private val scope = CoroutineScope(SupervisorJob() + mainDispatcher)
     private val writes = Mutex()
     private val mutable = mutableStateOf(FeedbackFormState())
     val state: FeedbackFormState get() = mutable.value
     private var generation = 0L
-    init {
-        scope.launch {
-            val doc = withContext(Dispatchers.IO) { runCatching { store.read() }.getOrNull() }
-            mutable.value = if (doc == null) mutable.value.copy(problem = "Feedback isn't available right now. Your message will stay here.")
-            else mutable.value.copy(draft = doc.draft.copy(revision = maxOf(doc.draft.revision, doc.admittedRevision) + 1), loaded = true)
-        }
-    }
+
+    private fun initialDraft(doc: FeedbackDocument): FeedbackDraft =
+        doc.draft.copy(revision = maxOf(doc.draft.revision, doc.admittedRevision) + 1)
+
+    private fun hasUndeliveredWarning(doc: FeedbackDocument): Boolean =
+        doc.records.any { it.state != FeedbackRecordState.PENDING } ||
+            (doc.records.isNotEmpty() && feedbackDestination() == null)
+
     fun open(restoredConsent: Boolean? = null): Long {
         generation++
         val token = generation
-        mutable.value = mutable.value.copy(presentation = token,
+        mutable.value = mutable.value.copy(
+            presentation = token,
             phase = if (mutable.value.phase == FeedbackPhase.SAVING) FeedbackPhase.SAVING else FeedbackPhase.EDITING,
-            problem = if (mutable.value.loaded) null else mutable.value.problem,
-            includeDiagnostics = restoredConsent ?: Telemetry.status().postHog, diagnostics = null, snapshotLoading = true)
+            problem = null,
+            includeDiagnostics = restoredConsent ?: defaultConsent(),
+            diagnostics = null,
+            snapshotLoading = true,
+        )
         scope.launch {
-            val snapshot = withContext(Dispatchers.IO) { runCatching { FeedbackDiagnostics.snapshot(app, FeedbackDiagnostics.context()) }.getOrNull() }
-            val warning = withContext(Dispatchers.IO) {
-                runCatching { val records = store.read().records; records.any { it.state != FeedbackRecordState.PENDING } ||
-                    (records.isNotEmpty() && FeedbackDestination.parse(BuildConfig.TELEMETRY_SENTRY_DSN) == null) }.getOrDefault(true)
+            val doc = withContext(ioDispatcher) { runCatching { store.read() }.getOrNull() }
+            if (generation == token && !mutable.value.loaded && doc != null) {
+                mutable.value = mutable.value.copy(draft = initialDraft(doc), loaded = true, problem = null)
             }
-            if (generation == token) mutable.value = mutable.value.copy(diagnostics = snapshot, snapshotLoading = false,
-                includeDiagnostics = mutable.value.includeDiagnostics && snapshot != null,
-                problem = if (warning) "A saved report couldn't be delivered. It is still on this phone." else mutable.value.problem)
+            val snapshot = withContext(ioDispatcher) { runCatching { loadSnapshot() }.getOrNull() }
+            if (generation == token) {
+                val current = mutable.value
+                val problem = when {
+                    !current.loaded -> UNAVAILABLE_PROBLEM
+                    doc != null && hasUndeliveredWarning(doc) -> UNDELIVERED_PROBLEM
+                    else -> current.problem
+                }
+                mutable.value = current.copy(
+                    diagnostics = snapshot,
+                    snapshotLoading = false,
+                    includeDiagnostics = current.includeDiagnostics && snapshot != null,
+                    problem = problem,
+                )
+            }
         }
         return token
     }
+
     fun close(token: Long) { if (generation == token) generation++ }
     fun includeDiagnostics(token: Long, include: Boolean) { if (generation == token) mutable.value = mutable.value.copy(includeDiagnostics = include) }
     fun edit(token: Long, message: String, email: String) {
@@ -70,36 +117,50 @@ internal class FeedbackController private constructor(context: Context) {
         mutable.value = mutable.value.copy(draft = draft, problem = null)
         scope.launch {
             writes.withLock {
-                val saved = withContext(Dispatchers.IO) { runCatching { store.saveDraft(draft) }.isSuccess }
+                val saved = withContext(ioDispatcher) { runCatching { store.saveDraft(draft) }.isSuccess }
                 if (!saved) mutable.value = mutable.value.copy(problem = "Your draft couldn't be saved. Your message is still here.")
             }
         }
     }
+
     fun send(token: Long) {
         if (generation != token || mutable.value.phase != FeedbackPhase.EDITING) return
         val form = mutable.value
-        if (!form.loaded || form.phase == FeedbackPhase.SAVING || FeedbackValidation.issue(form.draft, ::feedbackGraphemes) != null ||
+        if (!form.loaded || form.phase == FeedbackPhase.SAVING || FeedbackValidation.issue(form.draft, graphemeCount) != null ||
             (form.includeDiagnostics && form.snapshotLoading)) return
-        if (FeedbackDestination.parse(BuildConfig.TELEMETRY_SENTRY_DSN) == null) {
-            mutable.value = form.copy(problem = "Feedback isn't available right now. Your message will stay here.")
+        if (feedbackDestination() == null) {
+            mutable.value = form.copy(problem = UNAVAILABLE_PROBLEM)
             return
         }
-        val telemetry = Telemetry.status()
+        val telemetry = telemetryStatus()
         val id = if (telemetry.postHog || form.includeDiagnostics) FeedbackValidation.canonicalId(telemetry.installId) else null
-        val report = FeedbackRecord(UUID.randomUUID().toString().replace("-", ""), System.currentTimeMillis(),
-            form.draft.message.trim(), form.draft.email.trim().ifEmpty { null },
-            if (form.includeDiagnostics) form.diagnostics else null, id, FeedbackDiagnostics.context())
+        val report = FeedbackRecord(
+            UUID.randomUUID().toString().replace("-", ""),
+            System.currentTimeMillis(),
+            form.draft.message.trim(),
+            form.draft.email.trim().ifEmpty { null },
+            if (form.includeDiagnostics) form.diagnostics else null,
+            id,
+            feedbackContext(),
+        )
         mutable.value = form.copy(phase = FeedbackPhase.SAVING, problem = null)
         scope.launch {
-            val result = writes.withLock { withContext(Dispatchers.IO) { runCatching { store.admit(form.draft, report) }.getOrNull() } }
+            val result = writes.withLock { withContext(ioDispatcher) { runCatching { store.admit(form.draft, report) }.getOrNull() } }
             if (result == FeedbackStore.Admission.SAVED || result == FeedbackStore.Admission.ALREADY_SAVED) {
                 // Queueing is a limb of a DURABLY saved report. Startup recovery repairs a scheduling failure.
-                withContext(Dispatchers.IO) { runCatching { FeedbackDelivery.schedule(app, if (result == FeedbackStore.Admission.ALREADY_SAVED) store.read().admittedId!! else report.id) } }
+                withContext(ioDispatcher) {
+                    runCatching {
+                        scheduleDelivery(if (result == FeedbackStore.Admission.ALREADY_SAVED) store.read().admittedId!! else report.id)
+                    }
+                }
                 val latest = mutable.value
                 val draft = if (latest.draft.revision == form.draft.revision) FeedbackDraft(form.draft.revision + 1) else latest.draft
-                val online = runCatching { app.getSystemService(android.net.ConnectivityManager::class.java).activeNetwork != null }.getOrDefault(true)
-                mutable.value = latest.copy(draft = draft, phase = if (generation == form.presentation) FeedbackPhase.SAVED else FeedbackPhase.EDITING,
-                    offline = !online)
+                val online = isOnline()
+                mutable.value = latest.copy(
+                    draft = draft,
+                    phase = if (generation == form.presentation) FeedbackPhase.SAVED else FeedbackPhase.EDITING,
+                    offline = !online,
+                )
             } else {
                 val problem = when (result) {
                     FeedbackStore.Admission.FULL -> "Too many reports are waiting to send. Your message will stay here."

@@ -12,7 +12,7 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** #612: the recovery's pass slot empties whenever the pass's job ends, including a job cancelled before it began. */
+/** Product Outcome (#612, TestScope): the recovery's pass slot empties whenever the pass's job ends or throws, including a job cancelled before it began. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class RecoveryPassSlotTest {
     private val scope = TestScope(StandardTestDispatcher())

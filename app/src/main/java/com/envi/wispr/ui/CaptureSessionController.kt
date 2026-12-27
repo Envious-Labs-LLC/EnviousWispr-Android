@@ -1,6 +1,7 @@
 package com.envi.wispr.ui
 
 import android.os.DeadObjectException
+import com.envi.wispr.audio.AudioCaptureService
 import com.envi.wispr.audio.EarbudFacts
 import com.envi.wispr.audio.LiveGate
 import java.util.concurrent.ExecutorService
@@ -143,6 +144,20 @@ internal class CaptureSessionController(
             if (!phase.isStarting(id)) {
                 // Named, so the one outcome of this check that leaves no other trace can be read (#210).
                 log.warn("Capture start skipped: the take is no longer starting")
+                if (!phase.hasEnded(id)) {
+                    takeListener.onCaptureClosed(id, true)
+                    takeListener.onEnded(
+                        TakeEnding(
+                            takeId = id,
+                            terminalReason = AudioCaptureService.TERMINAL_REASON_NONE,
+                            startFailure = AudioCaptureService.START_FAILURE_NONE,
+                            audioFilePath = null,
+                            silenceStatus = AudioCaptureService.SILENCE_STATUS_DISABLED,
+                            takePeakAmplitude = 0f,
+                            effectiveInputDevice = "",
+                        ),
+                    )
+                }
                 return@command
             }
             val started = try {

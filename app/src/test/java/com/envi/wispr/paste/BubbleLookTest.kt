@@ -4,6 +4,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+/**
+ * Product Outcome: verifies BubbleLook storage key round-trips with SMOKE fallback, transparent
+ * control fills, and borderless Bare pill styling.
+ */
 class BubbleLookTest {
     @Test
     fun everyStoredKeyRoundTripsAndAnythingElseFallsToTheDefault() {

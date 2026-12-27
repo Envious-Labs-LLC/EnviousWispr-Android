@@ -28,9 +28,16 @@ internal enum class ValidationReason {
 }
 
 internal object ProviderConfigurationValidator {
+    /** RFC 7230 visible ASCII token characters allowed in HTTP Authorization / x-api-key headers (0x21..0x7E). */
+    fun hasValidApiKeyChars(raw: String): Boolean {
+        if (raw.any { it.isISOControl() || it.code > 0x7E }) return false
+        val trimmed = raw.trim()
+        return trimmed.all { it.code in 0x21..0x7E }
+    }
+
     fun validate(configuration: ProviderConfiguration, apiKey: String?): ValidationResult {
         val capabilities = configuration.provider.capabilities()
-        if (apiKey?.any(Char::isISOControl) == true) {
+        if (apiKey != null && !hasValidApiKeyChars(apiKey)) {
             return ValidationResult.Invalid(ValidationReason.API_KEY_MUST_NOT_CONTAIN_CONTROL_CHARACTERS)
         }
         if (capabilities.requiresApiKey && apiKey.isNullOrBlank()) {
@@ -57,7 +64,7 @@ internal object ProviderConfigurationValidator {
         }
         if (uri.userInfo != null) return ValidationResult.Invalid(ValidationReason.ENDPOINT_MUST_NOT_INCLUDE_CREDENTIALS)
         if (uri.fragment != null) return ValidationResult.Invalid(ValidationReason.ENDPOINT_MUST_NOT_INCLUDE_FRAGMENT)
-        val scheme = uri.scheme?.lowercase()
+        val scheme = uri.scheme?.lowercase(Locale.ROOT)
         val host = normalizedHost(uri)
             ?: return ValidationResult.Invalid(ValidationReason.ENDPOINT_MUST_HAVE_HOST)
         val loopback = host == "localhost" || host == "127.0.0.1" || host == "::1"

@@ -10,9 +10,12 @@ import com.envi.wispr.processing.ProcessingCheckResult
 import com.envi.wispr.processing.ProcessingCheckStatus
 import com.envi.wispr.processing.IProcessingCheckCallback
 import android.app.Service
+import android.content.ComponentCallbacks2
 import android.content.Intent
 import android.os.IBinder
 import android.os.SystemClock
+import com.envi.wispr.models.EngineCache
+import com.envi.wispr.models.ModelManifest
 import com.envi.wispr.cleanup.CleanupLanguage
 import com.envi.wispr.cleanup.CleanupLanguagePolicy
 import com.envi.wispr.cleanup.CleanupOptions
@@ -63,6 +66,28 @@ internal fun localTimeoutUsage(
 }
 
 /**
+ * Closed set of native prompt-context refusals produced by `mnn_jni.cpp` and `s1_jni.cpp` when a part's tokenized
+ * prompt leaves no room in the context window. These reflect input size rather than an engine defect, so they refuse
+ * only that part (preserving earlier polished parts) and never set `generationFailed = true`.
+ */
+private val PROMPT_CONTEXT_REFUSALS = setOf(
+    "ERROR: prompt exceeds context",
+    "ERROR: S1 prompt exceeds the mobile context limit",
+)
+
+/** Classifies one local runtime output string into an accepted, per-part refused, or failed answer. */
+internal fun classifyLocalGenerationOutput(
+    part: String,
+    output: String,
+    end: GenerationEnd?,
+): PolishParts.Answer {
+    if (output in PROMPT_CONTEXT_REFUSALS) return PolishParts.Answer.Refused("prompt exceeds context")
+    if (output.startsWith("ERROR:")) return PolishParts.Answer.Failed(PolishReason.LOCAL_FAILED)
+    val cleaned = output.substringAfterLast("</think>").trim()
+    return PolishParts.judge(part, cleaned, end)
+}
+
+/**
  * Keeps S1-mini loaded in a separate process so ASR memory can be reclaimed independently.
  *
  * The engine holds no settings. Every request carries its own [PolishPolicy] snapshot and every
@@ -76,10 +101,10 @@ class PolishService : Service() {
          * A model load's hard deadline (#344): about six times the slowest load measured on the S26, 10.63 s for the
          * first GPU load while its kernels compile (`polish-engines.md`).
          */
-        private const val MODEL_LOAD_DEADLINE_MS = 60_000L
+        internal const val MODEL_LOAD_DEADLINE_MS = 60_000L
 
         /** How long the orderly close may wait behind the worker before the process ends instead (#344). */
-        private const val ORDERLY_CLOSE_BOUND_MS = 5_000L
+        internal const val ORDERLY_CLOSE_BOUND_MS = 5_000L
         private const val TAG = "PolishService"
 
         /** The take id a request from the legacy, take-less `polishRequest` carries in the local log (#378). */
@@ -179,6 +204,7 @@ class PolishService : Service() {
      */
     private val loadLock = Any()
     @Volatile private var destroyed = false
+    private val coldCacheObservers = mutableListOf<IPolishLoadObserver>()
 
     private val binder = object : IPolishService.Stub() {
         override fun polishRequest(
@@ -322,6 +348,21 @@ class PolishService : Service() {
         override fun isLocalModelReady(): Boolean = modelReady
 
         override fun localModelStatus(): String = modelStatus
+
+        override fun warmUpAndObserveColdCache(policy: PolishPolicy?, observer: IPolishLoadObserver?): Boolean {
+            if (policy !is PolishPolicy.LocalS1) return false
+            return synchronized(loadLock) {
+                if (destroyed || poisoned.get()) return@synchronized false
+                val coldEg1 = policy.model == LocalPolishModel.EG1_MICRO && !eg1CacheBuilt()
+                ensureModelLoaded(policy)
+                val tracked = coldEg1 && modelLoading
+                if (tracked && observer != null) {
+                    coldCacheObservers.removeIf { !it.asBinder().isBinderAlive }
+                    coldCacheObservers += observer
+                }
+                tracked
+            }
+        }
     }
 
     /**
@@ -744,10 +785,26 @@ class PolishService : Service() {
         qualificationRegistry.cancelAll()
         deadlineScheduler.shutdownNow()
         executor.execute {
-            try { activeRuntime?.close() } finally {
+            val closedCleanly = try {
+                activeRuntime?.close()
+                true
+            } catch (error: Throwable) {
+                DebugLogger.error(TAG, "Orderly polish runtime close failed; ending process", error)
+                false
+            } finally {
                 activeRuntime = null
                 activeRuntimeKind = null
                 modelReady = false
+            }
+            if (closedCleanly) {
+                val closeObservers = synchronized(loadLock) {
+                    val list = coldCacheObservers.toList()
+                    coldCacheObservers.clear()
+                    list
+                }
+                closeObservers.forEach { observer -> runCatching { observer.onOrderlyRuntimeClosed() } }
+            } else {
+                endProcess("orderly polish runtime close threw")
             }
         }
         executor.shutdown()
@@ -768,9 +825,8 @@ class PolishService : Service() {
 
     /**
      * Queues the model load once. `modelReady`, `modelLoading` and `modelStatus` are `@Volatile`: written here
-     * under this method's lock or on the single worker, and read from binder threads (#236).
+     * under [loadLock] or on the single worker, and read from binder threads (#236, #711).
      */
-    @Synchronized
     private fun ensureModelLoaded(policy: PolishPolicy.LocalS1) = synchronized(loadLock) {
         if (destroyed || poisoned.get()) return@synchronized
         activeModelLoads.incrementAndGet()
@@ -791,8 +847,27 @@ class PolishService : Service() {
      * starts, so never arms its own deadline, and the owner's fail-open handles the lost process. Every exit,
      * including a throw from model selection, clears [modelLoading] and the deadline.
      */
-    private fun finishWarm() = synchronized(loadLock) {
-        modelLoading = activeModelLoads.decrementAndGet() > 0
+    private fun finishWarm() {
+        val finishedObservers = synchronized(loadLock) {
+            modelLoading = activeModelLoads.decrementAndGet() > 0
+            if (modelLoading) emptyList() else coldCacheObservers.toList()
+        }
+        finishedObservers.forEach { observer -> runCatching { observer.onColdCacheLoadFinished() } }
+    }
+
+    private fun eg1CacheBuilt(): Boolean =
+        EgOneMnnRuntime.cacheBuilt(EngineCache.folder(this, ModelManifest.eg1Micro, MNN_VERSION))
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
+        ) {
+            val observers = synchronized(loadLock) { coldCacheObservers.toList() }
+            observers.forEach { observer -> runCatching { observer.onColdCacheLoadFinished() } }
+        }
     }
 
     /** The hash of the local polish revision actually installed (#108, #528), so processing evidence never mixes revisions. */
@@ -877,7 +952,17 @@ class PolishService : Service() {
                 modelStatus = "Ready on ${active.activeComputeUnit.uppercase()} in ${elapsed}ms (${modelDescriptor.displayName})"
                 // Major faults during the load (#465): a reload read back from flash shows here, not in the status line.
                 val faults = loaded.loadTiming?.majorFaults
-                DebugLogger.log(TAG, "${modelDescriptor.displayName} loaded: $result; $modelStatus; majorFaults=${faults ?: "unknown"}")
+                DebugLogger.log(
+                    TAG,
+                    formatS1LoadedLogLine(
+                        modelName = modelDescriptor.displayName,
+                        runtimeResult = result,
+                        modelStatus = modelStatus,
+                        candidates = loaded.requested.candidates.map { it.wire },
+                        failedComputeUnits = active.failedComputeUnits,
+                        majorFaults = faults,
+                    ),
+                )
             } catch (exception: Throwable) {
                 val active = activeRuntime
                 lastLoadObservation = requested to (active?.failedComputeUnits.orEmpty() to (active?.initializationFailed == true || exception is S1RuntimeReleaseException))
@@ -930,7 +1015,7 @@ class PolishService : Service() {
                 )
                 if (generated == null) ProcessingCheckStatus.EXPIRED else {
                     val complete = runtime.lastGeneration
-                    val cleaned = generated.substringAfterLast("</think>").trim()
+                    val cleaned = PolishInputOutputGuard.localAnswer(input, generated)
                     val valid = cleaned.isNotBlank() && !generated.startsWith("ERROR:") && TextSafety.refusal(input, cleaned) == null && complete != null && complete.stopReason == "eos" && !complete.cutOff &&
                         ProcessingBackend.fromWire(runtime.activeComputeUnit) == backend
                     if (valid) ProcessingCheckStatus.AVAILABLE else ProcessingCheckStatus.CANARY_FAILED
@@ -986,7 +1071,7 @@ class PolishService : Service() {
             is PolishParts.Result.Text -> {
                 log.log("Local polish parts: ${result.accepted}/${parts.size}${if (result.timedOut) ", then out of time" else ""}")
                 if (result.timedOut) onTimedOutAfterParts()
-                result.text
+                PolishInputOutputGuard.restore(result.text)
             }
         }
     }
@@ -1024,20 +1109,21 @@ class PolishService : Service() {
             val generated = runtime.generate(systemPrompt, userPrompt, maxTokens, remainingMs)
                 ?: return PolishParts.Answer.Failed(PolishReason.LOCAL_TIMEOUT)
             runtime.lastGeneration?.let { log.log(it.logLine()) }
-            generated.trim()
+            PolishInputOutputGuard.localAnswer(part, generated)
         } catch (exception: Exception) {
             log.error("S1 generation threw", exception)
             return PolishParts.Answer.Failed(PolishReason.LOCAL_FAILED)
         }
-        if (output.startsWith("ERROR:")) {
-            log.warn("S1 generation failed")
-            return PolishParts.Answer.Failed(PolishReason.LOCAL_FAILED)
+        if (!output.startsWith("ERROR:")) {
+            log.words("local_output") { output.substringAfterLast("</think>").trim() }
         }
-        val cleaned = output.substringAfterLast("</think>").trim()
-        log.words("local_output") { cleaned }
-        val answer = PolishParts.judge(part, cleaned, runtime.lastGeneration)
+        val answer = classifyLocalGenerationOutput(part, output, runtime.lastGeneration)
         // The refusal names a rule and counts only, never words (PayloadSanitizer stays untouched).
-        if (answer is PolishParts.Answer.Refused) log.warn("Rejected unsafe S1 output: ${answer.why}")
+        when (answer) {
+            is PolishParts.Answer.Failed -> log.warn("S1 generation failed")
+            is PolishParts.Answer.Refused -> log.warn("Rejected unsafe S1 output: ${answer.why}")
+            is PolishParts.Answer.Accepted -> Unit
+        }
         return answer
     }
 }

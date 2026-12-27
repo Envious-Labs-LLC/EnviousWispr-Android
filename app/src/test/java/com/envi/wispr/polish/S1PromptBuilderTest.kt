@@ -5,6 +5,10 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+/**
+ * Product Outcome: guards S1 user prompt formatting and token output budgets against the 2048-token
+ * context window so transcripts are neither clipped nor rejected.
+ */
 class S1PromptBuilderTest {
     @Test
     fun `the default prompt is byte-identical to the line the app shipped before the pickers`() {

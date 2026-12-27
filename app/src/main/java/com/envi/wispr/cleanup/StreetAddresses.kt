@@ -1,5 +1,7 @@
 package com.envi.wispr.cleanup
 
+import java.util.Locale
+
 /** Complete US addresses only; never guess a missing state, ZIP or street/city split. */
 internal object StreetAddresses {
     private val t = CleanupReferenceTables
@@ -21,7 +23,7 @@ internal object StreetAddresses {
     }
     private fun addressNumber(raw: String): String? {
         if (raw.all(Char::isDigit)) return raw
-        val words = raw.lowercase().split(cleaningRegex("\\s+"))
+        val words = raw.lowercase(Locale.ROOT).split(cleaningRegex("\\s+"))
         for (split in 1 until words.size) {
             val tail = words.drop(split)
             val lowBase = DeterministicCleanup.units[tail.first()]?.takeIf { it in 10..19 } ?: DeterministicCleanup.tens[tail.first()] ?: continue
@@ -36,7 +38,7 @@ internal object StreetAddresses {
     private fun zip(raw: String): String? {
         if (raw.matches(cleaningRegex("\\d{5}(?:-\\d{4})?"))) return raw
         val parts = raw.split(cleaningRegex("\\s+"))
-        val dash = parts.indexOfFirst { it.lowercase() in setOf("dash", "hyphen") }
+        val dash = parts.indexOfFirst { it.lowercase(Locale.ROOT) in setOf("dash", "hyphen") }
         val head = parts.take(if (dash < 0) parts.size else dash)
         val five = if (head.size == 1 && head[0].matches(cleaningRegex("\\d{5}"))) head[0] else if (head.size == 5) DeterministicCleanup.spokenDigits(head.joinToString(" ")) else null
         if (five == null || five.length != 5) return null
@@ -65,7 +67,7 @@ internal object StreetAddresses {
             val before = text.substring(maxOf(0, m.range.first - 48), m.range.first)
             val lead = before.trimEnd { it == '\t' || Character.getType(it) == Character.SPACE_SEPARATOR.toInt() }
             val last = lead.lastOrNull()
-            val mayStart = last == null || last == '\n' || last == '\r' || last in ",:;([{\"“'‘—–-!?" || lead.substringAfterLast(' ').lowercase() in t.addressIntroducers
+            val mayStart = last == null || last == '\n' || last == '\r' || last in ",:;([{\"“'‘—–-!?" || lead.substringAfterLast(' ').lowercase(Locale.ROOT) in t.addressIntroducers
             val longerNumber = cleaningRegex("(?i)(?:\\b(?:${SpokenIdentifiers.alt(DeterministicCleanup.units.keys + DeterministicCleanup.tens.keys)}|hundred|thousand)(?:[^\\S\\n]+and)?|\\d)[^\\S\\n]*$").containsMatchIn(before)
             val dateOrRange = cleaningRegex("\\b[A-Z][a-z]+\\s+\\d{1,2},\\s+$|(?i)(?:\\b(?:one|two|three|four|five|six|seven|eight|nine|\\d+)\\s+(?:to|through)|\\d+\\s*[-–:])\\s+$").containsMatchIn(before)
             val badStreet = cleaningRegex("^(?:AM|PM|UTC|GMT|EST|EDT|CST|CDT|MST|MDT|PST|PDT|FT)\\s").containsMatchIn(street)

@@ -3,6 +3,10 @@ package com.envi.wispr.models
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
+/**
+ * Product Outcome: maps model download, verification, repair, removal, Wi-Fi wait, pause, and stale
+ * installed states to user-facing labels, actions, and health.
+ */
 class ModelDeliveryUiTest {
     @Test fun runningWorkShowsProgressAndPause() {
         val state = modelUiState(false, "RUNNING", "DOWNLOADING", 50L, 100L)
@@ -127,6 +131,20 @@ class ModelDeliveryUiTest {
         assertEquals("Paused", paused.label)
         assertEquals(ModelUiAction.RESUME, paused.action)
         assertEquals(ModelHealth.NOT_READY, paused.health)
+    }
+
+    /** #642: only active non-paused RUNNING work sets `transferRunning`; queued and held jobs keep it false. */
+    @Test fun transferRunningIsTrueOnlyForActiveRunningWork() {
+        assertEquals(true, modelUiState(false, "RUNNING").transferRunning)
+        assertEquals(true, modelUiState(false, "RUNNING", progressState = DownloadState.VERIFYING.name).transferRunning)
+        assertEquals(false, modelUiState(false, "ENQUEUED").transferRunning)
+        assertEquals(false, modelUiState(false, "ENQUEUED", waitingForWifi = true).transferRunning)
+        assertEquals(false, modelUiState(false, "RUNNING", controlState = ModelDeliveryControlState.PAUSED.name).transferRunning)
+        assertEquals(false, modelUiState(false, "RUNNING", removing = true).transferRunning)
+        assertEquals(false, modelUiState(false, "FAILED").transferRunning)
+        assertEquals(false, modelUiState(false, "CANCELLED").transferRunning)
+        assertEquals(false, modelUiState(true, "SUCCEEDED").transferRunning)
+        assertEquals(false, modelUiState(false, null).transferRunning)
     }
 
 }

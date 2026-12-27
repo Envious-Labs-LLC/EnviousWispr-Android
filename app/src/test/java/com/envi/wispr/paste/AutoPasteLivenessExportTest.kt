@@ -9,7 +9,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Proves at RUNTIME that the liveness the UI collects is the liveness the service lifecycle writes.
+ * Drift Guard (runtime reflection): proves at RUNTIME that the liveness the UI collects is the liveness the service lifecycle writes.
  *
  * The sibling checks in [AutoPasteWiringTest] read source text, and text can be rearranged: an
  * exported `isBound` backed by its own `MutableStateFlow(true)` leaves every one of them green

@@ -45,7 +45,7 @@ internal object PayloadSanitizer {
         // #656: which kind of earbuds a take asked for and how the link behaved; never their name.
         "earbud_family", "earbud_link", "earbud_request", "earbud_audio_mode", "earbud_other_recorder",
         "earbud_comm_device", "earbud_reset", "earbud_route", "earbuds_left",
-        "earbud_wait_peak",
+        "earbud_wait_peak", "earbud_refusal_cause",
         "settings_fallback",
         // #258: the pre-capture chain, ms since the owner accepted the start command.
         "settings_answer_ms", "matcher_ready_ms", "policy_loaded_ms", "admission_observed_ms", "bind_requested_ms",
@@ -64,7 +64,8 @@ internal object PayloadSanitizer {
         "auto_paste_state", "service_bound", "last_service_stop", "previous_exit_reason", "previous_exit_age_h",
         "a11y_shortcut_on", "battery_unrestricted", "background_restricted", "standby_bucket",
         // onboarding, model delivery, providers
-        "setup_exit", "setup_asked", "notifications_granted", "elapsed_s", "lesson", "outcome", "model", "source_host", "bytes_bucket", "duration_s", "first_run",
+        "setup_exit", "setup_asked", "notifications_granted", "guide_source", "guide_outcome", "floating_guide",
+        "elapsed_s", "lesson", "outcome", "model", "source_host", "bytes_bucket", "duration_s", "first_run",
         "provider", "action",
         // Play referral snapshots: publisher campaign labels, never the raw query or advertising IDs.
         "referral_status", "referral_reason", "referral_source", "referral_medium", "referral_campaign", "referral_content",

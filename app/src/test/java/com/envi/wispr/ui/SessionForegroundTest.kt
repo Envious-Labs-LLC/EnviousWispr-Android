@@ -105,4 +105,103 @@ class SessionForegroundTest {
         }
         assertEquals(0, platform.updates)
     }
+
+    /** Product Outcome (F-01): a foreground command during BACKGROUND_CONTINUATION promotes to DATA_SYNC. */
+    @Test fun admittedTakeWithoutForegroundPromotesToProcessingDataSync() {
+        val platform = Platform(0)
+        val builtFor = mutableListOf<Boolean>()
+        val admitted = ensureForegroundForCommand(
+            platform = platform,
+            hasAdmittedTake = true,
+            isProcessing = true,
+            notification = { p -> builtFor += p; notification },
+        )
+        assertTrue(admitted)
+        assertEquals(1, platform.starts)
+        assertEquals(0, platform.updates)
+        assertEquals(processing, platform.currentType)
+        assertEquals(listOf(true), builtFor)
+    }
+
+    /** Product Outcome (F-01): rich notification construction failure falls back to minimal notification so startForeground still runs. */
+    @Test fun admittedTakeWithoutForegroundUsesMinimalFallbackWhenRichNotificationThrows() {
+        val platform = Platform(0)
+        var fallbacks = 0
+        val admitted = ensureForegroundForCommand(
+            platform = platform,
+            hasAdmittedTake = true,
+            isProcessing = true,
+            notification = { throw SecurityException("synthetic rich builder failure") },
+            fallbackNotification = { fallbacks++; notification },
+        )
+        assertTrue(admitted)
+        assertEquals(1, fallbacks)
+        assertEquals(1, platform.starts)
+        assertEquals(processing, platform.currentType)
+    }
+
+    /** Product Outcome (F-01): fresh start uses minimal fallback notification if rich notification construction throws. */
+    @Test fun freshStartWithoutForegroundUsesMinimalFallbackWhenRichNotificationThrows() {
+        val platform = Platform(0)
+        var fallbacks = 0
+        val admitted = ensureForegroundForCommand(
+            platform = platform,
+            hasAdmittedTake = false,
+            isProcessing = false,
+            notification = { throw SecurityException("synthetic rich builder failure") },
+            fallbackNotification = { fallbacks++; notification },
+        )
+        assertTrue(admitted)
+        assertEquals(1, fallbacks)
+        assertEquals(1, platform.starts)
+        assertEquals(microphone, platform.currentType)
+    }
+
+    /** Product Outcome (F-01): platform refusal during degraded admitted take does not abort the ongoing take. */
+    @Test fun admittedTakeWithoutForegroundSurvivesPlatformRefusalWithoutAborting() {
+        val platform = Platform(0).apply { failure = ForegroundServiceStartNotAllowedException("synthetic denial") }
+        val admitted = ensureForegroundForCommand(
+            platform = platform,
+            hasAdmittedTake = true,
+            isProcessing = true,
+            notification = { notification },
+            fallbackNotification = { notification },
+        )
+        assertTrue(admitted)
+        assertEquals(1, platform.starts)
+        assertEquals(1, platform.updates)
+        assertEquals(0, platform.currentType)
+    }
+
+    /** Product Outcome (F-01): fresh start still aborts admission when Android refuses microphone foreground start. */
+    @Test fun freshStartWithoutForegroundReturnsFalseOnPlatformRefusal() {
+        val platform = Platform(0).apply { failure = ForegroundServiceStartNotAllowedException("synthetic denial") }
+        val admitted = ensureForegroundForCommand(
+            platform = platform,
+            hasAdmittedTake = false,
+            isProcessing = false,
+            notification = { notification },
+            fallbackNotification = { notification },
+        )
+        assertFalse(admitted)
+        assertEquals(1, platform.starts)
+        assertEquals(0, platform.updates)
+    }
+
+    /** Product Outcome (F-01/#498): an already-foreground admitted take updates notification without re-promoting. */
+    @Test fun admittedTakeWithRetainedMicrophoneUpdatesWithoutRePromoting() {
+        val platform = Platform(microphone).apply { failure = ForegroundServiceStartNotAllowedException("must not re-promote") }
+        val builtFor = mutableListOf<Boolean>()
+        val admitted = ensureForegroundForCommand(
+            platform = platform,
+            hasAdmittedTake = true,
+            isProcessing = true,
+            notification = { p -> builtFor += p; notification },
+        )
+        assertTrue(admitted)
+        assertEquals(0, platform.starts)
+        assertEquals(1, platform.updates)
+        assertEquals(microphone, platform.currentType)
+        assertEquals(listOf(true), builtFor)
+    }
 }

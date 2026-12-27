@@ -36,12 +36,8 @@ class RecordingSoundOutputDeviceTest {
             }
         }
     }
-    private fun field(target: Any, name: String): Any? = target.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(target)
-    private fun startedFocusListener(): AudioManager.OnAudioFocusChangeListener {
-        val clips = field(RecordingSoundOutput, "clips") as Set<*>
-        val playing = clips.single { field(it!!, "playing") == true }!!
-        return field(playing, "focusListener") as AudioManager.OnAudioFocusChangeListener
-    }
+    private fun startedFocusListener(): AudioManager.OnAudioFocusChangeListener =
+        RecordingSoundOutput.playingFocusListenerForTesting()
 
     @Test fun interruptingALiveStartKeepsTheMatchingStopPrepared() {
         ActivityScenario.launch(SettingsActivity::class.java).use {
@@ -56,9 +52,8 @@ class RecordingSoundOutputDeviceTest {
                                 runCatching {
                                     assertTrue(RecordingSoundOutput.play(token, RecordingSoundPairing.WHISPER_TICK, RecordingSoundMoment.START))
                                     startedFocusListener().onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
-                                    val clips = field(RecordingSoundOutput, "clips") as Set<*>
-                                    assertEquals("only the future stop remains", 1, clips.size)
-                                    assertEquals(true, field(clips.single()!!, "ready"))
+                                    assertEquals("only the future stop remains", 1, RecordingSoundOutput.activeClipCountForTesting())
+                                    assertTrue(RecordingSoundOutput.singleClipReadyForTesting())
                                     assertTrue(RecordingSoundOutput.play(token, RecordingSoundPairing.WHISPER_TICK, RecordingSoundMoment.STOP))
                                 }.fold(onSuccess = { prepared.complete(Unit) }, onFailure = { prepared.completeExceptionally(it) })
                             }
@@ -80,8 +75,8 @@ class RecordingSoundOutputDeviceTest {
                 onPreviewStart(RecordingSoundPairing.WHISPER_TICK) {
                     startedFocusListener().onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
                     assertNull(RecordingSoundOutput.previewing.value)
-                    assertNull(field(RecordingSoundOutput, "previewStop"))
-                    assertTrue((field(RecordingSoundOutput, "clips") as Set<*>).isEmpty())
+                    assertFalse(RecordingSoundOutput.hasPendingPreviewStopForTesting())
+                    assertEquals(0, RecordingSoundOutput.activeClipCountForTesting())
                 }
             } finally { main { RecordingSoundOutput.cancelPreview() } }
         }

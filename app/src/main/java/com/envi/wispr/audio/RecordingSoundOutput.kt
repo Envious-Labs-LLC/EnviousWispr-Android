@@ -1,6 +1,7 @@
 package com.envi.wispr.audio
 
 import android.content.Context
+import androidx.annotation.VisibleForTesting
 import com.envi.wispr.debug.DebugLogger
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
@@ -123,6 +124,32 @@ internal object RecordingSoundOutput {
         previous?.close()
     }
 
+    @VisibleForTesting
+    internal fun activeClipCountForTesting(): Int {
+        main()
+        return clips.size
+    }
+
+    @VisibleForTesting
+    internal fun singleClipReadyForTesting(): Boolean {
+        main()
+        return clips.single().ready
+    }
+
+    @VisibleForTesting
+    internal fun playingFocusListenerForTesting(): AudioManager.OnAudioFocusChangeListener {
+        main()
+        return requireNotNull(clips.single { it.playing }.focusListener) {
+            "Expected active focusListener on playing clip"
+        }
+    }
+
+    @VisibleForTesting
+    internal fun hasPendingPreviewStopForTesting(): Boolean {
+        main()
+        return previewStop != null
+    }
+
     private const val PREVIEW_GAP_MS = 550L
     private const val PREPARATION_BOUND_MS = 2_000L
     private const val COMPLETION_MARGIN_MS = 500L
@@ -180,7 +207,8 @@ internal object RecordingSoundOutput {
         private val manager = context.getSystemService(AudioManager::class.java)
         private var player: MediaPlayer? = null
         private var focus: AudioFocusRequest? = null
-        private var focusListener: AudioManager.OnAudioFocusChangeListener? = null
+        var focusListener: AudioManager.OnAudioFocusChangeListener? = null
+            private set
         private var closed = false
         var ready = false
             private set
@@ -217,6 +245,12 @@ internal object RecordingSoundOutput {
 
         fun play(): Boolean {
             if (closed || !ready || playing) return false
+            val audioManager = manager ?: run { close(); return false }
+            if (audioManager.mode != AudioManager.MODE_NORMAL) {
+                DebugLogger.log("RecordingSounds", "Skipping recording chime while audio mode=${audioManager.mode}")
+                close()
+                return false
+            }
             val output = player ?: return false
             return try {
                 val listener = AudioManager.OnAudioFocusChangeListener { change ->
@@ -229,7 +263,8 @@ internal object RecordingSoundOutput {
                     .setOnAudioFocusChangeListener(listener, handler)
                     .build()
                 focus = request
-                if (manager == null || manager.requestAudioFocus(request) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+                if (audioManager.requestAudioFocus(request) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+                    DebugLogger.log("RecordingSounds", "Audio focus denied")
                     close()
                     false
                 } else {

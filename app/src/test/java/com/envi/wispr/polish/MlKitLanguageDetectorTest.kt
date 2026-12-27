@@ -153,4 +153,39 @@ class MlKitLanguageDetectorTest {
         assertEquals(1, shared.closes.get())
         assertFalse(shared.closedWhileHeld)
     }
+
+    /**
+     * Product Outcome (F-06, `RULE: no-idle-cost`): scoping `MlKitLanguageDetector` per check via `.use` builds no
+     * long-lived idle cache and closes every client immediately as the check exits, leaving zero open clients at idle.
+     */
+    @Test fun perCheckUseReleasesEachClientImmediatelyWithZeroIdleRetention() {
+        val built = CopyOnWriteArrayList<FakeClient>()
+        repeat(2) { checkIndex ->
+            MlKitLanguageDetector(newClient = { FakeClient().also { built += it } }).use { detector ->
+                assertNull(detector.detect("check $checkIndex"))
+            }
+            assertEquals("each check builds a scoped client", checkIndex + 1, built.size)
+            assertEquals(
+                "zero open clients remain at idle after check $checkIndex",
+                0,
+                built.count { it.closes.get() == 0 },
+            )
+            assertTrue("every client closed exactly once", built.all { it.closes.get() == 1 })
+        }
+    }
+
+    /** Product Outcome (F-06): `.use` still releases the client once if the caller throws after detection. */
+    @Test fun perCheckUseReleasesClientWhenCallerThrows() {
+        val client = FakeClient()
+        try {
+            MlKitLanguageDetector(newClient = { client }).use { detector ->
+                assertNull(detector.detect("context words"))
+                throw IllegalStateException("downstream failure")
+            }
+        } catch (_: IllegalStateException) {
+            // Expected controlled throw from caller block.
+        }
+        assertEquals(1, client.closes.get())
+        assertFalse(client.closedWhileHeld)
+    }
 }

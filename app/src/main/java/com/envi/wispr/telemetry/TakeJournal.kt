@@ -80,22 +80,9 @@ internal interface TakeJournalDao {
     @Query("SELECT take_id FROM take_journal WHERE transcript_id = :transcriptId")
     suspend fun takeIdForTranscript(transcriptId: Long): String?
 
-    /**
-     * The takes pruning must keep: a History row still waiting for an insertion outcome, or one whose
-     * state moved inside the retention window (recovery stamps `stateChangedAtMs` before the recovered
-     * row's take is looked up, so the association must outlive that lookup; round 2, F9).
-     */
-    @Query(
-        "SELECT take_id FROM take_journal WHERE transcript_id IN (SELECT id FROM transcripts WHERE " +
-            "(status IN ('${com.envi.wispr.history.TranscriptEntity.STATUS_READY_FOR_INSERTION}', " +
-            "'${com.envi.wispr.history.TranscriptEntity.STATUS_SAVED_UNROUTED}') AND insertionResult = 'pending') " +
-            "OR stateChangedAtMs >= :cutoffMs)",
-    )
-    suspend fun insertionTakeIdsToKeep(cutoffMs: Long): List<String>
-
-    /** Ended takes older than the cutoff; an entry still associated with a pending insertion is kept by its caller. */
-    @Query("DELETE FROM take_journal WHERE terminal_result IS NOT NULL AND terminal_at_ms < :cutoffMs AND take_id NOT IN (:keep)")
-    suspend fun prune(cutoffMs: Long, keep: List<String>): Int
+    /** Deletes ended takes older than the cutoff in one statement; see [PRUNE_EXPIRED_SQL] for what it keeps. */
+    @Query(PRUNE_EXPIRED_SQL)
+    suspend fun pruneExpired(cutoffMs: Long): Int
 
     /**
      * Recovery: close an earlier run's open take as interrupted, in the same transaction that reports
@@ -108,5 +95,20 @@ internal interface TakeJournalDao {
     companion object {
         /** `TerminalResult.INTERRUPTED.wire`, spelled here because a DAO default cannot reference the enum. */
         const val INTERRUPTED_RESULT = "interrupted"
+
+        /**
+         * Ended takes older than the cutoff, except a take whose History row is still waiting for an insertion
+         * outcome or whose state moved inside the retention window (recovery stamps `stateChangedAtMs` before
+         * the recovered row's take is looked up, so the association must outlive that lookup; round 2, F9).
+         * The kept set stays inside SQLite as a subquery: binding it as a Kotlin list made one host variable
+         * per kept take and failed past SQLite's 999-variable limit for heavy weekly use. The statement binds
+         * only `:cutoffMs`. `TakeJournalPruneSqlTest` runs this exact text on real SQLite.
+         */
+        const val PRUNE_EXPIRED_SQL =
+            "DELETE FROM take_journal WHERE terminal_result IS NOT NULL AND terminal_at_ms < :cutoffMs " +
+                "AND (transcript_id IS NULL OR transcript_id NOT IN (SELECT id FROM transcripts WHERE " +
+                "(status IN ('${com.envi.wispr.history.TranscriptEntity.STATUS_READY_FOR_INSERTION}', " +
+                "'${com.envi.wispr.history.TranscriptEntity.STATUS_SAVED_UNROUTED}') AND insertionResult = 'pending') " +
+                "OR stateChangedAtMs >= :cutoffMs))"
     }
 }

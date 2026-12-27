@@ -15,7 +15,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /**
- * Which interface each bind receives, across the real process boundary (#220). No microphone, no audio.
+ * Product Outcome: which interface each bind receives, across the real process boundary (#220). No microphone, no audio.
  *
  * The owner binds with `AudioCaptureService.takeBindIntent`: the take action and a fresh identifier. Android
  * hands a bind with the same intent identity the cached binder while the service lives, so this test keeps

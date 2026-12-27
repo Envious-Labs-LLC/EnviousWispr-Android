@@ -59,7 +59,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.envi.wispr.models.EngineCache
-import com.envi.wispr.models.ModelManifest
 import com.envi.wispr.paste.AutoPasteAvailability
 import com.envi.wispr.paste.BubbleLook
 import com.envi.wispr.polish.EgOneMnnRuntime
@@ -106,21 +105,42 @@ internal fun WhatsNewPage(onSeen: () -> Unit = {}, onRatedOnPlay: (opened: Boole
         ReleaseNotes.entries.forEach { note ->
             ElevatedCard {
                 Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            "Version ${note.version}",
-                            style = MaterialTheme.typography.titleMedium,
-                            modifier = Modifier.semantics { heading() },
-                        )
-                        Text(
-                            note.date,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                    val stackHeader = LocalDensity.current.fontScale >= 1.35f
+                    if (stackHeader) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                "Version ${note.version}",
+                                style = MaterialTheme.typography.titleMedium,
+                                modifier = Modifier.semantics { heading() },
+                            )
+                            Text(
+                                note.date,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "Version ${note.version}",
+                                style = MaterialTheme.typography.titleMedium,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .semantics { heading() },
+                            )
+                            Text(
+                                note.date,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                     note.lines.forEach { line ->
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -273,34 +293,80 @@ private fun ThemeModeOption(
     }
 }
 
+internal const val BUBBLE_LOOK_STACK_FONT_SCALE = 1.35f
+internal const val BUBBLE_LOOK_MIN_SLOT_WIDTH_DP = 110f
+
+internal fun shouldStackBubbleLookPicker(fontScale: Float, slotWidthDp: Float): Boolean =
+    fontScale >= BUBBLE_LOOK_STACK_FONT_SCALE || slotWidthDp < BUBBLE_LOOK_MIN_SLOT_WIDTH_DP
+
 /**
  * Three equal tiles, one per [BubbleLook], each carrying a preview: the look's ground with the brand
  * lips on it, drawn over a half-white, half-dark strip so the user sees how it reads on both kinds
- * of page before choosing. A radio group to a screen reader.
+ * of page before choosing. Stacks vertically at large font scales or narrow slot widths so titles
+ * and descriptions never truncate. A radio group to a screen reader.
  */
 @Composable
 private fun BubbleLookPicker(selected: BubbleLook, onSelect: (BubbleLook) -> Unit) {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp).selectableGroup(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    val density = LocalDensity.current
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
     ) {
-        BubbleLook.entries.forEach { look ->
-            BubbleLookTile(
-                look = look,
-                selected = look == selected,
-                onClick = { onSelect(look) },
-                modifier = Modifier.weight(1f),
-            )
+        val gap = 10.dp
+        val slotWidth = (maxWidth - gap * (BubbleLook.entries.size - 1)) / BubbleLook.entries.size
+        val stack = shouldStackBubbleLookPicker(
+            fontScale = density.fontScale,
+            slotWidthDp = slotWidth.value,
+        )
+        if (stack) {
+            Column(
+                modifier = Modifier.fillMaxWidth().selectableGroup(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                BubbleLook.entries.forEach { look ->
+                    BubbleLookTile(
+                        look = look,
+                        selected = look == selected,
+                        stacked = true,
+                        onClick = { onSelect(look) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth().selectableGroup(),
+                horizontalArrangement = Arrangement.spacedBy(gap),
+            ) {
+                BubbleLook.entries.forEach { look ->
+                    BubbleLookTile(
+                        look = look,
+                        selected = look == selected,
+                        stacked = false,
+                        onClick = { onSelect(look) },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun BubbleLookTile(look: BubbleLook, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+private fun BubbleLookTile(
+    look: BubbleLook,
+    selected: Boolean,
+    stacked: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val fg = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
-    val muted = if (selected) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.8f) else MaterialTheme.colorScheme.onSurfaceVariant
+    // Full-opacity onPrimary clears WCAG 4.5:1 on both light (#7C3AED -> 5.70:1) and dark (#A78BFA -> 4.97:1) fills.
+    val muted = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
     Surface(
         modifier = modifier
+            .heightIn(min = 48.dp)
             .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
             .semantics(mergeDescendants = true) { contentDescription = "${look.title}. ${look.description}" },
         shape = RoundedCornerShape(14.dp),
@@ -309,8 +375,21 @@ private fun BubbleLookTile(look: BubbleLook, selected: Boolean, onClick: () -> U
     ) {
         Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             BubbleLookPreview(look)
-            Text(look.title, style = MaterialTheme.typography.labelLarge, color = fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(look.description, style = MaterialTheme.typography.bodySmall, color = muted, minLines = 4, maxLines = 4, overflow = TextOverflow.Ellipsis)
+            Text(
+                look.title,
+                style = MaterialTheme.typography.labelLarge,
+                color = fg,
+                maxLines = if (stacked) Int.MAX_VALUE else 1,
+                overflow = if (stacked) TextOverflow.Clip else TextOverflow.Ellipsis,
+            )
+            Text(
+                look.description,
+                style = MaterialTheme.typography.bodySmall,
+                color = muted,
+                minLines = if (stacked) 1 else 4,
+                maxLines = if (stacked) Int.MAX_VALUE else 4,
+                overflow = if (stacked) TextOverflow.Clip else TextOverflow.Ellipsis,
+            )
         }
     }
 }
@@ -435,8 +514,10 @@ internal fun PermissionsPage(
         modelWorkRefreshTick,
         providerSettings.mode,
         providerSettings.localPolishModel,
+        speechEngine,
         readiness.modelsChecked,
         readiness.speechModelReady,
+        readiness.speechEnginesReady,
         readiness.onboardingPolishModelReady,
         readiness.eg1PolishModelReady,
     )
@@ -450,8 +531,13 @@ internal fun PermissionsPage(
             try {
                 // Measure only the active setup's remaining engine cache without touching
                 // `ModelDeliveryStore`'s download lock, then read free space immediately after.
+                val runnableSpeech = ReadinessDiagnostics.runnableSpeechModel(readiness, speechEngine)
+                val chosenSpeech = speechEngine.descriptor
                 val remainingCache = buildMap {
-                    put(ModelManifest.parakeet.id, EngineCache.remainingBytes(context, ModelManifest.parakeet, MNN_VERSION))
+                    put(chosenSpeech.id, EngineCache.remainingBytes(context, chosenSpeech, MNN_VERSION))
+                    if (runnableSpeech.id != chosenSpeech.id) {
+                        put(runnableSpeech.id, EngineCache.remainingBytes(context, runnableSpeech, MNN_VERSION))
+                    }
                     if (providerSettings.mode == PolishMode.OFFLINE_S1) {
                         val polishModel = providerSettings.localPolishModel.descriptor()
                         val neededCache = if (providerSettings.localPolishModel == LocalPolishModel.EG1_MICRO) {
@@ -479,7 +565,7 @@ internal fun PermissionsPage(
     }
     val speechRow = ReadinessDiagnostics.speechModelRow(readiness, speechEngine)
     val polishRow = ReadinessDiagnostics.polishAndProviderRow(readiness, providerSettings)
-    val storageRow = ReadinessDiagnostics.storageRow(storageReadiness, readiness, providerSettings)
+    val storageRow = ReadinessDiagnostics.storageRow(storageReadiness, readiness, providerSettings, speechEngine)
     val onContinue = {
         when (setupContinue(onboardingComplete, readiness, providerSettings)) {
             SetupContinue.GUIDED_SETUP -> onContinueSetup()
@@ -499,18 +585,25 @@ internal fun PermissionsPage(
                         .fillMaxWidth()
                         .padding(18.dp),
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalAlignment = Alignment.Top,
                 ) {
-                    StatusDot(ready = false)
-                    Column(Modifier.weight(1f)) {
+                    StatusDot(
+                        ready = false,
+                        notReadyColor = MaterialTheme.colorScheme.onErrorContainer,
+                        decorative = true,
+                    )
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text("Setup needs attention", style = MaterialTheme.typography.titleMedium)
                         Text(
                             "Complete the guided checks so dictation can start and insert text where you type.",
                             style = MaterialTheme.typography.bodyMedium,
                         )
-                    }
-                    FilledTonalButton(onClick = onContinue) {
-                        Text("Continue")
+                        FilledTonalButton(
+                            onClick = onContinue,
+                            modifier = Modifier.padding(top = 8.dp),
+                        ) {
+                            Text("Continue")
+                        }
                     }
                 }
             }
@@ -577,7 +670,7 @@ internal fun PermissionsPage(
             HorizontalDivider()
             SettingsActionRow(
                 title = "Auto-paste access",
-                subtitle = autoPasteRowSubtitle(autoPaste),
+                subtitle = autoPasteRowSubtitle(autoPaste, readiness.autoPasteStoppedCleanly),
                 ready = autoPaste == AutoPasteAvailability.LIVE,
                 statusDescription = autoPaste.statusDescription(),
                 onClick = onOpenAccessibility,
@@ -620,13 +713,23 @@ internal fun PermissionsPage(
 }
 
 /**
+ * Whether auto-paste still needs first-time setup rather than calm recovery (#622 Part 2).
+ * Already-connected installs returning after a clean stop ([AppReadiness.autoPasteStoppedCleanly])
+ * get the calm recovery card instead of the red first-time setup alarm.
+ */
+private fun autoPasteNeedsFirstTimeSetup(
+    readiness: AppReadiness,
+    autoPaste: AutoPasteAvailability,
+): Boolean = autoPaste == AutoPasteAvailability.NOT_PERMITTED && !readiness.autoPasteStoppedCleanly
+
+/**
  * The red "Setup needs attention" card: core setup unfinished, or auto-paste never set up. A model the file
  * check has not answered for yet is not a missing model, so it never raises the card (#403).
  */
 internal fun setupCardShows(readiness: AppReadiness, autoPaste: AutoPasteAvailability): Boolean =
     !readiness.microphoneGranted ||
         (readiness.modelsChecked && !readiness.requiredModelsReady) ||
-        autoPaste == AutoPasteAvailability.NOT_PERMITTED
+        autoPasteNeedsFirstTimeSetup(readiness, autoPaste)
 
 /**
  * Mode-aware setup card check (#35): only flags a missing local polish model when on-device polish
@@ -646,7 +749,7 @@ internal fun setupCardShows(
     return !readiness.microphoneGranted ||
         (readiness.modelsChecked && !readiness.speechModelReady) ||
         polishNeeded ||
-        autoPaste == AutoPasteAvailability.NOT_PERMITTED
+        autoPasteNeedsFirstTimeSetup(readiness, autoPaste)
 }
 
 /** Where the setup card's Continue takes the user (#406). */
@@ -687,7 +790,16 @@ internal fun setupContinue(
 
 /** The calm card, only once core setup is done, so the page never carries two alarm cards. */
 internal fun calmAutoPasteNotice(readiness: AppReadiness, autoPaste: AutoPasteAvailability): AutoPasteNotice? =
-    if (readiness.coreReady) autoPasteNotice(autoPaste, readiness.accessibilityShortcutOn, readiness.batteryUnrestricted) else null
+    if (readiness.coreReady) {
+        autoPasteNotice(
+            autoPaste = autoPaste,
+            shortcutOn = readiness.accessibilityShortcutOn,
+            batteryUnrestricted = readiness.batteryUnrestricted,
+            stoppedCleanly = readiness.autoPasteStoppedCleanly,
+        )
+    } else {
+        null
+    }
 
 /**
  * Mode-aware calm auto-paste card (#35): uses the same mode-aware core readiness as
@@ -702,7 +814,12 @@ internal fun calmAutoPasteNotice(
     if (ReadinessDiagnostics.coreReadyForMode(readiness, providerSettings) &&
         !setupCardShows(readiness, autoPaste, providerSettings)
     ) {
-        autoPasteNotice(autoPaste, readiness.accessibilityShortcutOn, readiness.batteryUnrestricted)
+        autoPasteNotice(
+            autoPaste = autoPaste,
+            shortcutOn = readiness.accessibilityShortcutOn,
+            batteryUnrestricted = readiness.batteryUnrestricted,
+            stoppedCleanly = readiness.autoPasteStoppedCleanly,
+        )
     } else {
         null
     }
@@ -732,12 +849,16 @@ internal const val AUTO_PASTE_BATTERY_HELP =
  * is the setup a new user still has to do, so routing either back to the guided checks would be wrong.
  * [shortcutOn] is the measured `AccessibilityShortcut` fact (#475). [batteryUnrestricted] is the read battery fact;
  * only a read `false` adds the battery help, so an unread or failed read never tells the user to do something.
+ * [stoppedCleanly] is true only for verified revoked, unbound installs whose stop marker recorded
+ * `LastServiceStop.CLEAN` (#622 Part 2), giving returning users calm non-accusatory recovery guidance
+ * while leaving first-time setup (`NEVER`) untouched.
  */
 internal fun autoPasteNotice(
     autoPaste: AutoPasteAvailability,
     shortcutOn: Boolean,
     batteryUnrestricted: Boolean? = null,
-): AutoPasteNotice? = baseAutoPasteNotice(autoPaste, shortcutOn)?.let { notice ->
+    stoppedCleanly: Boolean = false,
+): AutoPasteNotice? = baseAutoPasteNotice(autoPaste, shortcutOn, stoppedCleanly)?.let { notice ->
     if (batteryUnrestricted == false) {
         notice.copy(steps = notice.steps + AUTO_PASTE_BATTERY_HELP, batteryHelp = true)
     } else {
@@ -745,7 +866,11 @@ internal fun autoPasteNotice(
     }
 }
 
-private fun baseAutoPasteNotice(autoPaste: AutoPasteAvailability, shortcutOn: Boolean): AutoPasteNotice? = when (autoPaste) {
+private fun baseAutoPasteNotice(
+    autoPaste: AutoPasteAvailability,
+    shortcutOn: Boolean,
+    stoppedCleanly: Boolean,
+): AutoPasteNotice? = when (autoPaste) {
     AutoPasteAvailability.PERMITTED_NOT_RUNNING -> AutoPasteNotice(
         title = "Auto-paste is not connected",
         // No destination named here. `autoCopyToClipboard` decides whether that is the clipboard or
@@ -777,9 +902,36 @@ private fun baseAutoPasteNotice(autoPaste: AutoPasteAvailability, shortcutOn: Bo
             )
         },
     )
-    AutoPasteAvailability.NOT_PERMITTED,
-    AutoPasteAvailability.LIVE,
-    -> null
+    // #622 Part 2: two-week telemetry recorded 6/9 launch-only (6/10 insertion-assisted) losses as
+    // NOT_PERMITTED after an orderly stop (LastServiceStop.CLEAN). Offer calm, non-accusatory recovery
+    // guidance without claiming a force-stop or blaming the phone or user; first-time setup stays null.
+    AutoPasteAvailability.NOT_PERMITTED -> if (stoppedCleanly) {
+        AutoPasteNotice(
+            title = "Auto-paste is off",
+            // No destination named here, for the same autoCopyToClipboard reason as PERMITTED_NOT_RUNNING.
+            lead = if (shortcutOn) {
+                "The EnviousWispr accessibility shortcut is on, and using it can turn auto-paste off."
+            } else {
+                "Your words will not go into the field until auto-paste is back on."
+            },
+            steps = if (shortcutOn) {
+                listOf(
+                    "Turn the EnviousWispr shortcut off.",
+                    "Turn EnviousWispr back on in Accessibility settings.",
+                    AUTO_PASTE_ANDROID_NOTICE,
+                )
+            } else {
+                listOf(
+                    "Turn EnviousWispr back on in Accessibility settings.",
+                    "Leave the EnviousWispr shortcut off.",
+                    AUTO_PASTE_ANDROID_NOTICE,
+                )
+            },
+        )
+    } else {
+        null
+    }
+    AutoPasteAvailability.LIVE -> null
 }
 
 /** The Permissions page's auto-paste row, per state. */
@@ -787,12 +939,19 @@ private fun baseAutoPasteNotice(autoPaste: AutoPasteAvailability, shortcutOn: Bo
 internal const val AUTO_PASTE_READY_NOTICE =
     ". A “full device access” notice from Android is normal for accessibility apps."
 
-internal fun autoPasteRowSubtitle(autoPaste: AutoPasteAvailability): String = when (autoPaste) {
+/** The Permissions page's auto-paste row when an already-connected install stopped cleanly (#622 Part 2). */
+internal const val AUTO_PASTE_CLEAN_STOP_ROW = "Off. Turn it back on in Accessibility settings."
+
+internal fun autoPasteRowSubtitle(
+    autoPaste: AutoPasteAvailability,
+    stoppedCleanly: Boolean = false,
+): String = when (autoPaste) {
     // Android's notice can arrive hours after auto-paste is back on, when no card shows (#622 code review r5).
     AutoPasteAvailability.LIVE -> "Ready for side-button dictation" + AUTO_PASTE_READY_NOTICE
     AutoPasteAvailability.PERMITTED_NOT_RUNNING ->
         "Turned on but not connected. Words will not go into the field until it reconnects."
-    AutoPasteAvailability.NOT_PERMITTED -> "Needs accessibility permission"
+    AutoPasteAvailability.NOT_PERMITTED ->
+        if (stoppedCleanly) AUTO_PASTE_CLEAN_STOP_ROW else "Needs accessibility permission"
     AutoPasteAvailability.SWITCHED_OFF_UNEXPECTEDLY -> AUTO_PASTE_SWITCHED_OFF_ROW
 }
 
@@ -815,7 +974,11 @@ private fun AutoPasteNoticeCard(
             horizontalArrangement = Arrangement.spacedBy(14.dp),
             verticalAlignment = Alignment.Top,
         ) {
-            StatusDot(ready = false, description = autoPaste.statusDescription())
+            StatusDot(
+                ready = false,
+                description = autoPaste.statusDescription(),
+                notReadyColor = MaterialTheme.colorScheme.onTertiaryContainer,
+            )
             // The button sits UNDER the words, not beside them: beside them, its label took most of the
             // row on the S26 and the title wrapped mid-word ("Auto-pas te", build 244, 2026-10-01).
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {

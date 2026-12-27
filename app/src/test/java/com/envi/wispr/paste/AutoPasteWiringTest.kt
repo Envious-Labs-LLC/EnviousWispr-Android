@@ -396,6 +396,7 @@ class AutoPasteWiringTest {
         // onboarding SetupActionCard, so scanning the whole file stays green after the chip stops
         // consuming the combined answer and goes back to coreReady, which excludes accessibility.
         val insertChip = slice(source, "label = \"Insert\",", ")")
+        val calmCardDot = slice(pages, "private fun AutoPasteNoticeCard(", "Column(")
         val surfaces = listOf(
             Triple(
                 "the Permissions page auto-paste row",
@@ -418,9 +419,19 @@ class AutoPasteWiringTest {
                 source,
             ),
             Triple(
+                "the Permissions card's status dot",
+                "StatusDot(",
+                calmCardDot,
+            ),
+            Triple(
                 "the Permissions card's status dot and its screen-reader label",
-                "StatusDot(ready = false, description = autoPaste.statusDescription())",
-                source,
+                "description = autoPaste.statusDescription()",
+                calmCardDot,
+            ),
+            Triple(
+                "the Permissions card's status dot contrast color",
+                "notReadyColor = MaterialTheme.colorScheme.onTertiaryContainer",
+                calmCardDot,
             ),
             Triple(
                 "the Insert readiness chip",

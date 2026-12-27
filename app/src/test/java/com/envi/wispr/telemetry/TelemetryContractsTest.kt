@@ -111,6 +111,8 @@ class TelemetryContractsTest {
             "silence_writer_exit_wedged" to "audio.silence_writer_exit_wedged",
             // #333: a warm hold's stopped silent track whose release did not return by the bound.
             "silent_track_release_unconfirmed" to "audio.silent_track_release_unconfirmed",
+            // Protected-recovery allocator entered quarantine on unrecoverable alias/layout uncertainty.
+            "recovery_store_quarantined" to "recovery.store_quarantined",
             "debug_probe" to "debug.probe",
         )
         val all = AppDefect.all()
@@ -231,10 +233,11 @@ class TelemetryContractsTest {
     fun everyEventNameIsOnTheClosedList() {
         val names = listOf(
             "app.launched", "install_referrer.received", "dictation.terminal", "insertion.terminal", "dictation.interrupted", "dictation.refused",
-            "onboarding.stage_reached", "onboarding.permissions_left", "onboarding.completed", "onboarding.practice", "model_delivery.terminal",
+            "onboarding.stage_reached", "onboarding.permissions_left", "onboarding.accessibility_guide", "onboarding.completed", "onboarding.practice", "model_delivery.terminal",
             "settings.changed", "api_key.changed", "api_key.validation_completed",
             "review_prompt.requested", "review_prompt.held", "review_link.opened",
             "review_notice.result", "review_notice.opened",
+            "earbud_guidance.shown", "earbud_guidance.opened",
         )
         val built = listOf(
             AnalyticsEvent.AppLaunched("m", "16", false, true, true, true, true, 0, InstallSource.PLAY, false, emptyMap()).name,
@@ -244,7 +247,13 @@ class TelemetryContractsTest {
             AnalyticsEvent.DictationInterrupted("t", TakeStage.RECORDING, "tile").name,
             AnalyticsEvent.DictationRefused("busy", TriggerSource.TILE).name,
             AnalyticsEvent.OnboardingStageReached("welcome", 1.0).name,
-            AnalyticsEvent.OnboardingPermissionsLeft("later", true, false, false, "accessibility").name,
+            AnalyticsEvent.OnboardingPermissionsLeft("later", true, false, false, "accessibility", false, AutoPasteLaunchFacts.STATE_OFF).name,
+            AnalyticsEvent.OnboardingAccessibilityGuide(
+                com.envi.wispr.ui.AccessibilityGuideSource.ONBOARDING,
+                com.envi.wispr.ui.AccessibilityGuideOutcome.DECLINED_DISCLOSURE,
+                floatingGuide = true,
+                shortcutOn = false,
+            ).name,
             AnalyticsEvent.OnboardingCompleted(9.0).name,
             AnalyticsEvent.OnboardingPractice("tap", "landed").name,
             AnalyticsEvent.ModelDeliveryTerminal("parakeet", "ready", "mirror", null, null, null, true).name,
@@ -256,6 +265,15 @@ class TelemetryContractsTest {
             AnalyticsEvent.ReviewLinkOpened(true).name,
             AnalyticsEvent.ReviewNoticeResult(com.envi.wispr.about.RatingNoticeResult.POSTED).name,
             AnalyticsEvent.ReviewNoticeOpened(true).name,
+            AnalyticsEvent.EarbudGuidanceShown(
+                "0a1b2c3d-4e5f-4a6b-8c7d-9e8f7a6b5c4d",
+                com.envi.wispr.ui.EarbudRefusalCause.IN_CALL,
+                com.envi.wispr.ui.EarbudGuidanceNoticeResult.POSTED,
+            ).name,
+            AnalyticsEvent.EarbudGuidanceOpened(
+                com.envi.wispr.ui.EarbudRefusalCause.IN_CALL,
+                com.envi.wispr.ui.EarbudGuidanceAction.OPEN_MICROPHONE_SETTINGS,
+            ).name,
         )
         assertEquals(names, built)
         // #307: the debug log prints only these names; every subclass literal is in the set, and nothing else is.

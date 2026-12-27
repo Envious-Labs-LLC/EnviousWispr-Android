@@ -3,6 +3,7 @@ package com.envi.wispr.ui
 import com.envi.wispr.history.ui.HistoryUiState
 import com.envi.wispr.providers.ui.ProviderDiscoveryUiState
 import com.envi.wispr.providers.ui.ProviderSettingsUiState
+import com.envi.wispr.settings.AppPreferencesState
 import com.envi.wispr.vocabulary.ui.DictionaryUiState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -54,5 +55,33 @@ class AppUiStateTest {
         assertFalse(AppUiState().shouldShowOnboarding)
         assertTrue(ready.shouldShowOnboarding)
         assertEquals(ready.shell.shouldShowOnboarding, ready.shouldShowOnboarding)
+    }
+
+    @Test fun restoredOnboardingPastWelcomeWaitsForModelsChecked() {
+        val unchecked = ReadinessUiState(loaded = true, readiness = AppReadiness(modelsChecked = false))
+        val checked = ReadinessUiState(loaded = true, readiness = AppReadiness(modelsChecked = true))
+        for (stage in listOf(OnboardingStage.DOWNLOADS, OnboardingStage.PERMISSIONS, OnboardingStage.DEMO, OnboardingStage.PRACTICE)) {
+            val shell = EnviousWisprUiState(loaded = true, preferences = AppPreferencesState(onboardingStep = stage.ordinal))
+            val waiting = ready.copy(shell = shell, readiness = unchecked)
+            assertTrue("$stage must wait on Preparing until modelsChecked is true", waiting.loading)
+            assertFalse("$stage must not flash onboarding before modelsChecked", waiting.shouldShowOnboarding)
+            val settled = ready.copy(shell = shell, readiness = checked)
+            assertFalse("$stage opens once modelsChecked is true", settled.loading)
+            assertTrue(settled.shouldShowOnboarding)
+        }
+    }
+
+    @Test fun welcomeOutOfRangeCompletedAndDismissedDoNotWaitForModelsChecked() {
+        val unchecked = ReadinessUiState(loaded = true, readiness = AppReadiness(modelsChecked = false))
+        listOf(
+            "welcome" to AppPreferencesState(onboardingStep = OnboardingStage.WELCOME.ordinal),
+            "negative step" to AppPreferencesState(onboardingStep = -1),
+            "out of range step" to AppPreferencesState(onboardingStep = 99),
+            "completed" to AppPreferencesState(onboardingComplete = true, onboardingStep = OnboardingStage.PRACTICE.ordinal),
+            "dismissed" to AppPreferencesState(onboardingDismissed = true, onboardingStep = OnboardingStage.PERMISSIONS.ordinal),
+        ).forEach { (label, prefs) ->
+            val state = ready.copy(shell = EnviousWisprUiState(loaded = true, preferences = prefs), readiness = unchecked)
+            assertFalse("$label should not wait for modelsChecked", state.loading)
+        }
     }
 }

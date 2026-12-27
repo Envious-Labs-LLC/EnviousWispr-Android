@@ -4,6 +4,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+/**
+ * Product Outcome: validates cloud API keys against CRLF injection, self-hosted HTTPS/loopback rules,
+ * IDN/whitespace/credential/fragment rejections, and provider network disclosures.
+ */
 class ProviderConfigurationValidatorTest {
     @Test fun cloudProviderRequiresKey() {
         assertEquals(

@@ -4,6 +4,7 @@ import com.envi.wispr.asr.SpeechEngine
 import com.envi.wispr.device.DeviceTier
 import com.envi.wispr.history.TranscriptEntity
 import com.envi.wispr.insertion.InsertionResults
+import com.envi.wispr.models.modelUiState
 import com.envi.wispr.paste.AccessibilityPermissionCheck
 import com.envi.wispr.paste.AutoPasteAvailability
 import com.envi.wispr.paste.DictationTargetPin
@@ -64,6 +65,103 @@ class OnboardingPolicyTest {
         )
         assertEquals(AutoPasteAvailability.entries.toSet(), expected.keys)
         expected.forEach { (autoPaste, copy) -> assertEquals("$autoPaste", copy, accessibilityRowCopy(autoPaste)) }
+    }
+
+    /** #642 Track A: every (microphoneGranted x AutoPasteAvailability) cell gets a specific hint with zero em/en dashes. */
+    @Test fun permissionsRemainingHintCoversEveryReadinessCellWithoutEmOrEnDashes() {
+        val expected = mapOf(
+            (false to AutoPasteAvailability.NOT_PERMITTED) to "Allow Microphone and Accessibility to continue.",
+            (false to AutoPasteAvailability.PERMITTED_NOT_RUNNING) to "Allow Microphone and Accessibility to continue.",
+            (false to AutoPasteAvailability.SWITCHED_OFF_UNEXPECTEDLY) to "Allow Microphone and Accessibility to continue.",
+            (false to AutoPasteAvailability.LIVE) to "Allow Microphone to continue.",
+            (true to AutoPasteAvailability.NOT_PERMITTED) to "Allow Accessibility to continue.",
+            (true to AutoPasteAvailability.PERMITTED_NOT_RUNNING) to
+                "Waiting for auto-paste to connect. If this takes more than a few seconds, tap Reconnect.",
+            (true to AutoPasteAvailability.SWITCHED_OFF_UNEXPECTEDLY) to "Turn Accessibility back on to continue.",
+            (true to AutoPasteAvailability.LIVE) to null,
+        )
+        assertEquals(2 * AutoPasteAvailability.entries.size, expected.size)
+        for (mic in listOf(false, true)) {
+            for (autoPaste in AutoPasteAvailability.entries) {
+                val actual = permissionsRemainingHint(ready.copy(microphoneGranted = mic), autoPaste)
+                assertEquals("mic=$mic autoPaste=$autoPaste", expected[mic to autoPaste], actual)
+                if (actual != null) {
+                    assertFalse("no em-dash in '$actual'", actual.contains('\u2014'))
+                    assertFalse("no en-dash in '$actual'", actual.contains('\u2013'))
+                }
+            }
+        }
+    }
+
+    /** #642 Track A: Accessibility button says Reconnect only while permitted-not-running, Grant otherwise. */
+    @Test fun accessibilityRowActionLabelSaysReconnectOnlyWhenPermittedNotRunning() {
+        val expected = mapOf(
+            AutoPasteAvailability.PERMITTED_NOT_RUNNING to "Reconnect",
+            AutoPasteAvailability.NOT_PERMITTED to "Grant",
+            AutoPasteAvailability.SWITCHED_OFF_UNEXPECTEDLY to "Grant",
+            AutoPasteAvailability.LIVE to "Grant",
+        )
+        assertEquals(AutoPasteAvailability.entries.toSet(), expected.keys)
+        expected.forEach { (state, label) -> assertEquals("$state", label, accessibilityRowActionLabel(state)) }
+    }
+
+    /** #642 Track A: post-return Accessibility reassurance appears after returning ungranted and clears when live. */
+    @Test fun accessibilityReassuranceTransitionsAndCopyHonourPolicy() {
+        assertFalse(ACCESSIBILITY_REASSURANCE_COPY.contains('\u2014'))
+        assertFalse(ACCESSIBILITY_REASSURANCE_COPY.contains('\u2013'))
+        for (currentlyShown in listOf(false, true)) {
+            for (returning in listOf(false, true)) {
+                for (state in AutoPasteAvailability.entries) {
+                    val expected = when (state) {
+                        AutoPasteAvailability.LIVE -> false
+                        AutoPasteAvailability.NOT_PERMITTED -> currentlyShown || returning
+                        AutoPasteAvailability.PERMITTED_NOT_RUNNING,
+                        AutoPasteAvailability.SWITCHED_OFF_UNEXPECTEDLY,
+                        -> currentlyShown
+                    }
+                    assertEquals(
+                        "shown=$currentlyShown returning=$returning state=$state",
+                        expected,
+                        nextAccessibilityReassuranceShown(currentlyShown, returning, state),
+                    )
+                }
+            }
+        }
+    }
+
+    /** #642 Track A: Downloads notification opt-in shows only while a foreground transfer is actually running. */
+    @Test fun downloadNotificationPromptCoversRunningQueuedAndNotificationStates() {
+        for (transferRunning in listOf(false, true)) {
+            for (notificationsGranted in listOf(false, true)) {
+                val expected = when {
+                    !transferRunning -> DownloadNotificationPrompt.HIDDEN
+                    notificationsGranted -> DownloadNotificationPrompt.GRANTED_CONFIRMATION
+                    else -> DownloadNotificationPrompt.OFFER_OPT_IN
+                }
+                assertEquals(
+                    "running=$transferRunning notif=$notificationsGranted",
+                    expected,
+                    downloadNotificationPrompt(transferRunning, notificationsGranted),
+                )
+            }
+        }
+        // Queued work with offersMobileData = false (e.g. held for storage) must NOT advertise foreground notification progress.
+        val queued = modelUiState(verifiedReady = false, workState = "ENQUEUED", waitingForWifi = false)
+        assertFalse(queued.offersMobileData)
+        assertFalse(queued.transferRunning)
+        assertEquals(DownloadNotificationPrompt.HIDDEN, downloadNotificationPrompt(queued.transferRunning, notificationsGranted = false))
+        assertEquals(DownloadNotificationPrompt.HIDDEN, downloadNotificationPrompt(queued.transferRunning, notificationsGranted = true))
+
+        val waitingForWifi = modelUiState(verifiedReady = false, workState = "ENQUEUED", waitingForWifi = true)
+        assertTrue(waitingForWifi.offersMobileData)
+        assertFalse(waitingForWifi.transferRunning)
+        assertEquals(DownloadNotificationPrompt.HIDDEN, downloadNotificationPrompt(waitingForWifi.transferRunning, notificationsGranted = false))
+        assertEquals(DownloadNotificationPrompt.HIDDEN, downloadNotificationPrompt(waitingForWifi.transferRunning, notificationsGranted = true))
+
+        val running = modelUiState(verifiedReady = false, workState = "RUNNING")
+        assertTrue(running.transferRunning)
+        assertEquals(DownloadNotificationPrompt.OFFER_OPT_IN, downloadNotificationPrompt(running.transferRunning, notificationsGranted = false))
+        assertEquals(DownloadNotificationPrompt.GRANTED_CONFIRMATION, downloadNotificationPrompt(running.transferRunning, notificationsGranted = true))
     }
 
     @Test fun notificationsAreOptionalButMicrophoneIsRequired() {
@@ -283,6 +381,47 @@ class OnboardingPolicyTest {
                         "shouldWarmOnboardingEngines($cell)",
                         cell in expectedWarmUps,
                         shouldWarmOnboardingEngines(stage, permissionsReady, tier),
+                    )
+                }
+            }
+        }
+    }
+
+    @Test fun backNeverWipesASavedStepDuringAReadinessFallback() {
+        // Readiness fallbacks (shown stage behind saved step) disable BackHandler so Android handles Back cleanly.
+        assertFalse(onboardingAllowsStepBack(OnboardingStage.PRACTICE.ordinal, OnboardingStage.PERMISSIONS))
+        assertFalse(onboardingAllowsStepBack(OnboardingStage.PRACTICE.ordinal, OnboardingStage.DOWNLOADS))
+        assertFalse(onboardingAllowsStepBack(OnboardingStage.DEMO.ordinal, OnboardingStage.PERMISSIONS))
+        assertFalse(onboardingAllowsStepBack(OnboardingStage.DEMO.ordinal, OnboardingStage.DOWNLOADS))
+        assertFalse(onboardingAllowsStepBack(OnboardingStage.PERMISSIONS.ordinal, OnboardingStage.DOWNLOADS))
+        // Welcome never intercepts Back.
+        for (step in -1..OnboardingStage.entries.size) {
+            assertFalse("step=$step at WELCOME", onboardingAllowsStepBack(step, OnboardingStage.WELCOME))
+        }
+        // Normal stages past Welcome (and auto-advancing DOWNLOADS -> PERMISSIONS before commit) still step back.
+        for (stage in listOf(OnboardingStage.DOWNLOADS, OnboardingStage.PERMISSIONS, OnboardingStage.DEMO, OnboardingStage.PRACTICE)) {
+            assertTrue("stage=$stage at own step", onboardingAllowsStepBack(stage.ordinal, stage))
+        }
+        assertTrue(onboardingAllowsStepBack(OnboardingStage.DOWNLOADS.ordinal, OnboardingStage.PERMISSIONS))
+    }
+
+    @Test fun resumeDownloadsOnlyRestartsModelsThatActuallyNeedARestart() {
+        val workStates: List<androidx.work.WorkInfo.State?> = listOf(null) + androidx.work.WorkInfo.State.entries
+        for (alreadyReady in listOf(false, true)) {
+            for (workState in workStates) {
+                for (control in com.envi.wispr.models.ModelDeliveryControlState.entries) {
+                    val expected = when {
+                        alreadyReady -> false
+                        control != com.envi.wispr.models.ModelDeliveryControlState.ACTIVE -> true
+                        workState == androidx.work.WorkInfo.State.RUNNING ||
+                            workState == androidx.work.WorkInfo.State.ENQUEUED ||
+                            workState == androidx.work.WorkInfo.State.BLOCKED -> false
+                        else -> true
+                    }
+                    assertEquals(
+                        "shouldRestartOnboardingModel(ready=$alreadyReady, work=$workState, control=$control)",
+                        expected,
+                        shouldRestartOnboardingModel(alreadyReady, workState, control),
                     )
                 }
             }

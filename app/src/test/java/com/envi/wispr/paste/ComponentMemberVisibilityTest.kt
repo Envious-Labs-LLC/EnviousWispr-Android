@@ -13,9 +13,11 @@ import com.envi.wispr.polish.PolishService
 import com.envi.wispr.shortcuts.DictationTileService
 import com.envi.wispr.ui.AccessibilityGuideActivity
 import com.envi.wispr.ui.DictationSessionService
+import com.envi.wispr.ui.InternalVoiceLauncherActivity
 import com.envi.wispr.ui.QuickAddWordActivity
 import com.envi.wispr.ui.SettingsActivity
 import com.envi.wispr.ui.VoiceInputActivity
+import com.envi.wispr.ui.EarbudGuidanceLinkActivity
 import com.envi.wispr.vad.SilenceVadService
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -53,8 +55,9 @@ class ComponentMemberVisibilityTest {
         AsrService::class.java, AudioCaptureService::class.java, DictionaryEngineService::class.java, com.envi.wispr.dictionary.DictionaryEditService::class.java, ModelBootstrapApplication::class.java,
         ModelDeliveryCancelReceiver::class.java, ModelDeliveryWorker::class.java, PasteAccessibilityService::class.java,
         PolishService::class.java, DictationTileService::class.java, AccessibilityGuideActivity::class.java,
-        DictationSessionService::class.java, QuickAddWordActivity::class.java, SettingsActivity::class.java, VoiceInputActivity::class.java,
+        DictationSessionService::class.java, InternalVoiceLauncherActivity::class.java, QuickAddWordActivity::class.java, SettingsActivity::class.java, VoiceInputActivity::class.java,
         SilenceVadService::class.java, FeedbackDeliveryWorker::class.java, RatingLinkActivity::class.java, RatingNoticeWorker::class.java,
+        EarbudGuidanceLinkActivity::class.java,
     )
 
     /** Every superclass and interface up the chain, so an override of a grandparent's method is recognised. */

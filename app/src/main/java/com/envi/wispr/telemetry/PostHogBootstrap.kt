@@ -36,32 +36,7 @@ internal object PostHogBootstrap {
     }
 
     fun start(context: Context, apiKey: String, installId: String, config: TelemetryConfig): Outcome {
-        val android = PostHogAndroidConfig(apiKey, HOST).apply {
-            captureApplicationLifecycleEvents = false
-            captureDeepLinks = false
-            captureScreenViews = false
-            capturePushNotificationSubscriptions = false
-            capturePushNotificationOpened = false
-            // Element, rage and dead click capture do not exist on 3.67.0 (they arrived later on main);
-            // an SDK bump must re-read the config and switch them off here.
-            sessionReplay = false
-            surveys = false
-            preloadFeatureFlags = false
-            sendFeatureFlagEvent = false
-            setDefaultPersonProperties = false
-            errorTrackingConfig.autoCapture = false
-            errorTrackingConfig.captureNativeCrashes = false
-            // An identity mismatch opts out for THIS run only; the SDK would otherwise persist the
-            // opt-out and every later, correct launch would stay silent (code review round 1, F6).
-            persistOptOut = false
-            flushAt = 20
-            flushIntervalSeconds = 30
-            maxQueueSize = 1000
-            getAnonymousId = { _ -> UUID.fromString(installId) }
-            addBeforeSend(
-                PostHogBeforeSend { event -> process(event, config) },
-            )
-        }
+        val android = buildConfig(apiKey, installId, config)
         PostHogAndroid.setup(context, android)
         val distinct = runCatching { PostHog.distinctId() }.getOrNull()
         val anonymous = runCatching { PostHog.getAnonymousId() }.getOrNull()
@@ -72,6 +47,42 @@ internal object PostHogBootstrap {
             return Outcome.Disabled("identity mismatch")
         }
         return Outcome.Enabled
+    }
+
+    internal fun buildConfig(
+        apiKey: String,
+        installId: String,
+        config: TelemetryConfig,
+    ): PostHogAndroidConfig = PostHogAndroidConfig(apiKey, HOST).apply {
+        captureApplicationLifecycleEvents = false
+        captureDeepLinks = false
+        captureScreenViews = false
+        capturePushNotificationSubscriptions = false
+        capturePushNotificationOpened = false
+        // Element, rage and dead click capture do not exist on 3.67.0 (they arrived later on main);
+        // an SDK bump must re-read the config and switch them off here.
+        sessionReplay = false
+        sessionReplayConfig.captureLogcat = false
+        surveys = false
+        preloadFeatureFlags = false
+        sendFeatureFlagEvent = false
+        // PostHog 6.40.0 marks remoteConfig deprecated in Kotlin, but PostHog.setup still
+        // branches on getRemoteConfig() to skip loadRemoteConfigRequest.
+        @Suppress("DEPRECATION")
+        remoteConfig = false
+        setDefaultPersonProperties = false
+        errorTrackingConfig.autoCapture = false
+        errorTrackingConfig.captureNativeCrashes = false
+        // An identity mismatch opts out for THIS run only; the SDK would otherwise persist the
+        // opt-out and every later, correct launch would stay silent (code review round 1, F6).
+        persistOptOut = false
+        flushAt = 20
+        flushIntervalSeconds = 30
+        maxQueueSize = 1000
+        getAnonymousId = { _ -> UUID.fromString(installId) }
+        addBeforeSend(
+            PostHogBeforeSend { event -> process(event, config) },
+        )
     }
 
     /**

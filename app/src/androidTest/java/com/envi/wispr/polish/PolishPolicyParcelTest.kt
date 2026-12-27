@@ -28,7 +28,7 @@ class PolishPolicyParcelTest {
     }
 
     @Test fun customProcessingAndStructuredOutcomeSurviveTheirExtendedParcels() {
-        val processing = com.envi.wispr.processing.ProcessingPreference.DEFAULT.custom(listOf(com.envi.wispr.processing.ProcessingBackend.CPU)).retry()
+        val processing = com.envi.wispr.processing.ProcessingPreference.DEFAULT.custom().retry()
         val qualification = com.envi.wispr.processing.ProcessingQualification.of("a".repeat(64), setOf(com.envi.wispr.processing.ProcessingBackend.CPU))
         val policy = PolishPolicy.LocalS1(S1ControlSettings.DEFAULT, processing, qualification)
         assertEquals(policy, roundTrip(policy))

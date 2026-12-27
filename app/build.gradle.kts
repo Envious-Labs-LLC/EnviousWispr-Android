@@ -45,7 +45,7 @@ android {
         buildConfigField("int", "MIN_SDK", "$minSdk")
         targetSdk = 36
         versionCode = providers.gradleProperty("playVersionCode").orNull?.toInt() ?: 3
-        versionName = "0.5.5"
+        versionName = "0.6.0"
         // Telemetry keys (issue #176). Both are public client-side identifiers, not secrets: the PostHog
         // project key and the Sentry DSN are embedded in every client that uses them. They come from
         // gradle properties (`-PtelemetryPostHogKey=... -PtelemetrySentryDsn=...`, set by the Play
@@ -131,7 +131,28 @@ android {
 
     packaging {
         jniLibs {
+            // Keep true while GenieX 0.4.0's GenieXSdk.init() checks
+            // File(nativeLibraryDir, "libgeniex_plugin_<id>.so").exists() and the llama_cpp
+            // plugin points ADSP_LIBRARY_PATH at extracted files.
             useLegacyPackaging = true
+            // GenieX 0.4.0 QNN/HTP/Hexagon/Calculator libs (34 files, 186,168,352 B = 177.54 MiB unpacked,
+            // 69,882,793 B = 66.65 MiB DEFLATE) with zero DT_NEEDED edges from the 17 required llama_cpp +
+            // qairt plugin libs. Unused because S1GenieXRuntime disables Hexagon (GGML_HEXAGON_ARCH=75,
+            // GGML_HEXAGON_NDEV=0, #473) and only uses runtime_id = "llama_cpp".
+            // Do NOT exclude libmtmd.so, libggml-hexagon.so, libgeniex_vlm.so, or libgeniex-proc-vision.so
+            // (all four are hard DT_NEEDED dependencies). Revalidate on any GENIEX_VERSION bump.
+            excludes += listOf(
+                "**/libQnn*.so",
+                "**/libPlatformValidatorShared.so",
+                "**/libhta_hexagon_runtime_qnn.so",
+                "**/libhta_hexagon_runtime_snpe.so",
+                "**/libggml-htp-v73.so",
+                "**/libggml-htp-v75.so",
+                "**/libggml-htp-v79.so",
+                "**/libggml-htp-v81.so",
+                "**/libcalculator.so",
+                "**/libCalculator_skel.so",
+            )
         }
     }
 
@@ -246,12 +267,20 @@ tasks.withType<Test>().configureEach {
     inputs.file("../llama-android/src/main/cpp/s1_jni.cpp").withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.file("../mnn-android/src/main/cpp/mnn_jni.cpp").withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.file("../native/jni_utf8.hpp").withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.file("src/main/cpp/geniex_log_silencer.cpp").withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.file("src/main/cpp/CMakeLists.txt").withPathSensitivity(PathSensitivity.RELATIVE)
     // `R8ProguardContractTest` (#9) reads the build script, ProGuard files and Gradle heap properties.
     inputs.file("build.gradle.kts").withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.file("proguard-rules.pro").withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.file("test-proguard-rules.pro").withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.file("recovery-qualification-proguard-rules.pro").withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.file("../gradle.properties").withPathSensitivity(PathSensitivity.RELATIVE)
+    // `GenieXPackagingContractTest` reads AndroidManifest.xml and (when checked out) llama.cpp's CMakeLists.txt.
+    inputs.file("src/main/AndroidManifest.xml").withPathSensitivity(PathSensitivity.RELATIVE)
+    val llamaGgmlCmake = file("../third_party/llama.cpp/ggml/src/CMakeLists.txt")
+    if (llamaGgmlCmake.isFile) {
+        inputs.file(llamaGgmlCmake).withPathSensitivity(PathSensitivity.RELATIVE)
+    }
 }
 
 dependencies {
@@ -305,6 +334,9 @@ dependencies {
     // `isReturnDefaultValues` answers every JSON call with null and `ModelListCache` reads and writes JSON.
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
     testImplementation("org.json:json:20240303")
+    // Real SQLite on the JVM, so a DAO statement kept in a `const val` runs against the exported Room schema
+    // without a device (`TakeJournalPruneSqlTest`). Test-only, so it never reaches the APK.
+    testImplementation("org.xerial:sqlite-jdbc:3.41.2.2")
     // #275: a companion `const val` is a public static field whatever its Kotlin visibility; only the class metadata,
     // read through Kotlin reflection at the compiler's version, tells `internal` from public.
     testImplementation("org.jetbrains.kotlin:kotlin-reflect:2.0.21")

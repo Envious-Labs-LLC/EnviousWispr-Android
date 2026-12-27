@@ -8,6 +8,7 @@ import com.envi.wispr.paste.AutoPasteAvailability
 import com.envi.wispr.paste.DictationTargetPin
 import com.envi.wispr.settings.AppPreferences
 import com.envi.wispr.telemetry.AnalyticsEvent
+import com.envi.wispr.telemetry.AutoPasteLaunchFacts
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -338,6 +339,80 @@ private fun AppReadiness.setupModelsReady(): Boolean = SpeechEngine.PARAKEET in 
 internal fun AppReadiness.setupPermissionsReady(autoPaste: AutoPasteAvailability): Boolean =
     microphoneGranted && autoPaste == AutoPasteAvailability.LIVE
 
+/** Closed `auto_paste_state` wire token for [autoPaste], matching `AutoPasteLaunchFacts` (#642). */
+internal fun autoPasteStateToken(autoPaste: AutoPasteAvailability): String = when (autoPaste) {
+    AutoPasteAvailability.LIVE,
+    AutoPasteAvailability.PERMITTED_NOT_RUNNING,
+    -> AutoPasteLaunchFacts.STATE_ON
+    AutoPasteAvailability.SWITCHED_OFF_UNEXPECTEDLY -> AutoPasteLaunchFacts.STATE_SWITCHED_OFF
+    AutoPasteAvailability.NOT_PERMITTED -> AutoPasteLaunchFacts.STATE_OFF
+}
+
+/** Specific hint under the disabled "See how it works" button on Permissions (#642), or null when ready. */
+internal fun permissionsRemainingHint(readiness: AppReadiness, autoPaste: AutoPasteAvailability): String? = when {
+    readiness.setupPermissionsReady(autoPaste) -> null
+    !readiness.microphoneGranted && autoPaste != AutoPasteAvailability.LIVE ->
+        "Allow Microphone and Accessibility to continue."
+    !readiness.microphoneGranted -> "Allow Microphone to continue."
+    else -> when (autoPaste) {
+        AutoPasteAvailability.LIVE -> null
+        AutoPasteAvailability.PERMITTED_NOT_RUNNING ->
+            "Waiting for auto-paste to connect. If this takes more than a few seconds, tap Reconnect."
+        AutoPasteAvailability.SWITCHED_OFF_UNEXPECTEDLY ->
+            "Turn Accessibility back on to continue."
+        AutoPasteAvailability.NOT_PERMITTED ->
+            "Allow Accessibility to continue."
+    }
+}
+
+/** Action button label on the setup Accessibility row (#642): Reconnect while permitted-not-running, Grant otherwise. */
+internal fun accessibilityRowActionLabel(autoPaste: AutoPasteAvailability): String = when (autoPaste) {
+    AutoPasteAvailability.PERMITTED_NOT_RUNNING -> "Reconnect"
+    AutoPasteAvailability.NOT_PERMITTED,
+    AutoPasteAvailability.SWITCHED_OFF_UNEXPECTEDLY,
+    AutoPasteAvailability.LIVE,
+    -> "Grant"
+}
+
+/**
+ * Calm post-return reassurance shown on Permissions after returning from Accessibility ungranted (#642).
+ * Separate from `AccessibilityDisclosure`, which stays untouched.
+ */
+internal const val ACCESSIBILITY_REASSURANCE_COPY =
+    "Android shows a “full device access” prompt for every accessibility app. EnviousWispr only inserts words after you start a dictation and never sends field text to Envious Labs."
+
+/** Pure state transition for the post-return Accessibility reassurance card on Permissions (#642). */
+internal fun nextAccessibilityReassuranceShown(
+    currentlyShown: Boolean,
+    returningFromAccessibility: Boolean,
+    autoPaste: AutoPasteAvailability,
+): Boolean = when (autoPaste) {
+    AutoPasteAvailability.LIVE -> false
+    AutoPasteAvailability.NOT_PERMITTED -> currentlyShown || returningFromAccessibility
+    AutoPasteAvailability.PERMITTED_NOT_RUNNING,
+    AutoPasteAvailability.SWITCHED_OFF_UNEXPECTEDLY,
+    -> currentlyShown
+}
+
+/** Optional download-progress notification prompt state on [OnboardingStage.DOWNLOADS] (#642). */
+internal enum class DownloadNotificationPrompt {
+    HIDDEN,
+    OFFER_OPT_IN,
+    GRANTED_CONFIRMATION,
+}
+
+internal fun downloadNotificationPrompt(
+    transferRunning: Boolean,
+    notificationsGranted: Boolean,
+): DownloadNotificationPrompt {
+    if (!transferRunning) return DownloadNotificationPrompt.HIDDEN
+    return if (notificationsGranted) {
+        DownloadNotificationPrompt.GRANTED_CONFIRMATION
+    } else {
+        DownloadNotificationPrompt.OFFER_OPT_IN
+    }
+}
+
 /** How the user left the permissions screen. AWAY: the app stopped showing, which includes the trip to Android's settings. */
 internal enum class SetupExit { CONTINUED, LATER, BACK, AWAY }
 
@@ -353,13 +428,27 @@ internal class SetupPermissionReport(private val capture: (AnalyticsEvent) -> Un
 
     fun left(exit: SetupExit, readiness: AppReadiness, autoPaste: AutoPasteAvailability) {
         val accessibility = autoPaste == AutoPasteAvailability.LIVE || autoPaste == AutoPasteAvailability.PERMITTED_NOT_RUNNING
-        val facts = listOf(readiness.microphoneGranted, accessibility, readiness.notificationsGranted, asked)
+        val serviceBound = autoPaste == AutoPasteAvailability.LIVE
+        val autoPasteState = autoPasteStateToken(autoPaste)
+        val facts = listOf(
+            readiness.microphoneGranted,
+            accessibility,
+            readiness.notificationsGranted,
+            asked,
+            serviceBound,
+            autoPasteState,
+        )
         if (exit == SetupExit.AWAY && facts == lastAway) return
         lastAway = facts.takeIf { exit == SetupExit.AWAY }
         capture(
             AnalyticsEvent.OnboardingPermissionsLeft(
-                exit.name.lowercase(), readiness.microphoneGranted, accessibility, readiness.notificationsGranted,
-                asked?.name?.lowercase(),
+                exit = exit.name.lowercase(),
+                micGranted = readiness.microphoneGranted,
+                accessibilityGranted = accessibility,
+                notificationsGranted = readiness.notificationsGranted,
+                asked = asked?.name?.lowercase(),
+                serviceBound = serviceBound,
+                autoPasteState = autoPasteState,
             ),
         )
     }
@@ -430,6 +519,41 @@ internal fun onboardingStage(step: Int, readiness: AppReadiness, autoPaste: Auto
 internal fun onboardingStepToRecord(step: Int, stage: OnboardingStage): Int? {
     val requested = OnboardingStage.entries.getOrElse(step) { OnboardingStage.WELCOME }
     return stage.ordinal.takeIf { stage > requested }
+}
+
+/**
+ * Whether Back on [stage] may step backward in saved onboarding progress. Disabled on [OnboardingStage.WELCOME]
+ * and whenever [stage] is a readiness fallback behind the saved [step] (for example `PERMISSIONS` shown while
+ * auto-paste reconnects for a saved `DEMO` or `PRACTICE` step), so pressing Back lets Android close the
+ * screen instead of wiping saved progress.
+ */
+internal fun onboardingAllowsStepBack(step: Int, stage: OnboardingStage): Boolean =
+    stage != OnboardingStage.WELCOME &&
+        stage >= OnboardingStage.entries.getOrElse(step) { OnboardingStage.WELCOME }
+
+/**
+ * Whether an onboarding Resume/Retry action should submit a restart (`ExistingWorkPolicy.REPLACE`) for a setup
+ * model. Already-ready models and actively queued/running transfers with `ACTIVE` control state are left alone
+ * so restarting one model never cancels an active transfer or snaps an already-ready model back to Checking.
+ */
+internal fun shouldRestartOnboardingModel(
+    alreadyReady: Boolean,
+    activeWorkState: androidx.work.WorkInfo.State?,
+    controlState: com.envi.wispr.models.ModelDeliveryControlState,
+): Boolean {
+    if (alreadyReady) return false
+    if (controlState != com.envi.wispr.models.ModelDeliveryControlState.ACTIVE) return true
+    return when (activeWorkState) {
+        androidx.work.WorkInfo.State.RUNNING,
+        androidx.work.WorkInfo.State.ENQUEUED,
+        androidx.work.WorkInfo.State.BLOCKED,
+        -> false
+        androidx.work.WorkInfo.State.SUCCEEDED,
+        androidx.work.WorkInfo.State.FAILED,
+        androidx.work.WorkInfo.State.CANCELLED,
+        null,
+        -> true
+    }
 }
 
 /**

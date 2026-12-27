@@ -8,9 +8,11 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import androidx.core.app.NotificationCompat
-import java.util.Locale
 
-/** Low-importance, content-free progress notification for large local model transfers. */
+/** Progress bar specification for a model delivery notification. */
+internal data class NotificationProgress(val max: Int, val progress: Int, val indeterminate: Boolean)
+
+/** Low-importance, content-free progress and terminal status notifications for large local model transfers. */
 internal object ModelDeliveryNotification {
     const val ACTION_CANCEL = "com.envi.wispr.models.CANCEL_DELIVERY"
     const val ACTION_PAUSE = "com.envi.wispr.models.PAUSE_DELIVERY"
@@ -21,12 +23,20 @@ internal object ModelDeliveryNotification {
     const val EXTRA_WORK_ID = "work_id"
     internal const val CHANNEL_PREFIX = "model_delivery_"
     private const val NOTIFICATION_BASE = 43_000
+    /** Strictly exceeds `0x7fff` (32,767), making every [statusId] mathematically disjoint from every [notificationId]. */
+    private const val STATUS_ID_OFFSET = 50_000
 
     fun notificationId(model: ModelDescriptor): Int = NOTIFICATION_BASE + when (model.id) {
         "parakeet-ultra" -> 1
         "s1-mini" -> 2
         else -> (model.id.hashCode() and 0x7fff)
     }
+
+    /** Non-foreground notification id for terminal/paused outcomes so WorkManager teardown never cancels them (r7 #4, F-06). */
+    fun statusId(model: ModelDescriptor): Int = notificationId(model) + STATUS_ID_OFFSET
+
+    internal fun targetNotificationId(model: ModelDescriptor, state: DownloadState): Int =
+        if (isOngoing(state)) notificationId(model) else statusId(model)
 
     fun channelId(model: ModelDescriptor): String = "$CHANNEL_PREFIX${model.id}"
 
@@ -48,17 +58,8 @@ internal object ModelDeliveryNotification {
                 NotificationManager.IMPORTANCE_LOW,
             ).apply { setShowBadge(false) },
         )
-        val boundedTotal = total.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-        val boundedBytes = bytes.coerceIn(0L, total.coerceAtLeast(0L)).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-        val text = when (state) {
-            DownloadState.VERIFYING -> "Verifying model files"
-            DownloadState.STAGED -> "Downloaded. Applies when dictation is idle"
-            DownloadState.READY -> "Model ready"
-            DownloadState.REPAIR_NEEDED -> reason ?: "Model needs repair"
-            DownloadState.FAILED -> reason ?: "Model download failed"
-            DownloadState.CANCELLED -> "Download cancelled"
-            DownloadState.DOWNLOADING, DownloadState.PAUSED -> reason ?: if (total > 0) "${formatBytes(bytes)} of ${formatBytes(total)}" else "Preparing download"
-        }
+        val progress = progressSpec(bytes, total, state)
+        val text = contentText(bytes, total, state, reason)
         fun actionIntent(action: String) = Intent(context, ModelDeliveryCancelReceiver::class.java)
             .setAction(action)
             .putExtra(EXTRA_WORK_NAME, workName)
@@ -79,25 +80,21 @@ internal object ModelDeliveryNotification {
         )
         val idCode = 0
         val cancelPendingIntent = actionPendingIntent(ACTION_CANCEL, notificationId(model) + 10 + idCode)
-        val transferAction = when (state) {
-            DownloadState.PAUSED -> "Resume" to actionPendingIntent(ACTION_RESUME, notificationId(model) + 11 + idCode)
-            DownloadState.DOWNLOADING, DownloadState.VERIFYING ->
-                if (com.envi.wispr.polish.LocalPolishModel.entries.any { it.descriptorId == model.id }) null
-                else "Pause" to actionPendingIntent(ACTION_PAUSE, notificationId(model) + 11 + idCode)
-            DownloadState.READY, DownloadState.FAILED, DownloadState.CANCELLED, DownloadState.REPAIR_NEEDED, DownloadState.STAGED -> null
+        val transferAction = transferActionSpec(model, state)?.let { (label, action) ->
+            label to actionPendingIntent(action, notificationId(model) + 11 + idCode)
         }
         return NotificationCompat.Builder(context, channelId(model))
-            .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle("Downloading ${model.displayName}")
+            .setSmallIcon(smallIcon(state))
+            .setContentTitle(contentTitle(model, state))
             .setContentText(text)
-            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
-            .setOngoing(state == DownloadState.DOWNLOADING || state == DownloadState.VERIFYING)
+            .setCategory(if (isOngoing(state)) NotificationCompat.CATEGORY_PROGRESS else NotificationCompat.CATEGORY_STATUS)
+            .setOngoing(isOngoing(state))
             .setOnlyAlertOnce(true)
             .setSilent(true)
-            .setProgress(boundedTotal, boundedBytes, total <= 0)
+            .setProgress(progress.max, progress.progress, progress.indeterminate)
             .apply {
                 transferAction?.let { addAction(0, it.first, it.second) }
-                if (state != DownloadState.READY) addAction(0, "Cancel", cancelPendingIntent)
+                if (showCancelAction(state)) addAction(0, "Cancel", cancelPendingIntent)
             }
             .build()
     }
@@ -113,36 +110,109 @@ internal object ModelDeliveryNotification {
         workId: java.util.UUID? = null,
     ) {
         runCatching {
-            context.getSystemService(NotificationManager::class.java).notify(
-                notificationId(model),
+            val manager = context.getSystemService(NotificationManager::class.java)
+            manager.notify(
+                targetNotificationId(model, state),
                 build(context, model, bytes, total, state, reason, workName, workId),
             )
+            // Clean up any fallback non-foreground progress notification when posting a terminal or paused status card.
+            if (!isOngoing(state)) manager.cancel(notificationId(model))
         }
     }
 
-    fun clear(context: Context, model: ModelDescriptor) {
+    /** Clears only the foreground progress notification id, preserving any non-foreground status card. */
+    fun clearForeground(context: Context, model: ModelDescriptor) {
         runCatching { context.getSystemService(NotificationManager::class.java).cancel(notificationId(model)) }
     }
 
-    /** A self-learning transfer's paused card has its own id, so WorkManager ending the worker never removes it (r7 #4). */
-    fun pausedId(model: ModelDescriptor): Int = notificationId(model) + 5_000
+    /** Clears only the non-foreground terminal/paused status notification id. */
+    fun clearStatus(context: Context, model: ModelDescriptor) {
+        runCatching { context.getSystemService(NotificationManager::class.java).cancel(statusId(model)) }
+    }
 
-    fun notifyPaused(context: Context, model: ModelDescriptor, workId: java.util.UUID?) {
+    /** Clears both foreground progress and non-foreground status notifications for [model]. */
+    fun clear(context: Context, model: ModelDescriptor) {
         runCatching {
-            context.getSystemService(NotificationManager::class.java)
-                .notify(pausedId(model), build(context, model, 0, 0, DownloadState.PAUSED, null, ModelDeliveryWorker.downloadWorkName(model), workId))
+            val manager = context.getSystemService(NotificationManager::class.java)
+            manager.cancel(notificationId(model))
+            manager.cancel(statusId(model))
         }
     }
 
-    fun clearPaused(context: Context, model: ModelDescriptor) {
-        runCatching { context.getSystemService(NotificationManager::class.java).cancel(pausedId(model)) }
+    internal fun contentTitle(model: ModelDescriptor, state: DownloadState): String = when (state) {
+        DownloadState.DOWNLOADING, DownloadState.VERIFYING, DownloadState.STAGED -> "Downloading ${model.displayName}"
+        DownloadState.PAUSED -> "${model.displayName} paused"
+        DownloadState.READY -> "${model.displayName} ready"
+        DownloadState.FAILED -> "${model.displayName} download failed"
+        DownloadState.REPAIR_NEEDED -> "${model.displayName} needs repair"
+        DownloadState.CANCELLED -> "${model.displayName} cancelled"
     }
 
-    private fun formatBytes(bytes: Long): String {
-        if (bytes < 1_024L * 1_024L) return "${bytes / 1_024L} KB"
-        return String.format(Locale.US, "%.1f GB", bytes / (1_024.0 * 1_024.0 * 1_024.0))
-            .takeIf { bytes >= 1_024L * 1_024L * 1_024L }
-            ?: String.format(Locale.US, "%.1f MB", bytes / (1_024.0 * 1_024.0))
+    internal fun contentText(
+        bytes: Long,
+        total: Long,
+        state: DownloadState,
+        reason: String? = null,
+    ): String = when (state) {
+        DownloadState.VERIFYING -> "Verifying model files"
+        DownloadState.STAGED -> "Downloaded. Applies when dictation is idle"
+        DownloadState.READY -> "Model ready"
+        DownloadState.REPAIR_NEEDED -> reason ?: "Model needs repair"
+        DownloadState.FAILED -> reason ?: "Model download failed"
+        DownloadState.CANCELLED -> "Download cancelled"
+        DownloadState.DOWNLOADING ->
+            reason ?: if (total > 0) "${formatBytes(bytes)} of ${formatBytes(total)}" else "Preparing download"
+        DownloadState.PAUSED ->
+            reason ?: if (total > 0) "${formatBytes(bytes)} of ${formatBytes(total)}" else "Download paused"
+    }
+
+    internal fun progressSpec(bytes: Long, total: Long, state: DownloadState): NotificationProgress {
+        val boundedTotal = total.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        val boundedBytes = bytes.coerceIn(0L, total.coerceAtLeast(0L)).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        return when (state) {
+            DownloadState.DOWNLOADING, DownloadState.VERIFYING, DownloadState.STAGED ->
+                NotificationProgress(boundedTotal, boundedBytes, total <= 0)
+            DownloadState.PAUSED ->
+                if (total > 0) NotificationProgress(boundedTotal, boundedBytes, false)
+                else NotificationProgress(0, 0, false)
+            DownloadState.READY, DownloadState.FAILED, DownloadState.CANCELLED, DownloadState.REPAIR_NEEDED ->
+                NotificationProgress(0, 0, false)
+        }
+    }
+
+    internal fun showCancelAction(state: DownloadState): Boolean = when (state) {
+        DownloadState.DOWNLOADING, DownloadState.VERIFYING, DownloadState.STAGED, DownloadState.PAUSED -> true
+        DownloadState.READY, DownloadState.FAILED, DownloadState.CANCELLED, DownloadState.REPAIR_NEEDED -> false
+    }
+
+    internal fun smallIcon(state: DownloadState): Int = when (state) {
+        DownloadState.READY -> android.R.drawable.stat_sys_download_done
+        DownloadState.DOWNLOADING, DownloadState.PAUSED, DownloadState.VERIFYING, DownloadState.FAILED,
+        DownloadState.CANCELLED, DownloadState.REPAIR_NEEDED, DownloadState.STAGED ->
+            android.R.drawable.stat_sys_download
+    }
+
+    internal fun isOngoing(state: DownloadState): Boolean = when (state) {
+        DownloadState.DOWNLOADING, DownloadState.VERIFYING, DownloadState.STAGED -> true
+        DownloadState.PAUSED, DownloadState.READY, DownloadState.FAILED, DownloadState.CANCELLED, DownloadState.REPAIR_NEEDED -> false
+    }
+
+    internal fun transferActionSpec(model: ModelDescriptor, state: DownloadState): Pair<String, String>? = when (state) {
+        DownloadState.PAUSED -> "Resume" to ACTION_RESUME
+        DownloadState.DOWNLOADING, DownloadState.VERIFYING, DownloadState.STAGED ->
+            if (com.envi.wispr.polish.LocalPolishModel.entries.any { it.descriptorId == model.id }) null
+            else "Pause" to ACTION_PAUSE
+        DownloadState.READY, DownloadState.FAILED, DownloadState.CANCELLED, DownloadState.REPAIR_NEEDED -> null
+    }
+
+    /** Decimal units in the default locale, matching `ui/ModelCards.kt:formatModelBytes` (#89). */
+    internal fun formatBytes(bytes: Long): String {
+        val safe = bytes.coerceAtLeast(0L)
+        return when {
+            safe >= 1_000_000_000L -> "%.1f GB".format(safe / 1_000_000_000.0)
+            safe >= 1_000_000L -> "%.1f MB".format(safe / 1_000_000.0)
+            else -> "${safe / 1_000L} KB"
+        }
     }
 }
 

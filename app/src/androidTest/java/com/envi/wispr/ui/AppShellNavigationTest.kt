@@ -90,19 +90,15 @@ class AppShellNavigationTest {
             composeRule.onNodeWithText("Set up later").performClick()
             composeRule.waitForIdle()
         }
-        // A page left open by the previous test would make this one start somewhere it did not choose.
-        // Observed while controlling the back arrow: with the arrow broken, the test that uses it left
-        // the page open and the NEXT test failed on its precondition rather than on its own subject.
-        // Order dependence between tests is a defect in the suite even when every test passes.
-        if (present(hasContentDescription("Back"))) {
-            composeRule.onNodeWithContentDescription("Back").performClick()
-            composeRule.waitForIdle()
+        // Every row starts with no settings page open, and this is ASSERTED, never repaired. The activity rule
+        // launches a NEW activity for each row, with no saved state, and the open page lives only in that
+        // activity's `rememberSaveable`; so the reset is the rule's own fresh launch. An earlier version closed a
+        // left-open page by pressing the Back arrow here, which is itself under test: breaking the arrow then
+        // reddened every row instead of only the rows that press it, so a control said less than it should. A page
+        // still open here means that state now outlives the activity, and this names it instead of hiding it.
+        check(!present(hasContentDescription("Back"))) {
+            "a settings page is already open as the row starts, so the open page outlived the last row's activity"
         }
-        // DO NOT COPY THIS PART. Cleaning up THROUGH a behaviour that is itself under test couples the
-        // rows together: breaking the arrow reddens both, not just the row that presses it, so a control
-        // says less than it should. It is here because the activity rule does not reset the saved
-        // navigation state between rows, and the alternative was leaving the suite order-dependent.
-        // Whoever finds a clean reset should take this out.
         composeRule.onNodeWithContentDescription("Open settings menu")
             .assertExists("the shell never appeared, so nothing below tested navigation")
     }
@@ -115,7 +111,8 @@ class AppShellNavigationTest {
      * skips a required action, and in a negative check it passes for the wrong reason. Counting nodes
      * answers only the question asked, and an ambiguous match is a loud failure rather than a false
      * "no". Absence in the tests themselves is asserted with `assertDoesNotExist`, which is the API for
-     * it; this helper exists only for the two SETUP probes, which are genuinely conditional.
+     * it; this helper exists for setup (the conditional \"Set up later\" probe and the no-open-page precondition)
+     * and for the one row that must name what it found when the arrow outlives its page.
      */
     private fun present(matcher: SemanticsMatcher): Boolean {
         val count = composeRule.onAllNodes(matcher).fetchSemanticsNodes().size
@@ -300,9 +297,6 @@ class AppShellNavigationTest {
 
         composeRule.onNodeWithContentDescription("Back").assertIsDisplayed()
         composeRule.onNodeWithText("Space used by files in the models folder.").assertIsDisplayed()
-        // Leave the page so the next row's precondition does not depend on this row's outcome.
-        composeRule.onNodeWithContentDescription("Back").performClick()
-        composeRule.waitForIdle()
     }
 
     @Test

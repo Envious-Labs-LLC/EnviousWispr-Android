@@ -105,7 +105,8 @@ internal object ContinuationCasing {
 
         val locale = Locale.forLanguageTag(language)
         val word = bare.lowercase(locale).replace('’', '\'')
-        if (language == "en" && (word.split(*joiners).first() == "i" || word in englishDates)) return keep(Outcome.ENGLISH, language)
+        val head = word.split(*joiners).first()
+        if (language == "en" && (head == "i" || head in englishDates)) return keep(Outcome.ENGLISH, language)
         if (word in polite[language].orEmpty()) return keep(Outcome.POLITE, language)
 
         val keepFrom = when (entry(word, resources.words(language))) {
@@ -125,7 +126,9 @@ internal object ContinuationCasing {
     private fun language(left: String, dictation: String, detector: LanguageDetector): String? {
         val sample = dictation.take(LANGUAGE_SAMPLE_CHARS)
         val together = detector.detect("${left.trimEnd()} $sample")
-            ?.takeIf { it.confidence >= LANGUAGE_FROM && it.code in LANGUAGES }?.code
+            ?.takeIf { it.confidence >= LANGUAGE_FROM }
+            ?.let { CleanupLanguagePolicy.baseCode(it.code) }
+            ?.takeIf { it in LANGUAGES }
             ?: return null
         return when (val alone = CleanupLanguagePolicy.resolve(detector.detect(sample))) {
             CleanupLanguage.Unknown -> together

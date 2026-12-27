@@ -23,7 +23,8 @@ class LipsBubbleWiringTest {
     /** The floating recorder since #360: the window, its views and its gesture rules, read as one text. */
     private val overlay = listOf("RecordingAccessibilityOverlay", "BubbleViews", "BubbleGestureController")
         .joinToString("\n") { File("src/main/java/com/envi/wispr/paste/$it.kt").readText() }
-    private val launcher = File("src/main/java/com/envi/wispr/ui/VoiceInputActivity.kt").readText()
+    private val launcher = File("src/main/java/com/envi/wispr/ui/InternalVoiceLauncherActivity.kt").readText()
+    private val assistLauncher = File("src/main/java/com/envi/wispr/ui/VoiceInputActivity.kt").readText()
     private val manifest = File("src/main/AndroidManifest.xml").readText()
     private val config = File("src/main/res/xml/accessibility_service_config.xml").readText()
 
@@ -46,7 +47,8 @@ class LipsBubbleWiringTest {
         listOf("showProcessing", "hide", "nameTarget", "attachTranscript", "showNotice").forEach {
             assertTrue("RecorderSurface.$it is not wired", recorder.contains("RecordingOverlayState.$it("))
         }
-        assertTrue(finish.indexOf("surface.hide()") > finish.indexOf("host.removeForegroundAndDismiss()"))
+        assertFalse("finishSession leaves foreground removal to onDestroy", finish.contains("removeForegroundAndDismiss"))
+        assertTrue(finish.indexOf("surface.hide()") in 0 until finish.indexOf("host.stopSelfNow()"))
         // Both cancels share one body since the live gate (a cancelled start has capture running too).
         listOf("private fun cancelRecording()", "private fun cancelStarting()").forEach { head ->
             val body = session.substringAfter(head).substringBefore("\n    private fun ")
@@ -123,12 +125,21 @@ class LipsBubbleWiringTest {
 
     @Test
     fun theLauncherKnowsStartAndForwardsTheRequest() {
+        // Internal trampoline owns EXTRA_START / EXTRA_REQUEST and is strictly non-exported (F-02).
         assertTrue(launcher.contains("const val EXTRA_START = \"start\""))
         assertTrue(launcher.contains("const val EXTRA_REQUEST = \"request\""))
-        assertTrue(launcher.contains("intent.getBooleanExtra(EXTRA_START, false) -> DictationSessionService.ACTION_START"))
-        assertTrue(launcher.contains("intent.getStringExtra(EXTRA_REQUEST)"))
-        // The default stays TOGGLE for the side button.
-        assertTrue(launcher.contains("else -> DictationSessionService.ACTION_TOGGLE"))
+        assertTrue(launcher.contains("start -> DictationSessionService.ACTION_START"))
+        assertTrue(launcher.contains("incoming.getStringExtra(EXTRA_REQUEST)"))
+        assertTrue(launcher.contains("else -> return null"))
+        assertTrue(overlay.contains("Intent(service, InternalVoiceLauncherActivity::class.java)"))
+        val internalEntry = manifest.substringAfter("android:name=\".ui.InternalVoiceLauncherActivity\"").substringBefore("/>")
+        assertTrue(internalEntry.contains("android:exported=\"false\""))
+        // The exported side-button trampoline accepts ACTION_ASSIST only and always toggles as ASSIST.
+        assertTrue(assistLauncher.contains("action == Intent.ACTION_ASSIST"))
+        assertTrue(assistLauncher.contains("DictationSessionService.ACTION_TOGGLE"))
+        assertTrue(assistLauncher.contains("TriggerSource.ASSIST"))
+        assertFalse(assistLauncher.contains("getBooleanExtra("))
+        assertFalse(assistLauncher.contains("getStringExtra("))
     }
 
     @Test
@@ -344,8 +355,15 @@ class LipsBubbleWiringTest {
         val bubble = overlay.substringAfter("private fun buildBubble()").substringBefore("private fun buildPillColumn()")
         assertTrue(bubble.contains("setOnClickListener { onBubbleClick() }"))
         assertTrue(overlay.contains("onBubbleClick = { perform(gestures.accessibilityTap()) },"))
+        assertTrue(overlay.contains("onBubbleHoldToTalk = { perform(gestures.accessibilityHoldToTalk()) },"))
+        assertTrue(overlay.contains("onBubbleHideForField = { perform(gestures.accessibilityHideForField()) },"))
         assertTrue(bubble.contains("contentDescription = RecordingAccessibilityOverlay.BUBBLE_LABEL"))
-        assertTrue(RecordingAccessibilityOverlay.BUBBLE_LABEL.contains("Double tap to dictate"))
+        assertTrue(bubble.contains("AccessibilityDelegateCompat()"))
+        assertTrue(bubble.contains("R.id.action_bubble_hold_to_talk"))
+        assertTrue(bubble.contains("R.id.action_bubble_hide_for_field"))
+        assertEquals("EnviousWispr dictation", RecordingAccessibilityOverlay.BUBBLE_LABEL)
+        assertFalse(RecordingAccessibilityOverlay.BUBBLE_LABEL.contains("Double tap"))
+        assertFalse(RecordingAccessibilityOverlay.BUBBLE_LABEL.contains("Drag to move"))
     }
 
     // ---- #171: the earbud colour ----
@@ -380,11 +398,13 @@ class LipsBubbleWiringTest {
     fun theBubbleTellsAScreenReaderAboutTheEarbudsAndTakesItBack() {
         val set = overlay.substringAfter("fun setEarbuds(earbuds: Boolean) {").substringBefore("\n    }")
         assertTrue(set.contains("bubble.contentDescription = if (earbuds) RecordingAccessibilityOverlay.BUBBLE_LABEL_EARBUDS else RecordingAccessibilityOverlay.BUBBLE_LABEL"))
-        assertTrue(RecordingAccessibilityOverlay.BUBBLE_LABEL_EARBUDS.contains("using your earbuds"))
+        assertTrue(RecordingAccessibilityOverlay.BUBBLE_LABEL_EARBUDS.contains("using earbuds"))
         assertFalse(RecordingAccessibilityOverlay.BUBBLE_LABEL.contains("earbuds"))
-        // The instructions survive in both labels.
+        // Labels stay concise; actions are announced through AccessibilityDelegateCompat instead of hardcoded gesture prose.
         for (label in listOf(RecordingAccessibilityOverlay.BUBBLE_LABEL, RecordingAccessibilityOverlay.BUBBLE_LABEL_EARBUDS)) {
-            assertTrue(label.endsWith("Double tap to dictate. Touch and hold to talk. Drag to move."))
+            assertTrue(label.startsWith("EnviousWispr dictation"))
+            assertFalse(label.contains("Double tap"))
+            assertFalse(label.contains("Drag to move"))
         }
     }
 

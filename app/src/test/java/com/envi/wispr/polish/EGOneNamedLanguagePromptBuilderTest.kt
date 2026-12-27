@@ -104,4 +104,28 @@ class EGOneNamedLanguagePromptBuilderTest {
         assertTrue("EG-1 Micro reserves 280 overhead vs S1-mini's 160", eg1Cap < s1Cap)
         assertEquals(128, EGOneNamedLanguagePromptBuilder.maxOutputTokens("hello"))
     }
+
+    @Test fun bcp47RegionAndCaseVariantsResolveNamedLanguageDirective() {
+        val cases = listOf(
+            "pt-BR" to "Portuguese",
+            "de-AT" to "German",
+            "IT-IT" to "Italian",
+            "FR" to "French",
+            "zh-Latn" to "Chinese",
+        )
+        for ((tag, name) in cases) {
+            assertEquals(
+                tag,
+                "$expectedBaseSystemPrompt The transcript is in $name; write the cleaned text in $name.",
+                EGOneNamedLanguagePromptBuilder.systemPrompt(CleanupLanguage.Known(tag)),
+            )
+        }
+        for (english in listOf("EN_GB", "en-US")) {
+            assertEquals(
+                english,
+                expectedBaseSystemPrompt,
+                EGOneNamedLanguagePromptBuilder.systemPrompt(CleanupLanguage.Known(english)),
+            )
+        }
+    }
 }

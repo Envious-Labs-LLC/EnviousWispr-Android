@@ -106,6 +106,39 @@ internal object AccessibilityInsertionRules {
          */
         fun coversDocumentEnd(documentLength: Int): Boolean =
             offset >= 0 && offset + before.length + selected.length + after.length == documentLength
+
+        /**
+         * Resolves an unknown [offset] (`-1`, Chrome / Gmail) against a full [documentText] read when
+         * the surrounding slice sits unambiguously inside it; returns `this` unchanged otherwise.
+         */
+        fun anchorTo(documentText: String?, selection: EditorSelection? = null): SurroundingWindow {
+            if (offset >= 0 || documentText == null) return this
+            val sliceLen = before.length + selected.length + after.length
+            if (sliceLen > documentText.length) return this
+            if (documentText.isEmpty() && sliceLen == 0) return copy(offset = 0)
+            val foldedDoc = foldSpaces(documentText)
+            val foldedSlice = foldSpaces(before + selected + after)
+            val fakeZeroSelection = selection != null &&
+                selection.start == 0 && selection.end == 0 && documentText.isNotEmpty()
+            if (selection != null && !fakeZeroSelection) {
+                if (selection.end - selection.start != selected.length) return this
+                val startOffset = selection.start - before.length
+                if (startOffset < 0 || startOffset + sliceLen > documentText.length) return this
+                return if (foldedDoc.substring(startOffset, startOffset + sliceLen) == foldedSlice) {
+                    copy(offset = startOffset)
+                } else this
+            }
+            if (selected.isEmpty() && after.isBlank() && before.isNotEmpty()) {
+                val startOffset = documentText.length - sliceLen
+                if (startOffset >= 0 &&
+                    foldedDoc.substring(startOffset) == foldedSlice &&
+                    foldedDoc.indexOf(foldedSlice) == startOffset
+                ) {
+                    return copy(offset = startOffset)
+                }
+            }
+            return this
+        }
     }
 
     /**

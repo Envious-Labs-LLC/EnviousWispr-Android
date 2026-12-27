@@ -33,7 +33,6 @@ class SilenceVadService : Service() {
     private var activeToken: Long = NO_TOKEN
     /** The owner's per-take UUID for the active take, request context only; empty for a legacy start. Volatile: the watchdog reads it outside the lock for its last note. */
     @Volatile private var activeTakeId: String = ""
-    private var unavailable = false
 
     /**
      * The receiver-side answer to stale callers, and the reason this class exists rather than another
@@ -69,24 +68,25 @@ class SilenceVadService : Service() {
                 DebugLogger.warn(TAG, "Rejected a start from an older take, token $captureToken")
                 return@synchronized STATUS_UNAVAILABLE
             }
-            // Bound under the lock, after the token was accepted and BEFORE the previous session is
-            // released, so a wedge inside that release is attributed to the take that asked for it
+            // Bound under the lock, after the token was accepted and BEFORE any previous session is
+            // reset or released, so a wedge inside that work is attributed to the take that asked for it
             // (code review round 1, F4). The token stays the functional arbiter; the id is context.
             activeTakeId = takeId
             guarded(STATUS_UNAVAILABLE, "start") {
-                releaseLocked()
-                unavailable = false
+                val previous = session
+                session = null
                 activeToken = captureToken
-                val opened = SileroVadSession.open(assets, pauseSeconds)
-                if (opened == null) {
-                    unavailable = true
+                val acquired = sessionCache.acquire(previous, pauseSeconds) { pause ->
+                    SileroVadSession.open(assets, pause)
+                }
+                if (acquired == null) {
                     DebugLogger.warn(TAG, "Detector unavailable for token $captureToken")
                     return@guarded STATUS_UNAVAILABLE
                 }
-                session = opened
+                session = acquired.session
                 DebugLogger.log(
                     TAG,
-                    "Detector ready (PID: ${Process.myPid()}, token: $captureToken, pause: ${pauseSeconds}s, take: $activeTakeId)",
+                    "Detector ready (PID: ${Process.myPid()}, token: $captureToken, pause: ${pauseSeconds}s, take: $activeTakeId, reused: ${acquired.reused})",
                 )
                 STATUS_READY
             }
@@ -95,38 +95,49 @@ class SilenceVadService : Service() {
         override fun processBlock(captureToken: Long, pcm16: ByteArray?): Int = synchronized(lock) {
             // A token that is not the active one belongs to a take that already ended. Its result is
             // discarded rather than applied to whatever is recording now.
-            if (captureToken != activeToken || unavailable) return@synchronized RESULT_UNAVAILABLE
+            if (captureToken != activeToken) return@synchronized RESULT_UNAVAILABLE
             // A short, oversized or missing block is a broken contract, not audio. Scoring it would be
             // scoring something the microphone never produced.
             if (pcm16 == null || pcm16.size != PCM_BYTES_PER_BLOCK) {
-                unavailable = true
+                discardSessionLocked()
                 return@synchronized RESULT_UNAVAILABLE
             }
             val detector = session ?: return@synchronized RESULT_UNAVAILABLE
             guarded(RESULT_UNAVAILABLE, "processBlock") {
-                if (detector.processBlock(pcm16)) RESULT_SILENCE else RESULT_CONTINUE
+                try {
+                    if (detector.processBlock(pcm16)) RESULT_SILENCE else RESULT_CONTINUE
+                } catch (e: Throwable) {
+                    discardSessionLocked()
+                    throw e
+                }
             }
         }
 
         override fun finish(captureToken: Long) = synchronized(lock) {
             if (captureToken != activeToken) return@synchronized
-            guarded(Unit, "finish") { releaseLocked() }
+            guarded(Unit, "finish") { parkSessionLocked() }
         }
     }
 
     override fun onBind(intent: Intent?): IBinder = binder
 
     override fun onDestroy() {
-        synchronized(lock) { releaseLocked() }
+        synchronized(lock) { parkSessionLocked() }
         watchdog.shutdownNow()
         super.onDestroy()
     }
 
-    private fun releaseLocked() {
-        session?.release()
+    private fun parkSessionLocked() {
+        val current = session
         session = null
         activeToken = NO_TOKEN
-        unavailable = false
+        if (current != null) sessionCache.park(current)
+    }
+
+    private fun discardSessionLocked() {
+        val current = session
+        session = null
+        current?.release()
     }
 
     /**
@@ -206,6 +217,12 @@ class SilenceVadService : Service() {
     companion object {
         private const val TAG = "SilenceVad"
         private const val NO_TOKEN = 0L
+
+        /** Process-wide single-slot cache in `:vad` so consecutive takes reuse one verified `OrtSession`. */
+        private val sessionCache = VadSessionCache<SileroVadSession>()
+
+        /** Release any parked idle `OrtSession` under critical memory pressure (called from `Application.onTrimMemory`). */
+        internal fun clearIdleCache() = sessionCache.clear()
 
         /** Matches the caller's eight-slot ring: 8 blocks of 256 ms is 2.048 seconds. */
         internal const val CALL_DEADLINE_MS = 2_000L

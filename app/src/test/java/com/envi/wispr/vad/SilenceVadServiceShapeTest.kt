@@ -5,7 +5,7 @@ import org.junit.Test
 import java.io.File
 
 /**
- * Shape guards on the detector service.
+ * Drift Guard: shape guards on the detector service.
  *
  * Source-level because the subject is an Android `Service` reached across a process boundary, and because
  * what matters is the ORDER of two things rather than any value either produces.

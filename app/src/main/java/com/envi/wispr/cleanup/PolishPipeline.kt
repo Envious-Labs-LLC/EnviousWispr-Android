@@ -38,7 +38,7 @@ internal object PolishPipeline {
         restoreLocalEmoji: Boolean = false,
         model: ((cleanedText: String) -> String?)? = null,
     ): PolishPipelineResult {
-        val cleanup = DeterministicCleanup.apply(rawText, options, language, trace)
+        val cleanup = DeterministicCleanup.apply(rawText, options, language, trace = trace)
         val cleaned = cleanup.text
         val languageCode = (language as? CleanupLanguage.Known)?.code
         val spokenFinal = cleanup.spokenFinalFullStop
@@ -85,7 +85,9 @@ internal object PolishPipeline {
                 languageCode = languageCode,
             )
         }
-        val candidate = runCatching { model.invoke(cleaned)?.substringAfterLast("</think>")?.trim() }.getOrNull()
+        // Each model path has already separated reasoning from the answer (PolishInputOutputGuard); a second
+        // cut here at the last `</think>` deleted the dictated words before a literal one.
+        val candidate = runCatching { model.invoke(cleaned)?.trim() }.getOrNull()
         if (candidate.isNullOrBlank()) {
             return PolishPipelineResult(
                 fallback,

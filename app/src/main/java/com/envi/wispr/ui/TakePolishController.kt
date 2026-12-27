@@ -9,6 +9,7 @@ import com.envi.wispr.cleanup.LanguageDetector
 import com.envi.wispr.cleanup.deterministicText
 import com.envi.wispr.cleanup.finalizeCasualFallback
 import com.envi.wispr.cleanup.restoreVocabularySafely
+import com.envi.wispr.polish.LocalPolishModel
 import com.envi.wispr.polish.PolishContext
 import com.envi.wispr.polish.PolishEngineLabels
 import com.envi.wispr.polish.PolishFallback
@@ -137,6 +138,8 @@ internal class TakePolishController(
     @Volatile private var lost: PolishReason? = null
     /** #621: true once connect sent the warm-up; Memory saver skips it, so the request's own turn loads the model. */
     @Volatile private var warmedAtConnect = false
+    /** Memory saver overlap: completes once the post-speech-release warm-up IPC has been dispatched to `:polish`. */
+    @Volatile private var deferredWarm: kotlinx.coroutines.CompletableDeferred<Unit>? = null
 
     /** One polish-failure defect per take, whichever failure is observed first (#234). */
     private val failureReported = AtomicBoolean(false)
@@ -200,6 +203,31 @@ internal class TakePolishController(
             }
         }
         log.log("Polish service connected")
+    }
+
+    /**
+     * Memory saver (#621): speech has already been released, so start loading on-phone polish immediately
+     * in parallel with snippet/vocabulary preparation. [prepare] awaits [deferredWarm] before issuing the
+     * polish request so the warm-up IPC is always queued ahead of the request on `:polish`'s worker.
+     */
+    fun warmAfterSpeechReleased(policy: PolishPolicy) {
+        if (lost != null || warmedAtConnect || policy !is PolishPolicy.LocalS1) return
+        val warmed = link() ?: return
+        warmedAtConnect = true
+        val dispatched = kotlinx.coroutines.CompletableDeferred<Unit>()
+        deferredWarm = dispatched
+        scope.launch(Dispatchers.IO) {
+            try {
+                if (!(isLive() && lost == null)) {
+                    log.log("Polish warm-up not sent: take $takeId is no longer live")
+                    return@launch
+                }
+                runCatching { warmed.warmUpWithPolicy(policy) }
+                    .onFailure { error -> log.warn("Polish warm-up failed for take $takeId: ${error.javaClass.simpleName}") }
+            } finally {
+                dispatched.complete(Unit)
+            }
+        }
     }
 
     /**
@@ -291,8 +319,9 @@ internal class TakePolishController(
                 return@launch
             }
             try {
-                // Memory saver (#621): speech has let go by now, so local polish loads here, queued ahead of the
-                // request on the engine's single worker. Without it the engine answers LOCAL_NOT_READY.
+                // Memory saver (#621): wait for any post-speech-release warm-up IPC to queue ahead of this request,
+                // or load synchronously if `:polish` connected only after speech released.
+                deferredWarm?.await()
                 if (!warmedAtConnect && takePreferences.policy is PolishPolicy.LocalS1) {
                     runCatching { checkNotNull(service).warmUpWithPolicy(takePreferences.policy) }
                         .onFailure { error -> log.warn("Polish load before request failed for take $takeId: ${error.javaClass.simpleName}") }
@@ -390,6 +419,10 @@ internal class TakePolishController(
                     outcome.languageCode,
                     outcome.spokenFinalFullStop,
                 )
+                val localPolicy = takePreferences.policy as? PolishPolicy.LocalS1
+                val modelDroppedPeriod = outcome.reason == PolishReason.POLISHED &&
+                    localPolicy?.model == LocalPolishModel.S1_MINI &&
+                    localPolicy.control.styling.dropsFinalPeriod
                 PreparedText.Polished(
                     ended,
                     outcome.engine,
@@ -400,7 +433,14 @@ internal class TakePolishController(
                     outcome.processing, outcome.requestId,
                     outcome.diagnostics, localWaitMs,
                     languageCode = outcome.languageCode,
-                    casual = CasualDelivery.between(restored, ended, casualMode),
+                    casual = CasualDelivery.resolve(
+                        before = restored,
+                        after = ended,
+                        casualMode = casualMode,
+                        modelAlreadyDropsFinalPeriod = modelDroppedPeriod,
+                        spokenFinalFullStop = outcome.spokenFinalFullStop,
+                        languageCode = outcome.languageCode,
+                    ),
                 )
             }
         }
@@ -463,9 +503,9 @@ internal class TakePolishController(
                     ?: checkNotNull(expansion.restore(expansion.masked))
                 val spacing = snippetWordSpacing(transcript(), languageDetector)
                 when (prepared) {
-                    is PreparedText.Polished -> if (restored != null) prepared.copy(text = value, snippetWordSpacing = spacing)
+                    is PreparedText.Polished -> if (restored != null) prepared.copy(text = value, snippetWordSpacing = spacing, casual = null)
                         else PreparedText.Fallback(value, PolishReason.OUTPUT_REJECTED, prepared.context, prepared.waitMs, spacing)
-                    is PreparedText.Fallback -> prepared.copy(text = value, snippetWordSpacing = spacing)
+                    is PreparedText.Fallback -> prepared.copy(text = value, snippetWordSpacing = spacing, casual = null)
                 }
             }
             withContext(mainDispatcher) {

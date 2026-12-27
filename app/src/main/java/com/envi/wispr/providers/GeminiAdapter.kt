@@ -104,8 +104,8 @@ internal object GeminiAdapter : ProviderAdapter {
         body = body,
         reply = reply,
         keyRejectedByBody = { errorSignal(400, it) == ProviderErrorSignal.KEY_REJECTED },
-        // A 429 whose body names a zero quota is a model this key cannot use; any other 429 is a live model.
-        rateLimitAccess = { if (it?.contains("limit: 0") == true) ModelAccess.UNAVAILABLE else ModelAccess.AVAILABLE },
+        // A 429 whose body names a zero quota is a model this key cannot use; any other 429 proves nothing about the model.
+        rateLimitAccess = { if (it?.contains("limit: 0") == true) ModelAccess.UNAVAILABLE else ModelAccess.UNVERIFIED },
         serverErrorAccess = ModelAccess.UNVERIFIED,
     )
 

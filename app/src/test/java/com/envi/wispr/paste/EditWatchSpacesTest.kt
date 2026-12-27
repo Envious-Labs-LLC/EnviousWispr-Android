@@ -7,8 +7,9 @@ import org.junit.Test
 import java.io.File
 
 /**
- * #589: Gmail stores the dictation's trailing space as U+00A0. The insertion judge folds it; the edit watch compared raw
- * text and gave up on the first edit (`before_text_mismatch beforeChars=46 knownChars=46`, S26 build 342).
+ * Product Outcome & Drift Guard (#589): Gmail stores the dictation's trailing space as U+00A0. The insertion judge folds it; the edit watch compared raw
+ * text and gave up on the first edit (`before_text_mismatch beforeChars=46 knownChars=46`, S26 build 342). Covers pure
+ * space folding and no-op detection alongside source-text checks on `DictionaryEditWatch.kt`.
  */
 class EditWatchSpacesTest {
     private val watch = File("src/main/java/com/envi/wispr/paste/DictionaryEditWatch.kt").readText()
@@ -53,12 +54,12 @@ class EditWatchSpacesTest {
     }
 
     @Test
-    fun `the no-op is dropped before the confirm guard, the busy-read cancel and the revision bump`() {
+    fun `the no-op is dropped before the confirm guard, the busy-read queue and the revision bump`() {
         val handler = watch.substringAfter("fun onTextChanged(event: AccessibilityEvent) {").substringBefore("\n    }\n")
         val noOp = handler.indexOf("if (isFoldedNoOp(event.beforeText?.toString(), event.text.singleOrNull()?.toString(), event.fromIndex, event.addedCount, event.removedCount)) {")
         assertTrue(noOp > 0)
         assertTrue(noOp < handler.indexOf("if (current.deciding) {"))
         assertTrue(noOp < handler.indexOf("++current.eventRevision"))
-        assertTrue(noOp < handler.indexOf("cancel(\"text_event_during_source_read\")"))
+        assertTrue(noOp < handler.indexOf("enqueueTextEvent("))
     }
 }

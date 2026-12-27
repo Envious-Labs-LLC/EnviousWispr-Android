@@ -4,6 +4,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+/** Product Outcome: checks the 30 s staleness boundary deciding when ready, draft, or interrupted history rows enter startup recovery. */
 class HistoryRecoveryTest {
     private val now = 120_000L
 

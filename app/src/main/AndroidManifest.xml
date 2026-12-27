@@ -30,6 +30,7 @@
     <application
         android:name=".models.ModelBootstrapApplication"
         android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@mipmap/ic_launcher"
         android:label="${applicationLabel}"
         android:roundIcon="@mipmap/ic_launcher_round"
@@ -48,7 +49,7 @@
             android:excludeFromRecents="true"
             android:supportsPictureInPicture="true"
             android:resizeableActivity="true"
-            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|density|fontScale|uiMode"
             android:theme="@style/Theme.EnviousWispr" />
 
         <!-- Main app shell -->
@@ -62,7 +63,7 @@
             </intent-filter>
         </activity>
 
-        <!-- Transparent dictation overlay Activity -->
+        <!-- Transparent dictation overlay Activity (exported strictly for ACTION_ASSIST) -->
         <activity
             android:name=".ui.VoiceInputActivity"
             android:exported="true"
@@ -77,6 +78,16 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
+
+        <!-- Non-exported internal dictation trampoline for tile, bubble fallback, and in-app triggers -->
+        <activity
+            android:name=".ui.InternalVoiceLauncherActivity"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:noHistory="true"
+            android:taskAffinity="com.envi.wispr.dictation.launcher"
+            android:theme="@style/Theme.EnviousWispr.Launcher"
+            android:excludeFromRecents="true" />
 
         <!-- Quick-add selected text from any app into Your Words (#31) -->
         <activity
@@ -97,6 +108,16 @@
              the app's screen forward. -->
         <activity
             android:name=".about.RatingLinkActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.EnviousWispr.Launcher" />
+
+        <!-- The earbud-refusal notification's tap (#656): non-exported so external intents cannot spoof telemetry,
+             opens Microphone settings and finishes. -->
+        <activity
+            android:name=".ui.EarbudGuidanceLinkActivity"
             android:exported="false"
             android:excludeFromRecents="true"
             android:noHistory="true"

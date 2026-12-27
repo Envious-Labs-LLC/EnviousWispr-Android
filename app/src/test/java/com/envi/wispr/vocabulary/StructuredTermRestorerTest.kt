@@ -4,6 +4,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+/**
+ * Product Outcome: verifies exact and fuzzy custom-term restoration, domain-suffix peeling,
+ * anti-cascade protection, heard-case fitting, and the 2,000-term compile/restore budget.
+ */
 class StructuredTermRestorerTest {
     @Test fun exactMultiWordAliasUsesPreferredSpelling() {
         val words = listOf(CustomTerm("Visual Studio Code", aliases = listOf("vs code")))
@@ -359,6 +363,16 @@ class StructuredTermRestorerTest {
         assertEquals("I met Prof. da Vinci.", restore("I met prof. Vincy.", words + CustomTerm("Prof", aliases = listOf("prof"))))
         assertEquals("Bring cups, etc. Da Vinci can help.", restore("Bring cups, etc. Vincy can help.", words))
         assertEquals("I met L. da Vinci yesterday.", restore("I met L. Vincy yesterday.", words))
+    }
+
+    @Test fun easternEuropeanCcTldsRecognizedAsDomainShapedWithoutDuplicateSuffix() {
+        val tlds = listOf("cz", "sk", "hu", "hr", "si", "bg", "ro", "ee", "lt", "lv", "ua")
+        for (tld in tlds) {
+            val term = CustomTerm("Firma.$tld", aliases = listOf("firmma"))
+            assertEquals("tld=$tld", "Firma.$tld", restore("firmma.com", listOf(term)))
+            val bare = CustomTerm("Firma", aliases = listOf("firmma"))
+            assertEquals("peel tld=$tld", "Firma.$tld", restore("firmma.$tld", listOf(bare)))
+        }
     }
 
     private fun restore(text: String, terms: List<CustomTerm>): String =

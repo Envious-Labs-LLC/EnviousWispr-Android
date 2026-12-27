@@ -108,6 +108,7 @@ internal class DictationSessionRig {
     val terms = MutableStateFlow<List<CustomTerm>>(emptyList())
     /** Anything a session coroutine threw: production has no handler, so a JVM-only throw would otherwise vanish. */
     val uncaught = CopyOnWriteArrayList<Throwable>()
+    val capturedEvents = CopyOnWriteArrayList<com.envi.wispr.telemetry.AnalyticsEvent>()
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, error -> uncaught += error })
 
     /**
@@ -153,6 +154,7 @@ internal class DictationSessionRig {
         terms = terms,
         migrateLegacyTerms = {},
         log = log,
+        totalMemoryBytes = com.envi.wispr.settings.MemorySaver.FAST_FROM_TOTAL_BYTES,
     )
 
     fun coordinator(
@@ -178,17 +180,22 @@ internal class DictationSessionRig {
         loadLearnedInventory: (suspend () -> com.envi.wispr.vocabulary.LearnedUseInventory?)? = null,
         checkLearnedUse: (suspend (com.envi.wispr.vocabulary.LearnedUse, String, Long, () -> Boolean, com.envi.wispr.dictionary.LearnedUseRoute) -> Boolean?)? = null,
         learnedUseAuthorized: (com.envi.wispr.dictionary.LearnedUseRoute) -> Boolean = { true },
+        chooseLearnedUse: (() -> com.envi.wispr.dictionary.LearnedUseRoute?)? = checkLearnedUse?.let { { com.envi.wispr.dictionary.LearnedUseRoute(com.envi.wispr.dictionary.ROUTE_S1, "rig") } },
+        prewarmLearnedUse: ((com.envi.wispr.dictionary.LearnedUseRoute) -> java.io.Closeable?)? = null,
+        recordingProtection: RecordingProtectionOwner? = null,
     ): DictationSessionCoordinator = DictationSessionCoordinator(
         host = host,
         surface = surface,
-        notices = SessionNoticePresenter(surface, insertion, host, scope, mainDispatcher, log),
+        notices = SessionNoticePresenter(surface, insertion, host, scope, mainDispatcher, log, capture = capturedEvents::add),
         insertion = insertion,
         log = log,
         preferences = preferences,
         loadLearnedInventory = loadLearnedInventory,
         checkLearnedUse = checkLearnedUse,
         learnedUseAuthorized = learnedUseAuthorized,
-        chooseLearnedUse = checkLearnedUse?.let { { com.envi.wispr.dictionary.LearnedUseRoute(com.envi.wispr.dictionary.ROUTE_S1, "rig") } },
+        chooseLearnedUse = chooseLearnedUse,
+        prewarmLearnedUse = prewarmLearnedUse,
+        recordingProtection = recordingProtection,
         historyWrites = historyWrites,
         historySaves = HistorySaveObserver(
             scope = historySaveScope,
@@ -349,7 +356,11 @@ internal class DictationSessionRig {
             return if (processing) processingForeground else initialForeground
         }
         override fun updateProcessingNotification() { events += "processing-notification" }
-        override fun updateSurfacePhase(phase: DictationSurfaceState.Phase) { events += "phase:${phase.name}" }
+        @Volatile var onPhaseUpdate: ((DictationSurfaceState.Phase) -> Unit)? = null
+        override fun updateSurfacePhase(phase: DictationSurfaceState.Phase) {
+            events += "phase:${phase.name}"
+            onPhaseUpdate?.invoke(phase)
+        }
         override fun beginRecordingFeedback(takeId: String) { events += "cue-admit" }
         @Volatile var soundReady: (() -> Unit)? = null
         override fun prepareRecordingSound(takeId: String, pairing: com.envi.wispr.audio.RecordingSoundPairing, volume: com.envi.wispr.audio.RecordingSoundVolume, onReady: () -> Unit) { events += "cue-prepare:${pairing.storageKey}:${volume.storageKey}"; soundReady = onReady }
@@ -376,6 +387,12 @@ internal class DictationSessionRig {
             check(applicationToast.await(10, TimeUnit.SECONDS)) { "the application toast never fired; events: $events" }
         }
         override fun showPolishNotice(notice: PolishFailureNotice) { events += "polish-notice" }
+        @Volatile var earbudRefusalNoticeResult = EarbudGuidanceNoticeResult.POSTED
+        override fun showEarbudRefusalNotice(notice: EarbudRefusalNotice): EarbudGuidanceNoticeResult {
+            check(onMainThread()) { "earbud refusal notice must run on main" }
+            events += "earbud-refusal-notice:${notice.cause.wire}"
+            return earbudRefusalNoticeResult
+        }
         /** When set, runs inside each clipboard copy, as a slow copy would (#378 D8). */
         @Volatile var duringCopy: (() -> Unit)? = null
         override fun copyToClipboard(text: String): Boolean {
@@ -385,7 +402,6 @@ internal class DictationSessionRig {
         }
         @Volatile var onAutoPasteRead: (() -> Unit)? = null
         override fun autoPasteAvailability(): AutoPasteAvailability = autoPaste.also { onAutoPasteRead?.invoke() }
-        override fun removeForegroundAndDismiss() { events += "foreground-removed" }
         /** #37 calls, in order, kept apart from [events] so existing event-order assertions are unchanged. */
         val speechHold = mutableListOf<String>()
         override fun speechModelTakeStarted(takeId: String) { speechHold += "started:$takeId" }
@@ -584,6 +600,8 @@ internal class DictationSessionRig {
         @Volatile var endingGate: CountDownLatch? = null
         /** When true the process is WEDGED: no event leaves it after live, whatever the owner asks. */
         @Volatile var silent = false
+        /** What `onCaptureClosed` reports right before `onEnded`. */
+        @Volatile var closeSafely = true
         @Volatile var ending = AudioCaptureService.TERMINAL_REASON_MANUAL
         @Volatile var peak: Float = 0.5f
         @Volatile var capturing = false
@@ -701,6 +719,11 @@ internal class DictationSessionRig {
             publishEnding(reason)
         }
 
+        /** Earbud facts pushed before a refused ending, FIFO on the same binder worker (#656). */
+        fun pushEarbuds(facts: com.envi.wispr.audio.EarbudFacts, takeId: String = currentTakeId) {
+            push { it.onEarbudFacts(takeId, facts) }
+        }
+
         /** A heartbeat from the capture loop, as the audio process sends one each second. */
         fun tick(elapsedMs: Long) {
             val takeId = currentTakeId
@@ -713,12 +736,26 @@ internal class DictationSessionRig {
             push { it.onSilenceStatus(takeId, status) }
         }
 
+        /** When set, `publishEnding` emits `onCaptureClosed` first, then waits here before emitting `onEnded`. */
+        @Volatile var afterClosedGate: CountDownLatch? = null
+
+        /** Emits a refused-start ending matching `AudioCaptureService.publishStartRefused` (optionally preceded by `Closed`). */
+        fun emitStartRefused(failure: Int, closed: Boolean? = null) {
+            if (!ended.compareAndSet(false, true)) return
+            val takeId = currentTakeId
+            push {
+                if (closed != null) it.onCaptureClosed(takeId, closed)
+                it.onEnded(TakeEnding(takeId, AudioCaptureService.TERMINAL_REASON_NONE, failure, null, AudioCaptureService.SILENCE_STATUS_DISABLED, 0f, ""))
+            }
+        }
+
         private fun publishEnding(reason: Int) {
             if (!ended.compareAndSet(false, true)) return
             val takeId = currentTakeId
             push {
                 endingGate?.await(10, TimeUnit.SECONDS)
-                it.onCaptureClosed(takeId, true)
+                it.onCaptureClosed(takeId, closeSafely)
+                afterClosedGate?.await(10, TimeUnit.SECONDS)
                 it.onEnded(TakeEnding(takeId, reason, startFailure, audioFile?.path, AudioCaptureService.SILENCE_STATUS_DISABLED, peak, "Phone microphone"))
             }
         }
@@ -962,27 +999,43 @@ internal class DictationSessionRig {
      * `PipelineBindings` sets it (#234).
      */
     inner class FakePipeline(
-        override val capture: CaptureLink?,
+        captureLink: CaptureLink?,
         @Volatile override var speech: SpeechLink?,
         private val polishLink: PolishLink?,
     ) : PipelineController {
+        @Volatile override var capture: CaptureLink? = captureLink
         @Volatile var bindResult = PipelineController.BindResult.BOUND
         @Volatile var connectSpeech = true
         /** False: the polish bind is refused while audio and speech bind (#234). */
         @Volatile var bindPolish = true
         /** False: polish binds but never connects, so its link stays null (#234). */
         @Volatile var connectPolish = true
+        @Volatile var lastMemorySaver: Boolean? = null
         @Volatile override var polish: PolishLink? = null
         @Volatile var listener: PipelineController.Listener? = null
+        @Volatile private var deferredSpeech: SpeechLink? = null
         val events = CopyOnWriteArrayList<String>()
         private val speechPeers = CopyOnWriteArrayList<SpeechLink>().also { peers -> speech?.let { peers += it } }
         fun finishSpeechFixture() { speechPeers.filterIsInstance<FakeSpeech>().distinct().forEach { it.finishFixture() } }
 
-        override fun bind(listener: PipelineController.Listener, engine: com.envi.wispr.asr.SpeechEngine): PipelineController.BindOutcome {
+        override fun bind(
+            listener: PipelineController.Listener,
+            engine: com.envi.wispr.asr.SpeechEngine,
+            memorySaver: Boolean,
+        ): PipelineController.BindOutcome {
             this.listener = listener
+            lastMemorySaver = memorySaver
             (speech as? FakeSpeech)?.reopenForBinding()
             speech?.let { if (!speechPeers.contains(it)) speechPeers += it }
             events += "bind"
+            if (bindResult == PipelineController.BindResult.DEFERRED) {
+                if (speech != null) {
+                    deferredSpeech = speech
+                    speech = null
+                }
+                mainExecutor.execute { run("post") { listener.onCaptureConnected() } }
+                return PipelineController.BindOutcome(PipelineController.BindResult.DEFERRED, polishBound = false)
+            }
             if (bindResult != PipelineController.BindResult.BOUND) return PipelineController.BindOutcome(bindResult, polishBound = false)
             mainExecutor.execute {
                 run("post") {
@@ -992,6 +1045,20 @@ internal class DictationSessionRig {
                 }
             }
             return PipelineController.BindOutcome(bindResult, polishBound = bindPolish)
+        }
+
+        /** Simulates deferred `:asr`/`:polish` bind completion or failure on main after a `:polish` barrier (#711). */
+        fun completeDeferredBind(speechOk: Boolean = true, polishOk: Boolean = true) = onMain {
+            if (speechOk) {
+                if (connectSpeech && speech == null) speech = deferredSpeech
+                listener?.onSpeechBindSucceeded()
+                if (connectSpeech) listener?.onSpeechConnected()
+            } else {
+                listener?.onSpeechBindFailed()
+                return@onMain
+            }
+            if (!polishOk) listener?.onPolishBindFailed()
+            else if (connectPolish) connectPolishNow()
         }
 
         /** Main thread: the link first, then the callback, as `PipelineBindings` does. */
@@ -1020,17 +1087,53 @@ internal class DictationSessionRig {
             events += "releaseSpeech"
             timeline += "releaseSpeech"
         }
+        val speechRebindCalls = java.util.concurrent.atomic.AtomicInteger(0)
+        val speechRebindEngines = CopyOnWriteArrayList<com.envi.wispr.asr.SpeechEngine>()
+        @Volatile var speechRebindResult = true
+        @Volatile var onSpeechRebind: ((com.envi.wispr.asr.SpeechEngine) -> Unit)? = null
+        override fun rebindSpeech(engine: com.envi.wispr.asr.SpeechEngine): Boolean {
+            speechRebindCalls.incrementAndGet()
+            speechRebindEngines += engine
+            events += "rebindSpeech:${engine.id}"
+            timeline += "rebindSpeech"
+            onSpeechRebind?.invoke(engine)
+            return speechRebindResult
+        }
         override fun stopAudioService() { events += "stopAudioService" }
 
         /** The platform reporting a helper's death, on main. */
         fun disconnect(which: String) = onMain {
             when (which) {
-                "capture" -> listener?.onCaptureDisconnected()
+                "capture" -> {
+                    capture = null
+                    listener?.onCaptureDisconnected()
+                }
                 "speech" -> {
                     val old = speech
                     speech = null
                     old?.close()
                     listener?.onSpeechDisconnected()
+                }
+                "polish" -> {
+                    polish = null
+                    listener?.onPolishDisconnected()
+                }
+                else -> error(which)
+            }
+        }
+
+        /** The platform reporting permanent binding loss (`onBindingDied` / `onNullBinding`), on main. */
+        fun bindingDied(which: String) = onMain {
+            when (which) {
+                "capture" -> {
+                    capture = null
+                    listener?.onCaptureDisconnected()
+                }
+                "speech" -> {
+                    val old = speech
+                    speech = null
+                    old?.close()
+                    listener?.onSpeechBindingDied()
                 }
                 "polish" -> {
                     polish = null
@@ -1126,10 +1229,11 @@ internal class DictationSessionRig {
         /** Counted down when a held publication write has been entered. */
         val finalizeEntered = CountDownLatch(1)
         override suspend fun finalize(id: Long, originalText: String, finalText: String, speechEngine: String, polishEngine: String, polishLatencyMs: Long, insertionResult: String, durationMs: Long, stateChangedAtMs: Long, polishReason: String, polishStatus: Int, polishContext: String, captureDevice: String, status: String, interrupted: Boolean, liveAfterMs: Long?, asrMs: Long?, snippetWordSpacing: Boolean?): Int {
-            holdFinalize?.let { held -> finalizeEntered.countDown(); held.await() }
-            if (failInserts || failFinalize) throw IllegalStateException("disk full")
+            val isPublication = status != TranscriptEntity.STATUS_PROCESSING
+            if (isPublication) holdFinalize?.let { held -> finalizeEntered.countDown(); held.await() }
+            if (failInserts || (isPublication && failFinalize)) throw IllegalStateException("disk full")
             val written = if (rows.computeIfPresent(id) { _, row -> row.copy(originalText = originalText, finalText = finalText, speechEngine = speechEngine, polishEngine = polishEngine, polishLatencyMs = polishLatencyMs, insertionResult = insertionResult, durationMs = durationMs, stateChangedAtMs = stateChangedAtMs, polishReason = polishReason, polishStatus = polishStatus, polishContext = polishContext, captureDevice = captureDevice, status = status, interrupted = interrupted, liveAfterMs = liveAfterMs ?: row.liveAfterMs, snippetWordSpacing = snippetWordSpacing, asrMs = asrMs ?: row.asrMs) } != null) 1 else 0
-            afterFinalize?.invoke()
+            if (isPublication) afterFinalize?.invoke()
             return written
         }
         /** When set, an insertion-outcome write throws, as a failed Room update would (#235 row 13). */
@@ -1173,6 +1277,18 @@ internal class DictationSessionRig {
             recover(cutoffMs, { it.status == TranscriptEntity.STATUS_PROCESSING }) {
                 it.copy(status = TranscriptEntity.STATUS_INTERRUPTED, insertionResult = com.envi.wispr.insertion.InsertionResults.DELIVERY_UNKNOWN, interrupted = true)
             }
+        override suspend fun promoteInterruptedRawCheckpoints(): Int = synchronized(recoveryLock) {
+            var updated = 0
+            rows.keys.forEach { id ->
+                rows.computeIfPresent(id) { _, row ->
+                    if (row.status == TranscriptEntity.STATUS_INTERRUPTED && row.finalText.isEmpty() && row.originalText.isNotEmpty()) {
+                        updated++
+                        row.copy(finalText = row.originalText)
+                    } else row
+                }
+            }
+            updated
+        }
         override suspend fun recoverStaleReadyRows(cutoffMs: Long, nowMs: Long): Int =
             recover(cutoffMs, { it.status == TranscriptEntity.STATUS_READY_FOR_INSERTION && it.insertionResult == "pending" }) {
                 it.copy(status = TranscriptEntity.STATUS_INSERTION_INTERRUPTED, insertionResult = com.envi.wispr.insertion.InsertionResults.INSERTION_INTERRUPTED, stateChangedAtMs = nowMs, interrupted = true)

@@ -1,6 +1,7 @@
 package com.envi.wispr.paste
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Test
 
 /**
@@ -24,6 +25,7 @@ class InsertionOutcomeLineTest {
                 elapsedMs = 42L,
                 overrun = false,
                 targetPackage = "com.google.android.gm",
+                includeTargetPackage = true,
             ),
         )
         assertEquals(
@@ -40,7 +42,36 @@ class InsertionOutcomeLineTest {
                 elapsedMs = 2_500L,
                 overrun = false,
                 targetPackage = null,
+                includeTargetPackage = true,
             ),
         )
+    }
+
+    @Test
+    fun redactsTargetPackageWhenExcludedForReleaseLogcat() {
+        val redacted = InsertionOutcomeLine.format(
+            api = 36,
+            route = InsertionRoute.COMMIT,
+            written = true,
+            returned = InsertionAttempt.Returned.VOID,
+            evidence = InsertionAttempt.Evidence.SURROUNDING,
+            outcome = InsertionOutcomeLine.Outcome.VERIFIED,
+            attempts = 1,
+            elapsedMs = 15L,
+            overrun = false,
+            targetPackage = "com.bank.secret",
+            includeTargetPackage = false,
+        )
+        assertEquals(
+            "insertion api=36 route=COMMIT written=true returned=VOID evidence=SURROUNDING outcome=VERIFIED " +
+                "attempts=1 ms=15 overrun=false target=redacted",
+            redacted,
+        )
+        assertFalse(redacted, redacted.contains("com.bank.secret"))
+
+        assertEquals("none", InsertionOutcomeLine.formatTarget(null, includeTargetPackage = false))
+        assertEquals("none", InsertionOutcomeLine.formatTarget("   ", includeTargetPackage = false))
+        assertEquals("redacted", InsertionOutcomeLine.formatTarget("com.bank.secret", includeTargetPackage = false))
+        assertEquals("com.bank.secret", InsertionOutcomeLine.formatTarget("com.bank.secret", includeTargetPackage = true))
     }
 }

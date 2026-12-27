@@ -1,7 +1,9 @@
 package com.envi.wispr.providers
 
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import com.envi.wispr.polish.PolishFailure
 import com.envi.wispr.ui.ModelListPresentation
 import org.junit.Assert.assertEquals
@@ -93,8 +95,23 @@ class ProviderModelDiscoveryClientTest {
 
     @Test fun keyCheckNeverRejectsOnATransportFailure() {
         // A 401 whose body stalls past the read timeout is a timeout, not a verdict on the key.
-        withServer("x".repeat(64), status = 401, chunkDelayMs = 3_000) { base ->
-            assertEquals(ProviderKeyCheck.Unverified(PolishFailure.TIMED_OUT, 401), checker(base, Provider.OPENAI, readTimeoutMs = 300).check(Provider.OPENAI, "k"))
+        val firstChunkSent = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        withServer(
+            response = "x".repeat(64),
+            status = 401,
+            afterFirstChunk = {
+                firstChunkSent.countDown()
+                release.await(30, TimeUnit.SECONDS)
+            },
+        ) { base ->
+            try {
+                assertEquals(ProviderKeyCheck.Unverified(PolishFailure.TIMED_OUT, 401), checker(base, Provider.OPENAI, readTimeoutMs = 300).check(Provider.OPENAI, "k"))
+                assertTrue("server did not send 401 first chunk before read timeout", firstChunkSent.await(5, TimeUnit.SECONDS))
+            } finally {
+                release.countDown()
+                drainWorkers(HttpProviderTransport.REQUEST_EXECUTOR)
+            }
         }
         // A server that accepts and hangs up before any status line is unreachable.
         withServer("", closeBeforeStatus = true) { base ->
@@ -150,14 +167,67 @@ class ProviderModelDiscoveryClientTest {
     }
 
     @Test fun discoveryRunsAtMostThreeProbesAtOnce() {
-        ScriptedServer(
-            { request -> if (request.path.startsWith("/models")) 200 to openAiList(*Array(9) { "gpt-m$it" }) else 200 to okBody(Provider.OPENAI) },
-            holdMs = 150,
-        ).use { server ->
-            val result = discoverer(server, Provider.OPENAI).discoverModels(Provider.OPENAI, "k")
-            assertTrue("$result", result is ProviderDiscovery.Listed)
-            assertEquals(9, (result as ProviderDiscovery.Listed).models.size)
-            assertTrue("max in flight ${server.maxInFlight.get()}", server.maxInFlight.get() in 2..3)
+        val pool = ProviderModelDiscoveryClient.PROBE_EXECUTOR as java.util.concurrent.ThreadPoolExecutor
+        val threeInFlight = CountDownLatch(3)
+        val submitted = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val probeIndex = AtomicInteger()
+        val queuedBehind = AtomicInteger(-1)
+        val caller = Thread.currentThread()
+        val listReturned = java.util.concurrent.atomic.AtomicBoolean(false)
+        val transport = object : ProviderTransport {
+            private val http = HttpProviderTransport {}
+            override fun run(plan: RequestPlan, cancellation: ProviderCancellation, overallTimeoutMs: Int, connectTimeoutMs: Int, readTimeoutMs: Int): Transport {
+                val response = http.run(plan, cancellation, overallTimeoutMs, connectTimeoutMs, readTimeoutMs)
+                if (plan.method == "GET") listReturned.set(true)
+                return response
+            }
+        }
+        ScriptedServer({ request ->
+            if (request.path.startsWith("/models")) {
+                200 to openAiList(*Array(9) { "gpt-m$it" })
+            } else {
+                val slot = probeIndex.incrementAndGet()
+                if (slot <= 3) {
+                    threeInFlight.countDown()
+                    if (slot == 1) {
+                        check(threeInFlight.await(10, TimeUnit.SECONDS)) { "fixture: three probes did not arrive concurrently" }
+                        check(submitted.await(10, TimeUnit.SECONDS)) { "fixture: discovery did not finish submitting probes" }
+                        queuedBehind.set(pool.queue.size)
+                        release.countDown()
+                    } else {
+                        check(release.await(10, TimeUnit.SECONDS)) { "fixture: held probe was never released" }
+                    }
+                }
+                200 to okBody(Provider.OPENAI)
+            }
+        }).use { server ->
+            try {
+                val result = ProviderModelDiscoveryClient(
+                    connectTimeoutMs = 2_000,
+                    readTimeoutMs = 10_000,
+                    overallTimeoutMs = 15_000,
+                    endpointOverrides = mapOf(Provider.OPENAI to server.base + "/probe"),
+                    keyCheckOverrides = mapOf(Provider.OPENAI to server.base + "/models"),
+                    logInfo = {},
+                    logWarn = {},
+                    discoveryTimeoutMs = 15_000,
+                    probeTimeoutMs = 10_000,
+                    transport = transport,
+                    nanoTime = {
+                        if (Thread.currentThread() === caller && listReturned.get()) submitted.countDown()
+                        System.nanoTime()
+                    },
+                ).discoverModels(Provider.OPENAI, "k")
+                assertTrue("$result", result is ProviderDiscovery.Listed)
+                assertEquals(9, (result as ProviderDiscovery.Listed).models.size)
+                assertEquals("exactly three probes run concurrently", 3, server.maxInFlight.get())
+                assertEquals("six probes stayed queued behind the three in-flight workers", 6, queuedBehind.get())
+            } finally {
+                release.countDown()
+                drainWorkers(pool)
+                drainWorkers(HttpProviderTransport.REQUEST_EXECUTOR)
+            }
         }
     }
 
@@ -174,7 +244,7 @@ class ProviderModelDiscoveryClientTest {
         }).use { server ->
             val result = discoverer(server, Provider.GEMINI).discoverModels(Provider.GEMINI, "AIza") as ProviderDiscovery.Listed
             assertEquals(listOf("gemini-3.6-flash", "gemini-2.5-pro"), result.models.map { it.id })
-            assertEquals(listOf(ModelAccess.AVAILABLE, ModelAccess.UNAVAILABLE), result.models.map { it.access })
+            assertEquals(listOf(ModelAccess.UNVERIFIED, ModelAccess.UNAVAILABLE), result.models.map { it.access })
             assertEquals("Gemini 3.6 Flash", result.models[0].displayName)
             val probe = server.requests.first { it.path.startsWith("/probe") }
             assertTrue(probe.body, probe.body.contains("\"maxOutputTokens\":5") && !probe.body.contains("systemInstruction"))
@@ -528,31 +598,86 @@ class ProviderModelDiscoveryClientTest {
     }
 
     @Test fun aProbeTimeoutIsUnverifiedAndTheWholeDeadlineRefusesAsTimedOut() {
+        val slowArrived = CountDownLatch(1)
+        val releaseSlow = CountDownLatch(1)
         ScriptedServer({ request ->
-            if (request.path.startsWith("/models")) 200 to openAiList("gpt-slow", "gpt-fast") else { if (probedModel(request) == "gpt-slow") Thread.sleep(1_500); 200 to okBody(Provider.OPENAI) }
+            if (request.path.startsWith("/models")) {
+                200 to openAiList("gpt-slow", "gpt-fast")
+            } else {
+                if (probedModel(request) == "gpt-slow") {
+                    slowArrived.countDown()
+                    releaseSlow.await(30, TimeUnit.SECONDS)
+                }
+                200 to okBody(Provider.OPENAI)
+            }
         }).use { server ->
-            val result = discoverer(server, Provider.OPENAI, probeTimeoutMs = 400, readTimeoutMs = 400).discoverModels(Provider.OPENAI, "k") as ProviderDiscovery.Listed
-            assertEquals(ModelAccess.AVAILABLE, result.models.first { it.id == "gpt-fast" }.access)
-            assertEquals(ModelAccess.UNVERIFIED, result.models.first { it.id == "gpt-slow" }.access)
+            try {
+                val result = discoverer(server, Provider.OPENAI, probeTimeoutMs = 400, readTimeoutMs = 400).discoverModels(Provider.OPENAI, "k") as ProviderDiscovery.Listed
+                assertTrue("gpt-slow probe never reached server", slowArrived.await(5, TimeUnit.SECONDS))
+                assertEquals(ModelAccess.AVAILABLE, result.models.first { it.id == "gpt-fast" }.access)
+                assertEquals(ModelAccess.UNVERIFIED, result.models.first { it.id == "gpt-slow" }.access)
+            } finally {
+                releaseSlow.countDown()
+                drainWorkers(ProviderModelDiscoveryClient.PROBE_EXECUTOR)
+                drainWorkers(HttpProviderTransport.REQUEST_EXECUTOR)
+            }
         }
         // The whole-operation deadline bounds every probe: the ones it cuts off are UNVERIFIED (never locked)
-        // and the list still comes back, inside the deadline plus one probe's grace.
+        // and the list still comes back well before the per-probe timeout (15 s).
+        val slowWaveArrived = CountDownLatch(1)
+        val releaseSlowWave = CountDownLatch(1)
         ScriptedServer({ request ->
-            if (request.path.startsWith("/models")) 200 to openAiList(*Array(6) { "gpt-m$it" }) else { Thread.sleep(700); 200 to okBody(Provider.OPENAI) }
+            if (request.path.startsWith("/models")) {
+                200 to openAiList(*Array(6) { "gpt-m$it" })
+            } else {
+                if (probedModel(request) in setOf("gpt-m3", "gpt-m4", "gpt-m5")) {
+                    slowWaveArrived.countDown()
+                    releaseSlowWave.await(30, TimeUnit.SECONDS)
+                }
+                200 to okBody(Provider.OPENAI)
+            }
         }).use { server ->
-            val started = System.nanoTime()
-            val result = discoverer(server, Provider.OPENAI, discoveryTimeoutMs = 900, probeTimeoutMs = 5_000, readTimeoutMs = 5_000).discoverModels(Provider.OPENAI, "k")
-            val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
-            assertTrue("$result", result is ProviderDiscovery.Listed)
-            val access = (result as ProviderDiscovery.Listed).models.map { it.access }
-            assertTrue("$access", access.count { it == ModelAccess.UNVERIFIED } >= 1 && access.none { it == ModelAccess.UNAVAILABLE })
-            assertTrue("took ${elapsedMs}ms", elapsedMs < 2_500)
+            try {
+                val worker = Executors.newSingleThreadExecutor()
+                val result = try {
+                    val future = worker.submit<ProviderDiscovery> {
+                        discoverer(server, Provider.OPENAI, discoveryTimeoutMs = 500, probeTimeoutMs = 15_000, readTimeoutMs = 15_000).discoverModels(Provider.OPENAI, "k")
+                    }
+                    try {
+                        future.get(10, TimeUnit.SECONDS)
+                    } finally {
+                        future.cancel(true)
+                    }
+                } finally {
+                    worker.shutdownNow()
+                }
+                assertTrue("slow probe wave never reached server", slowWaveArrived.await(5, TimeUnit.SECONDS))
+                assertTrue("$result", result is ProviderDiscovery.Listed)
+                val access = (result as ProviderDiscovery.Listed).models.map { it.access }
+                assertTrue("$access", access.count { it == ModelAccess.UNVERIFIED } >= 1 && access.none { it == ModelAccess.UNAVAILABLE })
+            } finally {
+                releaseSlowWave.countDown()
+                drainWorkers(ProviderModelDiscoveryClient.PROBE_EXECUTOR)
+                drainWorkers(HttpProviderTransport.REQUEST_EXECUTOR)
+            }
         }
-        // A deadline already spent before the list call refuses as timed out.
-        ScriptedServer({ _ -> 200 to openAiList("gpt-a") }, holdMs = 400).use { server ->
-            val result = discoverer(server, Provider.OPENAI, discoveryTimeoutMs = 60, probeTimeoutMs = 5_000, readTimeoutMs = 5_000).discoverModels(Provider.OPENAI, "k")
-            val verdict = (result as? ProviderDiscovery.Refused)?.verdict
-            assertTrue("$result", verdict is ProviderKeyCheck.Unverified && verdict.failure == PolishFailure.TIMED_OUT)
+        // A deadline already spent during the list call refuses as timed out.
+        val listArrived = CountDownLatch(1)
+        val releaseList = CountDownLatch(1)
+        ScriptedServer({ _ ->
+            listArrived.countDown()
+            releaseList.await(30, TimeUnit.SECONDS)
+            200 to openAiList("gpt-a")
+        }).use { server ->
+            try {
+                val result = discoverer(server, Provider.OPENAI, discoveryTimeoutMs = 200, probeTimeoutMs = 5_000, readTimeoutMs = 5_000).discoverModels(Provider.OPENAI, "k")
+                val verdict = (result as? ProviderDiscovery.Refused)?.verdict
+                assertTrue("list request never reached server", listArrived.await(5, TimeUnit.SECONDS))
+                assertTrue("$result", verdict is ProviderKeyCheck.Unverified && verdict.failure == PolishFailure.TIMED_OUT)
+            } finally {
+                releaseList.countDown()
+                drainWorkers(HttpProviderTransport.REQUEST_EXECUTOR)
+            }
         }
     }
 
@@ -616,7 +741,7 @@ class ProviderModelDiscoveryClientTest {
             assertEquals(ModelAccess.UNAVAILABLE, models["gemini-empty"])
             assertEquals(ModelAccess.UNAVAILABLE, models["gemini-blank"])
             assertEquals(ModelAccess.AVAILABLE, models["gemini-later"])
-            assertEquals(ModelAccess.UNAVAILABLE, models["gemini-notjson"])
+            assertEquals(ModelAccess.UNVERIFIED, models["gemini-notjson"])
             // Neither refused nor confirmed: the probe could not tell, and an UNVERIFIED row stays on
             // screen, so the model is still offered.
             assertEquals(ModelAccess.UNVERIFIED, models["gemini-outofbudget"])
@@ -832,22 +957,5 @@ class ProviderModelDiscoveryClientTest {
             assertEquals(ModelAccess.UNVERIFIED, models["gpt-m1"])
             assertEquals(ProviderModelDiscoveryClient.MAX_PROBES, server.requests.count { it.path.startsWith("/probe") })
         }
-    }
-}
-
-/** Harness Contract: simultaneous markers on every worker prove all earlier FIFO tasks have finished. */
-private fun drainWorkers(executor: java.util.concurrent.ExecutorService) {
-    val pool = executor as java.util.concurrent.ThreadPoolExecutor
-    val held = CountDownLatch(pool.corePoolSize)
-    val markers = List(pool.corePoolSize) {
-        pool.submit {
-            held.countDown()
-            check(held.await(10, TimeUnit.SECONDS)) { "fixture: workers did not drain: $pool" }
-        }
-    }
-    try {
-        markers.forEach { it.get(15, TimeUnit.SECONDS) }
-    } finally {
-        markers.forEach { it.cancel(true) }
     }
 }

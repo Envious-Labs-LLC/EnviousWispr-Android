@@ -1,5 +1,108 @@
 package com.envi.wispr.ui
 
+import com.envi.wispr.telemetry.AnalyticsEvent
+
+/** Where an [AccessibilityGuideActivity] session started (#642); closed tokens for PostHog. */
+internal enum class AccessibilityGuideSource(val wire: String) {
+    ONBOARDING("onboarding"),
+    PERMISSIONS("permissions"),
+    OTHER("other"),
+    ;
+
+    companion object {
+        const val EXTRA_SOURCE = "com.envi.wispr.extra.ACCESSIBILITY_GUIDE_SOURCE"
+
+        fun fromWire(raw: String?): AccessibilityGuideSource =
+            entries.firstOrNull { it.wire == raw } ?: OTHER
+    }
+}
+
+/** How far an [AccessibilityGuideActivity] session got before finishing or completing (#642). */
+internal enum class AccessibilityGuideOutcome(val wire: String) {
+    ALREADY_LIVE("already_live"),
+    DECLINED_DISCLOSURE("declined_disclosure"),
+    LEFT_BEFORE_SETTINGS("left_before_settings"),
+    SETTINGS_LAUNCH_FAILED("settings_launch_failed"),
+    RETURNED_UNGRANTED("returned_ungranted"),
+    COMPLETED_LIVE("completed_live"),
+}
+
+/** Maps a guide session's final [phase] and whether auto-paste became live ([completed]) to one closed outcome (#642). */
+internal fun accessibilityGuideOutcome(phase: GuidePhase, completed: Boolean): AccessibilityGuideOutcome = when (phase) {
+    GuidePhase.Disclosure ->
+        if (completed) AccessibilityGuideOutcome.ALREADY_LIVE
+        else AccessibilityGuideOutcome.DECLINED_DISCLOSURE
+    is GuidePhase.Ready -> if (completed) {
+        AccessibilityGuideOutcome.COMPLETED_LIVE
+    } else when (phase.history) {
+        GuideHistory.NeverOpened -> AccessibilityGuideOutcome.LEFT_BEFORE_SETTINGS
+        GuideHistory.Opened -> AccessibilityGuideOutcome.RETURNED_UNGRANTED
+    }
+    is GuidePhase.Launching -> if (completed) {
+        AccessibilityGuideOutcome.COMPLETED_LIVE
+    } else when (phase.history) {
+        GuideHistory.NeverOpened -> AccessibilityGuideOutcome.LEFT_BEFORE_SETTINGS
+        GuideHistory.Opened -> AccessibilityGuideOutcome.RETURNED_UNGRANTED
+    }
+    GuidePhase.AwaitingSettings ->
+        if (completed) AccessibilityGuideOutcome.COMPLETED_LIVE
+        else AccessibilityGuideOutcome.RETURNED_UNGRANTED
+    is GuidePhase.LaunchFailed ->
+        if (completed) AccessibilityGuideOutcome.COMPLETED_LIVE
+        else AccessibilityGuideOutcome.SETTINGS_LAUNCH_FAILED
+    GuidePhase.Complete -> AccessibilityGuideOutcome.COMPLETED_LIVE
+}
+
+/**
+ * Single-emit session reporter for `onboarding.accessibility_guide` (#642). Restoring [initiallyReported]
+ * from `savedInstanceState` guarantees configuration changes and lifecycle retries never double-emit.
+ */
+internal class AccessibilityGuideReporter(
+    private val capture: (AnalyticsEvent) -> Unit,
+    initiallyReported: Boolean = false,
+) {
+    var reported: Boolean = initiallyReported
+        private set
+
+    fun reportIfNeeded(
+        source: AccessibilityGuideSource,
+        phase: GuidePhase,
+        completed: Boolean,
+        floatingGuide: Boolean,
+        shortcutOn: Boolean?,
+    ): Boolean {
+        if (reported) return false
+        reported = true
+        capture(
+            AnalyticsEvent.OnboardingAccessibilityGuide(
+                source = source,
+                outcome = accessibilityGuideOutcome(phase, completed),
+                floatingGuide = floatingGuide,
+                shortcutOn = shortcutOn,
+            ),
+        )
+        return true
+    }
+
+    fun onActivityStoppingOrDestroying(
+        isFinishing: Boolean,
+        isChangingConfigurations: Boolean,
+        source: AccessibilityGuideSource,
+        phase: GuidePhase,
+        floatingGuide: Boolean,
+        shortcutOn: () -> Boolean?,
+    ): Boolean {
+        if (!isFinishing || isChangingConfigurations || reported) return false
+        return reportIfNeeded(
+            source = source,
+            phase = phase,
+            completed = false,
+            floatingGuide = floatingGuide,
+            shortcutOn = shortcutOn(),
+        )
+    }
+}
+
 /** Whether this guide session has handed the user to Android Settings yet; selects the button copy only. */
 internal sealed interface GuideHistory {
     data object NeverOpened : GuideHistory

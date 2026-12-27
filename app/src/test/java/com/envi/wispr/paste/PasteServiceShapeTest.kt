@@ -141,4 +141,17 @@ class PasteServiceShapeTest {
             "tracker.close()", "markStopWasClean()", "super.onDestroy()",
         )
     }
+
+    @Test
+    fun editLanguageCheckScopesMlKitDetectorPerCheckWithNoIdleField() {
+        // F-06 (`RULE: no-idle-cost`): the long-lived paste service must never hold a lazy/cached MlKitLanguageDetector.
+        assertEquals("no cached editLanguage property on the service", 0, count(service, """\beditLanguage\b"""))
+        assertEquals("no lazy MlKitLanguageDetector property", 0, count(service, """\bby\s+lazy\b[^\n]*MlKitLanguageDetector"""))
+        val learn = body(service, "private fun learnDictionaryEdit(")
+        assertEquals(
+            "learnDictionaryEdit constructs a per-check scoped detector",
+            1,
+            count(learn, """MlKitLanguageDetector\(applicationContext\)\.use\s*\{"""),
+        )
+    }
 }

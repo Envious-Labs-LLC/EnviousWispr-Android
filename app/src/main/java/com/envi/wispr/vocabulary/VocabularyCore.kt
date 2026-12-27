@@ -10,6 +10,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
+import java.util.Locale
 
 /** Local vocabulary contract. Keep this model independent of Room/UI for safe wiring. */
 internal data class CustomTerm(
@@ -106,7 +107,7 @@ internal object VocabularyTransfer {
         ) { "That vocabulary file needs a newer version of EnviousWispr." }
         val data = (if (firstLine == HEADER || firstLine == LEGACY_HEADER) lines.drop(1) else lines)
             .filter { it.isNotBlank() }
-        val current = existing.map { it.spelling.lowercase() }.toSet()
+        val current = existing.map { it.spelling.lowercase(Locale.ROOT) }.toSet()
         val seen = mutableSetOf<String>()
         val accepted = mutableListOf<CustomTerm>()
         val collisions = mutableListOf<CustomTerm>()
@@ -172,7 +173,7 @@ internal object VocabularyTransfer {
                 rejected++
                 return@forEach
             }
-            val key = term.spelling.lowercase()
+            val key = term.spelling.lowercase(Locale.ROOT)
             if (key in current || !seen.add(key)) collisions += term else accepted += term
         }
         rejected += (data.size - minOf(data.size, LIMIT))
@@ -223,7 +224,7 @@ internal object VocabularyTransfer {
         }
         val words = runCatching { root.getValue("words").jsonArray }
             .getOrElse { throw IllegalArgumentException("That custom-words backup has no valid words list.") }
-        val current = existing.associateBy { it.spelling.lowercase() }
+        val current = existing.associateBy { it.spelling.lowercase(Locale.ROOT) }
         val seen = mutableSetOf<String>()
         val accepted = mutableListOf<CustomTerm>()
         val collisions = mutableListOf<CustomTerm>()
@@ -288,7 +289,7 @@ internal object VocabularyTransfer {
                 rejected++
                 return@forEach
             }
-            val key = term.spelling.lowercase()
+            val key = term.spelling.lowercase(Locale.ROOT)
             if (!seen.add(key)) {
                 rejected++
             } else if (key in current) {
@@ -302,7 +303,7 @@ internal object VocabularyTransfer {
 
     /** Atomic at the caller boundary: returns a new list and never mutates the input list. */
     fun commit(existing: List<CustomTerm>, preview: ImportPreview): List<CustomTerm> =
-        (existing + preview.accepted).distinctBy { it.spelling.lowercase() }
+        (existing + preview.accepted).distinctBy { it.spelling.lowercase(Locale.ROOT) }
 
     /**
      * Encode a value without losing literal backslash sequences. Commas are escaped only

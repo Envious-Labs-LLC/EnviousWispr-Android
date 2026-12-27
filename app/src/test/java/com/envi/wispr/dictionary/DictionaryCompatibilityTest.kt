@@ -7,7 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * #574 Play route D5, review r1 #12: a checker file is only valid with the exact base and engine it was built for. Any
+ * Drift Guard (#574 Play route D5, review r1 #12): a checker file is only valid with the exact base and engine it was built for. Any
  * of these moving means the matching artifact must be rebuilt and its descriptor revision bumped in the same change.
  */
 class DictionaryCompatibilityTest {

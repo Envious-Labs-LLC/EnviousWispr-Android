@@ -30,8 +30,17 @@ internal object AsrBounds {
     /** The native release at teardown (#357 review round 1): a release that never returns ends the process too. */
     const val RELEASE_BOUND_MS = 10_000L
 
-    /** Scheduled containment policy for separate JOB and OWNER-CLOSE scopes, not a measured kernel bound. */
+    /**
+     * Post-release owner-close registration tail (#357, #43): bounds only unretired request registrations
+     * remaining after `free(current)` completes, never cold loads or native release.
+     */
     const val RETIREMENT_GRACE_MS = 1_000L
+
+    /**
+     * Provisional cooperative native cancellation grace, matching [DECODE_GRACE_MS] while leaving headroom
+     * inside [BASE_MS] for process replacement if a kernel hangs; never extends the original request bound.
+     */
+    const val CANCEL_GRACE_MS = 5_000L
 
     fun requestBoundMs(audioMs: Long): Long = BASE_MS + audioMs.coerceAtLeast(0L) * PER_AUDIO_SECOND_MS / 1_000L
 }

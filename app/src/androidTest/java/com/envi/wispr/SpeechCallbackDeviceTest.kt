@@ -22,7 +22,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /**
- * A speech callback through the REAL `:asr` binder reaches the owner's listener on main, after the binder call
+ * Product Outcome: a speech callback through the REAL `:asr` binder reaches the owner's listener on main, after the binder call
  * returned, never on the binder thread that received it (#253). The production proxy (`PipelineBindings
  * .speechProxy`) is bound to the real `AsrService` and asked for a file that does not exist; its typed failure
  * (`AUDIO_MISSING`) is the callback. Main is held while the request is made, so a listener that ran on the binder

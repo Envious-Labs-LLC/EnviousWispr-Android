@@ -68,17 +68,28 @@ class LiveGateWiringTest {
 
     @Test
     fun theDeadlineIsAClockOnTheRouteThreadAndResetsOnlyWhileTheSinkIsOffered() {
-        val arm = owned(route, "fun armDeadline(")
+        val arm = owned(route, "internal fun armDeadline(")
         assertTrue(arm.contains("scheduler.postDelayed(runnable, LiveGate.DEADLINE_MS)"))
         assertTrue("the second deadline is re-armed after the reset", arm.contains("scheduler.postDelayed(this, LiveGate.DEADLINE_MS)"))
+        assertTrue("waiting heartbeat runs on the route scheduler", arm.contains("scheduler.post(tick)") && arm.contains("scheduler.postDelayed(this, WAITING_TICK_MS)"))
+        assertTrue("FORCE cancels the waiting heartbeat", arm.substringAfter("LiveGate.DeadlineAction.FORCE ->").contains("stopWaitingTick()"))
+        assertTrue("announceLive cancels the waiting heartbeat", route.substringAfter("private val announceLive = Runnable").substringBefore("\n    }").contains("stopWaitingTick()"))
+        assertTrue("stopWatching cancels the waiting heartbeat", owned(route, "fun stopWatching()").contains("stopWaitingTick()"))
         assertTrue("the scheduler is the service's route thread", capture.contains("override fun postDelayed(runnable: Runnable, delayMs: Long) { routeHandler.postDelayed(runnable, delayMs) }"))
-        assertTrue("forcing asks whether the observed route may be forced", arm.contains("if (admissible())"))
+        assertTrue("forcing asks whether the observed route may be forced", arm.contains("if (admissible() && anyReadReturned && !preferredRefused)"))
         assertTrue("an earbud target routed to the phone refuses instead", arm.contains("onRefused()"))
         val start = body(capture, "private fun startRecording(")
+        assertTrue("the service wires the waiting heartbeat into takeEvents.offerTick", start.contains("onWaitingTick = { takeEvents.offerTick(takeId, 0L) }"))
         assertTrue("and the service turns the refusal into a failed start", start.substringAfter("onRefused = {").substringBefore("}").contains("lastStartFailure = START_FAILURE_EARBUDS"))
-        val reset = owned(route, "private fun reset(audioManager: AudioManager): Boolean")
-        assertTrue(reset.contains("availableCommunicationDevices.any"))
-        assertTrue(reset.contains("clearCommunicationDevice()") && reset.contains("setCommunicationDevice(sink)"))
+        val reset = owned(route, "private fun reset(")
+        assertTrue("reset delegates through resetWith using the live AudioManager list", reset.contains("resetWith(") && reset.contains("audioManager.availableCommunicationDevices"))
+        assertTrue("reset queries fresh input devices and refreshes preferred device", reset.contains("audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS)") && reset.contains("preferredInputSetter"))
+        assertTrue("reset clears and passes the matched device handle, never the stale sink", reset.contains("audioManager.clearCommunicationDevice()") && reset.contains("audioManager.setCommunicationDevice(device)") && !reset.contains("setCommunicationDevice(sink)"))
+        val resetWith = owned(route, "internal fun <T> resetWith(")
+        assertTrue("resetWith reuses InputDeviceResolver.communicationSinkFor", route.contains("InputDeviceResolver.communicationSinkFor(original, candidates)"))
+        assertTrue("resetWith splits clear and select by RESET_SETTLE_MS", resetWith.contains("scheduler.postDelayed(pending, RESET_SETTLE_MS)"))
+        assertTrue("resetWith refreshes preferred input after select", resetWith.contains("refreshPreferredInput(access)") && route.contains("access.setPreferredInput(freshInput)"))
+        assertTrue("resetWith clears before selecting the current matched handle", resetWith.indexOf("access.clear()") in 0 until resetWith.indexOf("access.select(current)"))
     }
 
     @Test
@@ -91,7 +102,7 @@ class LiveGateWiringTest {
     @Test
     fun theHoldStartsFromTheOneReleasePathAndOnlyForFinishedTakes() {
         val release = body(capture, "private fun releaseSession(")
-        assertTrue(release.contains("holding = warmHoldOwner.eligible(active.route, active.endingClaim.ending, active.keepEarbudsReady, destroyed) &&\n                warmHoldOwner.start(active.route)"))
+        assertTrue(release.contains("holding = !CaptureEnding.isCallInterrupted(active.endingClaim.reason) &&\n                warmHoldOwner.eligible(active.route, active.endingClaim.ending, active.keepEarbudsReady, destroyed) &&\n                warmHoldOwner.start(active.route)"))
         assertTrue(release.contains("closeResources(active, keepRoute = holding)"))
         assertTrue("a hold keeps the service alive", release.contains("if (!holding) stopSelf()"))
         val eligible = owned(hold, "fun eligible(")

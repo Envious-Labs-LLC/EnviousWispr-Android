@@ -54,6 +54,7 @@ import kotlinx.coroutines.launch
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -163,6 +164,7 @@ internal class DictationSessionCoordinator(
     }
 
     private enum class SessionState { IDLE, STARTING, RECORDING, PROCESSING, CANCELLING, FINISHING, ERROR }
+    private enum class CaptureCloseState { SAFE, AWAITING_REPORT, UNSAFE }
 
     private val state = AtomicReference(SessionState.IDLE)
 
@@ -175,9 +177,9 @@ internal class DictationSessionCoordinator(
     private var learnedInventory: Deferred<LearnedUseInventory?>? = null
     private var learnedWarmup: java.io.Closeable? = null
     private var learnedWarmupJob: kotlinx.coroutines.Job? = null
-    private var learnedUseRoute: LearnedUseRoute? = null
-    @Volatile private var captureClosedSafely = true
+    @Volatile private var captureCloseState = CaptureCloseState.SAFE
     private var endingFailureLine: String? = null
+    private var endingEarbudRefusal: EarbudRefusalNotice? = null
 
     /** The take's peak loudness, read ONCE at stop like the device label; null when it could not be read. */
     @Volatile private var takePeakAmplitude: Float? = null
@@ -222,6 +224,14 @@ internal class DictationSessionCoordinator(
      * from STARTING (issue #135 plan §3 "Stop and cancel").
      */
     @Volatile private var stopAfterRecording = false
+    /** True when `:asr` binding died while STARTING/RECORDING or before speech wait armed; rebound lazily for transcription (#709 AUDIO-P0-2). */
+    @Volatile private var speechNeedsRebind = false
+    /** Outer `beginSession` preparation coroutine; cancelled on cancel/destroy so an ended take never mutates state. */
+    @Volatile private var preparationLaunchJob: Job? = null
+    /** Guards `learnedWarmup` lifecycle against concurrent completion vs teardown (`coroutines-leaks P1-1`). */
+    private val warmupLock = Any()
+    private var warmupClosed = false
+    private var learnedUseRouteDeferred: Deferred<LearnedUseRoute?>? = null
     @Volatile private var recordingDurationMs = 0L
     /** The capture clock's last reading, in milliseconds: the speech bound's second source for the take's length (#356). */
     @Volatile private var lastTickMs = 0L
@@ -232,6 +242,8 @@ internal class DictationSessionCoordinator(
     @Volatile private var speechAudioPath: String? = null
     /** Set by [destroy]; the owner's surface is never touched from the application queue after it. */
     private val destroyed = AtomicBoolean(false)
+    /** Set once this one-take owner asks the Service to stop; late commands racing `onDestroy` re-issue `stopSelf()`. */
+    @Volatile private var stopRequested = false
     private var lastElapsedSecond = -1
     /**
      * The take's cancel, reserved under [publishLock] and committed when the capture process publishes
@@ -301,7 +313,7 @@ internal class DictationSessionCoordinator(
     fun handleCommand(action: String, request: BubbleRequestToken?, trigger: TriggerSource) {
         pendingTrigger = trigger
         if (request != null && !admitBubbleCommand(action, request)) {
-            stopIfIdle()
+            stopIfIdleOrStopping()
             return
         }
         when (action) {
@@ -309,23 +321,25 @@ internal class DictationSessionCoordinator(
                 SessionState.STARTING -> cancelStarting()
                 SessionState.RECORDING -> cancelRecording()
                 SessionState.PROCESSING -> cancelProcessing()
-                SessionState.IDLE, SessionState.CANCELLING, SessionState.FINISHING, SessionState.ERROR -> stopIfIdle()
+                SessionState.IDLE, SessionState.CANCELLING, SessionState.FINISHING, SessionState.ERROR -> stopIfIdleOrStopping()
             }
             DictationSessionService.ACTION_STOP -> when (state.get()) {
                 SessionState.STARTING -> cancelStarting()
                 SessionState.RECORDING -> stopAndTranscribe()
-                SessionState.IDLE, SessionState.PROCESSING, SessionState.CANCELLING, SessionState.FINISHING, SessionState.ERROR -> stopIfIdle()
+                SessionState.IDLE, SessionState.PROCESSING, SessionState.CANCELLING, SessionState.FINISHING, SessionState.ERROR -> stopIfIdleOrStopping()
             }
             DictationSessionService.ACTION_TOGGLE -> when (state.get()) {
                 SessionState.IDLE -> beginSession()
                 SessionState.STARTING -> cancelStarting()
                 SessionState.RECORDING -> stopAndTranscribe()
-                SessionState.PROCESSING, SessionState.CANCELLING, SessionState.FINISHING, SessionState.ERROR -> Unit
+                SessionState.PROCESSING, SessionState.CANCELLING -> Unit
+                SessionState.FINISHING, SessionState.ERROR -> stopIfIdleOrStopping()
             }
             DictationSessionService.ACTION_START -> if (state.get() == SessionState.IDLE) {
                 beginSession()
             } else {
                 Telemetry.capture(AnalyticsEvent.DictationRefused(AnalyticsEvent.DictationRefused.BUSY, pendingTrigger))
+                stopIfIdleOrStopping()
             }
         }
     }
@@ -420,40 +434,26 @@ internal class DictationSessionCoordinator(
         // The pre-capture chain's origin (#258): the accepted start command, right after IDLE -> STARTING.
         val acceptedAtMs = host.elapsedRealtimeMs()
         historyRecovery.recordAdmitted()
-        val takeId = UUID.randomUUID().toString().lowercase()
+        val takeId = UUID.randomUUID().toString().lowercase(Locale.ROOT)
         runCatching { onTakeAdmitted() }
         PasteAccessibilityService.noteDictionaryTake(takeId)
-        learnedInventory?.cancel()
-        val dictionaryRevision = DictionaryVocabularyRevision.readable()
-            .takeIf { loadLearnedInventory != null && dictionaryReady() }
-        learnedInventory = loadLearnedInventory?.takeIf { dictionaryRevision != null }?.let { load ->
-            scope.async {
-                try {
-                    load()?.takeIf { it.revision == dictionaryRevision }
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    null
+        synchronized(warmupLock) {
+            learnedInventory?.cancel()
+            val dictionaryRevision = DictionaryVocabularyRevision.readable()
+                .takeIf { loadLearnedInventory != null && dictionaryReady() }
+            learnedInventory = loadLearnedInventory?.takeIf { dictionaryRevision != null }?.let { load ->
+                scope.async {
+                    try {
+                        load()?.takeIf { it.revision == dictionaryRevision }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        null
+                    }
                 }
             }
         }
-        learnedWarmupJob?.cancel()
-        learnedWarmup?.close()
-        learnedWarmup = null
-        learnedUseRoute = if (learnedInventory != null) runCatching { chooseLearnedUse?.invoke() }.getOrNull() else null
-        // B6-R9: warm only once the inventory has loaded and holds a learned pair, off the recording path.
-        val inventory = learnedInventory
-        val use = learnedUseRoute
-        learnedWarmupJob = if (inventory != null && use != null && prewarmLearnedUse != null) {
-            scope.launch(mainDispatcher) {
-                val loaded = runCatching { inventory.await() }.getOrNull()
-                if (loaded != null && loaded.pairs.any { it.heard != null && it.replacement != null } &&
-                    learnedInventory === inventory && learnedUseRoute === use
-                ) {
-                    learnedWarmup = runCatching { prewarmLearnedUse.invoke(use) }.getOrNull()
-                }
-            }
-        } else null
+        resetLearnedWarmupForTake()
         runCatching { host.beginRecordingFeedback(takeId) }
         // The take's own log (#378), before any of its lines: it carries the id to the local log file and starts
         // this process's timing of the take.
@@ -535,7 +535,7 @@ internal class DictationSessionCoordinator(
         lastTickMs = 0L
         lastElapsedSecond = -1
         pendingCancel = null
-        scope.launch {
+        preparationLaunchJob = scope.launch {
             // The four steps before the bind (#281): settings, matcher, policy, admission wait. The jobs are published
             // to this owner as they launch, so a cancel of the starting take cancels them.
             val prepared = preparer.prepare(
@@ -544,12 +544,16 @@ internal class DictationSessionCoordinator(
                 admission = admission,
                 sinceAccepted = ::sinceAccepted,
                 jobs = { preparationJobs = it },
-                stillStarting = { state.get() == SessionState.STARTING },
+                stillStarting = { state.get() == SessionState.STARTING && take.takeId == takeId },
             )
             withContext(mainDispatcher) {
                 // Checked BEFORE any fallback is reported or taken (#290): a take cancelled or ended during the wait
                 // reports nothing and freezes nothing.
                 if (state.get() != SessionState.STARTING) {
+                    prepared.jobs.forEach { it.cancel() }
+                    return@withContext
+                }
+                if (destroyed.get() || take.takeId != takeId) {
                     prepared.jobs.forEach { it.cancel() }
                     return@withContext
                 }
@@ -573,6 +577,9 @@ internal class DictationSessionCoordinator(
                 sessionPreferences = preferences.freeze(prepared.start, matcher, policy)
                 outcome.memoryModeFrozen(policy, sessionPreferences.memorySaver)
                 outcome.speechEngineFrozen(sessionPreferences.speechEngine)
+                synchronized(warmupLock) { learnedInventory }?.let { inventory ->
+                    launchLearnedWarmup(takeId, inventory, memorySaver = sessionPreferences.memorySaver)
+                }
                 protection?.arm(sessionPreferences.cleanup, prepared.effectiveTerms, sessionPreferences.speechEngine.recipeId) { ref ->
                     host.postToMain {
                         if (!destroyed.get() && take.takeId == takeId && take.arbiter.isOpen &&
@@ -613,7 +620,7 @@ internal class DictationSessionCoordinator(
     }
 
     private fun bindPipelineServices() {
-        val outcome = pipeline.bind(this, sessionPreferences.speechEngine)
+        val outcome = pipeline.bind(this, sessionPreferences.speechEngine, memorySaver = sessionPreferences.memorySaver)
         when (outcome.result) {
             PipelineController.BindResult.BOUND -> {
                 // #37: only after the take's own speech bind succeeded, so the hold never creates `:asr` itself.
@@ -625,6 +632,7 @@ internal class DictationSessionCoordinator(
                     polish?.bindRefused()
                 }
             }
+            PipelineController.BindResult.DEFERRED -> Unit
             PipelineController.BindResult.AUDIO_BIND_FAILED -> {
                 pipeline.stopAudioService()
                 showError(TerminalReason.AUDIO_BIND_FAILED)
@@ -659,11 +667,20 @@ internal class DictationSessionCoordinator(
 
     override fun onCaptureDisconnected() {
         log.warn("Audio capture disconnected")
-        // STARTING too: since the live gate, capture runs while the lips spin, and a waiter whose
-        // binder vanished returns without ending the take (Codex review 2, 2026-09-18).
+        // STARTING/RECORDING: capture died before stopping. PROCESSING before Ended or CANCELLING
+        // with a pending cancel: `:audio` is gone and will never emit `onEnded`, so settle now
+        // instead of waiting for the silence bound. Once `Ended` arrived, ASR/polish continue.
         val seen = state.get()
         if (seen == SessionState.RECORDING || seen == SessionState.STARTING) {
             handleServiceFailure(TerminalReason.AUDIO_PROCESS_DIED)
+            return
+        }
+        when (seen) {
+            SessionState.PROCESSING -> failPendingProcessingClose()
+            SessionState.CANCELLING -> failPendingCancelClose()
+            SessionState.STARTING, SessionState.RECORDING,
+            SessionState.IDLE, SessionState.FINISHING, SessionState.ERROR,
+            -> Unit
         }
     }
 
@@ -672,9 +689,59 @@ internal class DictationSessionCoordinator(
         sendSpeechRequest?.invoke()
     }
 
+    override fun onSpeechBindSucceeded() {
+        val seen = state.get()
+        if (destroyed.get() || take.arbiter.committed != null) return
+        if (seen == SessionState.STARTING || seen == SessionState.RECORDING || seen == SessionState.PROCESSING) {
+            host.speechModelTakeStarted(take.takeId)
+        }
+    }
+
+    override fun onSpeechBindFailed() {
+        if (destroyed.get() || take.arbiter.committed != null) return
+        when (state.get()) {
+            SessionState.STARTING, SessionState.RECORDING -> handleServiceFailure(TerminalReason.ASR_BIND_FAILED)
+            SessionState.PROCESSING -> {
+                closeSpeechWait()
+                if (take.arbiter.commitNow(TerminalReason.ASR_BIND_FAILED)) {
+                    take.history.markStatus(TranscriptEntity.STATUS_ASR_ERROR, insertionResult = "asr_error")
+                    endAsFailure(TerminalReason.ASR_BIND_FAILED)
+                }
+            }
+            SessionState.CANCELLING, SessionState.FINISHING, SessionState.ERROR, SessionState.IDLE -> Unit
+        }
+    }
+
     override fun onSpeechDisconnected() {
         log.warn("Speech service disconnected")
         onSpeechLost()
+    }
+
+    override fun onSpeechBindingDied() {
+        log.warn("Speech service binding died permanently")
+        when (state.get()) {
+            SessionState.STARTING, SessionState.RECORDING -> {
+                // Never abort live capture or delete encrypted recovery audio when idle :asr dies (#709 AUDIO-P0-2).
+                speechNeedsRebind = true
+                take.log.warn("Speech binding died while ${state.get()}; deferring rebind until stop")
+            }
+            SessionState.PROCESSING -> when (speechWait.bindingDied()) {
+                SpeechWait.Loss.WAITING -> {
+                    // Died during STOP_GRACE_MS before wait.arm(); continueAfterEnding will rebind.
+                    speechNeedsRebind = true
+                    take.log.warn("Speech binding died before request armed; will rebind for transcription")
+                }
+                SpeechWait.Loss.RETRYING -> {
+                    take.log.warn("Speech binding died during Attempt 1; rebinding speech service once")
+                    if (!pipeline.rebindSpeech(sessionPreferences.speechEngine)) {
+                        if (speechWait.rebindFailed() == SpeechWait.Loss.EXHAUSTED) failSpeechExhausted()
+                    }
+                }
+                SpeechWait.Loss.EXHAUSTED -> failSpeechExhausted()
+                SpeechWait.Loss.FINISHED -> log.log("Speech service binding died after transcript received; polish continues")
+            }
+            SessionState.IDLE, SessionState.CANCELLING, SessionState.FINISHING, SessionState.ERROR -> Unit
+        }
     }
 
     private fun onSpeechLost(attempt: SpeechWait.Attempt? = null) {
@@ -682,13 +749,7 @@ internal class DictationSessionCoordinator(
         when (speechWait.disconnected(attempt)) {
             SpeechWait.Loss.WAITING -> Unit
             SpeechWait.Loss.RETRYING -> log.log("Speech request interrupted; waiting for one reconnect attempt")
-            SpeechWait.Loss.EXHAUSTED -> {
-                capturedAudio.delete(speechAudioPath)
-                if (take.arbiter.commitNow(TerminalReason.ASR_PROCESS_DIED)) {
-                    take.history.markStatus(TranscriptEntity.STATUS_ASR_ERROR, insertionResult = "asr_error")
-                    endAsFailure(TerminalReason.ASR_PROCESS_DIED)
-                }
-            }
+            SpeechWait.Loss.EXHAUSTED -> failSpeechExhausted()
             SpeechWait.Loss.FINISHED -> {
                 if (attempt != null) {
                     log.log("Late speech Binder loss ignored")
@@ -701,9 +762,25 @@ internal class DictationSessionCoordinator(
         }
     }
 
+    private fun failSpeechExhausted() {
+        capturedAudio.delete(speechAudioPath)
+        if (take.arbiter.commitNow(TerminalReason.ASR_PROCESS_DIED)) {
+            take.history.markStatus(TranscriptEntity.STATUS_ASR_ERROR, insertionResult = "asr_error")
+            endAsFailure(TerminalReason.ASR_PROCESS_DIED)
+        }
+    }
+
     override fun onPolishConnected() {
         // Memory saver (#621, #639): local polish loads when its turn comes, never at connect beside the speech model.
         polish?.connected(sessionPreferences.policy, warm = !sessionPreferences.deferLocalPolish)
+    }
+
+    override fun onPolishBindFailed() {
+        val seen = state.get()
+        if (seen != SessionState.STARTING && seen != SessionState.RECORDING && seen != SessionState.PROCESSING) return
+        if (destroyed.get() || take.arbiter.committed != null) return
+        take.log.warn("Polish service did not bind; this take publishes the deterministic text")
+        polish?.bindRefused()
     }
 
     /**
@@ -730,9 +807,9 @@ internal class DictationSessionCoordinator(
             // timer, nothing written. The frozen snapshot, never the live source: a settings emission after
             // the take's answer belongs to the next take (#193).
             val preferences = sessionPreferences
-            captureClosedSafely = false
+            captureCloseState = CaptureCloseState.AWAITING_REPORT
             captureStarted = capture.start(preferences)
-            if (!captureStarted) captureClosedSafely = true
+            if (!captureStarted) captureCloseState = CaptureCloseState.SAFE
         } catch (error: Exception) {
             if (captureStarted) {
                 capture.stop("stop after a failed start")
@@ -754,7 +831,7 @@ internal class DictationSessionCoordinator(
             is CaptureEvent.Tick -> onTakeTick(event.elapsedMs)
             is CaptureEvent.SilenceStatus -> publishSilenceNoticeIfNeeded(event.status)
             is CaptureEvent.Closed -> {
-                captureClosedSafely = event.resourcesClosed
+                captureCloseState = if (event.resourcesClosed) CaptureCloseState.SAFE else CaptureCloseState.UNSAFE
                 take.log.log("Sound capture closure confirmed=${event.resourcesClosed}")
                 soundCue.captureClosed(event.resourcesClosed)
             }
@@ -779,19 +856,26 @@ internal class DictationSessionCoordinator(
         when (state.get()) {
             SessionState.STARTING -> failWhileStarting(TerminalReason.AUDIO_PROCESS_UNRESPONSIVE)
             SessionState.RECORDING -> handleServiceFailure(TerminalReason.AUDIO_PROCESS_UNRESPONSIVE)
-            SessionState.PROCESSING -> if (!capture.endingArrived) {
-                take.history.discard()
-                showError(TerminalReason.CAPTURE_CLOSE_UNSAFE)
-            }
-            SessionState.CANCELLING -> pendingCancel?.let { cancel ->
-                pendingCancel = null
-                if (take.arbiter.commit(cancel, TerminalReason.CAPTURE_CLOSE_UNSAFE_ON_CANCEL)) {
-                    pipeline.stopAudioService()
-                    take.history.discard()
-                    endAsFailure(TerminalReason.CAPTURE_CLOSE_UNSAFE_ON_CANCEL)
-                }
-            }
+            SessionState.PROCESSING -> failPendingProcessingClose()
+            SessionState.CANCELLING -> failPendingCancelClose()
             SessionState.IDLE, SessionState.FINISHING, SessionState.ERROR -> Unit
+        }
+    }
+
+    private fun failPendingProcessingClose() {
+        if (!capture.endingArrived) {
+            take.history.discard()
+            showError(TerminalReason.CAPTURE_CLOSE_UNSAFE)
+        }
+    }
+
+    private fun failPendingCancelClose() {
+        pendingCancel?.let { cancel ->
+            pendingCancel = null
+            if (take.arbiter.commit(cancel, TerminalReason.CAPTURE_CLOSE_UNSAFE_ON_CANCEL)) {
+                take.history.discard()
+                endAsFailure(TerminalReason.CAPTURE_CLOSE_UNSAFE_ON_CANCEL)
+            }
         }
     }
 
@@ -886,13 +970,16 @@ internal class DictationSessionCoordinator(
             SessionState.PROCESSING -> continueAfterEnding(ending)
             SessionState.CANCELLING -> pendingCancel?.let { cancel ->
                 pendingCancel = null
-                val cancelled = pendingCancelReason
-                scope.launch {
-                    if (!take.arbiter.commit(cancel, cancelled)) return@launch
-                    take.history.discard()
-                    capturedAudio.delete(ending.audioFilePath)
+                // A refused start (`publishStartRefused`) sends no-file `TERMINAL_REASON_NONE` without a prior
+                // `Closed` event because no capture loop started; an explicit `Closed(false)` stays UNSAFE.
+                if (captureCloseState == CaptureCloseState.AWAITING_REPORT &&
+                    ending.terminalReason == AudioCaptureService.TERMINAL_REASON_NONE &&
+                    ending.audioFilePath == null
+                ) {
+                    captureCloseState = CaptureCloseState.SAFE
+                }
+                commitCancelledTake(cancel, pendingCancelReason, ending.audioFilePath) {
                     capture.finishTakeOrStop()
-                    finishSession()
                 }
             }
             SessionState.IDLE, SessionState.FINISHING, SessionState.ERROR -> Unit
@@ -1003,100 +1090,125 @@ internal class DictationSessionCoordinator(
                     failFromWorker(TerminalReason.AUDIO_FILE_MISSING)
                     return@launch
                 }
-                // Armed BEFORE the request (#356), so no answer can arrive ahead of it. The length is the larger of
-                // the file's and the capture clock's, so a failed file read never shrinks a long take's bound.
-                // A take that ended before this point (a cancel or a destroy) closed the wait already:
-                // the arm is refused and the request is never sent (#356 review round 1).
+                // Armed on main alongside any lazy speech rebind so `onSpeechBindingDied` (also on main) cannot
+                // interleave between clearing `speechNeedsRebind` and `wait.arm` (#709 AUDIO-P0-2).
                 val wait = speechWait
-                speechAudioPath = audioFilePath
-                if (!wait.arm(maxOf(recordingDurationMs, lastTickMs)) { onSpeechUnresponsive(current, audioFilePath) }) {
-                    capturedAudio.delete(audioFilePath)
-                    current.log.log("The take ended before its speech request; not sent")
-                    return@launch
-                }
-                requested = true
-                val asrRequestedAtMs = host.elapsedRealtimeMs()
-                current.log.mark("asr_request")
-                sendSpeechRequest = {
-                    scope.launch request@{
-                        // Read the volatile proxy under the same claim lock that disconnect closes.
-                        // A worker cannot admit an old snapshot after the platform already cleared it.
-                        val attempt = wait.claimAttempt { pipeline.speech } ?: return@request
-                        val speechService = attempt.peer
-                        try {
-                            val submission = speechService.prepareFileForTake(audioFilePath, takeId, sessionPreferences.speechEngine, object : SpeechListener {
-                                /** The named-engine request never answers this; kept for the interface, and it names no engine. */
-                                override fun onResult(text: String?) = onEngineResult(text, SpeechRunFacts.NONE)
+                val asrRequestedAtMs = withContext(mainDispatcher) {
+                    if (destroyed.get() || state.get() != SessionState.PROCESSING) {
+                        capturedAudio.delete(audioFilePath)
+                        current.log.log("The take ended before its speech request; not sent")
+                        return@withContext null
+                    }
+                    if (speechNeedsRebind) {
+                        speechNeedsRebind = false
+                        if (!pipeline.rebindSpeech(sessionPreferences.speechEngine)) {
+                            wait.rebindFailed()
+                            capturedAudio.delete(audioFilePath)
+                            failFromWorker(TerminalReason.ASR_PROCESS_DIED)
+                            return@withContext null
+                        }
+                    }
+                    speechAudioPath = audioFilePath
+                    if (!wait.arm(maxOf(recordingDurationMs, lastTickMs)) { onSpeechUnresponsive(current, audioFilePath) }) {
+                        capturedAudio.delete(audioFilePath)
+                        if (wait.isBindingDead) {
+                            failFromWorker(TerminalReason.ASR_PROCESS_DIED)
+                        } else {
+                            current.log.log("The take ended before its speech request; not sent")
+                        }
+                        return@withContext null
+                    }
+                    requested = true
+                    val startedAtMs = host.elapsedRealtimeMs()
+                    current.log.mark("asr_request")
+                    sendSpeechRequest = {
+                        scope.launch request@{
+                            // Read the volatile proxy under the same claim lock that disconnect closes.
+                            // A worker cannot admit an old snapshot after the platform already cleared it.
+                            val attempt = wait.claimAttempt { pipeline.speech } ?: return@request
+                            val speechService = attempt.peer
+                            try {
+                                val submission = speechService.prepareFileForTake(audioFilePath, takeId, sessionPreferences.speechEngine, object : SpeechListener {
+                                    /** The named-engine request never answers this; kept for the interface, and it names no engine. */
+                                    override fun onResult(text: String?) = onEngineResult(text, SpeechRunFacts.NONE)
 
-                                override fun onEngineResult(text: String?, facts: SpeechRunFacts) {
-                                    // An answer after the bound, a cancel or a destroy touches nothing (#356): not the file,
-                                    // which whatever closed the wait already deleted, and not the take's facts.
-                                    if (!wait.answer(attempt)) return lateSpeechAnswer()
-                                    // Posted to main by the speech proxy (#253); the file delete runs on its own worker.
-                                    capturedAudio.delete(audioFilePath)
-                                    outcome.speechRan(facts)
-                                    outcome.asrResult(host.elapsedRealtimeMs() - asrRequestedAtMs, text?.length ?: 0)
-                                    current.log.log("Transcription result received (chars=${text?.length ?: 0})")
-                                    current.log.words("raw_arrived") { text.orEmpty() }
-                                    current.log.mark("result_received")
-                                    outcome.asrDone()
-                                    // #37: an accepted transcript with words starts the "Unload model after" countdown.
-                                    if (!text.isNullOrBlank()) host.speechModelUsed(current.takeId)
-                                    // Memory saver (#621, #639): one heavy model at a time. Speech lets go before local
-                                    // polish loads; off keeps both. The take's frozen answer, as at connect.
-                                    if (!text.isNullOrBlank() && sessionPreferences.deferLocalPolish) {
-                                        host.speechModelReleaseForLocalPolish(current.takeId)
-                                        pipeline.releaseSpeech()
+                                    override fun onEngineResult(text: String?, facts: SpeechRunFacts) {
+                                        // An answer after the bound, a cancel or a destroy touches nothing (#356): not the file,
+                                        // which whatever closed the wait already deleted, and not the take's facts.
+                                        if (!wait.answer(attempt)) return lateSpeechAnswer()
+                                        // Posted to main by the speech proxy (#253); the file delete runs on its own worker.
+                                        capturedAudio.delete(audioFilePath)
+                                        outcome.speechRan(facts)
+                                        maybeNotifySpeechFallback(facts)
+                                        outcome.asrResult(host.elapsedRealtimeMs() - startedAtMs, text?.length ?: 0)
+                                        current.log.log("Transcription result received (chars=${text?.length ?: 0})")
+                                        current.log.words("raw_arrived") { text.orEmpty() }
+                                        current.log.mark("result_received")
+                                        outcome.asrDone()
+                                        // #37: an accepted transcript with words starts the "Unload model after" countdown.
+                                        if (!text.isNullOrBlank()) host.speechModelUsed(current.takeId)
+                                        // Memory saver (#621, #639): one heavy model at a time. Speech lets go before local
+                                        // polish loads; off keeps both. The take's frozen answer, as at connect.
+                                        if (!text.isNullOrBlank() && sessionPreferences.deferLocalPolish) {
+                                            host.speechModelReleaseForLocalPolish(current.takeId)
+                                            pipeline.releaseSpeech()
+                                            polish?.warmAfterSpeechReleased(sessionPreferences.policy)
+                                        }
+                                        polishAndPublish(text.orEmpty())
                                     }
-                                    polishAndPublish(text.orEmpty())
-                                }
 
-                                /** The versioned request never answers this; a legacy sentence here is a service defect. */
-                                override fun onError(message: String?) {
-                                    if (!wait.answer(attempt)) return lateSpeechAnswer()
+                                    /** The versioned request never answers this; a legacy sentence here is a service defect. */
+                                    override fun onError(message: String?) {
+                                        if (!wait.answer(attempt)) return lateSpeechAnswer()
+                                        capturedAudio.delete(audioFilePath)
+                                        current.log.error("Legacy onError on a versioned request")
+                                        // The fact is written before the claim so the ending's row carries it; a claim
+                                        // that loses leaves an unread fact, never a rewritten row (G1 D2).
+                                        outcome.asrFailed(AsrFailureReason.UNKNOWN) { host.elapsedRealtimeMs() - startedAtMs }
+                                        if (!current.arbiter.commitNow(TerminalReason.ASR_FAILED)) return
+                                        current.history.markStatus(TranscriptEntity.STATUS_ASR_ERROR, insertionResult = "asr_error")
+                                        endAsFailure(TerminalReason.ASR_FAILED)
+                                    }
+
+                                    override fun onFailure(reason: Int, detail: String?) = onEngineFailure(reason, detail, SpeechRunFacts.NONE)
+
+                                    override fun onEngineFailure(reason: Int, detail: String?, facts: SpeechRunFacts) {
+                                        if (!wait.answer(attempt)) return lateSpeechAnswer()
+                                        capturedAudio.delete(audioFilePath)
+                                        outcome.speechRan(facts)
+                                        val failure = AsrFailureReason.fromCode(reason)
+                                        outcome.asrFailed(failure) { host.elapsedRealtimeMs() - startedAtMs }
+                                        // Claim FIRST: a cancel that already owns the take must not see its History row
+                                        // rewritten or a failure toast over its acknowledgement (G1 D2).
+                                        if (!current.arbiter.commitNow(TerminalReason.ASR_FAILED)) return
+                                        current.history.markStatus(TranscriptEntity.STATUS_ASR_ERROR, insertionResult = "asr_error")
+                                        // The detail is local diagnostics and stops here: never a toast, never the wire.
+                                        current.log.error("ASR failed: ${failure.name} (code $reason) ${detail.orEmpty()}")
+                                        endAsFailure(TerminalReason.ASR_FAILED)
+                                    }
+                                })
+                                if (wait.attach(attempt, submission)) submission.submit()
+                            } catch (error: Exception) {
+                                if (error is android.os.DeadObjectException) {
+                                    host.postToMain { onSpeechLost(attempt) }
+                                } else if (wait.answer(attempt)) {
                                     capturedAudio.delete(audioFilePath)
-                                    current.log.error("Legacy onError on a versioned request")
-                                    // The fact is written before the claim so the ending's row carries it; a claim
-                                    // that loses leaves an unread fact, never a rewritten row (G1 D2).
-                                    outcome.asrFailed(AsrFailureReason.UNKNOWN) { host.elapsedRealtimeMs() - asrRequestedAtMs }
-                                    if (!current.arbiter.commitNow(TerminalReason.ASR_FAILED)) return
-                                    current.history.markStatus(TranscriptEntity.STATUS_ASR_ERROR, insertionResult = "asr_error")
-                                    endAsFailure(TerminalReason.ASR_FAILED)
+                                    current.log.error("Transcription failed", error)
+                                    failFromWorker(TerminalReason.ASR_CALLBACK_EXCEPTION)
+                                } else {
+                                    current.log.warn("Speech request threw after the take ended: ${error.javaClass.simpleName}")
                                 }
-
-                                override fun onFailure(reason: Int, detail: String?) = onEngineFailure(reason, detail, SpeechRunFacts.NONE)
-
-                                override fun onEngineFailure(reason: Int, detail: String?, facts: SpeechRunFacts) {
-                                    if (!wait.answer(attempt)) return lateSpeechAnswer()
-                                    capturedAudio.delete(audioFilePath)
-                                    outcome.speechRan(facts)
-                                    val failure = AsrFailureReason.fromCode(reason)
-                                    outcome.asrFailed(failure) { host.elapsedRealtimeMs() - asrRequestedAtMs }
-                                    // Claim FIRST: a cancel that already owns the take must not see its History row
-                                    // rewritten or a failure toast over its acknowledgement (G1 D2).
-                                    if (!current.arbiter.commitNow(TerminalReason.ASR_FAILED)) return
-                                    current.history.markStatus(TranscriptEntity.STATUS_ASR_ERROR, insertionResult = "asr_error")
-                                    // The detail is local diagnostics and stops here: never a toast, never the wire.
-                                    current.log.error("ASR failed: ${failure.name} (code $reason) ${detail.orEmpty()}")
-                                    endAsFailure(TerminalReason.ASR_FAILED)
-                                }
-                            })
-                            if (wait.attach(attempt, submission)) submission.submit()
-                        } catch (error: Exception) {
-                            if (error is android.os.DeadObjectException) {
-                                host.postToMain { onSpeechLost(attempt) }
-                            } else if (wait.answer(attempt)) {
-                                capturedAudio.delete(audioFilePath)
-                                current.log.error("Transcription failed", error)
-                                failFromWorker(TerminalReason.ASR_CALLBACK_EXCEPTION)
-                            } else {
-                                current.log.warn("Speech request threw after the take ended: ${error.javaClass.simpleName}")
                             }
                         }
                     }
+                    if (pipeline.speech == null) current.log.log("Waiting for speech service connection")
+                    sendSpeechRequest?.invoke()
+                    startedAtMs
                 }
-                if (pipeline.speech == null) current.log.log("Waiting for speech service connection")
-                sendSpeechRequest?.invoke()
+                if (asrRequestedAtMs == null) return@launch
+            } catch (cancelled: CancellationException) {
+                if (!requested) capturedAudio.delete(ending.audioFilePath)
+                throw cancelled
             } catch (error: Exception) {
                 // A request that threw after its bound, a cancel or a destroy already ended the take: the side that
                 // closed the wait owns the file and the row (#356 review round 1).
@@ -1110,6 +1222,15 @@ internal class DictationSessionCoordinator(
                 failFromWorker(TerminalReason.ASR_CALLBACK_EXCEPTION)
             }
         }
+    }
+
+    private fun maybeNotifySpeechFallback(facts: SpeechRunFacts) {
+        if (facts.fallback == null) return
+        val ran = SpeechEngine.ofModel(facts.modelId) ?: return
+        val requested = sessionPreferences.speechEngine
+        if (ran == requested) return
+        val line = "Used ${ran.historyName} because ${requested.historyName} wasn't ready."
+        notices.saySpeechFallback(line) { !destroyed.get() }
     }
 
     private fun polishAndPublish(rawText: String) {
@@ -1126,6 +1247,16 @@ internal class DictationSessionCoordinator(
             finishSession()
             return
         }
+        val current = take
+        val speechEngineName = (SpeechEngine.ofModel(current.facts.speechRun?.modelId) ?: sessionPreferences.speechEngine).historyName
+        checkpointRawTranscript(
+            writes = historyWrites,
+            history = current.history,
+            rawText = rawText,
+            speechEngine = speechEngineName,
+            durationMs = recordingDurationMs,
+            captureDevice = captureDeviceLabel,
+        )
         checkNotNull(polish).prepare(rawText, sessionPreferences)
     }
 
@@ -1133,14 +1264,13 @@ internal class DictationSessionCoordinator(
 
     /** The optional check gets one chance above the existing publication reservation. */
     private fun publishPrepared(prepared: PreparedText) {
-        val inventory = learnedInventory
+        val (inventory, routeDeferred) = synchronized(warmupLock) { learnedInventory to learnedUseRouteDeferred }
         val check = checkLearnedUse
-        val route = learnedUseRoute
         // D11: later use runs only on confident English; the fallback carries no resolved language, so it abstains.
-        val english = prepared.languageCode?.substringBefore('-')?.lowercase() == "en"
+        val english = prepared.languageCode?.substringBefore('-')?.lowercase(Locale.ROOT) == "en"
         // A take where a snippet fired carries snippet text the user never dictated: no learned use on it.
         val snippetFired = prepared.snippetWordSpacing != null
-        if (inventory == null || !inventory.isCompleted || check == null || route == null || !english || snippetFired) {
+        if (inventory == null || !inventory.isCompleted || check == null || routeDeferred == null || !english || snippetFired) {
             publishPreparedText(prepared)
             return
         }
@@ -1153,6 +1283,7 @@ internal class DictationSessionCoordinator(
         scope.launch(mainDispatcher, start = CoroutineStart.UNDISPATCHED) {
             val decision = scope.async {
                 try {
+                    val route = routeDeferred.await() ?: return@async null
                     val proposal = inventory.takeUnless { it.isCancelled }?.await()?.propose(prepared.text)
                         ?: return@async null
                     val canSend = {
@@ -1160,7 +1291,7 @@ internal class DictationSessionCoordinator(
                             DictionaryVocabularyRevision.readable() == proposal.revision &&
                             host.autoPasteAvailability() == AutoPasteAvailability.LIVE && host.elapsedRealtimeMs() < deadline
                     }
-                    proposal.takeIf { canSend() && check(it, prepared.text, deadline, canSend, route) == true }
+                    proposal.takeIf { canSend() && check(it, prepared.text, deadline, canSend, route) == true }?.let { it to route }
                 } catch (cancelled: CancellationException) {
                     // Only this coroutine's own cancellation propagates; a checker-side one is an abstention.
                     if (!isActive) throw cancelled
@@ -1179,7 +1310,7 @@ internal class DictationSessionCoordinator(
                 decision.cancel()
             }
             if (!destroyed.get() && current === take && current.arbiter.isOpen) {
-                publishPreparedText(prepared, approved?.let { ApprovedLearnedUse(it, deadline, route) })
+                publishPreparedText(prepared, approved?.let { (use, route) -> ApprovedLearnedUse(use, deadline, route) })
             }
         }
     }
@@ -1342,16 +1473,10 @@ internal class DictationSessionCoordinator(
         soundCue.ending()
         surface.showProcessing()
         insertion.releasePinnedTarget()
-        if (take.protection?.potentiallyProtected != true) host.updateSurfacePhase(DictationSurfaceState.Phase.IDLE)
-        if (take.protection?.potentiallyProtected != true) recordingVibrate(HapticCue.SESSION_CANCELED)
         // A cancel before the capture process was even bound has nothing to stop: the quiet finish the
         // old cancelStarting always took. Committed BEFORE the draft goes (G2 D2).
         if (!capture.isBound) {
-            scope.launch {
-                if (!take.arbiter.commit(cancel, cancelled)) return@launch
-                take.history.discard()
-                finishSession()
-            }
+            commitCancelledTake(cancel, cancelled, audioFilePath = null)
             return
         }
         // Otherwise the capture process is told to stop and the cancel is committed when it publishes the
@@ -1359,11 +1484,8 @@ internal class DictationSessionCoordinator(
         // silence bound as CAPTURE_CLOSE_UNSAFE_ON_CANCEL, a failure and not a cancel, as before.
         if (capture.endingArrived) {
             // The ending already arrived (a take that ended on its own as the cancel landed): commit now.
-            scope.launch {
-                if (!take.arbiter.commit(cancel, cancelled)) return@launch
-                take.history.discard()
+            commitCancelledTake(cancel, cancelled, audioFilePath = null) {
                 capture.finishTakeOrStop()
-                finishSession()
             }
             return
         }
@@ -1396,11 +1518,35 @@ internal class DictationSessionCoordinator(
         take.protection?.cancel()
         surface.showProcessing()
         insertion.releasePinnedTarget()
-        if (take.protection?.potentiallyProtected != true) host.updateSurfacePhase(DictationSurfaceState.Phase.IDLE)
-        if (take.protection?.potentiallyProtected != true) recordingVibrate(HapticCue.SESSION_CANCELED)
-        // Committed before the draft goes (G2 D2); a destruction that revoked it owns the row instead.
-        if (!take.arbiter.commit(cancel, TerminalReason.CANCELLED_PROCESSING)) return
+        if (capture.isBound && !capture.endingArrived) {
+            pendingCancelReason = TerminalReason.CANCELLED_PROCESSING
+            pendingCancel = cancel
+            return
+        }
+        commitCancelledTake(cancel, TerminalReason.CANCELLED_PROCESSING, audioFilePath = null)
+    }
+
+    /** Main thread: verifies capture closure, deletes any ending PCM, commits once, and acknowledges. */
+    private fun commitCancelledTake(
+        cancel: TakeArbiter.Token,
+        cancelled: TerminalReason,
+        audioFilePath: String?,
+        afterCommit: () -> Unit = {},
+    ) {
+        if (captureCloseState != CaptureCloseState.SAFE) {
+            if (!take.arbiter.commit(cancel, TerminalReason.CAPTURE_CLOSE_UNSAFE_ON_CANCEL)) return
+            take.history.discard()
+            capturedAudio.delete(audioFilePath)
+            endAsFailure(TerminalReason.CAPTURE_CLOSE_UNSAFE_ON_CANCEL)
+            return
+        }
+        if (!take.arbiter.commit(cancel, cancelled)) return
+        if (take.protection?.potentiallyProtected != true) {
+            recordingVibrate(HapticCue.SESSION_CANCELED)
+        }
         take.history.discard()
+        capturedAudio.delete(audioFilePath)
+        afterCommit()
         finishSession()
     }
 
@@ -1408,6 +1554,8 @@ internal class DictationSessionCoordinator(
         val cancel = synchronized(publishLock) {
             if (!state.compareAndSet(SessionState.STARTING, SessionState.CANCELLING)) return
             // The take's preparation stops with it (#290 review): nothing it would answer is read any more.
+            preparationLaunchJob?.cancel()
+            preparationLaunchJob = null
             preparationJobs.forEach { it.cancel() }
             surface.showProcessing()
             take.arbiter.reserve(Claimants.CANCEL)
@@ -1452,21 +1600,35 @@ internal class DictationSessionCoordinator(
             if (!take.arbiter.commitNow(reason)) return false
         }
         take.log.warn("Take ended while starting: $reason")
-        announceError(TakeNotices.line(reason))
+        if (reason == TerminalReason.CAPTURE_START_EARBUDS_REFUSED) {
+            val refusal = EarbudRefusalNotice.from(take.facts.earbuds, sessionPreferences.inputDevicePick)
+            announceError(refusal.toastLine, earbudRefusal = refusal)
+        } else {
+            announceError(TakeNotices.line(reason))
+        }
         return true
     }
 
     /** Tears the take down as a failure; says [line] when there is one. Teardown never depends on copy. */
-    private fun announceError(line: String?) {
+    private fun announceError(line: String?, earbudRefusal: EarbudRefusalNotice? = null) {
         polish?.cancelOpen()
         surface.showProcessing()
         insertion.releasePinnedTarget()
         if (take.protection?.potentiallyProtected != true) host.updateSurfacePhase(DictationSurfaceState.Phase.IDLE)
         host.vibrate(HapticCue.FAILURE)
-        if (take.protection?.potentiallyProtected == true) endingFailureLine = line
-        else if (line != null) notices.sayFailure(line)
+        if (take.protection?.potentiallyProtected == true) {
+            endingFailureLine = line
+            endingEarbudRefusal = earbudRefusal
+        } else {
+            deliverFailureNotice(take.takeId, line, earbudRefusal)
+        }
         pipeline.stopAudioService()
         finishSession()
+    }
+
+    private fun deliverFailureNotice(takeId: String, line: String?, earbudRefusal: EarbudRefusalNotice?) {
+        if (earbudRefusal != null) notices.sayEarbudRefusal(takeId, earbudRefusal)
+        else if (line != null) notices.sayFailure(line)
     }
 
     private fun handleServiceFailure(reason: TerminalReason) {
@@ -1510,13 +1672,114 @@ internal class DictationSessionCoordinator(
         if (speechWait.close()) capturedAudio.delete(speechAudioPath)
     }
 
+    private fun resetLearnedWarmupForTake() {
+        val toClose = synchronized(warmupLock) {
+            warmupClosed = false
+            learnedWarmupJob?.cancel()
+            learnedWarmupJob = null
+            learnedUseRouteDeferred?.cancel()
+            learnedUseRouteDeferred = null
+            learnedWarmup.also { learnedWarmup = null }
+        }
+        runCatching { toClose?.close() }
+    }
+
+    private fun launchLearnedWarmup(
+        takeId: String,
+        inventory: Deferred<LearnedUseInventory?>,
+        memorySaver: Boolean,
+    ) {
+        val choose = chooseLearnedUse ?: return
+        val routeDeferred = scope.async(Dispatchers.IO) {
+            try {
+                choose.invoke()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+        }
+        val cancelDeferred = synchronized(warmupLock) {
+            if (warmupClosed || destroyed.get() || take.takeId != takeId) true
+            else {
+                learnedUseRouteDeferred = routeDeferred
+                false
+            }
+        }
+        if (cancelDeferred) {
+            routeDeferred.cancel()
+            return
+        }
+        val prewarm = if (memorySaver) null else prewarmLearnedUse
+        if (prewarm == null) return
+        val job = scope.launch(Dispatchers.IO) {
+            try {
+                val route = routeDeferred.await() ?: return@launch
+                val loaded = inventory.await() ?: return@launch
+                if (!loaded.pairs.any { it.heard != null && it.replacement != null }) return@launch
+                withContext(mainDispatcher) {
+                    val live = synchronized(warmupLock) {
+                        val liveState = state.get()
+                        !warmupClosed &&
+                            !destroyed.get() &&
+                            take.takeId == takeId &&
+                            take.arbiter.isOpen &&
+                            (liveState == SessionState.STARTING || liveState == SessionState.RECORDING || liveState == SessionState.PROCESSING) &&
+                            learnedInventory === inventory &&
+                            learnedUseRouteDeferred === routeDeferred
+                    }
+                    if (!live) return@withContext
+                    val handle = runCatching { prewarm.invoke(route) }.getOrNull() ?: return@withContext
+                    val shouldClose = synchronized(warmupLock) {
+                        if (warmupClosed || destroyed.get() || take.takeId != takeId || !take.arbiter.isOpen) {
+                            true
+                        } else {
+                            learnedWarmup = handle
+                            false
+                        }
+                    }
+                    if (shouldClose) runCatching { handle.close() }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Warmup is a limb; never fail the take.
+            }
+        }
+        val cancelJob = synchronized(warmupLock) {
+            if (warmupClosed || destroyed.get() || take.takeId != takeId) true
+            else {
+                learnedWarmupJob = job
+                false
+            }
+        }
+        if (cancelJob) job.cancel()
+    }
+
+    /** Thread-safe teardown: marks warmup closed immediately so any in-flight prewarm closes its handle, and closes on main. */
+    private fun closeLearnedWarmup() {
+        val toClose = synchronized(warmupLock) {
+            warmupClosed = true
+            learnedWarmupJob?.cancel()
+            learnedWarmupJob = null
+            learnedUseRouteDeferred?.cancel()
+            learnedUseRouteDeferred = null
+            learnedInventory = null
+            learnedWarmup.also { learnedWarmup = null }
+        }
+        if (toClose != null) {
+            if (host.onMainThread()) runCatching { toClose.close() }
+            else host.postToMain { runCatching { toClose.close() } }
+        }
+    }
+
     private fun finishSession() {
         closeSpeechWait()
-        learnedWarmupJob?.cancel()
-        learnedWarmupJob = null
-        learnedWarmup?.close()
-        learnedWarmup = null
         if (state.getAndSet(SessionState.FINISHING) == SessionState.FINISHING) return
+        preparationLaunchJob?.cancel()
+        preparationLaunchJob = null
+        preparationJobs.forEach { it.cancel() }
+        closeLearnedWarmup()
         polish?.cancelOpen()
         surface.showProcessing()
         if (take.protection?.potentiallyProtected != true || take.arbiter.committed == TerminalReason.COMPLETED) {
@@ -1535,11 +1798,16 @@ internal class DictationSessionCoordinator(
                 if (destroyed.get() || take !== current) return@postToMain
                 if (needsConfirmation) {
                     when {
-                        !captureClosedSafely -> notices.sayFailure(endingFailureLine ?:
-                            requireNotNull(TakeNotices.line(TerminalReason.CAPTURE_CLOSE_UNSAFE_ON_CANCEL)))
+                        captureCloseState != CaptureCloseState.SAFE ||
+                            current.arbiter.committed == TerminalReason.CAPTURE_CLOSE_UNSAFE_ON_CANCEL ->
+                            deliverFailureNotice(
+                                take.takeId,
+                                endingFailureLine ?: requireNotNull(TakeNotices.line(TerminalReason.CAPTURE_CLOSE_UNSAFE_ON_CANCEL)),
+                                endingEarbudRefusal,
+                            )
                         !confirmed -> notices.sayFailure(TakeNotices.DISCARD_UNCONFIRMED)
                         protection?.cancelRequested == true -> recordingVibrate(HapticCue.SESSION_CANCELED)
-                        else -> endingFailureLine?.let(notices::sayFailure)
+                        else -> deliverFailureNotice(take.takeId, endingFailureLine, endingEarbudRefusal)
                     }
                 }
                 host.updateSurfacePhase(DictationSurfaceState.Phase.IDLE)
@@ -1553,13 +1821,12 @@ internal class DictationSessionCoordinator(
                 pipeline.unbind()
                 // The take's engine work and bindings have ended: a waiting model swap may now run (#108).
                 releaseSwapPermit()
-                host.removeForegroundAndDismiss()
                 // IDLE is published at the last moment this instance can still refuse a start: the
                 // next command creates a fresh instance whose state begins IDLE.
                 admittedRequest = null
                 stopAfterRecording = false
                 surface.hide()
-                host.stopSelfNow()
+                requestStopSelf()
             }
         }
     }
@@ -1570,11 +1837,55 @@ internal class DictationSessionCoordinator(
         state.set(SessionState.ERROR)
         log.warn("Initial recording foreground start refused")
         runCatching { notices.sayFailure(requireNotNull(TakeNotices.line(TerminalReason.START_EXCEPTION))) }
+        requestStopSelf()
+    }
+
+    /**
+     * Android 15+ (`Service.onTimeout`) signalled that a foreground service type reached its time limit.
+     * The Service has already marked itself timed out and demoted out of foreground synchronously so the
+     * OS will not raise `ForegroundServiceDidNotStopInTimeException`. Preserves active words while
+     * letting non-word-bearing states stop promptly.
+     */
+    fun onForegroundTimeout(fgsType: Int) {
+        when (state.get()) {
+            SessionState.RECORDING -> {
+                take.log.warn("Foreground service timed out (fgsType=$fgsType); stopping recording to preserve words")
+                stopAndTranscribe()
+            }
+            SessionState.PROCESSING -> {
+                take.log.warn("Foreground service timed out (fgsType=$fgsType); continuing active take in background")
+            }
+            SessionState.CANCELLING, SessionState.FINISHING -> {
+                log.warn("Foreground service timed out (fgsType=$fgsType) during teardown; awaiting stop")
+            }
+            SessionState.STARTING -> {
+                take.log.warn("Foreground service timed out (fgsType=$fgsType) while starting; stopping service")
+                destroy()
+                requestStopSelf()
+            }
+            SessionState.IDLE -> {
+                log.warn("Foreground service timed out (fgsType=$fgsType) while idle; stopping service")
+                state.compareAndSet(SessionState.IDLE, SessionState.ERROR)
+                requestStopSelf()
+            }
+            SessionState.ERROR -> {
+                log.warn("Foreground service timed out (fgsType=$fgsType) after error; stopping service")
+                requestStopSelf()
+            }
+        }
+    }
+
+    private fun requestStopSelf() {
+        stopRequested = true
         host.stopSelfNow()
     }
 
+    private fun stopIfIdleOrStopping() {
+        if (state.get() == SessionState.IDLE || stopRequested) host.stopSelfNow()
+    }
+
     private fun stopIfIdle() {
-        if (state.get() == SessionState.IDLE) host.stopSelfNow()
+        if (state.get() == SessionState.IDLE) requestStopSelf()
     }
 
     /**
@@ -1590,10 +1901,10 @@ internal class DictationSessionCoordinator(
         soundCue.abandon()
         runCatching { host.finishRecordingFeedback(take.takeId) }
         destroyed.set(true)
-        learnedWarmupJob?.cancel()
-        learnedWarmupJob = null
-        learnedWarmup?.close()
-        learnedWarmup = null
+        preparationLaunchJob?.cancel()
+        preparationLaunchJob = null
+        preparationJobs.forEach { it.cancel() }
+        closeLearnedWarmup()
         // Invalidate a live wait or a running take BEFORE any cleanup, under the same lock the live
         // transition publishes under: after this, no pill can appear for a take being torn down.
         val destroyedState = synchronized(publishLock) {
@@ -1616,6 +1927,9 @@ internal class DictationSessionCoordinator(
                 take.history.markInterrupted()
             }
             seen
+        }
+        if (destroyedState != SessionState.IDLE) {
+            runCatching { host.updateSurfacePhase(DictationSurfaceState.Phase.IDLE) }
         }
         // Every delayed callback goes now, on main, before any blocking cleanup: a bound firing into a
         // destroyed owner would act on a Service that is gone (#115 review round 1, F4; the speech bound, #356).

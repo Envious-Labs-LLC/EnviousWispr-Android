@@ -27,10 +27,14 @@ if [[ ! -x "$android_linker" ]]; then
     exit 1
 fi
 
+# Explicit 16 KB ELF max-page-size for Android 15+ devices (#126).
+android_rustflags="${RUSTFLAGS:+$RUSTFLAGS }-C link-arg=-Wl,-z,max-page-size=16384"
+
 cd "$project_root/native/dictionary-tokenizer"
 CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$android_linker" \
     CC_aarch64_linux_android="$android_linker" \
     CARGO_TARGET_DIR="$cargo_output" \
+    RUSTFLAGS="$android_rustflags" \
     cargo build --locked --release --target aarch64-linux-android
 mkdir -p "$jni_output/arm64-v8a"
 install -m 644 "$cargo_output/aarch64-linux-android/release/libwispr_dictionary_tokenizer.so" \

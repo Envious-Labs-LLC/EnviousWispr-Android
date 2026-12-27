@@ -113,6 +113,14 @@ def run():
         node = eyes.find(args.focus_between, exact=True, clickable=None, package=args.focus_package)
         focus_point = node['centre']
         print(f'FOCUS_TARGET {args.focus_between!r} at {focus_point}', flush=True)
+    # Verify the installed build supports authenticated shell stop/cancel before opening the microphone.
+    devlog_status = shell('content call --uri content://com.envi.wispr.devlog --method status')
+    if 'dictationControl=stop,cancel' not in devlog_status:
+        raise RuntimeError(
+            'Installed EnviousWispr build does not advertise devlog dictationControl=stop,cancel '
+            '(required for release-safe stop and device-side emergency cancel). No take was started: '
+            + devlog_status.strip()
+        )
     # Caller owns the editor. Do not launch an activity that steals its pinned focus.
     before_volume = volume()
     remote = '/data/local/tmp/wispr-silent-' + uuid.uuid4().hex + '.jar'
@@ -168,7 +176,7 @@ def run():
         helper.stdin.write('ARM\n'); helper.stdin.flush()
         wait(hq, 'ARMED')
         take_started = True
-        shell('am start -n com.envi.wispr/.ui.VoiceInputActivity --ez toggle true')
+        shell('am start -a android.intent.action.ASSIST -n com.envi.wispr/.ui.VoiceInputActivity')
         wait(logq, TAKE_STARTED)
         # The injector checks only its own track. This is the source the APP opened; no speech is sent before it.
         wait(logq, 'route start=', 5)
@@ -183,7 +191,9 @@ def run():
             eyes._adb(f'input tap {int(focus_point[0])} {int(focus_point[1])}')
             print('SIBLING_PRESSED', flush=True)
             time.sleep(1.0)
-        shell('am start -n com.envi.wispr/.ui.VoiceInputActivity --ez stop true')
+        stop_out = shell('content call --uri content://com.envi.wispr.devlog --method stopDictation')
+        if 'dispatched=false' in stop_out and 'alreadyIdle=true' not in stop_out:
+            raise RuntimeError('stopDictation failed during active take: ' + stop_out.strip())
         outcome = wait(logq, 'insertion api=', 40)
         view = eyes.tree()
         (args.receipt/'editor.json').write_text(__import__('json').dumps(view, indent=2))
@@ -201,7 +211,9 @@ def run():
         print(f'PASS media_volume_before={before_volume} after={after_volume}; {outcome}', flush=True)
     finally:
         if take_started:
-            shell('am start -n com.envi.wispr/.ui.VoiceInputActivity --ez cancel true')
+            cancel_out = shell('content call --uri content://com.envi.wispr.devlog --method cancelDictation')
+            if 'dispatched=false' in cancel_out and 'alreadyIdle=true' not in cancel_out:
+                print('CANCEL_DISPATCH_FAILED ' + cancel_out.strip(), flush=True)
         if helper is not None and helper.poll() is None:
             try: helper.stdin.close(); helper.wait(timeout=8)
             except (BrokenPipeError, subprocess.TimeoutExpired):

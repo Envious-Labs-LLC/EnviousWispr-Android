@@ -13,11 +13,13 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -31,12 +33,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,7 +47,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -82,14 +86,22 @@ internal fun HistoryScreen(
     onDelete: (TranscriptEntity) -> Unit,
     onDeleteAll: () -> Unit,
     /** Re-attempts insertion into the focused or last remembered editor (#17). `manualSwitch` uses a longer bounded timeout when History stays visible. */
-    onRetryInsert: (TranscriptEntity, Boolean) -> InsertionHandoff = { _, _ -> InsertionHandoff.SERVICE_NOT_RUNNING },
+    onRetryInsert: (TranscriptEntity, Boolean, (InsertionHandoff) -> Unit) -> Unit = { _, _, onResult ->
+        onResult(InsertionHandoff.SERVICE_NOT_RUNNING)
+    },
     /** Extends the recovery deadline to the manual-switch window if `moveTaskToBack` was declined (#17). */
     onFallbackToManualSwitch: (Long) -> Unit = {},
     /** The Developer page is unlocked (#378 D8): the open card also shows the take's timings. */
     showTimings: Boolean = false,
 ) {
-    var confirmDeleteAll by remember { mutableStateOf(false) }
-    var confirmDelete by remember { mutableStateOf<TranscriptEntity?>(null) }
+    var confirmDeleteAll by rememberSaveable { mutableStateOf(false) }
+    var confirmDeleteId by rememberSaveable { mutableStateOf<Long?>(null) }
+    val confirmDelete = confirmDeleteId?.let { id -> transcripts.firstOrNull { it.id == id } }
+    LaunchedEffect(confirmDeleteId, confirmDelete, transcripts) {
+        if (confirmDeleteId != null && transcripts.isNotEmpty() && confirmDelete == null) {
+            confirmDeleteId = null
+        }
+    }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 28.dp),
@@ -118,7 +130,10 @@ internal fun HistoryScreen(
                 Text(
                     error,
                     color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.fillMaxWidth().widthIn(max = 900.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 900.dp)
+                        .semantics { liveRegion = LiveRegionMode.Polite },
                 )
             }
         }
@@ -161,8 +176,8 @@ internal fun HistoryScreen(
                         onExpandedChange(if (transcript.id == expandedId) null else transcript.id)
                     },
                     onKeep = { onKeep(transcript) },
-                    onDelete = { confirmDelete = transcript },
-                    onRetryInsert = { manualSwitch -> onRetryInsert(transcript, manualSwitch) },
+                    onDelete = { confirmDeleteId = transcript.id },
+                    onRetryInsert = { manualSwitch, onResult -> onRetryInsert(transcript, manualSwitch, onResult) },
                     onFallbackToManualSwitch = { onFallbackToManualSwitch(transcript.id) },
                     showTimings = showTimings,
                 )
@@ -171,19 +186,19 @@ internal fun HistoryScreen(
     }
     confirmDelete?.let { transcript ->
         AlertDialog(
-            onDismissRequest = { confirmDelete = null },
+            onDismissRequest = { confirmDeleteId = null },
             title = { Text("Delete this dictation?") },
             text = { Text("This removes it from local history.") },
             confirmButton = {
                 TextButton(onClick = {
-                    confirmDelete = null
+                    confirmDeleteId = null
                     // The card being removed is the one that is open, so the screen must not be left
                     // holding an id nothing can match.
                     if (expandedId == transcript.id) onExpandedChange(null)
                     onDelete(transcript)
                 }) { Text("Delete") }
             },
-            dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { confirmDeleteId = null }) { Text("Cancel") } },
         )
     }
     if (confirmDeleteAll) {
@@ -203,6 +218,7 @@ internal fun HistoryScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun HistoryCard(
     transcript: TranscriptEntity,
@@ -210,7 +226,7 @@ private fun HistoryCard(
     onToggle: () -> Unit,
     onKeep: () -> Unit,
     onDelete: () -> Unit,
-    onRetryInsert: (Boolean) -> InsertionHandoff,
+    onRetryInsert: (Boolean, (InsertionHandoff) -> Unit) -> Unit,
     onFallbackToManualSwitch: () -> Unit,
     showTimings: Boolean,
 ) {
@@ -331,8 +347,8 @@ private fun HistoryCard(
             }
             if (expanded) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                val recoveredIds by HistoryInsertionRecovery.sessionRecoveredIds.collectAsState()
-                var confirmDuplicateInsert by remember { mutableStateOf(false) }
+                val recoveredIds by HistoryInsertionRecovery.sessionRecoveredIds.collectAsStateWithLifecycle()
+                var confirmDuplicateInsert by rememberSaveable { mutableStateOf(false) }
 
                 fun executeRetryInsert() {
                     if (!HistoryInsertionRecovery.canRetry(transcript)) {
@@ -341,24 +357,31 @@ private fun HistoryCard(
                     }
                     val activity = context.findActivity()
                     val requiresManualSwitch = activity == null || activity.isInMultiWindowMode
-                    val handoff = onRetryInsert(requiresManualSwitch)
-                    val feedback = HistoryInsertionRecovery.feedbackMessage(handoff)
-                    if (feedback != null) {
-                        Toast.makeText(context, feedback, Toast.LENGTH_LONG).show()
-                    } else {
-                        val moved = activity != null && !activity.isInMultiWindowMode && activity.moveTaskToBack(true)
-                        if (!requiresManualSwitch && !moved) {
-                            onFallbackToManualSwitch()
+                    val appContext = context.applicationContext
+                    onRetryInsert(requiresManualSwitch) { handoff ->
+                        val feedback = HistoryInsertionRecovery.feedbackMessage(handoff)
+                        if (feedback != null) {
+                            Toast.makeText(appContext, feedback, Toast.LENGTH_LONG).show()
+                        } else {
+                            val currentActivity = context.findActivity()
+                            val moved = currentActivity != null &&
+                                !currentActivity.isFinishing &&
+                                !currentActivity.isDestroyed &&
+                                !currentActivity.isInMultiWindowMode &&
+                                currentActivity.moveTaskToBack(true)
+                            if (!requiresManualSwitch && !moved) {
+                                onFallbackToManualSwitch()
+                            }
+                            Toast.makeText(
+                                appContext,
+                                if (moved) {
+                                    "Returning to your editor to insert"
+                                } else {
+                                    "Switch to your editor to finish inserting"
+                                },
+                                Toast.LENGTH_SHORT,
+                            ).show()
                         }
-                        Toast.makeText(
-                            context,
-                            if (moved) {
-                                "Returning to your editor to insert"
-                            } else {
-                                "Switch to your editor to finish inserting"
-                            },
-                            Toast.LENGTH_SHORT,
-                        ).show()
                     }
                 }
 
@@ -381,12 +404,15 @@ private fun HistoryCard(
                     )
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
+                FlowRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     if (HistoryInsertionRecovery.canRetry(transcript, recoveredIds)) {
-                        CardAction("Insert", Modifier.weight(1f)) {
+                        CardAction("Insert") {
                             HistoryInsertionRecovery.hydratePersistedUncertain(context)
                             if (HistoryInsertionRecovery.needsDuplicateCheck(transcript)) {
                                 confirmDuplicateInsert = true
@@ -394,9 +420,8 @@ private fun HistoryCard(
                                 executeRetryInsert()
                             }
                         }
-                        ActionSeparator()
                     }
-                    CardAction("Copy", Modifier.weight(1f)) {
+                    CardAction("Copy") {
                         val copied = runCatching {
                             context.getSystemService(ClipboardManager::class.java)
                                 ?.setPrimaryClip(ClipData.newPlainText("EnviousWispr", transcript.finalText))
@@ -408,10 +433,8 @@ private fun HistoryCard(
                             Toast.LENGTH_SHORT,
                         ).show()
                     }
-                    ActionSeparator()
-                    CardAction(if (transcript.kept) "Unkeep" else "Keep", Modifier.weight(1f), onKeep)
-                    ActionSeparator()
-                    CardAction("Delete", Modifier.weight(1f), onDelete)
+                    CardAction(if (transcript.kept) "Unkeep" else "Keep", onKeep)
+                    CardAction("Delete", onDelete)
                 }
             }
         }
@@ -435,16 +458,11 @@ private fun Eyebrow(text: String) {
 }
 
 @Composable
-private fun CardAction(label: String, modifier: Modifier, onClick: () -> Unit) {
-    TextButton(onClick = onClick, modifier = modifier) { Text(label) }
-}
-
-@Composable
-private fun ActionSeparator() {
-    VerticalDivider(
-        modifier = Modifier.height(20.dp),
-        color = MaterialTheme.colorScheme.outlineVariant,
-    )
+private fun CardAction(label: String, onClick: () -> Unit) {
+    TextButton(
+        onClick = onClick,
+        modifier = Modifier.heightIn(min = 48.dp),
+    ) { Text(label) }
 }
 
 /**
@@ -465,8 +483,7 @@ private fun Chevron(expanded: Boolean) {
     Canvas(
         modifier = Modifier
             .size(24.dp)
-            .rotate(rotation)
-            .semantics { contentDescription = if (expanded) "Collapse" else "Expand" },
+            .rotate(rotation),
     ) {
         val strokeWidth = 2.1.dp.toPx()
         drawLine(

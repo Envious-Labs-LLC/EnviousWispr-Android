@@ -7,7 +7,7 @@ import org.junit.Assert.assertSame
 import org.junit.Test
 
 /**
- * The Auto order is the product decision (founder 2026-09-15: earbuds when connected, like a phone
+ * Product Outcome: the Auto order is the product decision (founder 2026-09-15: earbuds when connected, like a phone
  * call). When a row here fails, the user's earbuds are ignored or the wrong microphone records.
  */
 class InputDeviceResolverTest {

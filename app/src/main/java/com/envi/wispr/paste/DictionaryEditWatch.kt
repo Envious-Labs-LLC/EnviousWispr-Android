@@ -8,7 +8,9 @@ import com.envi.wispr.debug.DebugLogger
 import com.envi.wispr.dictionary.DictionaryConsent
 import com.envi.wispr.dictionary.FinishedEditCandidate
 import com.envi.wispr.dictionary.ObservedInsertion
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -76,6 +78,8 @@ internal class DictionaryEditWatch(
         @Volatile var deadline: Long,
     ) {
         var eventRevision = 0
+        // Burst-coalesced before/after/range overrides keyed by revision when queuedEvents compacts.
+        val coalescedEvents = HashMap<Int, CoalescedTextEvent>()
         @Volatile var text: String = insertion.text
         var candidate: FinishedEditCandidate? = null
         // The fix as the user last made it by editing the dictated word itself; text typed beside it later does not move
@@ -156,9 +160,18 @@ internal class DictionaryEditWatch(
         var clearedInSession = false
         // Text events that arrived while an earlier one's source was being read (main only), handled in arrival order.
         val queuedEvents = ArrayDeque<Pair<Int, AccessibilityEvent>>()
+        // #602: PASTE-armed barrier and selection-snapshot fallback state for text-event-silent editors.
+        var awaitingSession = false; var sawTextEvent = false
+        @Volatile var usedSelectionRead = false
+        var selectionReadBefore: String? = null
+        var selectionReadPending = false; var selectionReadDirty = false; var selectionReadInFlight = false
+        var selectionSequence = 0; var selectionIsRange = false
+        var lastSelectionCoords: SelectionCoords? = null
     }
 
     @Volatile private var watch: Observation? = null
+    // Main-only: one-shot waiter registered on [sourceSlot] when another instance's read is still in flight.
+    private var slotWaiter: SourceSlot.Waiter? = null
     // At the deadline a standing candidate still finishes (weak), unless it was edited just now.
     private val expire: Runnable = Runnable {
         val current = watch ?: return@Runnable
@@ -199,22 +212,28 @@ internal class DictionaryEditWatch(
         val current = watch ?: return@Runnable
         if (current.inputGeneration == NO_INPUT && current.pendingGeneration == null) finishOnLeave(current, "keyboard_finished")
     }
+    // Coalesced off-main node read for editors that fire onUpdateSelection with no TYPE_VIEW_TEXT_CHANGED (#602).
+    private val selectionRead = Runnable { watch?.let { it.selectionReadPending = false; launchSelectionRead(it) } }
     private var sourceReadInFlight = false
 
-    fun arm(insertion: ObservedInsertion, target: DictionaryEditTarget, inputGeneration: Long, takeId: String) {
+    fun arm(
+        insertion: ObservedInsertion, target: DictionaryEditTarget, inputGeneration: Long, takeId: String,
+        reconnected: Boolean = false, awaitingSession: Boolean = false,
+    ) {
         cancel("replaced_by_new_insertion")
-        if (sourceSlot.get()) { DebugLogger.log(TAG, "Not watching: check=source_slot_busy", takeId); return }
+        if (sourceSlot.isBusy()) DebugLogger.log(TAG, "Arming while prior source read finishes", takeId)
         val now = SystemClock.uptimeMillis()
         // Every text the watch holds or compares is folded the same way as the insertion judge (Gmail's no-break space,
         // #589: the first edit read back U+00A0 where the observation had a space, and the watch gave up).
         val observation = Observation(
             ObservedInsertion(AccessibilityInsertionRules.foldSpaces(insertion.text), insertion.start, insertion.end),
             target, inputGeneration, takeId, now, now + WATCH_MS,
-        )
+        ).apply { this.reconnected = reconnected; this.awaitingSession = awaitingSession }
         watch = observation
         main.postAtTime(expire, now + WATCH_MS)
         setListening(true)
-        note(observation, "Watching edits fieldChars=${insertion.text.length} insertedChars=${insertion.end - insertion.start}")
+        val mode = if (awaitingSession) " mode=awaiting_session" else if (inputGeneration == NO_INPUT) " mode=awaiting_restart" else ""
+        note(observation, "Watching edits fieldChars=${insertion.text.length} insertedChars=${insertion.end - insertion.start}$mode")
     }
 
     /**
@@ -224,12 +243,16 @@ internal class DictionaryEditWatch(
     fun cancel(check: String) {
         val current = watch ?: return
         watch = null
+        clearSlotWaiter()
+        current.coalescedEvents.clear()
         note(current, if (current.confirmed) "Stopped watching confirmed fix: check=$check" else "Stopped watching: check=$check")
         if (!current.confirmed) current.job?.cancel()
         current.strongEnd.complete(false)
         main.removeCallbacks(expire)
         stopSettle(current)
         main.removeCallbacks(depart)
+        cancelSelectionRead(current)
+        current.queuedEvents.clear()
         current.drainActions.clear()
         setListening(false)
     }
@@ -243,14 +266,21 @@ internal class DictionaryEditWatch(
             else cancel("input_session_changed")
             return
         }
-        current.inputGeneration = NO_INPUT
-        current.pendingGeneration = null
-        forgetCompletionEvidence(current)
-        once(current, "Kept watching: check=input_finished_awaiting_restart")
-        // WhatsApp and Claude restart the keyboard on the same field within about a second; no restart means the
-        // keyboard went away or focus moved, and a standing fix then finishes.
-        main.removeCallbacks(depart)
-        if (current.candidate != null) main.postDelayed(depart, DEPART_WAIT_MS)
+        if (current.awaitingSession && current.queuedEvents.isNotEmpty()) { cancel("edited_before_input_session"); return }
+        fun applyFinish() {
+            current.inputGeneration = NO_INPUT
+            current.pendingGeneration = null
+            forgetCompletionEvidence(current)
+            once(current, "Kept watching: check=input_finished_awaiting_restart")
+            main.removeCallbacks(depart)
+            if (current.candidate != null) main.postDelayed(depart, DEPART_WAIT_MS)
+        }
+        val liveGen = current.inputGeneration
+        if (liveGen != NO_INPUT && flushSelectionRead(current)) {
+            whenDrained(current) { if (shouldApplyDeferredInputFinish(watch === current, current.deciding, current.inputGeneration, liveGen, current.pendingGeneration)) applyFinish() }
+            return
+        }
+        applyFinish()
     }
 
     /**
@@ -319,6 +349,8 @@ internal class DictionaryEditWatch(
         }
         if (holdSessionChange(current)) return
         main.removeCallbacks(depart)
+        cancelSelectionRead(current)
+        if (current.awaitingSession && current.queuedEvents.isNotEmpty()) { cancel("edited_before_input_session"); return }
         if (!samePackage || current.clearedInSession || !keepsWatchOnInputChange(current.deciding, current.target.eventHost != null)) {
             val detail = when {
                 !samePackage -> "other_app"
@@ -358,7 +390,10 @@ internal class DictionaryEditWatch(
                 if (!onField) { finishOnLeave(current, "focus_not_on_field"); return@post }
                 current.inputGeneration = generation
                 current.reconnected = true
+                val wasAwaiting = current.awaitingSession
+                current.awaitingSession = false
                 note(current, "Kept watching: check=input_restarted_on_same_field")
+                if (wasAwaiting && current.queuedEvents.isNotEmpty()) readNext(current)
             }
         }
     }
@@ -429,6 +464,7 @@ internal class DictionaryEditWatch(
             once(current, "Ignored text event: check=$early")
             return
         }
+        if (current.awaitingSession) { handleAwaitingSessionTextEvent(current, event); return }
         // A whole-field event whose folded text did not change (Gmail swapping a space for a no-break space) changes
         // nothing the watch holds, whichever node sent it: dropped here, before it can cancel a source read in flight
         // or bump the revision that read must match (Codex review m2).
@@ -479,29 +515,104 @@ internal class DictionaryEditWatch(
         }
         val revision = ++current.eventRevision
         val snapshot = AccessibilityEvent(event)
-        if (sourceReadInFlight) {
-            // A keyboard suggestion replaces a word in two quick events: the second waits for the first, in order, instead
-            // of ending the watch (S26 build 358: Gboard in WhatsApp). A runaway burst is still unknown.
-            if (current.queuedEvents.size >= MAX_QUEUED_EVENTS) { cancel("text_events_overflow"); return }
-            current.queuedEvents.addLast(revision to snapshot)
+        // A keyboard suggestion replaces a word in two quick events: events wait in arrival order instead of
+        // ending the watch (S26 build 358: Gboard in WhatsApp). Under a burst while a read stalls, adjacent
+        // single-word/backspace steps coalesce before failing closed on overflow.
+        if (!enqueueTextEvent(current, revision, snapshot)) { cancel("text_events_overflow"); return }
+        drainQueuedIfSlotFree(current)
+    }
+
+    /** Main only: queues one text event, compacting an adjacent same-word/backspace burst before overflowing. */
+    private fun enqueueTextEvent(current: Observation, revision: Int, snapshot: AccessibilityEvent): Boolean =
+        enqueueWithBurstCompaction(current.queuedEvents, revision to snapshot, MAX_QUEUED_EVENTS) { first, second ->
+            val firstStep = current.coalescedEvents[first.first] ?: coalescedStepOf(first.second)
+                ?: return@enqueueWithBurstCompaction null
+            val secondStep = current.coalescedEvents[second.first] ?: coalescedStepOf(second.second)
+                ?: return@enqueueWithBurstCompaction null
+            val merged = coalesceBurstSteps(firstStep, secondStep, delegated = current.target.eventHost != null)
+                ?: return@enqueueWithBurstCompaction null
+            current.coalescedEvents.remove(first.first)
+            current.coalescedEvents[second.first] = merged
+            second
+        }
+
+    private fun coalescedStepOf(event: AccessibilityEvent): CoalescedTextEvent? {
+        val before = event.beforeText?.toString() ?: return null
+        val after = event.text.singleOrNull()?.toString() ?: return null
+        val protectedEvent = event.isPassword ||
+            (android.os.Build.VERSION.SDK_INT >= 34 && event.isAccessibilityDataSensitive)
+        return CoalescedTextEvent(
+            rawBefore = before,
+            rawAfter = after,
+            fromIndex = event.fromIndex,
+            addedCount = event.addedCount,
+            removedCount = event.removedCount,
+            className = event.className?.toString(),
+            protectedEvent = protectedEvent,
+        )
+    }
+
+    /** Main only: wakes this watch on main once the process-wide [sourceSlot] becomes free. */
+    private fun awaitSourceSlot(current: Observation) {
+        if (slotWaiter?.isDone == false) return
+        val ref = AtomicReference<SourceSlot.Waiter?>(null)
+        val waiter = sourceSlot.onFree {
+            main.post {
+                val registered = ref.get()
+                if (registered != null && slotWaiter === registered) slotWaiter = null
+                val active = watch
+                if (active != null) drainQueuedIfSlotFree(active)
+            }
+        }
+        ref.set(waiter)
+        if (!waiter.isDone && watch === current) slotWaiter = waiter else if (watch !== current) waiter.cancel()
+    }
+
+    private fun clearSlotWaiter() {
+        slotWaiter?.cancel()
+        slotWaiter = null
+    }
+
+    /** Main only: drains either the active replacement watch (if re-armed mid-read) or [finished]. */
+    private fun drainAfterRead(finished: Observation) {
+        val active = watch
+        if (active != null && active !== finished) {
+            finished.queuedEvents.clear()
+            finished.coalescedEvents.clear()
+            finished.drainActions.clear()
+            drainQueuedIfSlotFree(active)
             return
         }
-        if (!sourceSlot.compareAndSet(false, true)) {
-            cancel("text_event_during_source_read")
+        readNext(finished)
+    }
+
+    /** Main only: starts the next queued read for [current] when the slot is free, else awaits it. */
+    private fun drainQueuedIfSlotFree(current: Observation) {
+        if (sourceReadInFlight || watch !== current || current.deciding) return
+        if (current.queuedEvents.isNotEmpty() && sourceSlot.isBusy()) {
+            awaitSourceSlot(current)
             return
         }
-        readSource(current, revision, snapshot)
+        readNext(current)
     }
 
     /** Main only, holding [sourceSlot]: resolves one text event's source off main, then hands the answer back to main. */
     private fun readSource(current: Observation, revision: Int, snapshot: AccessibilityEvent) {
+        val lease = sourceSlot.promoteLegacy(this)
+        val coalesced = current.coalescedEvents.remove(revision)
         sourceReadInFlight = true
-        // One answer per read (r17 #1): on main, the slot and the in-flight flag are released together and once, then the
-        // answer applies and the next queued event of this watch is read. A new watch cannot arm before that callback.
+        // One answer per read (r17 #1): on main, only this read's lease and the in-flight flag are released together
+        // and once, then the answer applies and either this watch or a newly armed replacement drains next.
         val answered = AtomicBoolean(false)
         fun deliver(block: () -> Unit) {
             if (!answered.compareAndSet(false, true)) return
-            main.post { sourceSlot.set(false); sourceReadInFlight = false; block(); readNext(current) }
+            val posted = main.post {
+                sourceSlot.release(lease)
+                sourceReadInFlight = false
+                block()
+                drainAfterRead(current)
+            }
+            if (!posted) sourceSlot.release(lease)
         }
         sourceScope.launch {
             try {
@@ -534,13 +645,14 @@ internal class DictionaryEditWatch(
                 }
                 var missing = "not_authorized"
                 val read = if (isTarget && authorized()) {
-                    val before = snapshot.beforeText?.toString()
-                    val after = snapshot.text.singleOrNull()?.toString()
+                    val before = coalesced?.rawBefore ?: snapshot.beforeText?.toString()
+                    val after = coalesced?.rawAfter ?: snapshot.text.singleOrNull()?.toString()
                     when {
                         before == null -> { missing = "before_text_null"; null }
                         after == null -> { missing = "after_text_not_single"; null }
                         !authorized() -> null
                         !current.target.matchesBodyText(after) -> { missing = "body_text_mismatch"; null }
+                        coalesced != null -> sourceReadTexts(before, after, coalesced.fromIndex, coalesced.addedCount, coalesced.removedCount)
                         else -> sourceReadTexts(before, after, snapshot.fromIndex, snapshot.addedCount, snapshot.removedCount)
                     }
                 } else null
@@ -551,7 +663,11 @@ internal class DictionaryEditWatch(
                     !authorizedAtCheck -> "not_authorized"
                     else -> "source_not_accepted"
                 }
-                val range = Triple(snapshot.fromIndex, snapshot.addedCount, snapshot.removedCount)
+                val range = if (coalesced != null) {
+                    Triple(coalesced.fromIndex, coalesced.addedCount, coalesced.removedCount)
+                } else {
+                    Triple(snapshot.fromIndex, snapshot.addedCount, snapshot.removedCount)
+                }
                 deliver { accept(current, revision, isTarget, read, missing, ignored, range) }
             } catch (_: Exception) {
                 deliver { accept(current, revision, true, null, missing = "source_read_threw") }
@@ -563,9 +679,128 @@ internal class DictionaryEditWatch(
     private fun readNext(current: Observation) {
         if (sourceReadInFlight) return
         if (watch !== current || current.deciding) { current.queuedEvents.clear(); runDrained(current); return }
-        val (revision, snapshot) = current.queuedEvents.removeFirstOrNull() ?: run { runDrained(current); return }
+        if (current.awaitingSession) return
+        val (revision, snapshot) = current.queuedEvents.removeFirstOrNull() ?: run {
+            if (current.selectionReadDirty && canUseSelectionRead(current)) {
+                current.selectionReadDirty = false
+                if (launchSelectionRead(current)) return
+            }
+            runDrained(current)
+            return
+        }
         if (!sourceSlot.compareAndSet(false, true)) { cancel("text_event_during_source_read"); return }
         readSource(current, revision, snapshot)
+    }
+
+    /** Main only: PASTE-armed watch drops text events unread until a qualifying start's focus proof runs (#602). */
+    private fun handleAwaitingSessionTextEvent(current: Observation, event: AccessibilityEvent) {
+        if (current.pendingGeneration == null) { once(current, "Ignored text event: check=awaiting_input_session"); return }
+        if (current.queuedEvents.size >= MAX_QUEUED_EVENTS) { cancel("text_events_overflow"); return }
+        current.queuedEvents.addLast(++current.eventRevision to AccessibilityEvent(event))
+    }
+
+    private fun canUseSelectionRead(current: Observation): Boolean =
+        !current.sawTextEvent && !current.awaitingSession && !current.selectionIsRange &&
+            current.target.eventHost == null && current.inputGeneration != NO_INPUT
+
+    private fun cancelSelectionRead(current: Observation) {
+        main.removeCallbacks(selectionRead); current.selectionReadPending = false; current.selectionReadDirty = false
+    }
+
+    private fun maybeScheduleSelectionRead(current: Observation) {
+        if (!canUseSelectionRead(current)) return
+        if (sourceReadInFlight) { current.selectionReadDirty = true; return }
+        if (!current.selectionReadPending) { current.selectionReadPending = true; main.postDelayed(selectionRead, SELECTION_READ_DELAY_MS) }
+    }
+
+    private fun flushSelectionRead(current: Observation): Boolean {
+        if (!canUseSelectionRead(current)) return false
+        if (current.selectionReadPending) { main.removeCallbacks(selectionRead); current.selectionReadPending = false; return launchSelectionRead(current) }
+        return current.selectionReadInFlight
+    }
+
+    private fun launchSelectionRead(current: Observation): Boolean {
+        if (watch !== current || current.deciding || !canUseSelectionRead(current)) return false
+        if (sourceReadInFlight) { current.selectionReadDirty = true; return current.selectionReadInFlight }
+        if (!sourceSlot.compareAndSet(false, true)) return false
+        readSelectionNode(current)
+        return true
+    }
+
+    private fun readSelectionNode(current: Observation) {
+        val gen = current.inputGeneration; val seq = current.selectionSequence
+        sourceReadInFlight = true; current.selectionReadInFlight = true; current.selectionReadDirty = false
+        val answered = AtomicBoolean(false)
+        fun deliver(block: () -> Unit) {
+            if (!answered.compareAndSet(false, true)) return
+            main.post { sourceSlot.set(false); sourceReadInFlight = false; current.selectionReadInFlight = false; block(); readNext(current) }
+        }
+        sourceScope.launch {
+            try {
+                fun authorized() = watch === current && DictionaryConsent.allowed && SystemClock.uptimeMillis() < current.deadline
+                if (!authorized()) { deliver {}; return@launch }
+                val read = selectionReadNodeText(current.target.node, ::authorized)
+                deliver { acceptSelectionText(current, gen, seq, read) }
+            } catch (_: Exception) { deliver {} }
+        }.invokeOnCompletion { deliver {} }
+    }
+
+    private fun acceptSelectionText(current: Observation, gen: Long, seq: Int, read: SelectionNodeRead) {
+        when (val action = selectionFallbackStep(
+            watchActive = watch === current && !current.deciding, targetCurrent = current.target.isCurrent(),
+            sawTextEvent = current.sawTextEvent, queuedEventsEmpty = current.queuedEvents.isEmpty(),
+            awaitingSession = current.awaitingSession, selectionIsRange = current.selectionIsRange,
+            generationMatches = gen == current.inputGeneration, sequenceMatches = seq == current.selectionSequence,
+            expired = SystemClock.uptimeMillis() >= current.deadline, read = read,
+            currentText = current.text, maxFieldChars = FinishedEditCandidate.MAX_FIELD_CHARS,
+        )) {
+            SelectionReadAction.Ignore -> return
+            is SelectionReadAction.Cancel -> cancel(if (action.reason == "deadline_passed") expiryReason() else action.reason)
+            is SelectionReadAction.Apply -> {
+                val before = current.text; current.selectionReadBefore = before; current.usedSelectionRead = true
+                current.region = trackRegion(before, action.after, null, current.region)
+                current.text = action.after
+                var rejected = "unknown"; val previous = current.candidate
+                val change = TextChange.between(before, action.after)
+                val anchor = current.anchor?.let { anchorThrough(it, change) }
+                val scan = FinishedEditCandidate.scan(current.insertion, current.text, current.region.start, current.region.end) { rejected = it }
+                val fresh = scan.candidates.filter { isFresh(current, it) }
+                if (fresh.size < scan.candidates.size && fresh.isEmpty()) rejected = "already_judged"
+                current.candidate = if (scan.changes > 1) {
+                    oneOfSeveral(fresh, change, previous).also { if (it == null && rejected != "already_judged") rejected = "several_word_edits" }
+                } else fresh.singleOrNull() ?: anchor?.takeIf { rejected == "correction_not_a_term" }?.candidate()
+                current.anchor = anchor ?: current.candidate?.let(::FixAnchor)
+                current.candidate.let { note(current, if (it == null) "Edit seen: candidate=none check=$rejected" else "Edit seen: candidate originalChars=${it.original.length} replacementChars=${it.replacement.length}") }
+                val coords = current.lastSelectionCoords?.takeIf { it.generation == current.inputGeneration }
+                    ?: SelectionCoords(current.inputGeneration, action.caret, action.caret, -1, -1)
+                val fix = current.candidate
+                if (previous != null && fix != null && previous.original == fix.original && previous.replacement == fix.replacement) {
+                    val wasOutside = current.caretOutside
+                    applySelectionCoords(current, coords.start, coords.end, coords.composingStart, coords.composingEnd)
+                    if (!wasOutside && current.caretOutside) scheduleSettle(current)
+                    return
+                }
+                current.editTime = SystemClock.uptimeMillis()
+                current.caretOutside = false; current.composingOverFix = false; current.lastSelectionCheck = "none"
+                applySelectionCoords(current, coords.start, coords.end, coords.composingStart, coords.composingEnd)
+                scheduleSettle(current)
+            }
+        }
+    }
+
+    private fun applySelectionCoords(current: Observation, start: Int, end: Int, composingStart: Int, composingEnd: Int) {
+        val candidate = current.candidate ?: return
+        if (start !in 0..current.text.length || end !in start..current.text.length) return
+        val composingOk = (composingStart == -1 && composingEnd == -1) ||
+            (composingStart in 0..current.text.length && composingEnd in composingStart..current.text.length)
+        if (!composingOk) return
+        current.composingOverFix = candidate.overlaps(composingStart, composingEnd) ||
+            composingStart != -1 && (composingStart == candidate.end || composingEnd == candidate.start)
+        current.caretOutside = !current.composingOverFix && start == end && (start < candidate.start || start > candidate.end)
+        current.lastSelectionCheck = when {
+            current.caretOutside -> "caret_outside_fix"; current.composingOverFix -> "composition_over_fix"
+            start != end -> "selection_is_range"; else -> "caret_at_fix"
+        }
     }
 
     private fun runDrained(current: Observation) {
@@ -590,6 +825,11 @@ internal class DictionaryEditWatch(
         // A non-target event is still ignored (behavior unchanged); its check is logged here, in the one completion
         // callback, so an expiry with no candidate can be traced to it without a second post.
         if (!isTarget) { ignored?.let { once(current, "Ignored text event: check=$it") }; return }
+        current.sawTextEvent = true
+        cancelSelectionRead(current)
+        if (read != null && current.usedSelectionRead && read.first == current.selectionReadBefore && read.second == current.text) {
+            current.selectionReadBefore = null; return
+        }
         // A before-text the watch never saw ends it: no text comparison tells a corrected word from a replaced draft (r2 #1,
         // r15, r16). While a watch runs the service asks for every event at once (no notification timeout), and events
         // that arrive during a source read wait in order, so a keyboard suggestion's two quick steps both reach here.
@@ -722,9 +962,16 @@ internal class DictionaryEditWatch(
         if (current.inputGeneration == NO_INPUT || generation != current.inputGeneration) return
         if (!current.target.isCurrent()) { cancel("target_not_current"); return }
         if (current.deciding) return
+        if (start != end) {
+            current.selectionIsRange = true; current.selectionSequence++; cancelSelectionRead(current)
+        } else current.selectionIsRange = false
         // During a source read the caret cannot be tied to the text it was made on (r17 #2, r18, r19): ignored, and the
         // quiet timer from the last edit keeps running.
         if (sourceReadInFlight) {
+            if (start == end && !current.sawTextEvent && current.target.eventHost == null && !current.awaitingSession) {
+                current.lastSelectionCoords = SelectionCoords(generation, start, end, composingStart, composingEnd)
+                current.selectionReadDirty = true
+            }
             once(current, "Ignored selection: check=source_read_in_flight")
             // Where the caret went is unknown: it no longer counts as outside the fix until a later report says so (Codex
             // review p4 #3).
@@ -734,7 +981,20 @@ internal class DictionaryEditWatch(
             }
             return
         }
+        if (start == end && !current.sawTextEvent && current.target.eventHost == null && !current.awaitingSession) {
+            current.lastSelectionCoords = SelectionCoords(generation, start, end, composingStart, composingEnd)
+            maybeScheduleSelectionRead(current)
+        }
         val candidate = current.candidate ?: return
+        // Unread events waiting on a busy cross-instance slot mean selection coordinates cannot be tied to current.text.
+        if (current.queuedEvents.isNotEmpty()) {
+            once(current, "Ignored selection: check=queued_events_pending")
+            if (current.caretOutside) {
+                current.caretOutside = false
+                scheduleSettle(current)
+            }
+            return
+        }
         val validSelection = start in 0..current.text.length && end in start..current.text.length
         if (!validSelection) { once(current, "Ignored selection: check=selection_out_of_bounds"); return }
         val composingBoundsKnown = (composingStart == -1 && composingEnd == -1) ||
@@ -813,6 +1073,7 @@ internal class DictionaryEditWatch(
             return
         }
         // An edit still being read may be the fix itself (Codex review p1 #4): decided once every read is done.
+        flushSelectionRead(current)
         whenDrained(current) { finishPendingNextTake(current) }
     }
 
@@ -899,7 +1160,7 @@ internal class DictionaryEditWatch(
                     !eligible() -> "watch_ineligible_before_verify"
                     // Gmail and bottom-sheet replies close the editor on Send, with no clear event: an editor gone after
                     // the user left it, with no edit waiting, ends the fix as last read (weak evidence; Antigravity v2 #5).
-                    signal.trigger == LEFT_FIELD && !current.reconnected && current.heldEvents.isEmpty() &&
+                    signal.trigger == LEFT_FIELD && !current.reconnected && !current.usedSelectionRead && current.heldEvents.isEmpty() &&
                         withContext(Dispatchers.IO) { runCatching { pinnedEditorClosed(current.target.node) }.getOrDefault(false) } ->
                         if (eligible() && current.heldEvents.isEmpty()) null else "watch_ineligible_after_close_check"
                     verify != null && !withContext(Dispatchers.IO) {
@@ -992,6 +1253,8 @@ internal class DictionaryEditWatch(
             fun standing() = current.claims == claim && !current.reverted
             if (!clearOk() || !standing()) return@stillWanted false
             val editorAgrees = withContext(Dispatchers.IO) { runCatching { editorStillAgrees(current) }.getOrDefault(false) }
+            // Claims built from selection snapshots have no text-event undo guard: never bypass exact editor proof (#602).
+            if (current.usedSelectionRead) return@stillWanted clearOk() && standing() && editorAgrees
             // After a reconnect an empty editor is no evidence by itself, but its clear event can still be on its way
             // (Android delivers it up to the notification timeout late): wait a bounded time for it, then for its source
             // check through clearOk() below. A timeout, a cancellation or an unverified clear abstains (r9 #1).
@@ -1152,6 +1415,7 @@ internal class DictionaryEditWatch(
         current.clearSeen.complete(Unit)
         current.text = ""
         current.queuedEvents.clear()
+        current.coalescedEvents.clear()
         extendDeadline(current, SystemClock.uptimeMillis() + CONFIRMED_HOLD_MS, capped = false)
         note(current, "Finishing: trigger=$SEND via=$via evidence=strong claim=$claim")
         current.job = onFinished(FinishedClaim(candidate, current.takeId, strong = true,
@@ -1216,6 +1480,7 @@ internal class DictionaryEditWatch(
         // (S26 build 361, "Ulex" after "Wisprized") is no edit to it.
         val now = scan.candidates.firstOrNull { sameFix(it, claimed, change) } ?: sameFixReplaced(scan.candidates, claimed, change)
             ?: anchor?.takeIf { scan.changes <= 1 && rejected == "correction_not_a_term" }?.candidate()
+            ?: if (nextTake) shiftPreservedFix(claimed, before, change) else null
         if (now == null || now.original != claimed.original || now.replacement != claimed.replacement) {
             return if (nextTake) "fix_edited_after_next_take" else "fix_edited_after_confirm"
         }
@@ -1262,6 +1527,12 @@ internal class DictionaryEditWatch(
      * Any other text means an edit the delayed events have not delivered yet, so the fix is withdrawn.
      */
     private fun editorStillAgrees(current: Observation): Boolean {
+        // Claims built from selection snapshots have no text-event undo guard: re-prove the exact text on the
+        // refreshed, unprotected pinned node unconditionally, ahead of sent and next-take shortcuts (#602).
+        if (current.usedSelectionRead) {
+            val node = current.target.node; val refreshed = current.target.isCurrent() && node.refresh()
+            return selectionSaveStillAgrees(refreshed, refreshed && node.isLearningProtected(), refreshed && node.isShowingHintText, if (refreshed) node.text?.toString() else null, current.text)
+        }
         if (current.sent || current.signal?.trigger == NEXT_TAKE || current.endedByNextTake) return true
         // After a reconnect only a verified Send or the editor itself showing the text as held is evidence (r7 #3).
         // After a reconnect or an event the guard could not chain, only the editor showing the text as held counts: a
@@ -1300,7 +1571,8 @@ internal class DictionaryEditWatch(
     private companion object {
         const val TAG = "DictionaryEdit"
         // The keyboard connection ended and no new one has started on the original field yet.
-        const val NO_INPUT = -1L
+        const val NO_INPUT = WATCH_NO_INPUT
+        const val SELECTION_READ_DELAY_MS = 50L
         const val WATCH_MS = 20_000L
         // The latest a quiet window can move the deadline to, from arming.
         const val MAX_WATCH_MS = 30_000L
@@ -1326,14 +1598,75 @@ internal class DictionaryEditWatch(
         const val DEADLINE = "deadline"
         // The judge's whole budget plus margin for the language check and the save.
         const val SEND_CHECK_WAIT_MS = 1_000L
-        // Text events that may wait for an earlier source read; more is a burst the watch cannot follow.
-        const val MAX_QUEUED_EVENTS = 16
+        // Text events that may wait for an earlier source read before coalescing or failing closed on overflow.
+        const val MAX_QUEUED_EVENTS = 64
         // How long a save waits for the clear event of an editor already read empty: well past the 50 ms timeout.
         const val CLEAR_ARRIVAL_WAIT_MS = 500L
         const val CONFIRMED_HOLD_MS = com.envi.wispr.dictionary.DICTIONARY_EDIT_BUDGET_MS + 2_000L
-        val sourceSlot = AtomicBoolean(false)
+        val sourceSlot = SourceSlot()
     }
 }
+
+/** Sentinel generation when a watch waits for an input session bind or restart (#602). */
+internal const val WATCH_NO_INPUT = -1L
+
+internal data class SelectionCoords(val generation: Long, val start: Int, val end: Int, val composingStart: Int, val composingEnd: Int)
+
+internal sealed interface SelectionNodeRead {
+    data object Protected : SelectionNodeRead; data object ShowingHint : SelectionNodeRead
+    data object RangeOrUnknown : SelectionNodeRead; data object Unavailable : SelectionNodeRead
+    data class CollapsedText(val text: String, val caret: Int) : SelectionNodeRead
+}
+
+internal sealed interface SelectionReadAction {
+    data object Ignore : SelectionReadAction
+    data class Cancel(val reason: String) : SelectionReadAction
+    data class Apply(val after: String, val caret: Int) : SelectionReadAction
+}
+
+/** Off main: reads text and collapsed selection together from one refreshed private copy of [node] (#602). */
+internal fun selectionReadNodeText(node: AccessibilityNodeInfo, authorized: () -> Boolean): SelectionNodeRead {
+    val copy = AccessibilityNodeInfo.obtain(node)
+    return try {
+        if (!authorized() || !copy.refresh() || !authorized()) return SelectionNodeRead.Unavailable
+        if (copy.isLearningProtected()) return SelectionNodeRead.Protected
+        if (!copy.isEditable || copy.windowId != node.windowId || copy.packageName?.toString() != node.packageName?.toString()) return SelectionNodeRead.Unavailable
+        if (copy.isShowingHintText) return SelectionNodeRead.ShowingHint
+        val folded = copy.text?.toString()?.let(AccessibilityInsertionRules::foldSpaces) ?: return SelectionNodeRead.Unavailable
+        val selStart = copy.textSelectionStart; val selEnd = copy.textSelectionEnd
+        if (selStart < 0 || selStart != selEnd || selStart > folded.length) SelectionNodeRead.RangeOrUnknown else SelectionNodeRead.CollapsedText(folded, selStart)
+    } finally { copy.recycle() }
+}
+
+/** Pure decision on main for a selection-triggered pinned-node read (#602). */
+internal fun selectionFallbackStep(
+    watchActive: Boolean, targetCurrent: Boolean, sawTextEvent: Boolean, queuedEventsEmpty: Boolean,
+    awaitingSession: Boolean, selectionIsRange: Boolean, generationMatches: Boolean, sequenceMatches: Boolean,
+    expired: Boolean, read: SelectionNodeRead, currentText: String, maxFieldChars: Int,
+): SelectionReadAction {
+    if (!watchActive || sawTextEvent || !queuedEventsEmpty || awaitingSession || selectionIsRange || !generationMatches || !sequenceMatches) return SelectionReadAction.Ignore
+    if (!targetCurrent) return SelectionReadAction.Cancel("target_not_current")
+    if (expired) return SelectionReadAction.Cancel("deadline_passed")
+    return when (read) {
+        SelectionNodeRead.Protected -> SelectionReadAction.Cancel("protected_field")
+        SelectionNodeRead.ShowingHint -> SelectionReadAction.Cancel("field_cleared_before_fix")
+        SelectionNodeRead.RangeOrUnknown, SelectionNodeRead.Unavailable -> SelectionReadAction.Ignore
+        is SelectionNodeRead.CollapsedText -> when {
+            read.text.isEmpty() -> SelectionReadAction.Cancel("field_cleared_before_fix")
+            read.text.length > maxFieldChars -> SelectionReadAction.Cancel("field_over_limit")
+            read.text == currentText -> SelectionReadAction.Ignore
+            else -> SelectionReadAction.Apply(read.text, read.caret)
+        }
+    }
+}
+
+/** Unconditional refreshed-node save check for selection-snapshot claims (#602), ahead of `sent` and `NEXT_TAKE`. */
+internal fun selectionSaveStillAgrees(refreshed: Boolean, protectedField: Boolean, showingHint: Boolean, rawText: String?, known: String): Boolean =
+    refreshed && !protectedField && !showingHint && AccessibilityInsertionRules.foldSpaces(rawText.orEmpty()).let { it.isNotEmpty() && it == known }
+
+/** Whether a keyboard finish deferred behind a flushed selection read still owns the watch (#602). */
+internal fun shouldApplyDeferredInputFinish(sameWatch: Boolean, deciding: Boolean, currentGeneration: Long, liveGeneration: Long, pendingGeneration: Long?): Boolean =
+    sameWatch && !deciding && currentGeneration == liveGeneration && pendingGeneration == null
 
 
 /**
@@ -1525,4 +1858,258 @@ internal fun isFoldedNoOp(before: String?, after: String?, from: Int, added: Int
     val folded = before?.let(AccessibilityInsertionRules::foldSpaces) ?: return false
     val change = TextChange.fromEvent(folded, after?.let(AccessibilityInsertionRules::foldSpaces), from, added, removed) ?: return false
     return !change.emptied && change.after == folded
+}
+
+/**
+ * Process-wide single-flight gate for off-main `AccessibilityEvent.getSource(0)` IPCs.
+ *
+ * Each acquisition returns a unique [Lease] token; [release] succeeds only while that exact lease is
+ * still the active holder, preventing a destroyed service instance's late completion callback from
+ * clearing a newer instance's active read. Callers encountering a busy slot register a cancellable
+ * [Waiter] via [onFree] instead of dropping the new watch or aborting on the first text event.
+ */
+internal class SourceSlot {
+    class Lease internal constructor(val owner: Any)
+
+    class Waiter internal constructor(
+        private val queue: ConcurrentLinkedQueue<Waiter>,
+        private val action: () -> Unit,
+    ) {
+        private val done = AtomicBoolean(false)
+        val isDone: Boolean get() = done.get()
+
+        internal fun fire() {
+            if (done.compareAndSet(false, true)) action()
+        }
+
+        fun cancel() {
+            if (done.compareAndSet(false, true)) queue.remove(this)
+        }
+    }
+
+    private val active = AtomicReference<Lease?>(null)
+    private val waiters = ConcurrentLinkedQueue<Waiter>()
+
+    /** Acquires the single in-flight slot for [owner], or null when another read holds it. */
+    fun tryAcquire(owner: Any): Lease? {
+        val lease = Lease(owner)
+        return if (active.compareAndSet(null, lease)) lease else null
+    }
+
+    /**
+     * Upgrades a legacy `compareAndSet(false, true)` acquisition on the main thread (used by `readNext`)
+     * into a unique [Lease] owned by [owner] so only this read can release it.
+     */
+    fun promoteLegacy(owner: Any): Lease {
+        val lease = Lease(owner)
+        if (active.compareAndSet(LEGACY_LEASE, lease)) return lease
+        active.compareAndSet(null, lease)
+        return lease
+    }
+
+    /**
+     * Releases the slot ONLY if [lease] is still the active holder. Returns true when released and
+     * notifies waiting watches; returns false without touching the active holder on stale releases.
+     */
+    fun release(lease: Lease): Boolean {
+        if (!active.compareAndSet(lease, null)) return false
+        notifyWaiters()
+        return true
+    }
+
+    fun isBusy(): Boolean = active.get() != null
+    fun isHeldBy(owner: Any): Boolean = active.get()?.owner === owner
+
+    /** Registers a one-shot cancellable waiter invoked once the slot transitions to free. */
+    fun onFree(action: () -> Unit): Waiter {
+        val waiter = Waiter(waiters, action)
+        waiters.add(waiter)
+        if (active.get() == null) notifyWaiters()
+        return waiter
+    }
+
+    private fun notifyWaiters() {
+        while (active.get() == null) {
+            val waiter = waiters.poll() ?: return
+            waiter.fire()
+        }
+    }
+
+    // Compatibility shims for callers sharing the same single-flight gate via boolean CAS.
+    fun get(): Boolean = isBusy()
+
+    fun compareAndSet(expect: Boolean, update: Boolean): Boolean = when {
+        !expect && update -> active.compareAndSet(null, LEGACY_LEASE)
+        expect && !update -> active.compareAndSet(LEGACY_LEASE, null).also { if (it) notifyWaiters() }
+        else -> (active.get() != null) == expect
+    }
+
+    fun set(value: Boolean) {
+        if (!value) {
+            // Never allow an unowned set(false) to clear a token-owned Lease.
+            if (active.compareAndSet(LEGACY_LEASE, null)) notifyWaiters()
+        } else {
+            active.compareAndSet(null, LEGACY_LEASE)
+        }
+    }
+
+    private companion object {
+        val LEGACY_LEASE = Lease(Any())
+    }
+}
+
+/**
+ * When a fix is already finished by the next dictation (`nextTake`), a boundary edit from that take
+ * (e.g., Casual mode replacing a trailing period or space, or appending/prepending text beside the
+ * fixed word) must not falsely revert [claimed] when the effective change neither touches [claimed]'s
+ * span nor alters its text or word boundaries. A real edit or undo touching [claimed] returns null.
+ */
+internal fun shiftPreservedFix(
+    claimed: FinishedEditCandidate,
+    before: String,
+    change: TextChange,
+): FinishedEditCandidate? {
+    fun shiftRange(effective: TextChange): Pair<Int, Int>? {
+        if (effective.touches(claimed.start, claimed.end)) return null
+        val shift = if (effective.end <= claimed.start) effective.delta else 0
+        return (claimed.start + shift) to (claimed.end + shift)
+    }
+    val (start, end) = if (change.start == 0 && change.end == before.length) {
+        // Whole-buffer replacements can be ambiguous around repeated words (e.g. deleting the first
+        // copy of "WisprEyes WisprEyes"): require both prefix-first (rightmost) and suffix-first
+        // (leftmost) minimal diffs to leave the claimed span untouched and map it identically.
+        val rightmost = shiftRange(TextChange.between(before, change.after)) ?: return null
+        val suffix = before.commonSuffixWith(change.after).length
+        val prefix = before.substring(0, before.length - suffix)
+            .commonPrefixWith(change.after.substring(0, change.after.length - suffix)).length
+        val leftChange = TextChange.fromEvent(
+            before,
+            change.after,
+            prefix,
+            added = change.after.length - suffix - prefix,
+            removed = before.length - suffix - prefix,
+        ) ?: return null
+        val leftmost = shiftRange(leftChange) ?: return null
+        if (leftmost != rightmost) return null
+        rightmost
+    } else {
+        shiftRange(change) ?: return null
+    }
+    if (start < 0 || end > change.after.length) return null
+    if (change.after.substring(start, end) != claimed.replacement) return null
+    if (start > 0 && FinishedEditCandidate.wordPart(change.after[start - 1])) return null
+    if (end < change.after.length && FinishedEditCandidate.wordPart(change.after[end])) return null
+    return FinishedEditCandidate(
+        claimed.original, claimed.replacement, claimed.context,
+        start, end, claimed.heardStart, claimed.heardEnd,
+    )
+}
+
+/** Snapshot of one queued text-change step used when compacting an overflowing burst. */
+internal data class CoalescedTextEvent(
+    val rawBefore: String,
+    val rawAfter: String,
+    val fromIndex: Int,
+    val addedCount: Int,
+    val removedCount: Int,
+    val className: String?,
+    val protectedEvent: Boolean,
+    val mergedCount: Int = 1,
+)
+
+internal const val MAX_COALESCED_PER_SLOT = 64
+
+/**
+ * Merges two consecutive queued text-change steps into one chained step ONLY when both are
+ * unprotected, non-delegated, same-widget, non-clearing, non-whole-buffer edits that either form a
+ * continuous deletion run or edit within a single contiguous word without crossing whitespace or
+ * punctuation boundaries. Returns null whenever coalescing would risk losing a clear, protection
+ * signal, or word/region boundary.
+ */
+internal fun coalesceBurstSteps(
+    first: CoalescedTextEvent,
+    second: CoalescedTextEvent,
+    delegated: Boolean,
+    maxMergedPerSlot: Int = MAX_COALESCED_PER_SLOT,
+): CoalescedTextEvent? {
+    if (delegated || first.protectedEvent || second.protectedEvent) return null
+    if (first.className != second.className) return null
+    if (first.mergedCount + second.mergedCount > maxMergedPerSlot) return null
+    val before1 = AccessibilityInsertionRules.foldSpaces(first.rawBefore)
+    val after1 = AccessibilityInsertionRules.foldSpaces(first.rawAfter)
+    val before2 = AccessibilityInsertionRules.foldSpaces(second.rawBefore)
+    val after2 = AccessibilityInsertionRules.foldSpaces(second.rawAfter)
+    if (before1.isEmpty() || after1.isEmpty() || before2.isEmpty() || after2.isEmpty()) return null
+    if (after1 != before2 || after2.length > FinishedEditCandidate.MAX_FIELD_CHARS) return null
+    val c1 = TextChange.fromEvent(before1, after1, first.fromIndex, first.addedCount, first.removedCount) ?: return null
+    val c2 = TextChange.fromEvent(before2, after2, second.fromIndex, second.addedCount, second.removedCount) ?: return null
+    if (c1.emptied || c2.emptied) return null
+    // Whole-buffer replacements do not localize the edit span.
+    if (c1.start == 0 && c1.end == before1.length && first.addedCount == after1.length) return null
+    if (c2.start == 0 && c2.end == before2.length && second.addedCount == after2.length) return null
+
+    val c1NewEnd = c1.end + c1.delta
+    val c2NewEnd = c2.end + c2.delta
+    val ins1 = after1.substring(c1.start, c1NewEnd)
+    val ins2 = after2.substring(c2.start, c2NewEnd)
+
+    val mergedRange: Triple<Int, Int, Int>? = when {
+        // Continuous leftward backspace run, optionally followed by retyping a word ending at the same point.
+        ins1.isEmpty() && c2.end == c1.start && ins2.all(FinishedEditCandidate::wordPart) ->
+            Triple(c2.start, c2NewEnd - c2.start, c1.end - c2.start)
+        // Continuous forward-delete run at the same cursor, optionally followed by replacing with a word.
+        ins1.isEmpty() && c2.start == c1.start && ins2.all(FinishedEditCandidate::wordPart) ->
+            Triple(c1.start, c2NewEnd - c2.start, (c1.end - c1.start) + (c2.end - c2.start))
+        // Contiguous single-word typing, replacement, or composing update with no separator crossed.
+        c2.start in c1.start..c1NewEnd && c2.end in c1.start..c1NewEnd &&
+            ins1.all(FinishedEditCandidate::wordPart) && ins2.all(FinishedEditCandidate::wordPart) ->
+            Triple(c1.start, (c1NewEnd - c1.start) + c2.delta, c1.end - c1.start)
+        else -> null
+    }
+    val (from, added, removed) = mergedRange ?: return null
+    val combinedFolded = TextChange.fromEvent(before1, after2, from, added, removed) ?: return null
+    if (combinedFolded.emptied) return null
+    if (TextChange.fromEvent(first.rawBefore, second.rawAfter, from, added, removed) == null) return null
+    return CoalescedTextEvent(
+        rawBefore = first.rawBefore,
+        rawAfter = second.rawAfter,
+        fromIndex = from,
+        addedCount = added,
+        removedCount = removed,
+        className = second.className,
+        protectedEvent = false,
+        mergedCount = first.mergedCount + second.mergedCount,
+    )
+}
+
+/**
+ * Appends [incoming] to [queue] up to [maxSize]. When at capacity, tries coalescing [incoming] with
+ * the tail, then scans backward for one compactable adjacent pair inside [queue] before failing closed.
+ */
+internal fun <T> enqueueWithBurstCompaction(
+    queue: ArrayDeque<T>,
+    incoming: T,
+    maxSize: Int,
+    tryMerge: (T, T) -> T?,
+): Boolean {
+    if (queue.size < maxSize) {
+        queue.addLast(incoming)
+        return true
+    }
+    if (queue.isEmpty()) return false
+    val tailMerged = tryMerge(queue.last(), incoming)
+    if (tailMerged != null) {
+        queue[queue.lastIndex] = tailMerged
+        return true
+    }
+    for (i in queue.lastIndex - 1 downTo 0) {
+        val merged = tryMerge(queue[i], queue[i + 1])
+        if (merged != null) {
+            queue[i] = merged
+            queue.removeAt(i + 1)
+            queue.addLast(incoming)
+            return true
+        }
+    }
+    return false
 }

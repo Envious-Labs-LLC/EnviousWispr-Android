@@ -339,4 +339,34 @@ class EngineDeadlineTest {
         assertTrue("the only hand-off to generation", work.contains("enterGeneration(") && !work.contains("deadline.arm(budget.hardMs)"))
         assertTrue("the settlement decides the finally", work.contains("settlement.finish {"))
     }
+
+    /**
+     * Drift Guard, #711 source shape: `warmUpAndObserveColdCache` and `ensureModelLoaded` share `loadLock` without
+     * AB-BA `@Synchronized`, `finishWarm` and `onTrimMemory` retain `coldCacheObservers`, and `onDestroy` emits
+     * `onOrderlyRuntimeClosed` only when `activeRuntime?.close()` succeeds (killing the process on throw).
+     */
+    @Test fun coldCacheObserverAdmissionsLockingAndCloseSemanticsArePreserved() {
+        val source = java.io.File("src/main/java/com/envi/wispr/polish/PolishService.kt").readText()
+        assertTrue("shared MODEL_LOAD_DEADLINE_MS", source.contains("internal const val MODEL_LOAD_DEADLINE_MS"))
+        assertTrue("shared ORDERLY_CLOSE_BOUND_MS", source.contains("internal const val ORDERLY_CLOSE_BOUND_MS"))
+        val beforeEnsure = source.substringAfter("private fun ensureModelLoaded").let { _ ->
+            source.substringBefore("private fun ensureModelLoaded(policy: PolishPolicy.LocalS1)")
+        }
+        assertFalse("ensureModelLoaded must not acquire service monitor ahead of loadLock",
+            beforeEnsure.takeLast(60).contains("@Synchronized"))
+
+        val warm = source.substringAfter("override fun warmUpAndObserveColdCache(").substringBefore("\n        }\n    }")
+        assertTrue("cold warm-up inspects EG-1 cache and registers observer under loadLock",
+            warm.contains("synchronized(loadLock)") && warm.contains("eg1CacheBuilt()") && warm.contains("coldCacheObservers +="))
+
+        val finish = source.substringAfter("private fun finishWarm()").substringBefore("\n    private fun eg1CacheBuilt()")
+        assertTrue("finishWarm snapshots observers without clearing them",
+            finish.contains("coldCacheObservers.toList()") && !finish.contains("coldCacheObservers.clear()"))
+
+        val destroy = source.substringAfter("override fun onDestroy()").substringBefore("\n    /**")
+        assertTrue("onOrderlyRuntimeClosed runs only after clean activeRuntime?.close()",
+            destroy.contains("if (closedCleanly)") &&
+                destroy.contains("observer.onOrderlyRuntimeClosed()") &&
+                destroy.contains("endProcess(\"orderly polish runtime close threw\")"))
+    }
 }

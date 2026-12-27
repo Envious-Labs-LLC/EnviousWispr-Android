@@ -832,4 +832,65 @@ class AccessibilityInsertionRulesTest {
         assertTrue(checkNotNull(AccessibilityInsertionRules.window("", 0, 0, 0)).composable)
         assertFalse(checkNotNull(AccessibilityInsertionRules.window("", 0, 0, 12)).composable)
     }
+
+    @Test
+    fun surroundingWindowAnchorsUnknownOffsetAgainstFullDocumentAndRefusesAmbiguity() {
+        // Empty document with offset -1 anchors to 0 even without a selection.
+        assertEquals(
+            0,
+            SurroundingWindow("", "", "", offset = -1).anchorTo("", selection = null).offset,
+        )
+        // Explicit valid selection anchors mid-document and document-end reads.
+        val mid = SurroundingWindow("team, ", "", " thanks", offset = -1)
+        assertEquals(
+            3,
+            mid.anchorTo("Hi team,  thanks", EditorSelection(9, 9)).offset,
+        )
+        // Gmail shape: fake 0/0 selection on non-empty draft anchors unique end slice.
+        val gmail = SurroundingWindow("See you at five ", "", "", offset = -1)
+        assertEquals(
+            0,
+            gmail.anchorTo("See you at five\u00A0", EditorSelection(0, 0)).offset,
+        )
+        val longDoc = "Dear Sam, please remember to check the schedule. See you at five "
+        val tail = SurroundingWindow("check the schedule. See you at five ", "", "", offset = -1)
+        assertEquals(
+            longDoc.length - tail.before.length,
+            tail.anchorTo(longDoc, EditorSelection(0, 0)).offset,
+        )
+        // Ambiguous truncated repeated slice with fake 0/0 refuses to guess.
+        val repeated = SurroundingWindow("hi ", "", "", offset = -1)
+        assertEquals(-1, repeated.anchorTo("hi hi ", EditorSelection(0, 0)).offset)
+        // Non-matching or stale selection refuses to anchor.
+        assertEquals(-1, gmail.anchorTo("Different draft", EditorSelection(0, 0)).offset)
+        assertEquals(-1, mid.anchorTo("Hi team,  thanks", EditorSelection(4, 4)).offset)
+        // Already-known offset stays untouched.
+        assertEquals(5, SurroundingWindow("abc", "", "", offset = 5).anchorTo("xxxxxxxx", EditorSelection(0, 0)).offset)
+    }
+
+    @Test
+    fun judgeJoinVerifiesExactTrimmedAndUnspacedJoinsAndRejectsWrongCaretOrUnknownOffset() {
+        val join = PendingFullStop.Join(start = 15, end = 16, payload = ". Bring the charger ", before = "See you at five")
+        assertEquals(
+            Judgement.VERIFIED,
+            AccessibilityInsertionRules.judgeJoin(join, SurroundingWindow("See you at five. Bring the charger ", "", "", 0)),
+        )
+        assertEquals(
+            Judgement.VERIFIED,
+            AccessibilityInsertionRules.judgeJoin(join, SurroundingWindow("See you at five. Bring the charger", "", "", 0)),
+        )
+        assertEquals(
+            Judgement.MISS,
+            AccessibilityInsertionRules.judgeJoin(join, SurroundingWindow("See you at five . Bring the charger ", "", "", 0)),
+        )
+        assertEquals(
+            Judgement.UNREADABLE,
+            AccessibilityInsertionRules.judgeJoin(join, SurroundingWindow("See you at five. Bring the charger ", "", "", -1)),
+        )
+        val cjk = PendingFullStop.Join(start = 6, end = 6, payload = "\u3002\u660E\u5929\u89C1", before = "\u6211\u4ECA\u5929\u4E0D\u6765\u4E86")
+        assertEquals(
+            Judgement.VERIFIED,
+            AccessibilityInsertionRules.judgeJoin(cjk, SurroundingWindow("\u6211\u4ECA\u5929\u4E0D\u6765\u4E86\u3002\u660E\u5929\u89C1", "", "", 0)),
+        )
+    }
 }

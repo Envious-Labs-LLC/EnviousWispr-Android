@@ -14,7 +14,6 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.content.pm.ServiceInfo
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -86,7 +85,7 @@ class DictationSessionService : Service() {
             val intent = Intent(context, DictationSessionService::class.java).setAction(action)
             if (requestToken != null) intent.putExtra(EXTRA_REQUEST, requestToken)
             if (trigger != null) intent.putExtra(EXTRA_TRIGGER_SOURCE, trigger.wire)
-            if (action == ACTION_START || action == ACTION_TOGGLE) {
+            if (shouldStartSessionForeground(action)) {
                 intent.putExtra(EXTRA_FOREGROUND_COMMAND, true)
                 ContextCompat.startForegroundService(context, intent)
             } else {
@@ -143,17 +142,15 @@ class DictationSessionService : Service() {
             DictationNotificationController.showPolishNotice(this@DictationSessionService, notice)
         }
 
+        override fun showEarbudRefusalNotice(notice: EarbudRefusalNotice): EarbudGuidanceNoticeResult =
+            DictationNotificationController.showEarbudRefusalNotice(this@DictationSessionService, notice)
+
         override fun copyToClipboard(text: String): Boolean = runCatching {
             getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("EnviousWispr", text))
         }.isSuccess
 
         override fun autoPasteAvailability(): AutoPasteAvailability =
             this@DictationSessionService.autoPasteAvailability()
-
-        override fun removeForegroundAndDismiss() {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            DictationNotificationController.dismiss(this@DictationSessionService)
-        }
 
         override fun stopSelfNow() {
             stopSelf()
@@ -170,6 +167,7 @@ class DictationSessionService : Service() {
 
         override fun speechModelReleaseForLocalPolish(takeId: String) {
             runCatching { com.envi.wispr.models.ModelBootstrapApplication.speechKeepAlive(this@DictationSessionService)?.releaseForLocalPolish(takeId) }
+            runCatching { EngineWarmUp.releaseActiveForLocalPolish() }
         }
 
         override fun speechModelTakeEnded(takeId: String) {
@@ -202,10 +200,16 @@ class DictationSessionService : Service() {
     }
 
     private fun promoteToForeground(processing: Boolean): ForegroundPromotion =
-        promoteSessionForeground(AndroidForegroundPlatform(this), processing) { sessionNotification(processing) }
+        promoteSessionForegroundIfNotTimedOut(
+            platform = AndroidForegroundPlatform(this),
+            processing = processing,
+            timedOut = timedOutSessionServices.isTimedOut(this),
+        ) { sessionNotification(processing) }
 
-    private fun updateNotification(processing: Boolean) =
+    private fun updateNotification(processing: Boolean) {
+        if (timedOutSessionServices.isTimedOut(this)) return
         updateSessionNotification(AndroidForegroundPlatform(this)) { sessionNotification(processing) }
+    }
 
     private fun sessionNotification(processing: Boolean): Notification =
         if (processing) {
@@ -334,13 +338,17 @@ class DictationSessionService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.getBooleanExtra(EXTRA_FOREGROUND_COMMAND, false) == true) {
-            if (!coordinator.hasAdmittedTake && foregroundServiceType == ServiceInfo.FOREGROUND_SERVICE_TYPE_NONE) {
-                if (promoteToForeground(processing = false) == ForegroundPromotion.REFUSED) {
-                    coordinator.refuseForegroundStart()
-                    return START_NOT_STICKY
-                }
-            } else {
-                updateNotification(coordinator.isProcessing)
+            val admitted = ensureForegroundForCommand(
+                platform = AndroidForegroundPlatform(this),
+                hasAdmittedTake = coordinator.hasAdmittedTake,
+                isProcessing = coordinator.isProcessing,
+                notification = ::sessionNotification,
+                fallbackNotification = { DictationNotificationController.minimal(this) },
+                timedOut = timedOutSessionServices.isTimedOut(this),
+            )
+            if (!admitted) {
+                coordinator.refuseForegroundStart()
+                return START_NOT_STICKY
             }
         }
         val request = BubbleRequestToken.parse(intent?.getStringExtra(EXTRA_REQUEST))
@@ -351,6 +359,24 @@ class DictationSessionService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        handleSessionForegroundTimeout(
+            instance = this,
+            startId = startId,
+            fgsType = fgsType,
+            demoteForeground = {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                runCatching { DictationNotificationController.dismiss(this) }
+            },
+            onCoordinatorTimeout = if (::coordinator.isInitialized) {
+                { coordinator.onForegroundTimeout(fgsType) }
+            } else {
+                null
+            },
+            stopService = { stopSelf() },
+        )
+    }
+
     override fun onDestroy() {
         // The session is invalidated FIRST, then the detector's vendor close goes to a background worker, never main
         // (#306); a detection already counted in still keeps the client open until it leaves (#279).
@@ -358,6 +384,7 @@ class DictationSessionService : Service() {
         if (::languageDetector.isInitialized) BackgroundCloser.PROCESS.close(languageDetector)
         stopForeground(STOP_FOREGROUND_REMOVE)
         DictationNotificationController.dismiss(this)
+        timedOutSessionServices.clear(this)
         super.onDestroy()
     }
 }

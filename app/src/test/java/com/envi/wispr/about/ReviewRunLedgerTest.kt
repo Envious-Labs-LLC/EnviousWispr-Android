@@ -8,6 +8,10 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+/**
+ * Product Outcome: gates the Play review card so pending, failed, or interrupted takes hold the prompt
+ * while completed, cancelled, discarded, or clipboard-saved takes do not (fake clock).
+ */
 class ReviewRunLedgerTest {
     private var time = 7_000_000L
     private fun ledger() = ReviewRunLedger { time }

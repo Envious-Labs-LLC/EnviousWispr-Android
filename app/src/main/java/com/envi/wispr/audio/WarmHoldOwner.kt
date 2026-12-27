@@ -33,6 +33,11 @@ internal class WarmHoldOwner(
     private val watch: SilenceWriterWatch = SilenceWriterWatch.PROCESS,
     private val keepAlive: () -> Unit,
     private val onIdle: () -> Unit,
+    private val readAudioMode: () -> Int = { AudioManager.MODE_NORMAL },
+    private val addModeListener: (AudioManager.OnModeChangedListener) -> Unit = {},
+    private val removeModeListener: (AudioManager.OnModeChangedListener) -> Unit = {},
+    private val readCurrentCommDevice: () -> AudioDeviceInfo? = { null },
+    private val readAvailableCommDevices: () -> List<AudioDeviceInfo>? = { null },
 ) {
     /**
      * The warm hold between takes, or null. Written under the session lock. The sink it holds is
@@ -44,6 +49,7 @@ internal class WarmHoldOwner(
     @Volatile private var holdExpiry: Runnable? = null
     private var holdCommListener: AudioManager.OnCommunicationDeviceChangedListener? = null
     private var holdDeviceCallback: AudioDeviceCallback? = null
+    private var holdModeListener: AudioManager.OnModeChangedListener? = null
 
     /** A hold is playing and owns the route. */
     val isActive: Boolean get() = warmHold?.isActive == true
@@ -65,6 +71,7 @@ internal class WarmHoldOwner(
         if (!keepEarbudsReady || !route.targetBluetooth || route.sink == null) return false
         if (route.hold.isReleased) return false
         if (route.effective.currentKind != InputRouteKind.BLUETOOTH) return false
+        if (runCatching { readAudioMode() }.getOrDefault(AudioManager.MODE_NORMAL) != AudioManager.MODE_NORMAL) return false
         // Never while a stopped writer is still running, and never again after one overran its bound (#257).
         if (!watch.admit()) return false
         // Exhaustive, no else: a new ending decides here whether it keeps the earbuds warm.
@@ -100,6 +107,7 @@ internal class WarmHoldOwner(
         heldSinkType = sink.type
         heldSinkName = sink.productName?.toString().orEmpty()
         warmHold = hold
+        track.setPreferredDevice(sink)
         if (!hold.start()) {
             clearHoldBookkeeping()
             return false
@@ -117,12 +125,35 @@ internal class WarmHoldOwner(
                 if (gone) locked { if (warmHold === hold) hold.end(WarmHold.END_DEVICE_REMOVED) }
             }
         }
+        val modeListener = AudioManager.OnModeChangedListener { mode ->
+            if (mode != AudioManager.MODE_NORMAL) locked { if (warmHold === hold) hold.end(WarmHold.END_MODE_CHANGED) }
+        }
         holdCommListener = commListener
         holdDeviceCallback = deviceCallback
+        holdModeListener = modeListener
         runCatching { addCommListener(commListener) }
             .onFailure { DebugLogger.warn(tag, "hold listener not registered: ${it.javaClass.simpleName}") }
         runCatching { registerDeviceCallback(deviceCallback) }
             .onFailure { DebugLogger.warn(tag, "hold device callback not registered: ${it.javaClass.simpleName}") }
+        runCatching { addModeListener(modeListener) }
+            .onFailure { DebugLogger.warn(tag, "hold mode listener not registered: ${it.javaClass.simpleName}") }
+        // Post-registration reconciliation (P1-5): catch mode/route/device changes that happened between
+        // eligibility check and listener registration.
+        if (warmHold !== hold || !hold.isActive) return false
+        if (runCatching { readAudioMode() }.getOrDefault(AudioManager.MODE_NORMAL) != AudioManager.MODE_NORMAL) {
+            hold.end(WarmHold.END_MODE_CHANGED)
+            return false
+        }
+        val offered = runCatching { readAvailableCommDevices() }.getOrNull()
+        if (offered != null && offered.none { it.type == heldSinkType && it.productName?.toString().orEmpty() == heldSinkName }) {
+            hold.end(WarmHold.END_DEVICE_REMOVED)
+            return false
+        }
+        val currentComm = runCatching { readCurrentCommDevice() }.getOrNull()
+        if (currentComm != null && !(currentComm.type == heldSinkType && currentComm.productName?.toString().orEmpty() == heldSinkName)) {
+            hold.end(WarmHold.END_DEVICE_CHANGED)
+            return false
+        }
         DebugLogger.log(tag, "route hold start=$label ms=${WarmHold.HOLD_MS}")
         return true
     }
@@ -143,6 +174,8 @@ internal class WarmHoldOwner(
         holdCommListener = null
         holdDeviceCallback?.let { c -> runCatching { unregisterDeviceCallback(c) } }
         holdDeviceCallback = null
+        holdModeListener?.let { l -> runCatching { removeModeListener(l) } }
+        holdModeListener = null
         warmHold = null
         heldSinkType = -1
         heldSinkName = ""
@@ -182,9 +215,14 @@ internal class WarmHoldOwner(
      */
     private class AudioTrackSilence : WarmHold.SilentTrack {
         private var track: AudioTrack? = null
+        @Volatile private var preferredSink: AudioDeviceInfo? = null
         @Volatile private var writer: SilenceWriterThread? = null
         /** A release that did not return (#333): read by the watch's worker, so visible across threads. */
         @Volatile private var releaseUnconfirmed = false
+
+        override fun setPreferredDevice(sink: AudioDeviceInfo) {
+            preferredSink = sink
+        }
 
         override fun play(onFailed: () -> Unit) {
             val rate = PcmAudio.SAMPLE_RATE
@@ -212,6 +250,7 @@ internal class WarmHoldOwner(
                 throw IllegalStateException("silent track not initialized")
             }
             track = built
+            preferredSink?.let { sink -> runCatching { built.setPreferredDevice(sink) } }
             built.play()
             val zeros = ByteArray(rate / 10 * PcmAudio.BYTES_PER_SAMPLE)
             val silence = SilenceWriterThread(write = { built.write(zeros, 0, zeros.size) }, onFailed = onFailed)

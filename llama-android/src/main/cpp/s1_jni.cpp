@@ -1,5 +1,4 @@
 #include <android/log.h>
-#include <dirent.h>
 #include <dlfcn.h>
 #include <jni.h>
 
@@ -7,7 +6,6 @@
 #include <atomic>
 #include <cmath>
 #include <numeric>
-#include <cstring>
 #include <mutex>
 #include <sstream>
 #include <string>
@@ -26,10 +24,20 @@ namespace {
 
 constexpr const char * LOG_TAG = "S1Native";
 constexpr int BATCH_SIZE = 512;
-// The CPU variant modules this library builds (CMakeLists.txt keeps their names; only the shared libraries are
-// renamed). The app APK also carries GenieX's libggml-cpu.so, libggml-opencl.so and libggml-hexagon.so, which are
-// compiled for newer processors, so the loader below never looks at anything but these names (#449).
-constexpr const char * CPU_VARIANT_PREFIX = "libggml-cpu-android_";
+// Exact Android ARM64 CPU variant modules built by third_party/llama.cpp/ggml/src/CMakeLists.txt:532-538.
+// The app APK also carries GenieX's libggml-cpu.so, libggml-opencl.so and libggml-hexagon.so, which are
+// compiled for newer processors, so the loader below never probes anything outside this explicit list (#449).
+// Probed via bare soname first (works under both useLegacyPackaging=false APK mapping and true extraction),
+// falling back to nativeLibraryDir + "/" + name.
+constexpr const char * CPU_VARIANT_NAMES[] = {
+    "libggml-cpu-android_armv8.0_1.so",
+    "libggml-cpu-android_armv8.2_1.so",
+    "libggml-cpu-android_armv8.2_2.so",
+    "libggml-cpu-android_armv8.6_1.so",
+    "libggml-cpu-android_armv9.0_1.so",
+    "libggml-cpu-android_armv9.2_1.so",
+    "libggml-cpu-android_armv9.2_2.so",
+};
 
 // How the last generation ended (#449), read by S1Native.lastEnd. Codes match S1PortableRuntime; END_NONE means
 // the call failed before it could end (an ERROR: string), never a timeout.
@@ -83,30 +91,27 @@ bool abort_requested(void *) {
 // processor's feature report), then registers only that one. Never ggml_backend_load_all_from_path: with no
 // variant of a name it falls back to a base libggml-<name>.so, which in this APK is GenieX's (#449).
 bool load_cpu_backend(const std::string & directory) {
-    DIR * dir = opendir(directory.c_str());
-    if (dir == nullptr) return false;
     int best_score = 0;
-    std::string best_path;
+    std::string best_spec;
     std::string best_name;
-    const size_t prefix_length = std::strlen(CPU_VARIANT_PREFIX);
-    while (dirent * entry = readdir(dir)) {
-        const std::string name = entry->d_name;
-        if (name.compare(0, prefix_length, CPU_VARIANT_PREFIX) != 0) continue;
-        if (name.size() < 3 || name.compare(name.size() - 3, 3, ".so") != 0) continue;
-        const std::string path = directory + "/" + name;
-        void * handle = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+    for (const char * name : CPU_VARIANT_NAMES) {
+        std::string spec = name;
+        void * handle = dlopen(spec.c_str(), RTLD_NOW | RTLD_LOCAL);
+        if (handle == nullptr && !directory.empty()) {
+            spec = directory + "/" + name;
+            handle = dlopen(spec.c_str(), RTLD_NOW | RTLD_LOCAL);
+        }
         if (handle == nullptr) continue;
         auto score = reinterpret_cast<int (*)()>(dlsym(handle, "ggml_backend_score"));
         const int value = score == nullptr ? 0 : score();
         if (value > best_score) {
             best_score = value;
-            best_path = path;
+            best_spec = spec;
             best_name = name;
         }
         dlclose(handle);
     }
-    closedir(dir);
-    if (best_score == 0 || ggml_backend_load(best_path.c_str()) == nullptr) return false;
+    if (best_score == 0 || ggml_backend_load(best_spec.c_str()) == nullptr) return false;
     g_cpu_variant = best_name;
     return true;
 }
@@ -391,6 +396,30 @@ int generate_copy_ahead(common_sampler * sampler, const llama_vocab * vocab, con
     }
 }
 
+// Stands in for the user's text while the chat template renders, so the template's own text and the
+// dictation can be tokenized apart. Plain ASCII the fixed template never contains.
+constexpr const char * USER_TEXT_PLACEHOLDER = "S1USERTEXTPLACEHOLDER7F3C9A";
+
+// The dictation may spell a control token (`<|im_end|>`, `</think>`). Tokenized with special parsing it would
+// become the real token and let dictated text close the user turn, so only the template's text around it parses
+// specials. Empty when the placeholder is not in the rendered template exactly once.
+llama_tokens tokenize_with_plain_user_text(const std::string & rendered, const std::string & user_prompt) {
+    const std::string placeholder(USER_TEXT_PLACEHOLDER);
+    const size_t at = rendered.find(placeholder);
+    if (at == std::string::npos || rendered.find(placeholder, at + placeholder.size()) != std::string::npos) return {};
+    const std::string head_text = rendered.substr(0, at);
+    const std::string tail_text = rendered.substr(at + placeholder.size());
+    llama_tokens tokens = common_tokenize(g_context, head_text, true, true);
+    if (!head_text.empty() && tokens.empty()) return {};
+    const llama_tokens body = common_tokenize(g_context, user_prompt, false, false);
+    if (!user_prompt.empty() && body.empty()) return {};
+    const llama_tokens tail = common_tokenize(g_context, tail_text, false, true);
+    if (!tail_text.empty() && tail.empty()) return {};
+    tokens.insert(tokens.end(), body.begin(), body.end());
+    tokens.insert(tokens.end(), tail.begin(), tail.end());
+    return tokens;
+}
+
 std::string generate_text(const std::string & system_prompt,
                           const std::string & user_prompt,
                           int requested_tokens) {
@@ -403,7 +432,7 @@ std::string generate_text(const std::string & system_prompt,
     common_chat_templates_inputs inputs;
     inputs.messages = {
         {"system", system_prompt},
-        {"user", user_prompt},
+        {"user", USER_TEXT_PLACEHOLDER},
     };
     inputs.add_generation_prompt = true;
     inputs.use_jinja = true;
@@ -418,7 +447,18 @@ std::string generate_text(const std::string & system_prompt,
     }
 
     try {
-        const llama_tokens prompt_tokens = common_tokenize(g_context, prompt, true, true);
+        llama_tokens prompt_tokens = tokenize_with_plain_user_text(prompt, user_prompt);
+        if (prompt_tokens.empty()) {
+            // A template that rewrote the placeholder: the whole prompt as before. The app's prompt builders
+            // already break control tokens in the dictation (PolishInputOutputGuard).
+            inputs.messages[1].content = user_prompt;
+            try {
+                prompt = common_chat_templates_apply(g_templates.get(), inputs).prompt;
+            } catch (const std::exception &) {
+                return "ERROR: Chat template failed";
+            }
+            prompt_tokens = common_tokenize(g_context, prompt, true, true);
+        }
         if (prompt_tokens.empty()) return "ERROR: S1 prompt tokenization failed";
         const int prompt_count = static_cast<int>(prompt_tokens.size());
 

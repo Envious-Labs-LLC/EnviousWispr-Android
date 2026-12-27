@@ -1,21 +1,25 @@
 package com.envi.wispr.settings
 
 import android.content.Context
+import androidx.datastore.core.CorruptionException
 import com.envi.wispr.processing.ProcessingPreference
 import com.envi.wispr.audio.RecordingSoundPairing
 import com.envi.wispr.audio.RecordingSoundVolume
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.preferencesOf
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.envi.wispr.asr.SpeechEngine
 import com.envi.wispr.cleanup.CleanupOptions
+import com.envi.wispr.debug.DebugLogger
 import com.envi.wispr.insertion.ClipboardInsertionPolicy
 import com.envi.wispr.paste.BubbleLook
 import com.envi.wispr.ui.OnboardingStage
@@ -28,7 +32,10 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import java.io.IOException
 
-private val Context.enviousWisprDataStore by preferencesDataStore(name = "enviouswispr_settings")
+private val Context.enviousWisprDataStore by preferencesDataStore(
+    name = "enviouswispr_settings",
+    corruptionHandler = AppPreferences.corruptionHandler(),
+)
 
 internal data class AppPreferencesState(
     val recordingSoundsEnabled: Boolean = false,
@@ -126,6 +133,11 @@ internal class AppPreferences internal constructor(
 ) {
     constructor(context: Context) : this(context.applicationContext.enviousWisprDataStore)
 
+    /**
+     * Propagates unrecovered read/decode errors by design (#193) so [com.envi.wispr.ui.SessionPreferencesSource]
+     * and app launch telemetry never mistake read failures for saved defaults. Protobuf file corruption is
+     * repaired to safe default preferences beforehand by [corruptionHandler] on [enviousWisprDataStore].
+     */
     val authoritativeState: Flow<AppPreferencesState> = dataStore.data
         .map { mapState(it) }
 
@@ -430,6 +442,30 @@ internal class AppPreferences internal constructor(
                 keepRecordings = preferences[Keys.KEEP_RECORDINGS],
             )
         }
+        .catch { exception ->
+            if (exception is IOException) {
+                DebugLogger.error(TAG, "Developer settings read failed; using defaults", exception)
+                emit(DeveloperStored(unlocked = false, detailedLog = false, keepRecordings = false))
+            } else {
+                throw exception
+            }
+        }
+
+    /**
+     * Reads only the mobile-data model download keys so unrelated malformed settings such as speech processing
+     * cannot affect download decisions, failing closed to Wi-Fi only on [IOException].
+     */
+    internal suspend fun readModelDownloadPolicy(): Pair<Boolean, Set<String>> {
+        return try {
+            val preferences = dataStore.data.first()
+            val allowsMobileData = preferences[Keys.MODEL_DOWNLOADS_ON_MOBILE_DATA] ?: false
+            val approvedRevisions = preferences[Keys.MOBILE_DATA_APPROVED_REVISIONS].orEmpty()
+            allowsMobileData to approvedRevisions
+        } catch (failure: IOException) {
+            DebugLogger.error(TAG, "Download policy read failed; using Wi-Fi only", failure)
+            false to emptySet()
+        }
+    }
 
     /**
      * Where the idle bubble may appear (#523), outside [AppPreferencesState] (see [BubbleVisibilityStored]).
@@ -535,7 +571,23 @@ internal class AppPreferences internal constructor(
         val KEEP_RECORDINGS = booleanPreferencesKey("developer_keep_recordings")
     }
 
-    private companion object {
-        const val LEGACY_UNSEEN_VERSION = ""
+    internal companion object {
+        private const val TAG = "AppPreferences"
+        private const val LEGACY_UNSEEN_VERSION = ""
+
+        internal fun corruptionHandler(
+            onCorrupt: (CorruptionException) -> Unit = { failure ->
+                DebugLogger.error(TAG, "Settings file corrupt; reset to defaults", failure)
+            },
+        ): ReplaceFileCorruptionHandler<Preferences> =
+            ReplaceFileCorruptionHandler { failure ->
+                onCorrupt(failure)
+                // Pin debug switches off after corruption recovery so debuggable builds never silently
+                // re-enable detailed logging or recording retention across a corrupted store reset.
+                preferencesOf(
+                    Keys.DETAILED_LOG to false,
+                    Keys.KEEP_RECORDINGS to false,
+                )
+            }
     }
 }

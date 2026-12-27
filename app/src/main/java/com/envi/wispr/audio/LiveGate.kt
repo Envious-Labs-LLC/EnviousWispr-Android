@@ -1,5 +1,7 @@
 package com.envi.wispr.audio
 
+import java.util.concurrent.atomic.AtomicReference
+
 /**
  * Decides when a take is LIVE: when the chosen route is delivering sound, so the pill, the timer and the
  * file can all start at the same moment. Capture thread only; no locks, no allocation after construction.
@@ -15,8 +17,9 @@ package com.envi.wispr.audio
 internal class LiveGate(private val gated: Boolean) {
     enum class State { WAITING, READY, FORCED }
 
-    @Volatile var state: State = if (gated) State.WAITING else State.READY
-        private set
+    private val stateRef = AtomicReference(if (gated) State.WAITING else State.READY)
+
+    val state: State get() = stateRef.get()
 
     /** How many deadline misses have been spent; the service performs the reset on the first. */
     var resetsUsed: Int = 0
@@ -36,7 +39,7 @@ internal class LiveGate(private val gated: Boolean) {
      * that opens the gate.
      */
     fun offer(buffer: ByteArray, bytesRead: Int, admissible: Boolean): Boolean {
-        if (state != State.WAITING) return false
+        if (stateRef.get() != State.WAITING) return false
         var peak = waitPeak
         var i = 0
         while (i + 1 < bytesRead) {
@@ -56,8 +59,8 @@ internal class LiveGate(private val gated: Boolean) {
                     firstHit = -1
                     lastHit = -1
                 } else if (lastHit - firstHit >= (WINDOWS_REQUIRED - 1) * WINDOW_SAMPLES) {
-                    state = State.READY
-                    return true
+                    waitPeak = peak
+                    return stateRef.compareAndSet(State.WAITING, State.READY)
                 }
             }
         }
@@ -71,7 +74,7 @@ internal class LiveGate(private val gated: Boolean) {
      * forced ([force]) or the take must fail instead.
      */
     fun deadlinePassed(): DeadlineAction {
-        if (state != State.WAITING) return DeadlineAction.NONE
+        if (stateRef.get() != State.WAITING) return DeadlineAction.NONE
         return if (resetsUsed < MAX_RESETS) {
             resetsUsed++
             DeadlineAction.RESET
@@ -80,10 +83,8 @@ internal class LiveGate(private val gated: Boolean) {
         }
     }
 
-    /** Proceed without sound. Only from WAITING. */
-    fun force() {
-        if (state == State.WAITING) state = State.FORCED
-    }
+    /** Proceed without sound. Only from WAITING; returns true iff this call committed FORCED. */
+    fun force(): Boolean = stateRef.compareAndSet(State.WAITING, State.FORCED)
 
     enum class DeadlineAction { NONE, RESET, FORCE }
 

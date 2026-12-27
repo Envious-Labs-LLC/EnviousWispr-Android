@@ -22,7 +22,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * #574 Phase A accuracy bench (A1). Scores staged rows through the shipped Android scorers and writes one result line
+ * Harness Contract (#574 Phase A accuracy bench A1): opt-in qualification bench scoring staged rows through the shipped Android scorers and writing one result line
  * per row. Inputs and outputs live in files/dictionary-bench/ (staged and pulled with adb + run-as).
  * Instrumentation args: benchRows=<file>, benchOut=<file>. Runs only when benchRows is given.
  * Test Lab: benchFromTmp=true copies the S1 model, checker assets and benchRows from /data/local/tmp (uploaded with

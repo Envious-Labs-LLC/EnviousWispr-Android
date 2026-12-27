@@ -25,7 +25,7 @@ If the words do not appear in a field, check the clipboard or open **History** t
 
 **Your voice stays on your phone.** Audio capture and on-device speech recognition never leave your device, and local AI polish with **EG-1 Micro** or **S1-mini** runs offline on your phone.
 
-If you connect your own OpenAI, Gemini, or Claude API key for cloud polish, only the selected text and your top saved custom words (which can include names imported from Contacts) go directly to that provider under your key. Automatic usage and crash reports exclude audio, dictated words, entered names, file contents, and API keys. Voluntary feedback sends only your message, optional reply email, and any diagnostics you preview and choose to attach via Sentry.
+If you connect your own OpenAI, Gemini, or Claude API key for cloud polish, only your dictated text and up to 50 saved custom words, along with their aliases (which can include names imported from Contacts), go directly to that provider under your key. Automatic usage and crash reports exclude audio, dictated words, entered names, file contents, and API keys. Voluntary feedback sends only your message, optional reply email, and any diagnostics you preview and choose to attach via Sentry.
 
 See the [Android Privacy Guide](https://enviouswispr.com/help/android-privacy/) and full [Privacy Policy](https://enviouswispr.com/privacy-policy/).
 
@@ -71,6 +71,6 @@ See the [development workflow](docs/development-workflow.md) and
 
 EnviousWispr for Android's application code is open source under the [GNU General Public License v3](LICENSE) (GPLv3), an OSI-approved license. You can read, build, modify, and redistribute the code under the terms of the GPL, including for commercial purposes; distributed derivative works must also be licensed under the GPLv3 with their source available. Copyright (C) 2026 Envious Labs LLC.
 
-**EG-1 Micro is not open source.** The GPLv3 covers the EnviousWispr application code only. EG-1 Micro and its learned-word adapter are Envious Labs' own free on-device models distributed separately under the EG-1 Community Model License (Envious Labs proprietary model weights fine-tuned from Alibaba Cloud's Qwen3.5-0.8B under Apache 2.0).
+**EG-1 Micro is not open source.** The GPLv3 covers the EnviousWispr application code only. EG-1 Micro and its learned-word adapter are Envious Labs' own free on-device models distributed separately under the [EG-1 Community Model License](EG-1-MODEL-LICENSE.txt) (Envious Labs proprietary model weights fine-tuned from Alibaba Cloud's Qwen3.5-0.8B under Apache 2.0).
 
 The app also uses third-party models and runtime components under their own licenses, including **Parakeet Ultra** (CC-BY-4.0), **Cohere Small** (Cohere Transcribe 2 Nano, Apache 2.0), **S1-mini** by Superwhisper (Apache 2.0), **MNN** (Apache 2.0), **llama.cpp** (MIT), **ONNX Runtime** / **onnx-asr** (MIT), **Qualcomm GenieX**, and **mmBERT-small** (MIT). See [`THIRD-PARTY-NOTICES.txt`](THIRD-PARTY-NOTICES.txt) and [`app/src/main/assets/THIRD_PARTY_NOTICES.txt`](app/src/main/assets/THIRD_PARTY_NOTICES.txt) for complete notices.

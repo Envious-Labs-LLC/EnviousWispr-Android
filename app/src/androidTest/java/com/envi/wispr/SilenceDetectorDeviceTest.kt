@@ -16,7 +16,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /**
- * The detector, on the real phone, in its real process, over its real binder interface.
+ * Product Outcome: the detector, on the real phone, in its real process, over its real binder interface.
  *
  * A test that called `SileroVadSession` directly would prove the mechanism and say nothing about the
  * wiring, and it would run in the default process where a different set of things happen to be

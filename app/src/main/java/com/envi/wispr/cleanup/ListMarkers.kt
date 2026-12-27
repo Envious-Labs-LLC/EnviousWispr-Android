@@ -1,5 +1,7 @@
 package com.envi.wispr.cleanup
 
+import java.util.Locale
+
 /** Classifies the entire alternating run before gluing a cardinal and a letter. */
 internal object ListMarkers {
     private val wordSet = DeterministicCleanup.units.keys + DeterministicCleanup.tens.keys + setOf("hundred", "thousand", "million", "billion")
@@ -49,7 +51,7 @@ internal object ListMarkers {
                 if (word.isEmpty() || !word.all { it in 'A'..'Z' || it in 'a'..'z' }) break
                 val kind = when {
                     word.length == 1 && word !in setOf("a", "i", "I") -> 'L'
-                    word.lowercase() in wordSet -> 'N'
+                    word.lowercase(Locale.ROOT) in wordSet -> 'N'
                     word.equals("and", true) && output.lastOrNull()?.kind == 'N' -> 'N'
                     else -> break
                 }
@@ -87,7 +89,7 @@ internal object ListMarkers {
             val raw = m.groups["card"]!!.value
             val following = next(input, m.range.last + 1)
             val value = DeterministicCleanup.wordsToLong(raw)
-            if (letter == "I" || letter != letter.uppercase() || value == null || raw.trimEnd().substringAfterLast(' ').equals("and", true) || !allowedEnd(input, m.range.last + 1) || (raw.first().isUpperCase() && following.firstOrNull()?.isUpperCase() == true) || following.trim { !it.isLetter() }.lowercase() in countNouns || !paired(input, m.range.first, m.range.last + 1, listOf('N', 'L'))) m.value else "${java.text.NumberFormat.getIntegerInstance(java.util.Locale.US).format(value)}$letter"
+            if (letter == "I" || letter != letter.uppercase(Locale.ROOT) || value == null || raw.trimEnd().substringAfterLast(' ').equals("and", true) || !allowedEnd(input, m.range.last + 1) || (raw.first().isUpperCase() && following.firstOrNull()?.isUpperCase() == true) || following.trim { !it.isLetter() }.lowercase(Locale.ROOT) in countNouns || !paired(input, m.range.first, m.range.last + 1, listOf('N', 'L'))) m.value else "${java.text.NumberFormat.getIntegerInstance(Locale.US).format(value)}$letter"
         }
         val original = text
         text = cleaningRegex("\\b(?<letter>[A-Za-z])[ \\t]+(?<card>$cardinal)\\b", RegexOption.IGNORE_CASE).replace(original) { m ->
@@ -99,7 +101,7 @@ internal object ListMarkers {
             val following = next(original, tagEnd)
             val before = original.substring(0, m.range.first).trimEnd()
             val positional = before.isEmpty() || before.last() in ".!?\n\r\"'([:"
-            if (letter == "I" || letter != letter.uppercase() || (letter == "A" && positional) || value == null || !allowedEnd(original, m.range.last + 1) || (raw.first().isUpperCase() && next(original, m.range.last + 1).firstOrNull()?.isUpperCase() == true) || following.trim { !it.isLetter() }.lowercase() in countNouns || !paired(original, m.range.first, tagEnd, listOf('L', 'N'))) m.value else "$letter${java.text.NumberFormat.getIntegerInstance(java.util.Locale.US).format(value)}$tail"
+            if (letter == "I" || letter != letter.uppercase(Locale.ROOT) || (letter == "A" && positional) || value == null || !allowedEnd(original, m.range.last + 1) || (raw.first().isUpperCase() && next(original, m.range.last + 1).firstOrNull()?.isUpperCase() == true) || following.trim { !it.isLetter() }.lowercase(Locale.ROOT) in countNouns || !paired(original, m.range.first, tagEnd, listOf('L', 'N'))) m.value else "$letter${java.text.NumberFormat.getIntegerInstance(Locale.US).format(value)}$tail"
         }
         return text
     }

@@ -4,6 +4,9 @@ import com.envi.wispr.snippets.SnippetLibrary
 import com.envi.wispr.snippets.newSnippet
 import com.envi.wispr.snippets.expand
 import com.envi.wispr.audio.AudioCaptureService
+import com.envi.wispr.audio.AudioModeKind
+import com.envi.wispr.audio.EarbudFacts
+import com.envi.wispr.audio.EarbudRequest
 import com.envi.wispr.audio.SpectrumAnalyzer
 import com.envi.wispr.history.TranscriptEntity
 import com.envi.wispr.paste.AutoPasteAvailability
@@ -113,7 +116,6 @@ class DictationSessionCoordinatorTest {
         assertTrue(rig.host.events.none { it.startsWith("cue:") })
         assertTrue("the helpers are unbound on the way out", rig.pipeline.events.contains("unbind"))
         assertEquals("the Service stops itself last", "stopSelf", rig.host.events.last())
-        assertTrue(rig.host.events.indexOf("foreground-removed") < rig.host.events.indexOf("stopSelf"))
     }
 
     @Test fun initialForegroundRefusalAdmitsNoTakeAndStartsNoCapture() {
@@ -862,7 +864,104 @@ class DictationSessionCoordinatorTest {
 
         assertEquals(TerminalReason.CAPTURE_START_EARBUDS_REFUSED, rig.endings.awaitOne())
         rig.host.awaitStopped()
-        assertTrue(rig.host.events.contains("toast:Earbuds could not be used."))
+        rig.onMain {}
+        val expected = EarbudRefusalNotice.forCause(EarbudRefusalCause.AUTO_UNAVAILABLE)
+        assertTrue("expected toast: ${rig.host.events}", rig.host.events.contains("toast:${expected.toastLine}"))
+        assertTrue("expected notification: ${rig.host.events}", rig.host.events.contains("earbud-refusal-notice:auto_unavailable"))
+        val shown = rig.capturedEvents.filterIsInstance<com.envi.wispr.telemetry.AnalyticsEvent.EarbudGuidanceShown>().single()
+        assertEquals(EarbudRefusalCause.AUTO_UNAVAILABLE, shown.cause)
+        assertEquals(EarbudGuidanceNoticeResult.POSTED, shown.result)
+    }
+
+    @Test
+    fun refusedEarbudsInCallShowsInCallGuidance() {
+        val coordinator = rig.coordinator()
+        startAndStayStarting(coordinator)
+        rig.capture.startFailure = AudioCaptureService.START_FAILURE_EARBUDS
+        rig.capture.pushEarbuds(EarbudFacts(audioMode = AudioModeKind.IN_CALL))
+        rig.capture.endOnItsOwn(AudioCaptureService.TERMINAL_REASON_ERROR)
+
+        assertEquals(TerminalReason.CAPTURE_START_EARBUDS_REFUSED, rig.endings.awaitOne())
+        rig.host.awaitStopped()
+        rig.onMain {}
+        val expected = EarbudRefusalNotice.forCause(EarbudRefusalCause.IN_CALL)
+        assertTrue(rig.host.events.contains("toast:${expected.toastLine}"))
+        assertTrue(rig.host.events.contains("earbud-refusal-notice:in_call"))
+        val shown = rig.capturedEvents.filterIsInstance<com.envi.wispr.telemetry.AnalyticsEvent.EarbudGuidanceShown>().single()
+        assertEquals(EarbudRefusalCause.IN_CALL, shown.cause)
+        assertEquals(EarbudGuidanceNoticeResult.POSTED, shown.result)
+    }
+
+    @Test
+    fun refusedEarbudsOtherRecorderShowsOtherRecorderGuidance() {
+        val coordinator = rig.coordinator()
+        startAndStayStarting(coordinator)
+        rig.capture.startFailure = AudioCaptureService.START_FAILURE_EARBUDS
+        rig.capture.pushEarbuds(EarbudFacts(audioMode = AudioModeKind.NORMAL, otherRecorder = true))
+        rig.capture.endOnItsOwn(AudioCaptureService.TERMINAL_REASON_ERROR)
+
+        assertEquals(TerminalReason.CAPTURE_START_EARBUDS_REFUSED, rig.endings.awaitOne())
+        rig.host.awaitStopped()
+        rig.onMain {}
+        val expected = EarbudRefusalNotice.forCause(EarbudRefusalCause.OTHER_RECORDER)
+        assertTrue(rig.host.events.contains("toast:${expected.toastLine}"))
+        assertTrue(rig.host.events.contains("earbud-refusal-notice:other_recorder"))
+        val shown = rig.capturedEvents.filterIsInstance<com.envi.wispr.telemetry.AnalyticsEvent.EarbudGuidanceShown>().single()
+        assertEquals(EarbudRefusalCause.OTHER_RECORDER, shown.cause)
+    }
+
+    @Test
+    fun refusedEarbudsNoSinkShowsNoCallAudioGuidance() {
+        val coordinator = rig.coordinator()
+        startAndStayStarting(coordinator)
+        rig.capture.startFailure = AudioCaptureService.START_FAILURE_EARBUDS
+        rig.capture.pushEarbuds(EarbudFacts(audioMode = AudioModeKind.NORMAL, otherRecorder = false, request = EarbudRequest.NO_SINK))
+        rig.capture.endOnItsOwn(AudioCaptureService.TERMINAL_REASON_ERROR)
+
+        assertEquals(TerminalReason.CAPTURE_START_EARBUDS_REFUSED, rig.endings.awaitOne())
+        rig.host.awaitStopped()
+        rig.onMain {}
+        val expected = EarbudRefusalNotice.forCause(EarbudRefusalCause.NO_CALL_AUDIO_LINK)
+        assertTrue(rig.host.events.contains("toast:${expected.toastLine}"))
+        assertTrue(rig.host.events.contains("earbud-refusal-notice:no_call_audio_link"))
+        val shown = rig.capturedEvents.filterIsInstance<com.envi.wispr.telemetry.AnalyticsEvent.EarbudGuidanceShown>().single()
+        assertEquals(EarbudRefusalCause.NO_CALL_AUDIO_LINK, shown.cause)
+    }
+
+    @Test
+    fun refusedEarbudsExplicitPickWithNullFactsShowsExplicitPickGuidance() {
+        rig.preferenceStates.value = AppPreferencesState(inputDevicePick = "7|Pixel Buds Pro")
+        val coordinator = rig.coordinator()
+        startAndStayStarting(coordinator)
+        rig.capture.startFailure = AudioCaptureService.START_FAILURE_EARBUDS
+        rig.capture.endOnItsOwn(AudioCaptureService.TERMINAL_REASON_ERROR)
+
+        assertEquals(TerminalReason.CAPTURE_START_EARBUDS_REFUSED, rig.endings.awaitOne())
+        rig.host.awaitStopped()
+        rig.onMain {}
+        val expected = EarbudRefusalNotice.forCause(EarbudRefusalCause.EXPLICIT_PICK_UNAVAILABLE)
+        assertTrue(rig.host.events.contains("toast:${expected.toastLine}"))
+        assertTrue(rig.host.events.contains("earbud-refusal-notice:explicit_pick_unavailable"))
+        val shown = rig.capturedEvents.filterIsInstance<com.envi.wispr.telemetry.AnalyticsEvent.EarbudGuidanceShown>().single()
+        assertEquals(EarbudRefusalCause.EXPLICIT_PICK_UNAVAILABLE, shown.cause)
+    }
+
+    @Test
+    fun refusedEarbudsWithNotificationsOffStillToastsStopsAndRecordsTelemetry() {
+        rig.host.earbudRefusalNoticeResult = EarbudGuidanceNoticeResult.NOTIFICATIONS_OFF
+        val coordinator = rig.coordinator()
+        startAndStayStarting(coordinator)
+        rig.capture.startFailure = AudioCaptureService.START_FAILURE_EARBUDS
+        rig.capture.endOnItsOwn(AudioCaptureService.TERMINAL_REASON_ERROR)
+
+        assertEquals(TerminalReason.CAPTURE_START_EARBUDS_REFUSED, rig.endings.awaitOne())
+        rig.host.awaitStopped()
+        rig.onMain {}
+        val expected = EarbudRefusalNotice.forCause(EarbudRefusalCause.AUTO_UNAVAILABLE)
+        assertTrue(rig.host.events.contains("toast:${expected.toastLine}"))
+        val shown = rig.capturedEvents.filterIsInstance<com.envi.wispr.telemetry.AnalyticsEvent.EarbudGuidanceShown>().single()
+        assertEquals(EarbudRefusalCause.AUTO_UNAVAILABLE, shown.cause)
+        assertEquals(EarbudGuidanceNoticeResult.NOTIFICATIONS_OFF, shown.result)
     }
 
     // #213 row 17: a capture process that ends itself during the start (to recover a recorder that was never
@@ -1632,5 +1731,470 @@ class DictationSessionCoordinatorTest {
         // Nothing was handed to the accessibility service, so the field the take aimed at is let go here,
         // once (#216: the delivery moved to `SessionFinalizer`, and no row pinned this release before).
         assertEquals("the pinned field is released once", 1, rig.insertion.releases.get())
+    }
+
+    // ---- F-02: destroy() always resets DictationSurfaceState to IDLE for non-IDLE takes ----
+
+    /** Product Outcome (F-02): destroying the service mid-PROCESSING unbricks the Quick Settings tile. */
+    @Test
+    fun destroyWhileProcessingResetsSurfacePhaseToIdle() {
+        val coordinator = rig.coordinator()
+        startAndGoLive(coordinator)
+        rig.command(coordinator, DictationSessionService.ACTION_STOP)
+        rig.speech.awaitRequest()
+        assertEquals("phase:PROCESSING", rig.host.events.last { it.startsWith("phase:") })
+        rig.onMain { coordinator.destroy() }
+        assertEquals(TerminalReason.INTERRUPTED_PROCESSING, rig.endings.awaitOne())
+        assertEquals("phase:IDLE", rig.host.events.last { it.startsWith("phase:") })
+    }
+
+    /** Product Outcome (F-02): destroying the service mid-RECORDING resets the Quick Settings tile to IDLE. */
+    @Test
+    fun destroyWhileRecordingResetsSurfacePhaseToIdle() {
+        val coordinator = rig.coordinator()
+        startAndGoLive(coordinator)
+        assertEquals("phase:LISTENING", rig.host.events.last { it.startsWith("phase:") })
+        rig.onMain { coordinator.destroy() }
+        assertEquals(TerminalReason.INTERRUPTED_RECORDING, rig.endings.awaitOne())
+        assertEquals("phase:IDLE", rig.host.events.last { it.startsWith("phase:") })
+    }
+
+    /** Product Outcome (F-02): destroying during protected FINISHING confirmation wait still resets tile to IDLE. */
+    @Test
+    fun destroyDuringProtectedFinishingConfirmationResetsSurfacePhaseToIdle() {
+        val protectionDir = java.nio.file.Files.createTempDirectory("protection-f02").toFile()
+        try {
+            val fakeContext = object : android.content.ContextWrapper(null) {
+                override fun getApplicationContext(): android.content.Context = this
+                override fun getNoBackupFilesDir(): java.io.File = protectionDir
+            }
+            val protection = RecordingProtectionOwner(fakeContext, rig.historyWrites, rig.saveScope)
+            val coordinator = rig.coordinator(recordingProtection = protection)
+            startAndGoLive(coordinator)
+            rig.awaitHistoryIdle()
+            val holdDiscard = CompletableDeferred<Unit>()
+            rig.dao.holdStatusWrites = holdDiscard
+            // Cancel after ending arrived so cancelProcessing enters finishSession's protected confirmation wait.
+            rig.command(coordinator, DictationSessionService.ACTION_STOP)
+            rig.speech.awaitRequest()
+            assertEquals("phase:PROCESSING", rig.host.events.last { it.startsWith("phase:") })
+            // Queue a dummy blocking write on the History queue ahead of discardTakeForGood so finishSession waits.
+            rig.historyWrites.enqueue("hold-for-destroy") { holdDiscard.await() }
+            rig.command(coordinator, DictationSessionService.ACTION_CANCEL)
+            assertEquals(TerminalReason.CANCELLED_PROCESSING, rig.endings.awaitOne())
+            assertEquals("still PROCESSING while awaiting protected discard", "phase:PROCESSING", rig.host.events.last { it.startsWith("phase:") })
+            rig.onMain { coordinator.destroy() }
+            assertEquals("phase:IDLE", rig.host.events.last { it.startsWith("phase:") })
+            holdDiscard.complete(Unit)
+            rig.dao.holdStatusWrites = null
+        } finally {
+            protectionDir.deleteRecursively()
+        }
+    }
+
+    /** Product Outcome (F-02): destroying an IDLE service that never admitted a take does not write surface phase. */
+    @Test
+    fun destroyWhileIdleDoesNotWriteSurfacePhase() {
+        val coordinator = rig.coordinator()
+        coordinator.onCreated()
+        rig.onMain { coordinator.destroy() }
+        assertTrue(rig.host.events.none { it.startsWith("phase:") })
+    }
+
+    // ---- F-03: cancelProcessing during STOP_GRACE_MS waits for capture close and checks captureClosedSafely ----
+
+    /** Product Outcome (F-03): unprotected rapid Stop->Cancel waits for Closed(true), deletes PCM, and vibrates only after close. */
+    @Test
+    fun cancelDuringStopGraceWithSafeCloseUnprotectedWaitsDeletesPcmAndVibratesAfterClose() {
+        val gate = CountDownLatch(1)
+        rig.capture.endingGate = gate
+        rig.capture.closeSafely = true
+        val coordinator = rig.coordinator()
+        startAndGoLive(coordinator)
+        val audio = checkNotNull(rig.capture.audioFile)
+        assertTrue(audio.exists())
+        rig.command(coordinator, DictationSessionService.ACTION_STOP)
+        rig.capture.awaitStopRequested()
+        rig.command(coordinator, DictationSessionService.ACTION_CANCEL)
+        assertEquals("must not publish IDLE before capture closes", "phase:PROCESSING", rig.host.events.last { it.startsWith("phase:") })
+        assertTrue("must not vibrate cancel before capture closes", rig.host.events.none { it == "vibrate:SESSION_CANCELED" })
+        assertTrue("ending has not committed yet", rig.endings.reasons.isEmpty())
+
+        gate.countDown()
+        assertEquals(TerminalReason.CANCELLED_PROCESSING, rig.endings.awaitOne())
+        rig.host.awaitStopped()
+        rig.capture.awaitFinishTake()
+        assertFalse("raw PCM file deleted on rapid Stop->Cancel", audio.exists())
+        assertEquals("phase:IDLE", rig.host.events.last { it.startsWith("phase:") })
+        assertEquals(1, rig.host.events.count { it == "vibrate:SESSION_CANCELED" })
+        assertTrue("zero false capture error toast: ${rig.host.events}", rig.host.events.none { it.startsWith("toast:") })
+        assertTrue(rig.dao.rows.isEmpty())
+    }
+
+    /** Product Outcome (F-03): unprotected rapid Stop->Cancel with Closed(false) fails loudly and never plays cancel haptic. */
+    @Test
+    fun cancelDuringStopGraceWithUnsafeCloseUnprotectedFailsLoudlyWithoutCancelHaptic() {
+        val gate = CountDownLatch(1)
+        rig.capture.endingGate = gate
+        rig.capture.closeSafely = false
+        val coordinator = rig.coordinator()
+        startAndGoLive(coordinator)
+        val audio = checkNotNull(rig.capture.audioFile)
+        rig.command(coordinator, DictationSessionService.ACTION_STOP)
+        rig.capture.awaitStopRequested()
+        rig.command(coordinator, DictationSessionService.ACTION_CANCEL)
+        assertTrue(rig.host.events.none { it == "vibrate:SESSION_CANCELED" })
+
+        gate.countDown()
+        assertEquals(TerminalReason.CAPTURE_CLOSE_UNSAFE_ON_CANCEL, rig.endings.awaitOne())
+        rig.host.awaitStopped()
+        assertFalse("raw PCM still deleted on unsafe close", audio.exists())
+        assertTrue("no false cancel haptic on unsafe close", rig.host.events.none { it == "vibrate:SESSION_CANCELED" })
+        assertTrue(rig.host.events.contains("toast:Audio capture did not finish safely. Try again."))
+        assertTrue(rig.dao.rows.isEmpty())
+    }
+
+    /** Product Outcome (F-03): protected rapid Stop->Cancel waits for Closed(true), deletes PCM, and shows zero false capture toast. */
+    @Test
+    fun cancelDuringStopGraceWithProtectedRecordingSucceedsWithoutFalseCaptureErrorToast() {
+        val protectionDir = java.nio.file.Files.createTempDirectory("protection-f03").toFile()
+        try {
+            val fakeContext = object : android.content.ContextWrapper(null) {
+                override fun getApplicationContext(): android.content.Context = this
+                override fun getNoBackupFilesDir(): java.io.File = protectionDir
+            }
+            val protection = RecordingProtectionOwner(fakeContext, rig.historyWrites, rig.saveScope)
+            val gate = CountDownLatch(1)
+            rig.capture.endingGate = gate
+            rig.capture.closeSafely = true
+            val coordinator = rig.coordinator(recordingProtection = protection)
+            startAndGoLive(coordinator)
+            val audio = checkNotNull(rig.capture.audioFile)
+            rig.command(coordinator, DictationSessionService.ACTION_STOP)
+            rig.capture.awaitStopRequested()
+            rig.command(coordinator, DictationSessionService.ACTION_CANCEL)
+            gate.countDown()
+
+            assertEquals(TerminalReason.CANCELLED_PROCESSING, rig.endings.awaitOne())
+            rig.host.awaitStopped()
+            rig.capture.awaitFinishTake()
+            assertFalse("raw PCM deleted immediately", audio.exists())
+            assertTrue("no false capture close toast: ${rig.host.events}", rig.host.events.none { it.startsWith("toast:") })
+            assertEquals(1, rig.host.events.count { it == "vibrate:SESSION_CANCELED" })
+            assertEquals("phase:IDLE", rig.host.events.last { it.startsWith("phase:") })
+            assertTrue(rig.dao.rows.isEmpty())
+        } finally {
+            protectionDir.deleteRecursively()
+        }
+    }
+
+    /** Product Outcome (F-03 / Codex R1 P2): cancelling while capture listener registration is in flight settles cleanly without waiting for the 3 s silence bound or showing a capture-close error. */
+    @Test
+    fun cancelDuringStartupWhileListenerIsRegisteringCompletesCleanlyWithoutCaptureCloseError() {
+        val gate = CountDownLatch(1)
+        rig.capture.registrationGate = gate
+        val coordinator = rig.coordinator()
+        coordinator.onCreated()
+        rig.command(coordinator, DictationSessionService.ACTION_START)
+        rig.capture.awaitRegistering()
+
+        rig.command(coordinator, DictationSessionService.ACTION_CANCEL)
+        gate.countDown()
+
+        assertEquals(TerminalReason.CANCELLED_STARTING, rig.endings.awaitOne())
+        rig.host.awaitStopped()
+        assertTrue("startCaptureForTake never ran: ${rig.capture.events}", rig.capture.events.none { it == "start" })
+        assertTrue("no false capture close toast: ${rig.host.events}", rig.host.events.none { it.startsWith("toast:") })
+        assertTrue(rig.host.events.contains("vibrate:SESSION_CANCELED"))
+        assertEquals("phase:IDLE", rig.host.events.last { it.startsWith("phase:") })
+        assertTrue(rig.dao.rows.isEmpty())
+    }
+
+    /** Product Outcome (F-03 / Codex R1 P2): cancelling during startup when `:audio` emits a no-file refused-start ending without `Closed` commits CANCELLED_STARTING without a false capture-close error. */
+    @Test
+    fun cancelDuringStartupWithRefusedStartWithoutClosedEventCompletesCleanlyWithoutCaptureCloseError() {
+        val startReturn = CountDownLatch(1)
+        rig.capture.liveStateAfterStart = AudioCaptureService.LIVE_WAITING
+        rig.capture.startReturnGate = startReturn
+        val coordinator = rig.coordinator()
+        coordinator.onCreated()
+        rig.command(coordinator, DictationSessionService.ACTION_START)
+        rig.capture.awaitStarted()
+
+        // Cancel transitions to CANCELLING while startReturnGate keeps capture.stop queued behind start.
+        rig.command(coordinator, DictationSessionService.ACTION_CANCEL)
+        rig.capture.emitStartRefused(AudioCaptureService.START_FAILURE_NO_INPUT_DEVICE, closed = null)
+        startReturn.countDown()
+
+        assertEquals(TerminalReason.CANCELLED_STARTING, rig.endings.awaitOne())
+        rig.host.awaitStopped()
+        assertTrue("no false capture close toast: ${rig.host.events}", rig.host.events.none { it.startsWith("toast:") })
+        assertTrue(rig.host.events.contains("vibrate:SESSION_CANCELED"))
+        assertEquals("phase:IDLE", rig.host.events.last { it.startsWith("phase:") })
+        assertTrue(rig.dao.rows.isEmpty())
+    }
+
+    /** Product Outcome (F-03 / Codex R1 P2): cancelling during startup when `:audio` reports `Closed(false)` before a refused-start ending still reports CAPTURE_CLOSE_UNSAFE_ON_CANCEL. */
+    @Test
+    fun cancelDuringStartupWithRefusedStartAndUnsafeClosedReportsCaptureCloseFailure() {
+        val startReturn = CountDownLatch(1)
+        rig.capture.liveStateAfterStart = AudioCaptureService.LIVE_WAITING
+        rig.capture.startReturnGate = startReturn
+        val coordinator = rig.coordinator()
+        coordinator.onCreated()
+        rig.command(coordinator, DictationSessionService.ACTION_START)
+        rig.capture.awaitStarted()
+
+        rig.command(coordinator, DictationSessionService.ACTION_CANCEL)
+        rig.capture.emitStartRefused(AudioCaptureService.START_FAILURE_OTHER, closed = false)
+        startReturn.countDown()
+
+        assertEquals(TerminalReason.CAPTURE_CLOSE_UNSAFE_ON_CANCEL, rig.endings.awaitOne())
+        rig.host.awaitStopped()
+        assertTrue(rig.host.events.contains("toast:Audio capture did not finish safely. Try again."))
+        assertTrue("no false cancel haptic on unsafe close", rig.host.events.none { it == "vibrate:SESSION_CANCELED" })
+        assertTrue(rig.dao.rows.isEmpty())
+    }
+
+    /** Product Outcome (F-03 / Codex R3 P2): protected cancel where Closed(true) arrives and :audio dies before Ended reports capture-close failure, never cancel-success haptic. */
+    @Test
+    fun protectedCancelWithClosedTrueThenAudioDisconnectReportsFailureNotCancelHaptic() {
+        val protectionDir = java.nio.file.Files.createTempDirectory("protection-f03-disconnect").toFile()
+        try {
+            val fakeContext = object : android.content.ContextWrapper(null) {
+                override fun getApplicationContext(): android.content.Context = this
+                override fun getNoBackupFilesDir(): java.io.File = protectionDir
+            }
+            val protection = RecordingProtectionOwner(fakeContext, rig.historyWrites, rig.saveScope)
+            val afterClosed = CountDownLatch(1)
+            rig.capture.afterClosedGate = afterClosed
+            rig.capture.closeSafely = true
+            val coordinator = rig.coordinator(recordingProtection = protection)
+            startAndGoLive(coordinator)
+            rig.command(coordinator, DictationSessionService.ACTION_STOP)
+            rig.capture.awaitStopRequested()
+            rig.command(coordinator, DictationSessionService.ACTION_CANCEL)
+            rig.log.awaitLine("Sound capture closure confirmed=true")
+            rig.pipeline.bindingDied("capture")
+
+            assertEquals(TerminalReason.CAPTURE_CLOSE_UNSAFE_ON_CANCEL, rig.endings.awaitOne())
+            rig.host.awaitStopped()
+            assertTrue(
+                "must report capture-close failure toast: ${rig.host.events}",
+                rig.host.events.contains("toast:Audio capture did not finish safely. Try again."),
+            )
+            assertTrue(
+                "must not play cancel-success haptic after capture failure: ${rig.host.events}",
+                rig.host.events.none { it == "vibrate:SESSION_CANCELED" },
+            )
+            afterClosed.countDown()
+        } finally {
+            protectionDir.deleteRecursively()
+        }
+    }
+
+    // ---- F-04 (audio): terminal audio loss fails Stop/Cancel immediately, preserves post-Ended delivery ----
+
+    /** Product Outcome (F-04): terminal audio loss while waiting for Ended after Stop fails immediately before silence timer. */
+    @Test
+    fun audioBindingLossDuringStopBeforeEndedFailsImmediatelyWithoutSilenceTimer() {
+        val gate = CountDownLatch(1)
+        rig.capture.endingGate = gate
+        val coordinator = rig.coordinator()
+        startAndGoLive(coordinator)
+        rig.command(coordinator, DictationSessionService.ACTION_STOP)
+        rig.capture.awaitStopRequested()
+
+        rig.pipeline.bindingDied("capture")
+        assertEquals(TerminalReason.CAPTURE_CLOSE_UNSAFE, rig.endings.awaitOne())
+        rig.host.awaitStopped()
+        assertTrue(rig.host.events.contains("toast:Audio capture did not finish safely. Try again."))
+        assertTrue(rig.dao.rows.isEmpty())
+        gate.countDown()
+    }
+
+    /** Product Outcome (F-04): terminal audio loss while waiting for pending Cancel settles immediately before silence timer. */
+    @Test
+    fun audioBindingLossDuringPendingCancelFailsImmediatelyWithoutSilenceTimer() {
+        val gate = CountDownLatch(1)
+        rig.capture.endingGate = gate
+        val coordinator = rig.coordinator()
+        startAndGoLive(coordinator)
+        rig.command(coordinator, DictationSessionService.ACTION_CANCEL)
+        rig.capture.awaitStopRequested()
+
+        rig.pipeline.bindingDied("capture")
+        assertEquals(TerminalReason.CAPTURE_CLOSE_UNSAFE_ON_CANCEL, rig.endings.awaitOne())
+        rig.host.awaitStopped()
+        assertTrue(rig.host.events.contains("toast:Audio capture did not finish safely. Try again."))
+        assertTrue(rig.host.events.none { it == "vibrate:SESSION_CANCELED" })
+        assertTrue(rig.dao.rows.isEmpty())
+        gate.countDown()
+    }
+
+    /** Product Outcome (F-04): terminal audio loss AFTER Ended arrived preserves transcription and word delivery. */
+    @Test
+    fun audioBindingLossAfterEndedPreservesTranscriptionAndDelivery() {
+        val coordinator = rig.coordinator()
+        startAndGoLive(coordinator)
+        rig.command(coordinator, DictationSessionService.ACTION_STOP)
+        val speech = rig.speech.awaitRequest()
+        rig.pipeline.bindingDied("capture")
+        rig.onMain { speech.onResult("hello world") }
+        val polish = rig.polish.awaitRequest()
+        rig.onMain { polish.onOutcome(rig.polish.outcome("Hello world.")) }
+
+        assertEquals(TerminalReason.COMPLETED, rig.endings.awaitOne())
+        rig.host.awaitStopped()
+        assertEquals(listOf(1L to "Hello world."), rig.insertion.pastes.toList())
+    }
+
+    // ---- F-09: learnedWarmup / learnedWarmupJob main-thread confinement & zero leaked bindings ----
+
+    /** Product Outcome (F-09): inventory completing after IO finishSession never invokes prewarmLearnedUse. */
+    @Test
+    fun learnedWarmupNeverStartsAfterFinishing() {
+        val inventoryReady = CompletableDeferred<LearnedUseInventory?>()
+        val prewarmCalls = java.util.concurrent.atomic.AtomicInteger(0)
+        val revision = DictionaryVocabularyRevision.readable()
+        val coordinator = rig.coordinator(
+            loadLearnedInventory = { inventoryReady.await() },
+            chooseLearnedUse = { com.envi.wispr.dictionary.LearnedUseRoute(com.envi.wispr.dictionary.ROUTE_S1, "f09-a") },
+            prewarmLearnedUse = {
+                prewarmCalls.incrementAndGet()
+                java.io.Closeable {}
+            },
+        )
+        startAndGoLive(coordinator)
+        val polish = stopAndTranscribe(coordinator, "hello world")
+        polish.listener!!.onOutcome(polish.outcome("Hello world."))
+        assertEquals(TerminalReason.COMPLETED, rig.endings.awaitOne())
+        rig.host.awaitStopped()
+
+        inventoryReady.complete(
+            LearnedUseInventory(
+                checkNotNull(revision),
+                listOf(LearnedDictionaryPair("heard", "spelling", "lesson", "basil", "Bazel")),
+                StructuredTermRestorer.compile(emptyList()),
+            ),
+        )
+        rig.onMain {}
+        assertEquals("no warmup started after take finished", 0, prewarmCalls.get())
+    }
+
+    /** Product Outcome (F-09): warmup opened on Main is closed on Main exactly once when IO finishSession runs. */
+    @Test
+    fun learnedWarmupCreatedBeforeIoFinishSessionClosesOnMainExactlyOnce() {
+        val revision = DictionaryVocabularyRevision.readable()
+        val prewarmThreads = java.util.concurrent.CopyOnWriteArrayList<Thread>()
+        val closeThreads = java.util.concurrent.CopyOnWriteArrayList<Thread>()
+        val opened = CountDownLatch(1)
+        val closed = CountDownLatch(1)
+        val coordinator = rig.coordinator(
+            loadLearnedInventory = {
+                LearnedUseInventory(
+                    checkNotNull(revision),
+                    listOf(LearnedDictionaryPair("heard", "spelling", "lesson", "basil", "Bazel")),
+                    StructuredTermRestorer.compile(emptyList()),
+                )
+            },
+            chooseLearnedUse = { com.envi.wispr.dictionary.LearnedUseRoute(com.envi.wispr.dictionary.ROUTE_S1, "f09-b") },
+            prewarmLearnedUse = {
+                prewarmThreads += Thread.currentThread()
+                opened.countDown()
+                java.io.Closeable {
+                    closeThreads += Thread.currentThread()
+                    closed.countDown()
+                }
+            },
+        )
+        startAndGoLive(coordinator)
+        assertTrue("warmup opened during live take", opened.await(5, TimeUnit.SECONDS))
+        val polish = stopAndTranscribe(coordinator, "hello world")
+        polish.listener!!.onOutcome(polish.outcome("Hello world."))
+        assertEquals(TerminalReason.COMPLETED, rig.endings.awaitOne())
+        rig.host.awaitStopped()
+        assertTrue("warmup closed during finishSession", closed.await(5, TimeUnit.SECONDS))
+
+        assertEquals(listOf(rig.mainThread), prewarmThreads.toList())
+        assertEquals(listOf(rig.mainThread), closeThreads.toList())
+        rig.onMain { coordinator.destroy() }
+        assertEquals("closed exactly once even after destroy", 1, closeThreads.size)
+    }
+
+    /** REVERT: call `speechModelTakeStarted` eagerly on `DEFERRED`; `:asr` hold races ahead of `:polish` exit. */
+    @Test
+    fun deferredBindDefersSpeechHoldUntilOnSpeechBindSucceededAndForwardsMemorySaver() {
+        rig.pipeline.bindResult = PipelineController.BindResult.DEFERRED
+        rig.preferenceStates.value = AppPreferencesState(memorySaverChoice = true)
+        val coordinator = rig.coordinator()
+        startAndGoLive(coordinator)
+
+        assertEquals(true, rig.pipeline.lastMemorySaver)
+        assertTrue("speech hold must not start before deferred bind succeeds: ${rig.host.speechHold}", rig.host.speechHold.isEmpty())
+
+        rig.pipeline.completeDeferredBind(speechOk = true, polishOk = true)
+        assertEquals(1, rig.host.speechHold.count { it.startsWith("started:") })
+
+        val polish = stopAndTranscribe(coordinator, "deferred hello")
+        polish.listener!!.onOutcome(polish.outcome("Deferred hello."))
+        assertEquals(TerminalReason.COMPLETED, rig.endings.awaitOne())
+        rig.host.awaitStopped()
+    }
+
+    /** REVERT: drop `onSpeechBindFailed()` in `STARTING`/`RECORDING` or `PROCESSING`; refused deferred bind stalls forever. */
+    @Test
+    fun deferredSpeechBindFailureSettlesAsrBindFailedInRecordingAndProcessing() {
+        rig.pipeline.bindResult = PipelineController.BindResult.DEFERRED
+        val recCoordinator = rig.coordinator()
+        startAndGoLive(recCoordinator)
+        rig.pipeline.completeDeferredBind(speechOk = false)
+        assertEquals(TerminalReason.ASR_BIND_FAILED, rig.endings.awaitOne())
+        rig.host.awaitStopped()
+        assertTrue(rig.host.events.any { it.startsWith("toast:Speech service could not be connected") })
+
+        val rig2 = DictationSessionRig()
+        try {
+            rig2.pipeline.bindResult = PipelineController.BindResult.DEFERRED
+            val procCoordinator = rig2.coordinator()
+            procCoordinator.onCreated()
+            rig2.command(procCoordinator, DictationSessionService.ACTION_START)
+            rig2.surface.awaitShown()
+            rig2.capture.settle()
+            rig2.command(procCoordinator, DictationSessionService.ACTION_STOP)
+            rig2.log.awaitLine("Waiting for speech service connection")
+            rig2.pipeline.completeDeferredBind(speechOk = false)
+            assertEquals(TerminalReason.ASR_BIND_FAILED, rig2.endings.awaitOne())
+            rig2.host.awaitStopped()
+            rig2.awaitHistoryIdle()
+            assertEquals("asr_error", rig2.dao.rows.values.single().insertionResult)
+        } finally {
+            rig2.close()
+        }
+    }
+
+    /** REVERT: ignore `onPolishBindFailed()`; failed deferred polish leaves deterministic fallback defect unreported. */
+    @Test
+    fun deferredPolishBindFailureFailsOpenToDeterministicText() {
+        rig.polishPolicy = com.envi.wispr.polish.PolishPolicy.LocalS1(
+            com.envi.wispr.polish.S1ControlSettings.DEFAULT,
+            com.envi.wispr.processing.ProcessingPreference.DEFAULT,
+            com.envi.wispr.processing.ProcessingQualification.NONE,
+            com.envi.wispr.polish.LocalPolishModel.EG1_MICRO,
+        )
+        rig.pipeline.bindResult = PipelineController.BindResult.DEFERRED
+        val coordinator = rig.coordinator(languageDetector = { com.envi.wispr.cleanup.DetectedLanguage("en", 1.0f) })
+        startAndGoLive(coordinator)
+        rig.pipeline.completeDeferredBind(speechOk = true, polishOk = false)
+        rig.command(coordinator, DictationSessionService.ACTION_STOP)
+        rig.speech.awaitRequest().onResult("uh check this text")
+        assertEquals(TerminalReason.COMPLETED, rig.endings.awaitOne())
+        rig.host.awaitStopped()
+        rig.awaitHistoryIdle()
+        val row = rig.dao.rows.values.single()
+        assertEquals("check this text", row.finalText)
+        assertEquals("Deterministic fallback", row.polishEngine)
+        assertEquals("SERVICE_UNAVAILABLE", row.polishReason)
+        assertTrue(rig.defects.any { it.first == "polish_service_unavailable" })
     }
 }

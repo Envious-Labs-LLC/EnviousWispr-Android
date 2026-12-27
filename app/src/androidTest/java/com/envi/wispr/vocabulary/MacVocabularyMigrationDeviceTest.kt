@@ -20,7 +20,7 @@ import java.security.MessageDigest
 import java.util.Locale
 
 /**
- * Manual, test-APK-only bridge for moving a Mac vocabulary backup into the real app database.
+ * Harness Contract: manual, test-APK-only bridge for moving a Mac vocabulary backup into the real app database.
  * The source must already be inside the target app's private files directory and is deleted
  * after the verified transaction. Normal device-test runs skip when no source is present.
  */

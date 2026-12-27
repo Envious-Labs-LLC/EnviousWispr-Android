@@ -1,6 +1,7 @@
 package com.envi.wispr.polish
 
 import com.envi.wispr.cleanup.CleanupLanguage
+import com.envi.wispr.cleanup.CleanupLanguagePolicy
 import kotlin.math.roundToInt
 
 /**
@@ -65,15 +66,16 @@ internal object EGOneNamedLanguagePromptBuilder {
     private const val PROMPT_OVERHEAD_TOKENS = 280
 
     fun systemPrompt(language: CleanupLanguage = CleanupLanguage.Unknown): String {
-        val code = (language as? CleanupLanguage.Known)?.code?.trim()?.lowercase()
+        val code = CleanupLanguagePolicy.baseCode((language as? CleanupLanguage.Known)?.code)
         val named = if (code == null || code == "en") null else SUPPORTED_NAMED_LANGUAGES[code]
         return if (named == null) SYSTEM_PROMPT else "$SYSTEM_PROMPT The transcript is in $named; write the cleaned text in $named."
     }
 
     fun userPrompt(transcript: String): String = buildUserPrompt(transcript)
 
+    /** The transcript cannot mint a chat control token inside the envelope ([PolishInputOutputGuard.neutralizeTokens]). */
     fun buildUserPrompt(rawText: String): String {
-        val safe = ENVELOPE_TAG_PATTERN.replace(rawText.trim()) { match ->
+        val safe = ENVELOPE_TAG_PATTERN.replace(PolishInputOutputGuard.neutralizeTokens(rawText.trim())) { match ->
             "<$ZERO_WIDTH_NON_JOINER${match.groupValues[1]}"
         }
         return "<TRANSCRIPT>\n$safe\n</TRANSCRIPT>"

@@ -5,6 +5,7 @@ import com.envi.wispr.debug.DebugLogger
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
+import java.io.InputStream
 import java.nio.FloatBuffer
 import java.security.MessageDigest
 
@@ -20,19 +21,37 @@ import java.security.MessageDigest
  * before the runtime is allowed near it**, and the class still lives in its own process.
  */
 internal class SileroVadSession private constructor(
-    private val environment: OrtEnvironment,
-    private val session: OrtSession,
-    private val detector: SilenceStopDetector,
-) {
+    private val environment: OrtEnvironment?,
+    private val session: OrtSession?,
+    private var detector: SilenceStopDetector,
+    private val customStep: ((window: FloatArray, h: FloatArray, c: FloatArray) -> WindowStep)?,
+    private val customClose: (() -> Unit)?,
+) : VadTakeSession {
+    internal data class WindowStep(val probability: Float, val nextH: FloatArray, val nextC: FloatArray)
+
+    private constructor(
+        environment: OrtEnvironment,
+        session: OrtSession,
+        detector: SilenceStopDetector,
+    ) : this(environment, session, detector, customStep = null, customClose = null)
+
+    internal constructor(
+        pauseSeconds: Float,
+        step: (window: FloatArray, h: FloatArray, c: FloatArray) -> WindowStep,
+        close: () -> Unit = {},
+    ) : this(null, null, SilenceStopDetector(pauseSeconds), customStep = step, customClose = close)
+
     private var h = FloatArray(STATE_SIZE)
     private var c = FloatArray(STATE_SIZE)
+    private val released = java.util.concurrent.atomic.AtomicBoolean(false)
 
     private val samples = FloatArray(SilenceStopDetector.SAMPLES_PER_BLOCK)
     private val window = FloatArray(SilenceStopDetector.WINDOW_SAMPLES)
     private val windowProbabilities = FloatArray(SilenceStopDetector.WINDOWS_PER_BLOCK)
 
     /** True when this block ended the take. */
-    fun processBlock(pcm16: ByteArray): Boolean {
+    override fun processBlock(pcm16: ByteArray): Boolean {
+        check(!released.get()) { "Silero detector session was already released" }
         val sampleCount = decodeInto(pcm16, samples)
         if (sampleCount < SilenceStopDetector.WINDOW_SAMPLES) return false
 
@@ -59,13 +78,24 @@ internal class SileroVadSession private constructor(
 
     /** One window through the model, carrying `h` and `c` to the next call. Closes every tensor and result. */
     private fun compute(window: FloatArray): Float {
+        customStep?.let { step ->
+            val output = step(window, h, c)
+            check(output.nextH.size == STATE_SIZE && output.nextC.size == STATE_SIZE) {
+                "Silero returned an unexpected recurrent state size"
+            }
+            h = output.nextH.copyOf()
+            c = output.nextC.copyOf()
+            return output.probability
+        }
+        val ortEnvironment = checkNotNull(environment) { "Missing ONNX environment" }
+        val ortSession = checkNotNull(session) { "Missing ONNX session" }
         // Registered one by one inside the try, so a creation that throws still closes the ones made before it.
         val inputs = LinkedHashMap<String, OnnxTensor>()
         try {
-            inputs["x"] = OnnxTensor.createTensor(environment, FloatBuffer.wrap(window), longArrayOf(1, window.size.toLong()))
-            inputs["h"] = OnnxTensor.createTensor(environment, FloatBuffer.wrap(h), STATE_SHAPE)
-            inputs["c"] = OnnxTensor.createTensor(environment, FloatBuffer.wrap(c), STATE_SHAPE)
-            session.run(inputs).use { result ->
+            inputs["x"] = OnnxTensor.createTensor(ortEnvironment, FloatBuffer.wrap(window), longArrayOf(1, window.size.toLong()))
+            inputs["h"] = OnnxTensor.createTensor(ortEnvironment, FloatBuffer.wrap(h), STATE_SHAPE)
+            inputs["c"] = OnnxTensor.createTensor(ortEnvironment, FloatBuffer.wrap(c), STATE_SHAPE)
+            ortSession.run(inputs).use { result ->
                 val probability = (result.get("prob").get() as OnnxTensor).floatBuffer.get(0)
                 h = FloatArray(STATE_SIZE).also { (result.get("new_h").get() as OnnxTensor).floatBuffer.get(it) }
                 c = FloatArray(STATE_SIZE).also { (result.get("new_c").get() as OnnxTensor).floatBuffer.get(it) }
@@ -76,8 +106,26 @@ internal class SileroVadSession private constructor(
         }
     }
 
-    fun release() {
-        runCatching { session.close() }
+    /** Reset per-take recurrent state (`h`, `c`), scratch buffers, and silence detector without recreating `OrtSession`. */
+    override fun reset(pauseSeconds: Float) {
+        check(!released.get()) { "Silero detector session was already released" }
+        clearTakeState()
+        detector = SilenceStopDetector(pauseSeconds)
+    }
+
+    /** Zero recurrent and PCM scratch state between takes so no prior audio state lingers while idle. */
+    override fun clearTakeState() {
+        h.fill(0f)
+        c.fill(0f)
+        samples.fill(0f)
+        window.fill(0f)
+        windowProbabilities.fill(0f)
+    }
+
+    override fun release() {
+        clearTakeState()
+        if (!released.compareAndSet(false, true)) return
+        runCatching { customClose?.invoke() ?: session?.close() }
             .onFailure { DebugLogger.warn(TAG, "Detector release failed: ${it.javaClass.simpleName}") }
     }
 
@@ -106,11 +154,10 @@ internal class SileroVadSession private constructor(
          * unavailable for this take" and carries on recording.
          */
         fun open(assets: AssetManager, pauseSeconds: Float): SileroVadSession? {
-            if (!modelIsExactlyOurs(assets)) return null
+            val bytes = readVerifiedModelBytes { assets.open(ASSET_NAME) } ?: return null
 
             val environment = OrtEnvironment.getEnvironment()
             val session = runCatching {
-                val bytes = assets.open(ASSET_NAME).use { it.readBytes() }
                 OrtSession.SessionOptions().use { options ->
                     options.setIntraOpNumThreads(1)
                     environment.createSession(bytes, options)
@@ -123,36 +170,40 @@ internal class SileroVadSession private constructor(
         }
 
         /**
-         * Exact size and exact hash, then use; otherwise take the safe path. The same shape
-         * `S1ModelSelector.resolve` already uses for the development polish model.
+         * Reads and SHA-256 verifies the pinned model in a single pass over [openAsset] so `:vad` never opens
+         * or hashes the asset twice inside its start deadline.
          */
-        private fun modelIsExactlyOurs(assets: AssetManager): Boolean {
+        internal fun readVerifiedModelBytes(openAsset: () -> InputStream): ByteArray? {
+            val expected = EXPECTED_BYTES.toInt()
+            val bytes = ByteArray(expected)
             val digest = MessageDigest.getInstance("SHA-256")
-            var total = 0L
+            var total = 0
             val outcome = runCatching {
-                assets.open(ASSET_NAME).buffered().use { input ->
-                    val buffer = ByteArray(64 * 1024)
-                    while (true) {
-                        val count = input.read(buffer)
+                openAsset().use { input ->
+                    while (total < expected) {
+                        val count = input.read(bytes, total, expected - total)
                         if (count < 0) break
-                        digest.update(buffer, 0, count)
+                        digest.update(bytes, total, count)
                         total += count
+                    }
+                    if (total == expected && input.read() >= 0) {
+                        total++ // Refuse oversized assets without buffering past the pinned byte count.
                     }
                 }
                 digest.digest().joinToString("") { "%02x".format(it) }
             }
             val hash = outcome.getOrElse {
                 DebugLogger.error(TAG, "Detector model could not be read", it)
-                return false
+                return null
             }
-            if (total != EXPECTED_BYTES || hash != EXPECTED_SHA256) {
+            if (total != expected || hash != EXPECTED_SHA256) {
                 DebugLogger.error(
                     TAG,
                     "Detector model is not the one we shipped: $total bytes, refusing to load it",
                 )
-                return false
+                return null
             }
-            return true
+            return bytes
         }
 
         /** Little-endian PCM16 to float. Returns how many samples were written. */

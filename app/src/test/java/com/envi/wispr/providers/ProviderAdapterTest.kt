@@ -80,9 +80,10 @@ class ProviderAdapterTest {
         assertEquals(URI("https://polish.example.net:8080/api/chat"), ollama.url)
         assertEquals(ProviderReplyFormat.OPENAI_CHAT, chat.responseFormat)
         assertEquals(ProviderReplyFormat.OLLAMA, ollama.responseFormat)
-        val body = "{\"model\":\"model-x\",\"messages\":[{\"role\":\"system\",\"content\":${jsonQuoted(system)}},{\"role\":\"user\",\"content\":${jsonQuoted(user)}}],\"stream\":false}"
-        assertEquals(body, chat.body)
-        assertEquals(body, ollama.body)
+        val chatBody = "{\"model\":\"model-x\",\"messages\":[{\"role\":\"system\",\"content\":${jsonQuoted(system)}},{\"role\":\"user\",\"content\":${jsonQuoted(user)}}],\"stream\":false}"
+        val ollamaBody = "{\"model\":\"model-x\",\"messages\":[{\"role\":\"system\",\"content\":${jsonQuoted(system)}},{\"role\":\"user\",\"content\":${jsonQuoted(user)}}],\"stream\":false,\"think\":false}"
+        assertEquals(chatBody, chat.body)
+        assertEquals(ollamaBody, ollama.body)
         assertEquals(mapOf("Authorization" to "Bearer key-123"), chat.headers)
         // No key, no header; the query and the missing endpoint are refused as no plan, never an exception.
         assertEquals(emptyMap<String, String>(), SelfHostedAdapter.polishPlan(ProviderPolishRequest(Provider.SELF_HOSTED_POLISH, "m", transcript, null, "https://polish.example.net:8080"), null)!!.headers)
@@ -338,10 +339,10 @@ class ProviderAdapterTest {
         assertEquals(ProbeOutcome.Access(ModelAccess.UNAVAILABLE), a(Provider.OPENAI, 403))
         assertEquals(ProbeOutcome.Access(ModelAccess.UNAVAILABLE), a(Provider.OPENAI, 404))
         assertEquals(ProbeOutcome.Access(ModelAccess.UNVERIFIED), a(Provider.OPENAI, 429))
-        assertEquals(ProbeOutcome.Access(ModelAccess.AVAILABLE), a(Provider.GEMINI, 429, "{\"error\":{\"message\":\"Resource exhausted\"}}"))
+        assertEquals(ProbeOutcome.Access(ModelAccess.UNVERIFIED), a(Provider.GEMINI, 429, "{\"error\":{\"message\":\"Resource exhausted\"}}"))
         assertEquals(ProbeOutcome.Access(ModelAccess.UNAVAILABLE), a(Provider.GEMINI, 429, "{\"error\":{\"message\":\"quota limit: 0\"}}"))
-        assertEquals(ProbeOutcome.Access(ModelAccess.AVAILABLE), a(Provider.CLAUDE, 429))
-        assertEquals(ProbeOutcome.Access(ModelAccess.AVAILABLE), a(Provider.CLAUDE, 529))
+        assertEquals(ProbeOutcome.Access(ModelAccess.UNVERIFIED), a(Provider.CLAUDE, 429))
+        assertEquals(ProbeOutcome.Access(ModelAccess.UNVERIFIED), a(Provider.CLAUDE, 529))
         assertEquals(ProbeOutcome.Access(ModelAccess.UNVERIFIED), a(Provider.OPENAI, 503))
         // A non-key 400 is the provider answering "this model cannot serve this request", so it is a
         // refusal rather than "we could not tell": the omni models and antigravity all answer this way.

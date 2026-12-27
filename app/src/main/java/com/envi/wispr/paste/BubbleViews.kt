@@ -5,15 +5,21 @@ import android.content.res.Configuration
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
+import android.os.Bundle
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.LinearLayout.LayoutParams.MATCH_PARENT as MATCH
 import android.widget.LinearLayout.LayoutParams.WRAP_CONTENT as WRAP
 import android.widget.TextView
 import androidx.core.content.res.ResourcesCompat
+import androidx.core.view.AccessibilityDelegateCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
 import com.envi.wispr.R
 
 /**
@@ -24,13 +30,17 @@ import com.envi.wispr.R
  */
 internal class BubbleViews(
     private val context: Context,
+    private val canStartDictation: () -> Boolean,
     private val onBubbleTouch: (MotionEvent) -> Boolean,
     private val onBubbleClick: () -> Unit,
+    private val onBubbleHoldToTalk: () -> Unit,
+    private val onBubbleHideForField: () -> Unit,
     onCancel: () -> Unit,
     onAccept: () -> Unit,
     private val onConfigurationChanged: () -> Unit,
 ) {
     private val density = context.resources.displayMetrics.density
+    private var appliedFontScale = context.resources.configuration.fontScale
     /** Declared before the views: `buildPill` applies it while the views are still being built. */
     private var look = BubbleLook.DEFAULT
     val timer = InkEdgedTextView(context)
@@ -66,6 +76,18 @@ internal class BubbleViews(
     }
 
     /**
+     * Re-applies SP text sizes when system font scale changes while the overlay service stays alive.
+     * `TextView.textSize` resolves SP to pixels when set, so existing overlay views must re-apply on scale changes.
+     */
+    fun syncFontScale(fontScale: Float = context.resources.configuration.fontScale) {
+        if (!fontScale.isFinite() || fontScale == appliedFontScale) return
+        appliedFontScale = fontScale
+        timer.textSize = RecordingAccessibilityOverlay.TIMER_TEXT_SP
+        notice.textSize = RecordingAccessibilityOverlay.NOTICE_TEXT_SP
+        hideTarget.textSize = RecordingAccessibilityOverlay.HIDE_TARGET_TEXT_SP
+    }
+
+    /**
      * Paint the three surfaces for [look]. One ground colour and one shadow depth shared by the bubble
      * and both pills, no outline on any of them; the lips, the rail and the clock carry the look's ink
      * edge, so all three read on a white page and a dark one alike. The values are
@@ -95,8 +117,9 @@ internal class BubbleViews(
         // shape on a white page at 15 sp.
         timer.inkEdgePx = if (look.inkEdgeDp > 0f) RecordingAccessibilityOverlay.CLOCK_INK_EDGE_DP * density else 0f
         // The two controls are see-through like the ground they sit on; only their glyphs are solid.
-        cancelButton.background = roundedBackground(look.cancelFill, dp(RecordingAccessibilityOverlay.CONTROL_RADIUS_DP).toFloat())
-        acceptButton.background = roundedBackground(look.acceptFill, dp(RecordingAccessibilityOverlay.CONTROL_RADIUS_DP).toFloat())
+        // Each 48 dp touch target insets its 40 dp circle by 4 dp so visual geometry stays unchanged.
+        cancelButton.background = controlBackground(look.cancelFill)
+        acceptButton.background = controlBackground(look.acceptFill)
     }
 
     /**
@@ -122,13 +145,26 @@ internal class BubbleViews(
         recordMark.visibility = if (compact) View.VISIBLE else View.GONE
         (meter.layoutParams as LinearLayout.LayoutParams).apply {
             height = if (compact) dp(RecordingAccessibilityOverlay.COMPACT_RAIL_HEIGHT_DP) else dp(RecordingAccessibilityOverlay.RAIL_HEIGHT_DP)
-            marginEnd = dp(10)
+            marginEnd = if (compact) dp(10) else dp(RecordingAccessibilityOverlay.FULL_PILL_RAIL_END_MARGIN_DP)
         }
         meter.layoutParams = meter.layoutParams
         meter.barCount = if (compact) RecordingLevelMeterView.BAR_COUNT else RecordingAccessibilityOverlay.FULL_PILL_BARS
-        val vertical = if (compact) dp(RecordingAccessibilityOverlay.COMPACT_PILL_PADDING_DP) else dp(8)
-        pill.setPadding(if (compact) dp(16) else dp(10), vertical, if (compact) dp(16) else dp(10), vertical)
-        pill.contentDescription = if (compact) "Recording. Let go to finish." else "Recording controls"
+        if (compact) {
+            val horizontal = dp(16)
+            val vertical = dp(RecordingAccessibilityOverlay.COMPACT_PILL_PADDING_DP)
+            pill.setPaddingRelative(horizontal, vertical, horizontal, vertical)
+        } else {
+            val vertical = dp(RecordingAccessibilityOverlay.FULL_PILL_VERTICAL_PADDING_DP)
+            pill.setPaddingRelative(
+                dp(RecordingAccessibilityOverlay.FULL_PILL_START_PADDING_DP),
+                vertical,
+                dp(RecordingAccessibilityOverlay.FULL_PILL_END_PADDING_DP),
+                vertical,
+            )
+        }
+        // Full mode lets TalkBack traverse timer, cancel, and accept directly without a stray container stop.
+        pill.contentDescription = if (compact) RecordingAccessibilityOverlay.COMPACT_PILL_LABEL else null
+        pill.importantForAccessibility = if (compact) View.IMPORTANT_FOR_ACCESSIBILITY_YES else View.IMPORTANT_FOR_ACCESSIBILITY_NO
     }
 
     private fun buildRoot(): View {
@@ -137,6 +173,7 @@ internal class BubbleViews(
         return object : FrameLayout(context) {
             override fun onConfigurationChanged(newConfig: Configuration?) {
                 super.onConfigurationChanged(newConfig)
+                syncFontScale(newConfig?.fontScale ?: context.resources.configuration.fontScale)
                 onConfigurationChanged()
             }
         }.apply {
@@ -155,13 +192,64 @@ internal class BubbleViews(
         return FrameLayout(context).apply {
             contentDescription = RecordingAccessibilityOverlay.BUBBLE_LABEL
             isClickable = true
-            isFocusable = false
+            isFocusable = true
+            isFocusableInTouchMode = false
             addView(bubbleMark, FrameLayout.LayoutParams(MATCH, MATCH))
             // The accessibility click action (a TalkBack double tap) arrives here, never through the
             // touch listener below, which consumes every real touch and resolves taps itself. So the
             // two routes cannot fire twice for one gesture (Codex review of the Play branch, round 3).
             setOnClickListener { onBubbleClick() }
             setOnTouchListener { _, event -> onBubbleTouch(event) }
+            ViewCompat.setAccessibilityDelegate(
+                this,
+                object : AccessibilityDelegateCompat() {
+                    override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfoCompat) {
+                        super.onInitializeAccessibilityNodeInfo(host, info)
+                        info.className = Button::class.java.name
+                        info.addAction(
+                            AccessibilityNodeInfoCompat.AccessibilityActionCompat(
+                                R.id.action_bubble_hide_for_field,
+                                RecordingAccessibilityOverlay.BUBBLE_HIDE_ACTION_LABEL,
+                            ),
+                        )
+                        if (!canStartDictation()) {
+                            info.isClickable = false
+                            info.removeAction(AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_CLICK)
+                            return
+                        }
+                        info.addAction(
+                            AccessibilityNodeInfoCompat.AccessibilityActionCompat(
+                                AccessibilityNodeInfoCompat.ACTION_CLICK,
+                                RecordingAccessibilityOverlay.BUBBLE_CLICK_ACTION_LABEL,
+                            ),
+                        )
+                        info.addAction(
+                            AccessibilityNodeInfoCompat.AccessibilityActionCompat(
+                                R.id.action_bubble_hold_to_talk,
+                                RecordingAccessibilityOverlay.BUBBLE_HOLD_ACTION_LABEL,
+                            ),
+                        )
+                    }
+
+                    override fun performAccessibilityAction(host: View, action: Int, args: Bundle?): Boolean = when (action) {
+                        R.id.action_bubble_hide_for_field -> {
+                            onBubbleHideForField()
+                            true
+                        }
+                        AccessibilityNodeInfoCompat.ACTION_CLICK ->
+                            canStartDictation() && super.performAccessibilityAction(host, action, args)
+                        R.id.action_bubble_hold_to_talk -> {
+                            if (!canStartDictation()) {
+                                false
+                            } else {
+                                onBubbleHoldToTalk()
+                                true
+                            }
+                        }
+                        else -> super.performAccessibilityAction(host, action, args)
+                    }
+                },
+            )
         }
     }
 
@@ -174,12 +262,14 @@ internal class BubbleViews(
             gravity = Gravity.CENTER
             setTextColor(BrandPalette.TEXT)
             typeface = brandTypeface(R.font.plus_jakarta_sans_medium)
-            textSize = 12f
-            maxLines = 2
+            textSize = RecordingAccessibilityOverlay.NOTICE_TEXT_SP
+            maxLines = RecordingAccessibilityOverlay.NOTICE_MAX_LINES
+            ellipsize = TextUtils.TruncateAt.END
             setPadding(dp(12), dp(7), dp(12), dp(7))
             background = roundedBackground(BrandPalette.PILL_BACKGROUND, dp(12).toFloat())
             visibility = View.GONE
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
 
         return LinearLayout(context).apply {
@@ -202,38 +292,49 @@ internal class BubbleViews(
         val container = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(10), dp(8), dp(10), dp(8))
+            setPaddingRelative(
+                dp(RecordingAccessibilityOverlay.FULL_PILL_START_PADDING_DP),
+                dp(RecordingAccessibilityOverlay.FULL_PILL_VERTICAL_PADDING_DP),
+                dp(RecordingAccessibilityOverlay.FULL_PILL_END_PADDING_DP),
+                dp(RecordingAccessibilityOverlay.FULL_PILL_VERTICAL_PADDING_DP),
+            )
             // Ground and shadow come from the chosen look through applyLook. The violet outline and
             // violet glow of the first recorder are retired (founder 2026-09-14): none of the three
             // looks carries a border.
-            contentDescription = "Recording controls"
+            contentDescription = null
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
 
         timer.apply {
             gravity = Gravity.CENTER
             setTextColor(BrandPalette.TEXT)
-            textSize = 15f
+            textSize = RecordingAccessibilityOverlay.TIMER_TEXT_SP
             // Plus Jakarta Sans, the brand typeface, which is already bundled and which every Compose
             // screen uses. `minWidth` holds the column steady as the digits change, so the rail beside
             // it does not shift every second.
             typeface = brandTypeface(R.font.plus_jakarta_sans_semibold)
             minWidth = dp(48)
+            minHeight = dp(RecordingAccessibilityOverlay.TIMER_MIN_HEIGHT_DP)
+            maxLines = 1
             // The clock reads left to right whichever way the pill is mirrored.
             textDirection = View.TEXT_DIRECTION_LTR
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
         }
 
+        val controlTarget = dp(RecordingAccessibilityOverlay.CONTROL_TARGET_DP)
         container.addView(
             timer,
-            LinearLayout.LayoutParams(WRAP, dp(44)).apply { marginEnd = dp(10) },
+            LinearLayout.LayoutParams(WRAP, WRAP).apply { marginEnd = dp(10) },
         )
         // The rail takes the room the fixed parts leave, so the two pill widths share one layout.
         container.addView(
             meter,
-            LinearLayout.LayoutParams(0, dp(RecordingAccessibilityOverlay.RAIL_HEIGHT_DP), 1f).apply { marginEnd = dp(10) },
+            LinearLayout.LayoutParams(0, dp(RecordingAccessibilityOverlay.RAIL_HEIGHT_DP), 1f).apply {
+                marginEnd = dp(RecordingAccessibilityOverlay.FULL_PILL_RAIL_END_MARGIN_DP)
+            },
         )
-        container.addView(cancelButton, LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(8) })
-        container.addView(acceptButton, LinearLayout.LayoutParams(dp(40), dp(40)))
+        container.addView(cancelButton, LinearLayout.LayoutParams(controlTarget, controlTarget))
+        container.addView(acceptButton, LinearLayout.LayoutParams(controlTarget, controlTarget))
         // The hold pill's thumb end: the pill is anchored to the bubble, so this slot plus the end
         // padding is exactly the bubble's footprint, under the finger that is holding it.
         // As tall as the compact rail, so the compact pill's 16 dp paddings still make exactly
@@ -250,7 +351,7 @@ internal class BubbleViews(
         text = "Drop to hide"
         setTextColor(BrandPalette.TEXT)
         typeface = brandTypeface(R.font.plus_jakarta_sans_medium)
-        textSize = 13f
+        textSize = RecordingAccessibilityOverlay.HIDE_TARGET_TEXT_SP
         gravity = Gravity.CENTER
         setPadding(dp(18), dp(10), dp(18), dp(10))
         background = GradientDrawable().apply {
@@ -271,10 +372,18 @@ internal class BubbleViews(
     ) = ActionGlyphView(context, glyph).apply {
         contentDescription = accessibilityLabel
         isClickable = true
-        isFocusable = false
-        background = roundedBackground(color, dp(RecordingAccessibilityOverlay.CONTROL_RADIUS_DP).toFloat())
+        isFocusable = true
+        isFocusableInTouchMode = false
+        val inset = dp(RecordingAccessibilityOverlay.CONTROL_INSET_DP)
+        setPadding(inset, inset, inset, inset)
+        background = controlBackground(color)
         setOnClickListener { action() }
     }
+
+    private fun controlBackground(color: Int) = InsetDrawable(
+        roundedBackground(color, dp(RecordingAccessibilityOverlay.CONTROL_RADIUS_DP).toFloat()),
+        dp(RecordingAccessibilityOverlay.CONTROL_INSET_DP),
+    )
 
     /**
      * The bundled brand font, or the platform default if it cannot be loaded.

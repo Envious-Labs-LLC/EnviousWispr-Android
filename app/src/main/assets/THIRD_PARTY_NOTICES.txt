@@ -83,6 +83,18 @@ The marks themselves remain the trademarks of their respective owners. They are 
 NOMINATIVELY, solely to identify which provider the user is configuring, drawn monochrome in
 the app's own colour. No affiliation, sponsorship or endorsement is implied by any of them.
 
+Google libphonenumber
+Source repository: https://github.com/google/libphonenumber
+Version: v9.0.40
+License: Apache License 2.0
+Notes: Phone-number metadata (app/src/main/assets/cleanup/phone-number-metadata.json, SHA-256 prefix 76d69e03de3b98f8) derived from Google libphonenumber v9.0.40 (commit 9d77a671) through PhoneNumberKit 5.0.11, unchanged. Copyright (C) 2009 The Libphonenumber Authors. Apache License 2.0 is reproduced in full below; the pinned libphonenumber distribution carries no NOTICE file.
+
+PhoneNumberKit
+Source repository: https://github.com/PhoneNumberKit/PhoneNumberKit
+Version: 5.0.11
+License: MIT License
+Notes: Packaging origin for app/src/main/assets/cleanup/phone-number-metadata.json, unchanged. Full MIT License text is reproduced in the PhoneNumberKit section below.
+
 The exact S1-mini license follows.
 
 
@@ -1650,6 +1662,39 @@ Source: https://github.com/snakers4/silero-vad
 MIT License
 
 Copyright (c) 2020-present Silero Team
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+========================================================================
+PhoneNumberKit
+========================================================================
+
+Phone-number metadata bundled in app/src/main/assets/cleanup/phone-number-metadata.json
+is derived from Google libphonenumber v9.0.40 (Apache License 2.0, Copyright (C) 2009
+The Libphonenumber Authors) through PhoneNumberKit 5.0.11, unchanged.
+
+Source: https://github.com/PhoneNumberKit/PhoneNumberKit
+
+The MIT License (MIT)
+
+Copyright (c) 2018 Roy Marmelstein
+Copyright (c) 2026 Bruno Guidolim and contributors
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

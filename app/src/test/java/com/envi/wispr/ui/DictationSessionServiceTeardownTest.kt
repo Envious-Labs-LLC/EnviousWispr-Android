@@ -24,4 +24,25 @@ class DictationSessionServiceTeardownTest {
         assertTrue("the session is invalidated before the detector closes: $destroy", owner < close)
         assertFalse("the Service never closes the detector itself, on main", service.contains("languageDetector.close()"))
     }
+
+    @Test
+    fun onDestroyOwnsForegroundRemovalAndNotificationDismissal() {
+        val destroy = service.substringAfter("override fun onDestroy() {").substringBefore("\n    }\n")
+        val owner = destroy.indexOf("coordinator.destroy()")
+        val stopFg = destroy.indexOf("stopForeground(STOP_FOREGROUND_REMOVE)")
+        val dismiss = destroy.indexOf("DictationNotificationController.dismiss(this)")
+        assertTrue("onDestroy removes foreground after coordinator.destroy(): $destroy", owner in 0 until stopFg)
+        assertTrue("onDestroy dismisses notification after stopForeground: $destroy", stopFg in 0 until dismiss)
+    }
+
+    @Test
+    fun onStartCommandDelegatesForegroundCommandsToEnsureForegroundForCommand() {
+        val start = service.substringAfter("override fun onStartCommand(").substringBefore("\n    }\n")
+        assertTrue("onStartCommand delegates EXTRA_FOREGROUND_COMMAND to ensureForegroundForCommand: $start",
+            start.contains("ensureForegroundForCommand("))
+        assertTrue("onStartCommand passes minimal notification fallback: $start",
+            start.contains("DictationNotificationController.minimal(this)"))
+        assertFalse("onStartCommand never skips foreground promotion for admitted takes: $start",
+            start.contains("!coordinator.hasAdmittedTake"))
+    }
 }

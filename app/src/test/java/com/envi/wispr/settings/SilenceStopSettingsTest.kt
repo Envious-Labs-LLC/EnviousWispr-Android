@@ -7,6 +7,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 
+/**
+ * Drift Guard & Product Outcome: pins `AppPreferencesState` stop-on-silence defaults alongside source-level
+ * wiring across `DictationSessionService`, `SessionPreferencesSource`, `DictationSessionCoordinator`,
+ * `CaptureSessionController`, `SessionNotice`, `TranscriptionScreen`, and `RecordingOverlayState`.
+ */
 class SilenceStopSettingsTest {
 
     private fun read(path: String) = File("src/main/java/com/envi/wispr/$path").readText()

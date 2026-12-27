@@ -1,10 +1,13 @@
 package com.envi.wispr.about
 
+import com.envi.wispr.paste.AutoPasteAvailability
 import com.envi.wispr.telemetry.InstallSource
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
@@ -137,7 +140,9 @@ class PlayReviewPromptTest {
         var historyReads = 0
         var foreground = true
         var blocker: ReviewHeldReason? = null
+        var autoPaste: AutoPasteAvailability = AutoPasteAvailability.LIVE
         var detaches = 0
+        var requestCalls = 0
         var launches = 0
         var failReserve = false
         var onReserve: () -> Unit = {}
@@ -155,9 +160,10 @@ class PlayReviewPromptTest {
             delivered = { historyReads++; if (historyFails) error("disk"); history },
             modelUpdateQuestion = { updatePending },
             reserve = { if (failReserve) error("disk full"); reserved += it; onReserve() },
-            gateway = { request() },
+            gateway = { requestCalls++; request() },
             inForeground = { foreground },
             blocker = { blocker },
+            autoPaste = { autoPaste },
             keyboardOpen = { keyboard },
             disturbances = disturbances,
             detachListeners = { detaches++; order += "detach" },
@@ -325,7 +331,7 @@ class PlayReviewPromptTest {
         val gate = CompletableDeferred<Unit>()
         val slowPrefs = PlayReviewAttempt(
             readPrefs = { gate.await(); ready }, installSource = { InstallSource.PLAY }, delivered = { rig.history },
-            reserve = { rig.reserved += it }, gateway = { rig.flow() }, modelUpdateQuestion = { false }, inForeground = { true }, blocker = { null }, keyboardOpen = { false }, disturbances = rig.disturbances, detachListeners = {},
+            reserve = { rig.reserved += it }, gateway = { rig.flow() }, modelUpdateQuestion = { false }, inForeground = { true }, blocker = { null }, autoPaste = { AutoPasteAvailability.LIVE }, keyboardOpen = { false }, disturbances = rig.disturbances, detachListeners = {},
             report = { rig.reports += it }, held = { rig.helds += it }, clock = { now }, zone = { utc }, io = StandardTestDispatcher(testScheduler), inFlight = rig.guard,
         )
         val job = launch { slowPrefs.run() }
@@ -419,5 +425,129 @@ class PlayReviewPromptTest {
         asking = true
         visit.disturbed()
         assertTrue(job.isCancelled)
+    }
+
+    @Test
+    fun autoPasteClassifierCoversEveryAvailabilityState() {
+        assertEquals(RatingAutoPasteState.READY, ratingAutoPasteState(AutoPasteAvailability.LIVE))
+        assertEquals(RatingAutoPasteState.CONNECTING, ratingAutoPasteState(AutoPasteAvailability.PERMITTED_NOT_RUNNING))
+        assertEquals(RatingAutoPasteState.REVOKED, ratingAutoPasteState(AutoPasteAvailability.NOT_PERMITTED))
+        assertEquals(RatingAutoPasteState.REVOKED, ratingAutoPasteState(AutoPasteAvailability.SWITCHED_OFF_UNEXPECTEDLY))
+    }
+
+    @Test
+    fun aVisitStartedWithAutoPasteRevokedHoldsEvenIfFixedBeforeScreenReady() = runTest {
+        for (initial in listOf(AutoPasteAvailability.NOT_PERMITTED, AutoPasteAvailability.SWITCHED_OFF_UNEXPECTEDLY)) {
+            val rig = Rig().apply { autoPaste = initial }
+            val screenReady = MutableStateFlow(false)
+            // Constructed at visit creation (before `screenReady` emits), matching `PlayReviewPrompt.start`.
+            val attempt = rig.attempt(StandardTestDispatcher(testScheduler))
+            val job = launch {
+                screenReady.first { it }
+                attempt.run()
+            }
+            runCurrent()
+            // User flips auto-paste back on via Accessibility Shortcut while screen is still loading.
+            rig.autoPaste = AutoPasteAvailability.LIVE
+            screenReady.value = true
+            advanceUntilIdle()
+            job.join()
+
+            assertEquals("$initial: zero Play requests", 0, rig.requestCalls)
+            assertEquals("$initial: zero Play launches", 0, rig.launches)
+            assertTrue("$initial: zero cooldown writes", rig.reserved.isEmpty())
+            assertTrue("$initial: zero requested telemetry", rig.reports.isEmpty())
+            assertEquals(listOf(ReviewHeldReason.AUTO_PASTE_UNAVAILABLE), rig.helds)
+            assertFalse(rig.guard.get())
+        }
+    }
+
+    @Test
+    fun coldStartBindingPermittedNotRunningToLiveStillAsksWhileStuckServiceHolds() = runTest {
+        // Positive control: cold-start connect window transitions to LIVE and asks cleanly.
+        val coldStart = Rig().apply { autoPaste = AutoPasteAvailability.PERMITTED_NOT_RUNNING }
+        val coldJob = launch { coldStart.attempt(StandardTestDispatcher(testScheduler)).run() }
+        advanceTimeBy(5_000); runCurrent()
+        assertEquals("not asked while still binding", 0, coldStart.requestCalls)
+        coldStart.autoPaste = AutoPasteAvailability.LIVE
+        advanceTimeBy(4_000); runCurrent()
+        coldJob.join()
+        assertEquals(1, coldStart.requestCalls)
+        assertEquals(1, coldStart.launches)
+        assertEquals(listOf(ReviewPromptResult.LAUNCH_CALLED), coldStart.reports)
+        assertTrue(coldStart.helds.isEmpty())
+
+        // Crashed/stuck service: user leaves early -> held as AUTO_PASTE_UNAVAILABLE.
+        val stuckLeave = Rig().apply { autoPaste = AutoPasteAvailability.PERMITTED_NOT_RUNNING }
+        val leaveJob = launch { stuckLeave.attempt(StandardTestDispatcher(testScheduler)).run() }
+        advanceTimeBy(1_000); runCurrent()
+        leaveJob.cancel()
+        advanceUntilIdle()
+        assertEquals(0, stuckLeave.requestCalls)
+        assertTrue(stuckLeave.reserved.isEmpty() && stuckLeave.reports.isEmpty())
+        assertEquals(listOf(ReviewHeldReason.AUTO_PASTE_UNAVAILABLE), stuckLeave.helds)
+
+        // Crashed/stuck service: user stays full 2-minute wait -> held as AUTO_PASTE_UNAVAILABLE.
+        val stuckTimeout = Rig().apply { autoPaste = AutoPasteAvailability.PERMITTED_NOT_RUNNING }
+        stuckTimeout.attempt(StandardTestDispatcher(testScheduler)).run()
+        assertEquals(0, stuckTimeout.requestCalls)
+        assertTrue(stuckTimeout.reserved.isEmpty() && stuckTimeout.reports.isEmpty())
+        assertEquals(listOf(ReviewHeldReason.AUTO_PASTE_UNAVAILABLE), stuckTimeout.helds)
+    }
+
+    @Test
+    fun autoPasteDroppingDuringWaitRequestOrReserveNeverLaunchesPlay() = runTest {
+        // Revoked mid-wait -> holds immediately without requesting Play.
+        val duringWait = Rig()
+        val waitJob = launch { duringWait.attempt(StandardTestDispatcher(testScheduler)).run() }
+        advanceTimeBy(1_500); runCurrent()
+        duringWait.autoPaste = AutoPasteAvailability.SWITCHED_OFF_UNEXPECTEDLY
+        advanceTimeBy(2_000); runCurrent()
+        waitJob.join()
+        assertEquals(0, duringWait.requestCalls)
+        assertTrue(duringWait.reserved.isEmpty() && duringWait.reports.isEmpty())
+        assertEquals(listOf(ReviewHeldReason.AUTO_PASTE_UNAVAILABLE), duringWait.helds)
+
+        // Drops while Play prepares -> NOT_RESUMED with zero cooldown spent and zero launches.
+        for (dropped in listOf(AutoPasteAvailability.NOT_PERMITTED, AutoPasteAvailability.SWITCHED_OFF_UNEXPECTEDLY, AutoPasteAvailability.PERMITTED_NOT_RUNNING)) {
+            val duringRequest = Rig()
+            duringRequest.request = { duringRequest.autoPaste = dropped; duringRequest.flow() }
+            duringRequest.attempt(StandardTestDispatcher(testScheduler)).run()
+            assertEquals("$dropped: zero launches", 0, duringRequest.launches)
+            assertTrue("$dropped: zero cooldown spent", duringRequest.reserved.isEmpty())
+            assertEquals(listOf(ReviewPromptResult.NOT_RESUMED), duringRequest.reports)
+        }
+
+        // Drops while cooldown is written -> NOT_RESUMED with zero launches.
+        val duringReserve = Rig()
+        duringReserve.onReserve = { duringReserve.autoPaste = AutoPasteAvailability.NOT_PERMITTED }
+        duringReserve.attempt(StandardTestDispatcher(testScheduler)).run()
+        assertEquals(0, duringReserve.launches)
+        assertEquals(listOf(now), duringReserve.reserved)
+        assertEquals(listOf(ReviewPromptResult.NOT_RESUMED), duringReserve.reports)
+    }
+
+    @Test
+    fun otherServiceAndModelQuestionKeepPrecedenceAndIneligibleRevokedVisitsSendNoHeldRow() = runTest {
+        val otherService = Rig().apply {
+            autoPaste = AutoPasteAvailability.NOT_PERMITTED
+            blocker = ReviewHeldReason.OTHER_SERVICE
+        }
+        otherService.attempt(StandardTestDispatcher(testScheduler)).run()
+        assertEquals(0, otherService.requestCalls)
+        assertEquals(listOf(ReviewHeldReason.OTHER_SERVICE), otherService.helds)
+
+        val modelQuestion = Rig().apply {
+            autoPaste = AutoPasteAvailability.SWITCHED_OFF_UNEXPECTEDLY
+            updatePending = true
+        }
+        modelQuestion.attempt(StandardTestDispatcher(testScheduler)).run()
+        assertEquals(0, modelQuestion.requestCalls)
+        assertEquals(listOf(ReviewHeldReason.MODEL_QUESTION), modelQuestion.helds)
+
+        val newUser = Rig(history = rows(3, 3)).apply { autoPaste = AutoPasteAvailability.NOT_PERMITTED }
+        newUser.attempt(StandardTestDispatcher(testScheduler)).run()
+        assertEquals(0, newUser.requestCalls)
+        assertTrue("ineligible users never send review_prompt.held", newUser.helds.isEmpty())
     }
 }

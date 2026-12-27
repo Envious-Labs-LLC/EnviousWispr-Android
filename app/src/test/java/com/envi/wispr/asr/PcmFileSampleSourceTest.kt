@@ -13,6 +13,10 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.sin
 
+/**
+ * Product Outcome: verifies chunked PCM file sample streaming matches array decoding across multi-window
+ * TdtRecipe takes (with a fake TdtRunner) and propagates EOF and cancellation.
+ */
 class PcmFileSampleSourceTest {
 
     private fun pcmBytes(samples: ShortArray): ByteArray {

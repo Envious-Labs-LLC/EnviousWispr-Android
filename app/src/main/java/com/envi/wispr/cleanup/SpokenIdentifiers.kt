@@ -2,6 +2,7 @@ package com.envi.wispr.cleanup
 
 import java.time.DateTimeException
 import java.time.LocalDate
+import java.util.Locale
 
 /** Whole identifier reads, before the older decimal/cardinal passes can consume a prefix. */
 internal object SpokenIdentifiers {
@@ -18,7 +19,7 @@ internal object SpokenIdentifiers {
 
     fun alt(words: Collection<String>): String = words.sortedWith(compareByDescending<String> { it.length }.thenBy { it }).joinToString("|") { it.split(' ').joinToString("\\s+") { word -> word.split('\'').joinToString("['’]") { part -> Regex.escape(part) } } }
     fun digits(raw: String, allowWords: Boolean): String? {
-        val words = raw.trim().lowercase().split(cleaningRegex("\\s+"))
+        val words = raw.trim().lowercase(Locale.ROOT).split(cleaningRegex("\\s+"))
         if (words.size == 1 && words[0].matches(cleaningRegex("\\d{1,9}"))) return words[0]
         if (!allowWords) return null
         if (words.all { (DeterministicCleanup.units[it] ?: 10) < 10 }) return words.joinToString("") { DeterministicCleanup.units.getValue(it).toString() }
@@ -52,7 +53,7 @@ internal object SpokenIdentifiers {
             val before = text.substring(maxOf(0, m.range.first - 24), m.range.first)
             if (continues(text, m, "$dots|double|triple") || cleaningRegex("(?:^|\\s)(?:$wordAlt|(?:hundred|thousand)\\s+and|\\d+)\\s+$", RegexOption.IGNORE_CASE).containsMatchIn(before) || (!english && (NeutralAddresses.inUnfinishedLink(text, m.range.first) || NeutralLinks.identifierContinues(text, m.range.last + 1)))) m.value
             else {
-                val allow = cleaningRegex("$gap($dots)$gap", RegexOption.IGNORE_CASE).findAll(m.value).all { it.groupValues[1].lowercase() in englishDots }
+                val allow = cleaningRegex("$gap($dots)$gap", RegexOption.IGNORE_CASE).findAll(m.value).all { it.groupValues[1].lowercase(Locale.ROOT) in englishDots }
                 val pieces = m.value.split(cleaningRegex(sep, RegexOption.IGNORE_CASE))
                 val result = pieces.mapIndexed { index, piece -> if (index == 0 && '.' in piece) piece else digits(piece, allow) }
                 if (result.any { it == null }) m.value else result.joinToString(".")
@@ -68,7 +69,7 @@ internal object SpokenIdentifiers {
             val major = digits(m.groups["major"]!!.value, true)
             val rawMinor = m.groups["minor"]!!.value
             val value = rawMinor.toIntOrNull() ?: DeterministicCleanup.wordsToLong(rawMinor)
-            if (lead.lowercase() in refusedLeads || continues(text, m, alt(englishDots + foreignDots)) || major == null || value == null) m.value else "$lead $major.$value"
+            if (lead.lowercase(Locale.ROOT) in refusedLeads || continues(text, m, alt(englishDots + foreignDots)) || major == null || value == null) m.value else "$lead $major.$value"
         }
     }
 
@@ -82,12 +83,12 @@ internal object SpokenIdentifiers {
             val raw = hyphenCode ?: (if (english) null else m.groups["gcode"]?.value) ?: m.groups["code"]!!.value.filterNot(Char::isWhitespace)
             val before = text.substring(maxOf(0, m.range.first - 12), m.range.first)
             val article = cleaningRegex("(?:^|\\s)[Aa]\\s+$").containsMatchIn(before) && !cleaningRegex("(?:^|\\s)[A-Za-z]\\s+[Aa]\\s+$").containsMatchIn(before)
-            val code = if (raw.length == 1) raw.uppercase() else raw
-            val dw = (m.groups["dw"]?.value ?: (if (english) null else m.groups["gdw"]?.value) ?: "").lowercase().replace(cleaningRegex("\\s+"), " ")
-            val rawNumber = m.groups["num"]!!.value.lowercase()
+            val code = if (raw.length == 1) raw.uppercase(Locale.ROOT) else raw
+            val dw = (m.groups["dw"]?.value ?: (if (english) null else m.groups["gdw"]?.value) ?: "").lowercase(Locale.ROOT).replace(cleaningRegex("\\s+"), " ")
+            val rawNumber = m.groups["num"]!!.value.lowercase(Locale.ROOT)
             val dutch = if (!english && dw in dutchDashes) dutchDigits[rawNumber]?.toString() else null
             val value = dutch ?: digits(rawNumber, english && (hyphenCode != null || dw in englishDashes))
-            if ((raw.length == 1 && raw == raw.lowercase() && cleaningRegex("(?:^|\\s)[A-Za-z]\\s+$").containsMatchIn(before) && !article) || code == "I" || hyphenCode?.lowercase() == "a" || hyphenCode == "i" || continues(text, m, dash) || (!english && NeutralAddresses.inUnfinishedLink(text, m.range.first)) || value == null) m.value else "$code-$value"
+            if ((raw.length == 1 && raw == raw.lowercase(Locale.ROOT) && cleaningRegex("(?:^|\\s)[A-Za-z]\\s+$").containsMatchIn(before) && !article) || code == "I" || hyphenCode?.lowercase(Locale.ROOT) == "a" || hyphenCode == "i" || continues(text, m, dash) || (!english && NeutralAddresses.inUnfinishedLink(text, m.range.first)) || value == null) m.value else "$code-$value"
         }
     }
 
@@ -106,12 +107,12 @@ internal object SpokenIdentifiers {
                 val year = rawYear.toIntOrNull() ?: DeterministicCleanup.parseYear(rawYear)?.toInt()
                 val month = digits(m.groups["mon"]!!.value, true)?.toIntOrNull()
                 val day = digits(m.groups["day"]!!.value, true)?.toIntOrNull()
-                if (continues(text, m, "dash|hyphen") || year == null || year !in 1000..2999 || month == null || day == null || !validDate(year, month, day)) m.value else "%04d-%02d-%02d".format(java.util.Locale.ROOT, year, month, day)
+                if (continues(text, m, "dash|hyphen") || year == null || year !in 1000..2999 || month == null || day == null || !validDate(year, month, day)) m.value else "%04d-%02d-%02d".format(Locale.ROOT, year, month, day)
             }
         }
         return cleaningRegex("(?<![\\w./=#?&:@-])(\\d{4})-(\\d{1,2})-(\\d{1,2})(?![\\w@/-]|\\.\\w)").replace(text) { m ->
             val year = m.groupValues[1].toInt(); val month = m.groupValues[2].toInt(); val day = m.groupValues[3].toInt()
-            if (continues(text, m, alt(englishDashes + foreignDashes)) || !validDate(year, month, day) || (m.groupValues[2].length == 2 && m.groupValues[3].length == 2)) m.value else "%s-%02d-%02d".format(java.util.Locale.ROOT, m.groupValues[1], month, day)
+            if (continues(text, m, alt(englishDashes + foreignDashes)) || !validDate(year, month, day) || (m.groupValues[2].length == 2 && m.groupValues[3].length == 2)) m.value else "%s-%02d-%02d".format(Locale.ROOT, m.groupValues[1], month, day)
         }
     }
 

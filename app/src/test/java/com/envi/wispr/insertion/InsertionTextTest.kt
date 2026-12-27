@@ -5,6 +5,10 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+/**
+ * Product Outcome: guards cursor merge clamping, smart insertion spacing/capitalization/CJK rules,
+ * repeated-word seam stripping, and continuation-seam detection in target fields.
+ */
 class InsertionTextTest {
     @Test
     fun insertsAtCursorWithoutChangingExistingText() {
@@ -177,5 +181,105 @@ class InsertionTextTest {
     @Test
     fun onlyTheLastSixtyFourCharactersAreHandedOver() {
         assertEquals("word ".repeat(40).takeLast(64), seam("word ".repeat(40), "Call me")?.left)
+    }
+
+    @Test
+    fun smartInsertionHandlesMultilingualDelimitersAndNbspWithoutSpuriousSpaces() {
+        // Spanish inverted marks: no space after opener; capitalize at sentence start, keep lowercase after comma.
+        assertEquals("Cómo estás? ", InsertionText.smartPayload("¿", "cómo estás?", 1, 1))
+        assertEquals("Cómo estás? ", InsertionText.smartPayload("Hola. ¿", "cómo estás?", 7, 7))
+        assertEquals("cómo estás? ", InsertionText.smartPayload("Hola, ¿", "cómo estás?", 7, 7))
+        assertEquals("Qué bien! ", InsertionText.smartPayload("¡", "qué bien!", 1, 1))
+        assertEquals(" ¿cómo? ", InsertionText.smartPayload("Hola", "¿cómo?", 4, 4))
+        assertEquals("¿", InsertionText.smartPayload("", "¿", 0, 0))
+
+        // French guillemets with NBSP: no double space, sentence-start capital preserved, mixed-case brands untouched.
+        assertEquals("Bonjour ", InsertionText.smartPayload("«\u00A0", "bonjour", 2, 2))
+        assertEquals("macOS works ", InsertionText.smartPayload("«\u00A0", "macOS works", 2, 2))
+        assertEquals("macOS works ", InsertionText.smartPayload("„", "macOS works", 1, 1))
+        assertEquals("iPhone works ", InsertionText.smartPayload("¿", "iPhone works", 1, 1))
+        assertEquals("macOS works ", InsertionText.smartPayload("¡", "macOS works", 1, 1))
+        assertEquals("macOS works ", InsertionText.smartPayload("Eso creo… ", "macOS works", 10, 10))
+        assertEquals("macOS works ", InsertionText.smartPayload("- ", "macOS works", 2, 2))
+        assertEquals("Bonjour ", InsertionText.smartPayload("Il a dit. «\u00A0", "bonjour", 12, 12))
+        assertEquals("bonjour ", InsertionText.smartPayload("Il a dit «\u00A0", "bonjour", 11, 11))
+        assertEquals("\u00A0» ", InsertionText.smartPayload("bonjour", "\u00A0»", 7, 7))
+
+        // Russian bare guillemets and German/Polish lower opening quote.
+        assertEquals("Привет ", InsertionText.smartPayload("«", "привет", 1, 1))
+        assertEquals("» ", InsertionText.smartPayload("да", "»", 2, 2))
+        assertEquals("Hallo ", InsertionText.smartPayload("„", "hallo", 1, 1))
+        assertEquals("Hallo ", InsertionText.smartPayload("Er sagte. „", "hallo", 11, 11))
+
+        // Ellipsis: attaches to left, no trailing space before existing ellipsis, capitalizes after ellipsis.
+        assertEquals("… ", InsertionText.smartPayload("Hola", "…", 4, 4))
+        assertEquals(" mundo", InsertionText.smartPayload("Hola…", "mundo", 4, 4))
+        assertEquals("Hola ", InsertionText.smartPayload("Eso creo… ", "hola", 10, 10))
+
+        // Guard against German U+201C trap: English opening U+201C must keep a space before it.
+        assertEquals(" “hello” ", InsertionText.smartPayload("He said", "“hello”", 7, 7))
+    }
+
+    @Test
+    fun continuationSeamHandlesNbspAndMultilingualOpeners() {
+        assertEquals(
+            InsertionText.ContinuationSeam("et puis\u00A0", "Appelle"),
+            seam("et puis\u00A0", "Appelle"),
+        )
+        for (left in listOf("«\u00A0", "Il a dit «\u00A0", "Il a dit. «\u00A0", "Hola, ¿", "Hola. ¿", "Er sagte „")) {
+            assertEquals("[$left]", null, seam(left, "Call me later."))
+        }
+    }
+
+    @Test
+    fun smartInsertionCapitalizesAfterLineSeparatorsListMarkersQuotedAndFullWidthStops() {
+        for (left in listOf(
+            "First line\u2028",
+            "First line\u2029",
+            "- ",
+            "1) ",
+            "He said \"hi!\" ",
+            "He said \u201Chi!\u201D ",
+            "(Done!) ",
+            "Whoa\uFF01",
+            "Really\uFF1F",
+        )) {
+            val payload = InsertionText.smartPayload(left, "bring the charger", left.length, left.length)
+            assertTrue("expected capitalized start after [$left], got [$payload]", payload.trimStart().startsWith("Bring"))
+        }
+        assertEquals(", and then ", InsertionText.smartPayload("Done. ", ", and then", 6, 6))
+        assertEquals("3 apples ", InsertionText.smartPayload("Done. ", "3 apples", 6, 6))
+        assertEquals("\"Bring it\"", InsertionText.smartPayload("Done. ", "\"bring it\"", 6, 6))
+        assertEquals("\u201CBring it\u201D ", InsertionText.smartPayload("Done. ", "\u201Cbring it\u201D", 6, 6))
+    }
+
+    @Test
+    fun smartInsertionOpensSentenceCapitalizesLowercaseAndKeepsRepeatedOpeningWord() {
+        val capitalized = InsertionText.smartPayloadPlan(
+            existing = "See you at five ",
+            inserted = "bring the charger",
+            selectionStart = 16,
+            selectionEnd = 16,
+            opensSentence = true,
+        )
+        assertEquals("Bring the charger ", capitalized.text)
+
+        val repeated = InsertionText.smartPayloadPlan(
+            existing = "See you on Monday",
+            inserted = "Monday is busy",
+            selectionStart = 17,
+            selectionEnd = 17,
+            opensSentence = true,
+        )
+        assertEquals(" Monday is busy ", repeated.text)
+
+        val commaLed = InsertionText.smartPayloadPlan(
+            existing = "See you at five ",
+            inserted = ", and bring it",
+            selectionStart = 16,
+            selectionEnd = 16,
+            opensSentence = true,
+        )
+        assertEquals(", and bring it ", commaLed.text)
     }
 }

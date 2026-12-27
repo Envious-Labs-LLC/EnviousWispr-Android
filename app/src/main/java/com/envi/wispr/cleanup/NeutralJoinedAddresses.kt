@@ -27,7 +27,7 @@ internal object NeutralJoinedAddresses {
 
     private val fullNameWord = "\\p{L}[\\p{L}\\p{M}]*(?:['\u2019-]\\p{L}[\\p{L}\\p{M}]*)*"
     private val fullNamePattern = cleaningRegex(
-        "(?<![\\p{L}\\p{M}\\p{N}_.@+'\u2019/-])(?<first>$fullNameWord)(?:(?<=[^\\p{L}\\p{M}]\\p{L})\\.)?\\s+(?<last>$fullNameWord)\\s+(?<atw>at(?:\\s+the\\s+rate(?:\\s+of)?)?|$atAlt)\\s+(?<host>(?:$uLabel(?:\\.|\\s+(?:$dotAlt)\\s+)){1,6}(?<tld>$neutralDottedTldAlt))(?![\\p{L}\\p{M}\\p{N}_@-]|\\.[\\p{L}\\p{N}])",
+        "(?<![\\p{L}\\p{M}\\p{N}_.@+'\u2019/-])(?<first>$fullNameWord)(?:(?<=[^\\p{L}\\p{M}]\\p{L})\\.)?\\s+(?<last>$fullNameWord)(?<beforeComma>,)?\\s+(?<atw>at(?:\\s+the\\s+rate(?:\\s+of)?)?|$atAlt)(?<comma>,)?\\s+(?<host>(?:$uLabel(?:\\.|\\s+(?:$dotAlt)\\s+)){1,6}(?<tld>$neutralDottedTldAlt))(?![\\p{L}\\p{M}\\p{N}_@-]|\\.[\\p{L}\\p{N}])",
         RegexOption.IGNORE_CASE,
     )
     private val neutralJoinedPattern = cleaningRegex(
@@ -66,18 +66,38 @@ internal object NeutralJoinedAddresses {
     private val anyWordChar = cleaningRegex("[\\p{L}\\p{N}]")
     private val versionOrClockName = cleaningRegex("\\A(?:v?\\d+(?:\\.\\d+)*|(?:[a-z]\\.)+[a-z])\\z")
 
-    private val emailCuePattern = run {
+    private val nonEnglishEmailCuePattern: Regex
+    private val emailCuePattern: Regex
+
+    init {
         val between = "(?:\\s+[^\\s.!?;:]+)"
-        val writeTo = listOf(
+        val romanceAndSlavicWriteTo = listOf(
             "(?:escr[ií]b|escrev|escrit|scriv|[ée]cri|mand|env[ií](?!ron)|envo[iy]|invi[ao])\\p{L}*(?:-\\p{L}+)*$between{0,5}?\\s+(?:a|al|ao|para|à|ad)",
-            "(?:schreib|schick|send|mail)\\p{L}*$between{0,5}?\\s+an",
-            "(?:mail|schrij[fv]|stuur|stur)\\p{L}*$between{0,5}?\\s+(?:naar|aan)",
             "(?:(?:na|od)?pis|wyśl|wysł|wysył|prześl)\\p{L}*$between{0,5}?\\s+(?:na|do)(?:\\s+adres)?",
         )
+        val nonEnglishWriteTo = romanceAndSlavicWriteTo + listOf(
+            "(?:schreib|schick)\\p{L}*$between{0,5}?\\s+an",
+            "(?:schrij[fv]|stuur|stur)\\p{L}*$between{0,5}?\\s+(?:naar|aan)",
+        )
+        val allWriteTo = romanceAndSlavicWriteTo + listOf(
+            "(?:schreib|schick|send|mail)\\p{L}*$between{0,5}?\\s+an",
+            "(?:mail|schrij[fv]|stuur|stur)\\p{L}*$between{0,5}?\\s+(?:naar|aan)",
+        )
+        val nonEnglishEmailIs =
+            "[\\p{L}'\u2019-]*(?:correo|courriel|mejl)[\\p{L}-]*(?:$between{0,4}?\\s+(?:es|é|è|est|ist|is|to|jest|lautet))?" +
+                "|[\\p{L}'\u2019-]*mail[\\p{L}-]*$between{0,4}?\\s+(?:es|é|è|est|ist|to|jest|lautet)"
         val emailIs =
             "[\\p{L}'\u2019-]*(?:mail|correo|courriel|mejl)[\\p{L}-]*(?:$between{0,4}?\\s+(?:es|é|è|est|ist|is|to|jest|lautet))?"
-        cleaningRegex("(?<![\\p{L}\\p{N}-])(?:${(writeTo + emailIs).joinToString("|")})\\s*:?\\s*\\z", RegexOption.IGNORE_CASE)
+        nonEnglishEmailCuePattern =
+            cleaningRegex("(?<![\\p{L}\\p{N}-])(?:${(nonEnglishWriteTo + nonEnglishEmailIs).joinToString("|")})\\s*:?\\s*\\z", RegexOption.IGNORE_CASE)
+        emailCuePattern =
+            cleaningRegex("(?<![\\p{L}\\p{N}-])(?:${(allWriteTo + emailIs).joinToString("|")})\\s*:?\\s*\\z", RegexOption.IGNORE_CASE)
     }
+
+    private val englishCuePattern = cleaningRegex(
+        "(?<![\\p{L}\\p{N}])(?:e-?mail(?:\\s+(?:me|to))?|write\\s+to|(?:my|the)\\s+e-?mail\\s+is)\\s*:?\\s*\\z",
+        RegexOption.IGNORE_CASE,
+    )
     private val verbAfterAddressPattern = cleaningRegex(
         "\\A(?:\\s+[^\\s.!?;:]+){0,3}?\\s+(?:schreib|schick|send|mail|schrijv|stur)\\p{L}*",
         RegexOption.IGNORE_CASE,
@@ -261,6 +281,7 @@ internal object NeutralJoinedAddresses {
         german: Boolean,
         savedAddresses: Set<String>,
         words: OrdinaryEnglishWords? = CleanupResources.ordinaryEnglishWords,
+        onlyAtWord: String? = null,
     ): String {
         val matches = fullNamePattern.findAll(text).toList()
         if (matches.isEmpty()) return text
@@ -268,7 +289,7 @@ internal object NeutralJoinedAddresses {
         val out = StringBuilder(text.length)
         var copied = 0
         for (m in matches) {
-            when (val reading = readFullName(m, text, german, savedAddresses, words, urlSpans)) {
+            when (val reading = readFullName(m, text, german, savedAddresses, words, urlSpans, onlyAtWord)) {
                 FullNameReading.NotAName -> continue
                 FullNameReading.Refused -> {
                     val lastEnd = m.groups["last"]!!.range.last + 1
@@ -293,6 +314,7 @@ internal object NeutralJoinedAddresses {
         saved: Set<String>,
         words: OrdinaryEnglishWords?,
         urlSpans: List<IntRange>,
+        onlyAtWord: String?,
     ): FullNameReading {
         if (refusesNeutralCandidate(text, m.range.first, m.range.last + 1, urlSpans)) {
             return FullNameReading.NotAName
@@ -300,6 +322,7 @@ internal object NeutralJoinedAddresses {
         val first = m.groups["first"]!!.value
         val last = m.groups["last"]!!.value
         val atWord = m.groups["atw"]!!.value.lowercase(Locale.ROOT)
+        if (onlyAtWord != null && atWord != onlyAtWord) return FullNameReading.NotAName
         val namesSet = firstNames()
         fun isOrdinary(word: String): Boolean = words?.contains(word) ?: true
         fun isListed(word: String): Boolean = word.lowercase(Locale.ROOT) in namesSet
@@ -331,7 +354,18 @@ internal object NeutralJoinedAddresses {
         var start = m.range.first
         val names = mutableListOf(first, last)
         var previous = wordBeforeName(text, start)
-        if (!isCapitalised) return FullNameReading.NotAName
+        val hasListedFirst = isListed(first) || plainLetters(firstLower, german = false) in namesSet
+        val isCuedLowercaseSpanish = !isCapitalised &&
+            atWord == "arroba" &&
+            firstLower !in refusedNames(atWord) &&
+            firstLower !in CleanupReferenceTables.neutralNameRefusedWords &&
+            lastLower !in CleanupReferenceTables.neutralNameRefusedWords &&
+            lastLower !in refusedNames(atWord) &&
+            lastLower !in CleanupReferenceTables.neutralMailboxWords &&
+            !isAddressWord(first) && !isAddressWord(last) &&
+            hasListedFirst &&
+            emailCueStands(text, start, m.range.last + 1)
+        if (!isCapitalised && !isCuedLowercaseSpanish) return FullNameReading.NotAName
 
         val isNameByCapital = firstLower !in refusedNames(atWord) && !isAddressWord(first) &&
             if (atWord in CleanupReferenceTables.atWordsNeverNamingAWebsite) {
@@ -339,7 +373,7 @@ internal object NeutralJoinedAddresses {
             } else {
                 germanCueStands(text, start)
             }
-        if (!isListed(first) && !isNameByCapital) return FullNameReading.NotAName
+        if (!isCuedLowercaseSpanish && !isListed(first) && !isNameByCapital) return FullNameReading.NotAName
 
         val prev = previous
         if (prev != null && !prev.isAfterPunctuation && startsUppercase(prev.text) && !isAllCapitals(prev.text)) {
@@ -351,6 +385,11 @@ internal object NeutralJoinedAddresses {
                 names.add(0, prev.text)
                 previous = wordBeforeName(text, start)
             }
+        }
+        val hasBeforeComma = m.groups["beforeComma"] != null
+        val hasAfterComma = m.groups["comma"] != null
+        if (!allowsSpanishPauseComma(atWord, hasBeforeComma, hasAfterComma, text, start, m.range.last + 1)) {
+            return FullNameReading.NotAName
         }
         if (start != m.range.first && refusesNeutralCandidate(text, start, m.range.last + 1, urlSpans)) {
             return FullNameReading.NotAName
@@ -473,6 +512,7 @@ internal object NeutralJoinedAddresses {
         german: Boolean,
         savedAddresses: Set<String>,
         words: OrdinaryEnglishWords? = CleanupResources.ordinaryEnglishWords,
+        english: Boolean = false,
     ): String {
         val urlSpans = NeutralLinks.writtenUrlSpans(text)
         return lostAtPattern.replace(text) { m ->
@@ -496,7 +536,12 @@ internal object NeutralJoinedAddresses {
                 return@replace m.value
             }
             val isSurname = followsFirstName(text, start)
-            val isCued = emailCueStands(text, start, end)
+            val nonEnglishCued = emailCueStands(text, start, end, nonEnglishOnly = true)
+            val isCued = if (english) {
+                nonEnglishCued || englishEmailCueStands(text, start)
+            } else {
+                emailCueStands(text, start, end)
+            }
 
             for (reading in readings) {
                 if (isSurname && reading.isOneWord) continue
@@ -516,7 +561,7 @@ internal object NeutralJoinedAddresses {
             val found: LostAtReading? = if (serviceMatch != null) {
                 val (reading, service) = serviceMatch
                 if (isMailbox(reading, service, isCued, words)) reading else null
-            } else if (isCued) {
+            } else if (if (english) nonEnglishCued else isCued) {
                 companyReading(readings)
             } else {
                 null
@@ -579,7 +624,9 @@ internal object NeutralJoinedAddresses {
         if (!startsWithFirstName(reading.name) || parts.any { it in CleanupReferenceTables.serviceHostWords }) {
             return null
         }
-        if (reading.isDot) return if (parts.size == 2) reading else null
+        if (reading.isDot) {
+            return if (parts.size in 2..3 && !isFileOrVersionName(reading.name)) reading else null
+        }
         val next = reading.host.takeWhile { it != '.' && it != '-' }
         return if (reading.isOneWord && next !in firstNames()) reading else null
     }
@@ -606,10 +653,72 @@ internal object NeutralJoinedAddresses {
         return spokenLinkBeforePattern.containsMatchIn(text.substring(from, start))
     }
 
-    private fun emailCueStands(text: String, start: Int, end: Int): Boolean {
+    private val spanishMailNounCuePattern = cleaningRegex(
+        "\\p{L}*(?:mail|adres|correo)\\p{L}*",
+        RegexOption.IGNORE_CASE,
+    )
+
+    fun hasExplicitEmailCue(text: String, start: Int, end: Int): Boolean =
+        emailCueStands(text, start, end)
+
+    fun isSpanishTalkWord(word: String): Boolean =
+        word.lowercase(Locale.ROOT) in CleanupReferenceTables.spanishTalkWords
+
+    fun allowsSpanishPauseComma(
+        atWord: String,
+        hasBeforeComma: Boolean,
+        hasAfterComma: Boolean,
+        text: String,
+        start: Int,
+        end: Int,
+    ): Boolean {
+        if (hasBeforeComma && hasAfterComma) return false
+        if (!hasBeforeComma && !hasAfterComma) return true
+        return atWord.equals("arroba", ignoreCase = true) && emailCueStands(text, start, end)
+    }
+
+    fun hasSpanishEmailCue(text: String, start: Int, end: Int): Boolean =
+        emailCueStands(text, start, end) || hasSpanishMailNounCue(text, start)
+
+    /**
+     * On the `Unknown` (`neutral = false`) route, allow written-domain Spanish `"arroba"`
+     * matches when a Spanish signal is present (spoken mailbox dot, non-ASCII letters, explicit
+     * mail-noun cue, or single-label mailbox after a write-to cue), preserving the Mac parity
+     * `"en"` control `"Escribe a juan.perez arroba gmail.com"` (`current-mac-features.jsonl:1833`).
+     */
+    fun allowsSpanishUnknownWrittenDomain(
+        text: String,
+        start: Int,
+        end: Int,
+        nameLabels: List<String>,
+        allDots: List<String>,
+        ascii: Boolean,
+    ): Boolean {
+        if (allDots.isNotEmpty() || !ascii || hasSpanishMailNounCue(text, start)) return true
+        return nameLabels.size == 1 && emailCueStands(text, start, end)
+    }
+
+    private fun hasSpanishMailNounCue(text: String, start: Int): Boolean {
+        val from = maxOf(0, start - 48)
+        val before = text.substring(from, start)
+        return spanishMailNounCuePattern.containsMatchIn(before) && !websiteWordPattern.containsMatchIn(before)
+    }
+
+    private fun englishEmailCueStands(text: String, start: Int): Boolean {
+        val from = maxOf(0, start - 32)
+        return englishCuePattern.containsMatchIn(text.substring(from, start))
+    }
+
+    private fun emailCueStands(
+        text: String,
+        start: Int,
+        end: Int,
+        nonEnglishOnly: Boolean = false,
+    ): Boolean {
         val from = maxOf(0, start - 90)
         val before = text.substring(from, start)
-        val cue = emailCuePattern.find(before)?.value
+        val pattern = if (nonEnglishOnly) nonEnglishEmailCuePattern else emailCuePattern
+        val cue = pattern.find(before)?.value
         if (cue != null) return !websiteWordPattern.containsMatchIn(cue)
         if (!anNaarAanBefore.containsMatchIn(before)) return false
         val after = text.substring(end, minOf(text.length, end + 60))

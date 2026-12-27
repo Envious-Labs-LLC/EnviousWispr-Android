@@ -2,8 +2,11 @@ package com.envi.wispr.ui
 
 import android.view.HapticFeedbackConstants
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Card
@@ -18,16 +21,21 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import com.envi.wispr.asr.SpeechEngine
 import com.envi.wispr.cleanup.EnglishSpelling
+import com.envi.wispr.cleanup.SpokenPunctuationHelpExample
+import com.envi.wispr.cleanup.SpokenPunctuationRules
 import com.envi.wispr.models.ModelDeliveryWorker
 import com.envi.wispr.models.ModelDownloadPolicy
 import com.envi.wispr.models.ModelUiAction
@@ -41,6 +49,20 @@ import com.envi.wispr.ui.theme.brandCardBorder
  * promising something untrue (#36, #107). `FillerCopyTest` binds the two together.
  */
 internal const val FILLER_TOGGLE_SUBTITLE = "uh, hmm"
+
+internal const val SPOKEN_PUNCTUATION_ENGLISH_SUBTITLE =
+    "“new paragraph” → ¶\n“open paren draft close paren” → (draft)\n“slash remind” → /remind (always on)"
+
+internal const val SPOKEN_PUNCTUATION_EXAMPLES_HINT =
+    "Say the start word before a mark so normal words stay text."
+
+internal fun spokenPunctuationSubtitle(): String {
+    val lead = SpokenPunctuationRules.helpExamples().joinToString(", ") { it.startWord }
+    return "$SPOKEN_PUNCTUATION_ENGLISH_SUBTITLE\nOther languages start words: $lead"
+}
+
+internal fun spokenPunctuationExampleLine(example: SpokenPunctuationHelpExample): String =
+    "${example.languageName} (${example.startWord}): “${example.examplePhrase}” → ,"
 
 /**
  * The speech engines that turn your voice into text, and the rules that tidy the result (redesigned in #644; the approved
@@ -74,6 +96,8 @@ internal fun TranscriptionScreen(
     fun say(line: String) = Toast.makeText(context, line, Toast.LENGTH_SHORT).show()
     fun updateWithHaptic(value: Boolean, update: (Boolean) -> Unit) { tick(); update(value) }
     var howItWorks by rememberSaveable { mutableStateOf(false) }
+    var punctuationHelpExpanded by rememberSaveable { mutableStateOf(false) }
+    val punctuationExamples = remember { SpokenPunctuationRules.helpExamples() }
     val usable = readiness.speechEnginesReady
     val chosen = preferences.speechEngine
     val inUse = SpeechEngine.resolve(chosen) { engine -> engine.descriptor.takeIf { engine in usable } }?.engine
@@ -142,10 +166,62 @@ internal fun TranscriptionScreen(
             HorizontalDivider(Modifier.padding(horizontal = 18.dp))
             SettingsToggleRow(
                 title = "Spoken punctuation",
-                subtitle = "“new paragraph” → ¶\n“open paren draft close paren” → (draft)\n“slash remind” → /remind (always on)",
+                subtitle = spokenPunctuationSubtitle(),
                 checked = preferences.spokenPunctuationEnabled,
                 onCheckedChange = { updateWithHaptic(it, onSpokenPunctuationChanged) },
             )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(
+                        onClickLabel = if (punctuationHelpExpanded) {
+                            "Hide other language examples"
+                        } else {
+                            "Show other language examples"
+                        },
+                    ) {
+                        tick()
+                        punctuationHelpExpanded = !punctuationHelpExpanded
+                    }
+                    .semantics(mergeDescendants = true) {
+                        stateDescription = if (punctuationHelpExpanded) "Expanded" else "Collapsed"
+                    }
+                    .padding(horizontal = 18.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "See other language examples (${punctuationExamples.size})",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    if (punctuationHelpExpanded) "Hide" else "Show",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+            AnimatedVisibility(visible = punctuationHelpExpanded) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 18.dp, end = 18.dp, bottom = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        SPOKEN_PUNCTUATION_EXAMPLES_HINT,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    punctuationExamples.forEach { example ->
+                        Text(
+                            spokenPunctuationExampleLine(example),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
             HorizontalDivider(Modifier.padding(horizontal = 18.dp))
             SettingsToggleRow(
                 title = "Casual mode",

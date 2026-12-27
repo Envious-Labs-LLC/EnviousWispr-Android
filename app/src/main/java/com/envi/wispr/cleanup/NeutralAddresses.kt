@@ -39,8 +39,26 @@ internal object NeutralAddresses {
         german: Boolean = false,
         savedAddresses: Set<String> = emptySet(),
     ): String {
-        if (!neutral) return urls(emails(input, neutral = false, savedAddresses = emptySet()), neutral = false)
         val saved = savedAddresses.map { it.lowercase(Locale.ROOT) }.toSet()
+        if (!neutral) {
+            var text = NeutralJoinedAddresses.fullNameAddresses(
+                input,
+                german = false,
+                savedAddresses = saved,
+                onlyAtWord = "arroba",
+            )
+            text = emails(text, neutral = false, savedAddresses = emptySet())
+            text = unicodeEmails(text, savedAddresses = saved, spanishUnknownOnly = true)
+            text = gluedEmails(text, savedAddresses = saved, spanishUnknownOnly = true)
+            text = NeutralJoinedAddresses.withoutKeptNameMarks(text)
+            text = urls(text, neutral = false)
+            return NeutralJoinedAddresses.lostAtSignAddresses(
+                text,
+                german = false,
+                savedAddresses = saved,
+                english = true,
+            )
+        }
         var text = NeutralJoinedAddresses.fullNameAddresses(input, german = german, savedAddresses = saved)
         text = emails(text, neutral = true, savedAddresses = saved)
         text = unicodeEmails(text, savedAddresses = saved)
@@ -120,11 +138,16 @@ internal object NeutralAddresses {
         }
     }
 
-    private fun unicodeEmails(text: String, savedAddresses: Set<String>): String {
+    private fun unicodeEmails(
+        text: String,
+        savedAddresses: Set<String>,
+        spanishUnknownOnly: Boolean = false,
+    ): String {
         val urlSpans = NeutralLinks.writtenUrlSpans(text)
-        val re = cleaningRegex("(?<![\\p{L}\\p{M}\\p{N}_.@-])(?<name>$label(?:$sep$label){0,5})\\s+(?<at>$atAlt)(?<comma>,)?\\s+(?<dom>$label(?:$sep$label){0,5})$sep(?<tld>${NeutralJoinedAddresses.neutralDottedTldAlt})(?![\\p{L}\\p{M}\\p{N}_-]|\\.[\\p{L}\\p{N}])", RegexOption.IGNORE_CASE)
+        val re = cleaningRegex("(?<![\\p{L}\\p{M}\\p{N}_.@-])(?<name>$label(?:$sep$label){0,5})(?<beforeComma>,)?\\s+(?<at>$atAlt)(?<comma>,)?\\s+(?<dom>$label(?:$sep$label){0,5})$sep(?<tld>${NeutralJoinedAddresses.neutralDottedTldAlt})(?![\\p{L}\\p{M}\\p{N}_-]|\\.[\\p{L}\\p{N}])", RegexOption.IGNORE_CASE)
         return re.replace(text) { m ->
             val at = m.groups["at"]!!.value.lowercase(Locale.ROOT)
+            if (spanishUnknownOnly && at != "arroba") return@replace m.value
             val rawName = m.groups["name"]!!.value
             val rawDomain = m.groups["dom"]!!.value
             val tld = m.groups["tld"]!!.value
@@ -140,12 +163,15 @@ internal object NeutralAddresses {
             if (!allDots.all { it in pairs.getValue(at) }) return@replace m.value
             val domainHalf = text.substring(m.groups["at"]!!.range.last + 1, m.range.last + 1)
             val domainSpoken = dots.containsMatchIn(" $domainHalf ")
+            val hasBeforeComma = m.groups["beforeComma"] != null
+            val hasAfterComma = m.groups["comma"] != null
+            val hasPauseComma = hasBeforeComma || hasAfterComma
             if (at == "at" && (allDots.isEmpty() || allDots.any { it != "punkt" } || !domainSpoken)) {
                 return@replace m.value
             }
             val spokenDash = cleaningRegex("\\s+(?:$foreignDash)\\s+", RegexOption.IGNORE_CASE).containsMatchIn(m.value)
             val ascii = (m.value.dropLast(tld.length) + writtenTld(tld)).all { it.code < 128 }
-            if (ascii && domainSpoken && !spokenDash) return@replace m.value
+            if (ascii && domainSpoken && !spokenDash && !hasPauseComma) return@replace m.value
 
             val beforeTld = text.substring(m.range.first, m.groups["tld"]!!.range.first)
             val joinsUnlessRefused = !domainSpoken && beforeTld.endsWith(".") &&
@@ -155,12 +181,38 @@ internal object NeutralAddresses {
 
             val before = text.substring(maxOf(0, m.range.first - 48), m.range.first)
             val nameLabels = rawName.split(cleaningRegex(sep, RegexOption.IGNORE_CASE))
+            if (spanishUnknownOnly && !domainSpoken && !hasPauseComma &&
+                !NeutralJoinedAddresses.allowsSpanishUnknownWrittenDomain(
+                    text = text,
+                    start = m.range.first,
+                    end = m.range.last + 1,
+                    nameLabels = nameLabels,
+                    allDots = allDots,
+                    ascii = ascii,
+                )
+            ) {
+                return@replace m.value
+            }
             if (!domainSpoken && !joinsUnlessRefused) {
                 val compound = nameLabels.size > 1 || '-' in rawName
-                val ownCue = at in setOf("chiocciola", "arroba", "собака", "sobaka") && newCue.containsMatchIn(before)
+                val ownCue = when (at) {
+                    "arroba" -> NeutralJoinedAddresses.hasSpanishEmailCue(text, m.range.first, m.range.last + 1)
+                    "chiocciola", "собака", "sobaka" -> newCue.containsMatchIn(before)
+                    else -> false
+                }
                 if (!(compound || cue.containsMatchIn(before) || ownCue)) return@replace m.value
             }
-            if (m.groups["comma"] != null && !(at in setOf("małpa", "malpa") && cue.containsMatchIn(before))) {
+            val polishCommaAllowed = at in setOf("małpa", "malpa") && !hasBeforeComma && cue.containsMatchIn(before)
+            if (hasPauseComma && !polishCommaAllowed &&
+                !NeutralJoinedAddresses.allowsSpanishPauseComma(
+                    atWord = at,
+                    hasBeforeComma = hasBeforeComma,
+                    hasAfterComma = hasAfterComma,
+                    text = text,
+                    start = m.range.first,
+                    end = m.range.last + 1,
+                )
+            ) {
                 return@replace m.value
             }
             if (furtherLabel(text, m) || followedBySlash(text, m)) return@replace m.value
@@ -182,53 +234,60 @@ internal object NeutralAddresses {
         }
     }
 
-    private fun gluedEmails(input: String, savedAddresses: Set<String>): String {
+    private fun gluedEmails(
+        input: String,
+        savedAddresses: Set<String>,
+        spanishUnknownOnly: Boolean = false,
+    ): String {
         val domain = "(?<dom>$label(?:\\.$label){0,5})"
         val dutchDomain = "(?<dom>$label(?:\\.$label)*)"
         val end = "\\.(?<tld>${SpokenIdentifiers.alt(neutralEmailTlds)})(?![\\p{L}\\p{M}\\p{N}_-]|\\.[\\p{L}\\p{N}])"
         val begin = "(?<![\\p{L}\\p{M}\\p{N}_.@-])"
         val dotted = "$label(?:\\.$label){0,5}"
 
-        // 1. Dutch glued `apenstaartje`/`apestaartje` (keeps exact #3226 contract).
-        val dutchUrlSpans = NeutralLinks.writtenUrlSpans(input)
-        val dutchPattern = cleaningRegex(
-            "$begin(?<name>[\\p{L}\\p{N}][\\p{L}\\p{M}\\p{N}_.-]{0,63}?)(?<at>apenstaartje|apestaartje)(?<gap>\\s?)$dutchDomain\\.(?<tld>${SpokenIdentifiers.alt(emailTlds)})(?![\\p{L}\\p{M}\\p{N}_-]|\\.[\\p{L}\\p{N}])",
-            RegexOption.IGNORE_CASE,
-        )
-        var text = dutchPattern.replace(input) { m ->
-            val name = m.groups["name"]!!.value
-            val dom = m.groups["dom"]!!.value
-            val before = input.substring(maxOf(0, m.range.first - 48), m.range.first)
-            val pluralS = m.groups["gap"]!!.value.isEmpty() && dom.lowercase(Locale.ROOT).startsWith("s")
-            if (NeutralJoinedAddresses.refusesNeutralCandidate(input, m.range.first, m.range.last + 1, dutchUrlSpans) ||
-                name.isEmpty() || name.endsWith('.') || name.endsWith('-') ||
-                name.lowercase(Locale.ROOT) in CleanupReferenceTables.neutralNameRefusedWords ||
-                pluralS || !cue.containsMatchIn(before) || followedBySlash(input, m)
-            ) {
-                m.value
-            } else {
-                "$name@$dom.${m.groups["tld"]!!.value}"
+        var text = input
+        if (!spanishUnknownOnly) {
+            // 1. Dutch glued `apenstaartje`/`apestaartje` (keeps exact #3226 contract).
+            val dutchUrlSpans = NeutralLinks.writtenUrlSpans(input)
+            val dutchPattern = cleaningRegex(
+                "$begin(?<name>[\\p{L}\\p{N}][\\p{L}\\p{M}\\p{N}_.-]{0,63}?)(?<at>apenstaartje|apestaartje)(?<gap>\\s?)$dutchDomain\\.(?<tld>${SpokenIdentifiers.alt(emailTlds)})(?![\\p{L}\\p{M}\\p{N}_-]|\\.[\\p{L}\\p{N}])",
+                RegexOption.IGNORE_CASE,
+            )
+            text = dutchPattern.replace(input) { m ->
+                val name = m.groups["name"]!!.value
+                val dom = m.groups["dom"]!!.value
+                val before = input.substring(maxOf(0, m.range.first - 48), m.range.first)
+                val pluralS = m.groups["gap"]!!.value.isEmpty() && dom.lowercase(Locale.ROOT).startsWith("s")
+                if (NeutralJoinedAddresses.refusesNeutralCandidate(input, m.range.first, m.range.last + 1, dutchUrlSpans) ||
+                    name.isEmpty() || name.endsWith('.') || name.endsWith('-') ||
+                    name.lowercase(Locale.ROOT) in CleanupReferenceTables.neutralNameRefusedWords ||
+                    pluralS || !cue.containsMatchIn(before) || followedBySlash(input, m)
+                ) {
+                    m.value
+                } else {
+                    "$name@$dom.${m.groups["tld"]!!.value}"
+                }
             }
+
+            // 2. Italian `chiocciola` glued on one side (no cue needed) or both (cue needed).
+            text = applyGluedAtWord(
+                text = text,
+                pattern = "$begin(?<name>[\\p{L}\\p{N}][\\p{L}\\p{M}\\p{N}_.-]{0,63}?)(?<before>[ \\t]|(?<![cC]))(?<atw>chiocciola)(?<after>\\s?)$domain$end",
+                refused = CleanupReferenceTables.talkWordsByAtWord["chiocciola"].orEmpty(),
+                hasSideGroups = true,
+                savedAddresses = savedAddresses,
+            )
+
+            // 3. Czech `zavináč` glued on one side or both (needs no cue).
+            text = applyGluedAtWord(
+                text = text,
+                pattern = "$begin(?<name>[\\p{L}\\p{N}][\\p{L}\\p{M}\\p{N}_.-]{1,63}?)(?:(?<atw>zavináč)[ \\t]?|[ \\t](?<atw2>zavináč))$domain\\.(?<tld>${NeutralJoinedAddresses.neutralDottedTldAlt})(?![\\p{L}\\p{M}\\p{N}_-]|\\.[\\p{L}\\p{N}])",
+                refused = CleanupReferenceTables.talkWordsByAtWord["zavináč"].orEmpty(),
+                needsCue = false,
+                hasAtw2Group = true,
+                savedAddresses = savedAddresses,
+            )
         }
-
-        // 2. Italian `chiocciola` glued on one side (no cue needed) or both (cue needed).
-        text = applyGluedAtWord(
-            text = text,
-            pattern = "$begin(?<name>[\\p{L}\\p{N}][\\p{L}\\p{M}\\p{N}_.-]{0,63}?)(?<before>[ \\t]|(?<![cC]))(?<atw>chiocciola)(?<after>\\s?)$domain$end",
-            refused = CleanupReferenceTables.talkWordsByAtWord["chiocciola"].orEmpty(),
-            hasSideGroups = true,
-            savedAddresses = savedAddresses,
-        )
-
-        // 3. Czech `zavináč` glued on one side or both (needs no cue).
-        text = applyGluedAtWord(
-            text = text,
-            pattern = "$begin(?<name>[\\p{L}\\p{N}][\\p{L}\\p{M}\\p{N}_.-]{1,63}?)(?:(?<atw>zavináč)[ \\t]?|[ \\t](?<atw2>zavináč))$domain\\.(?<tld>${NeutralJoinedAddresses.neutralDottedTldAlt})(?![\\p{L}\\p{M}\\p{N}_-]|\\.[\\p{L}\\p{N}])",
-            refused = CleanupReferenceTables.talkWordsByAtWord["zavináč"].orEmpty(),
-            needsCue = false,
-            hasAtw2Group = true,
-            savedAddresses = savedAddresses,
-        )
 
         // 4. Portuguese/Spanish separate name + `arroba` glued to host.
         text = applyGluedAtWord(
@@ -240,27 +299,29 @@ internal object NeutralAddresses {
             savedAddresses = savedAddresses,
         )
 
-        // 5. Russian dotted `собака`.
-        text = applyGluedAtWord(
-            text = text,
-            pattern = "$begin(?<name>$dotted)\\.(?<atw>собака)\\.$domain$end",
-            refused = CleanupReferenceTables.russianNameRefusedWords,
-            savedAddresses = savedAddresses,
-        )
-
-        // 6. Polish `małpa`/`malpa` and Latin `sobaka` glued to a dotted name (#1677).
-        val additionalGlued = listOf(
-            listOf("małpa", "malpa") to emptySet(),
-            listOf("sobaka") to CleanupReferenceTables.russianNameRefusedWords,
-        )
-        for ((words, refused) in additionalGlued) {
+        if (!spanishUnknownOnly) {
+            // 5. Russian dotted `собака`.
             text = applyGluedAtWord(
                 text = text,
-                pattern = "$begin(?<name>[\\p{L}\\p{N}][\\p{L}\\p{M}\\p{N}_.-]{0,63}?)(?<atw>${SpokenIdentifiers.alt(words)})(?:\\.|[ \\t]+)$domain$end",
-                refused = refused,
-                requireCompoundName = true,
+                pattern = "$begin(?<name>$dotted)\\.(?<atw>собака)\\.$domain$end",
+                refused = CleanupReferenceTables.russianNameRefusedWords,
                 savedAddresses = savedAddresses,
             )
+
+            // 6. Polish `małpa`/`malpa` and Latin `sobaka` glued to a dotted name (#1677).
+            val additionalGlued = listOf(
+                listOf("małpa", "malpa") to emptySet(),
+                listOf("sobaka") to CleanupReferenceTables.russianNameRefusedWords,
+            )
+            for ((words, refused) in additionalGlued) {
+                text = applyGluedAtWord(
+                    text = text,
+                    pattern = "$begin(?<name>[\\p{L}\\p{N}][\\p{L}\\p{M}\\p{N}_.-]{0,63}?)(?<atw>${SpokenIdentifiers.alt(words)})(?:\\.|[ \\t]+)$domain$end",
+                    refused = refused,
+                    requireCompoundName = true,
+                    savedAddresses = savedAddresses,
+                )
+            }
         }
         return text
     }
@@ -323,12 +384,24 @@ internal object NeutralAddresses {
                 return@replace m.value
             }
             val before = text.substring(maxOf(0, start - 48), start)
+            if (atWord == "arroba" && NeutralJoinedAddresses.isSpanishTalkWord(name)) {
+                return@replace m.value
+            }
             if (name.lowercase(Locale.ROOT) in refused && (refusedOnlyAfter == null || refusedOnlyAfter.containsMatchIn(before))) {
                 return@replace m.value
             }
-            if (pluralS && dom.lowercase(Locale.ROOT).startsWith("s")) return@replace m.value
+            if (pluralS && dom.startsWith("s", ignoreCase = true) &&
+                !NeutralJoinedAddresses.hasExplicitEmailCue(text, start, end)
+            ) {
+                return@replace m.value
+            }
             if (!tldAllowed(tld, ".") || dom.split('.').any { it.equals("ру", true) }) return@replace m.value
-            if ((cueRequired && !cue.containsMatchIn(before) && !newCue.containsMatchIn(before)) ||
+            val hasCue = if (atWord == "arroba") {
+                NeutralJoinedAddresses.hasSpanishEmailCue(text, start, end) || portugueseCue.containsMatchIn(before)
+            } else {
+                cue.containsMatchIn(before) || newCue.containsMatchIn(before)
+            }
+            if ((cueRequired && !hasCue) ||
                 followedBySlash(text, m) || startsInside(text, start) || furtherLabel(text, m)
             ) {
                 return@replace m.value

@@ -54,6 +54,15 @@ internal data class SpokenPunctuationRule(
     val replacement: String,
 )
 
+internal data class SpokenPunctuationHelpExample(
+    val languageCode: String,
+    val languageName: String,
+    val startWord: String,
+    val examplePhrase: String,
+    val exampleSentence: String,
+    val expectedSentence: String,
+)
+
 /**
  * Sole owner of non-English spoken punctuation tables and default start words (#2450, #3738, #1677),
  * ported from macOS `SpokenPunctuationRules.swift` (`b60e49a3be1d`). English keeps its existing
@@ -201,7 +210,47 @@ internal object SpokenPunctuationRules {
         ),
     )
 
+    private data class HelpExampleSpec(
+        val languageName: String,
+        val commaForm: String,
+        val leftWord: String,
+        val rightWord: String,
+    )
+
+    private val helpExampleSpecs: Map<String, HelpExampleSpec> = linkedMapOf(
+        "de" to HelpExampleSpec("German", "Komma", "Hallo", "bitte"),
+        "fr" to HelpExampleSpec("French", "virgule", "Bonjour", "merci"),
+        "es" to HelpExampleSpec("Spanish", "coma", "Hola", "gracias"),
+        "it" to HelpExampleSpec("Italian", "virgola", "Ciao", "grazie"),
+        "pl" to HelpExampleSpec("Polish", "przecinek", "Cześć", "proszę"),
+        "ru" to HelpExampleSpec("Russian", "запятую", "Привет", "спасибо"),
+        "pt" to HelpExampleSpec("Portuguese", "vírgula", "Olá", "obrigado"),
+    )
+
+    init {
+        require(helpExampleSpecs.keys == tables.keys) {
+            "Help examples must cover every spoken punctuation language"
+        }
+    }
+
     val supportedLanguages: List<String> = tables.keys.toList()
+
+    fun helpExamples(): List<SpokenPunctuationHelpExample> =
+        tables.map { (code, table) ->
+            val spec = helpExampleSpecs.getValue(code)
+            val commaRule = table.rules.first { it.command == SpokenPunctuationCommand.COMMA }
+            require(spec.commaForm in commaRule.spokenForms) {
+                "Comma form '${spec.commaForm}' missing from $code rules"
+            }
+            SpokenPunctuationHelpExample(
+                languageCode = code,
+                languageName = spec.languageName,
+                startWord = table.defaultStartWord,
+                examplePhrase = "${table.defaultStartWord} ${spec.commaForm}",
+                exampleSentence = "${spec.leftWord} ${table.defaultStartWord} ${spec.commaForm} ${spec.rightWord}",
+                expectedSentence = "${spec.leftWord}${commaRule.replacement} ${spec.rightWord}",
+            )
+        }
 
     fun rules(language: String): List<SpokenPunctuationRule>? = tables[baseCode(language)]?.rules
 

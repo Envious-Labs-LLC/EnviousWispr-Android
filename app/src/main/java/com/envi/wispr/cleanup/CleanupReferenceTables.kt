@@ -121,6 +121,7 @@ internal object CleanupReferenceTables {
         """
         escribe escribes escribir pon poner falta usa usar añade añadir borra primero luego después
         símbolo signo tecla lleva tiene sin no mi tu su como sobre desde hasta se está dirección palabra
+        escríbeme escribeme envía envia envíame enviame enviar manda mándame mandame
         """,
     )
 

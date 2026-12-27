@@ -93,20 +93,12 @@ internal class PipelineBindings(
         }
 
         override fun onBindingDied(name: ComponentName?) {
-            clearSpeech()
-            if (asrBound) {
-                asrBound = false
-                EngineBindings.unbind(asrConnection)
-            }
+            releaseSpeechBinding()
             listener?.onSpeechBindingDied()
         }
 
         override fun onNullBinding(name: ComponentName?) {
-            clearSpeech()
-            if (asrBound) {
-                asrBound = false
-                EngineBindings.unbind(asrConnection)
-            }
+            releaseSpeechBinding()
             listener?.onSpeechBindingDied()
         }
     }
@@ -171,17 +163,11 @@ internal class PipelineBindings(
     }
 
     override fun releaseSpeech() {
-        clearSpeech()
-        if (asrBound) EngineBindings.unbind(asrConnection)
-        asrBound = false
+        releaseSpeechBinding()
     }
 
     override fun rebindSpeech(engine: SpeechEngine): Boolean {
-        clearSpeech()
-        if (asrBound) {
-            asrBound = false
-            EngineBindings.unbind(asrConnection)
-        }
+        releaseSpeechBinding()
         asrBound = EngineBindings.bind(
             appContext,
             EngineBindings.Engine.SPEECH,
@@ -193,6 +179,14 @@ internal class PipelineBindings(
             clearSpeech()
         }
         return asrBound
+    }
+
+    private fun releaseSpeechBinding() {
+        clearSpeech()
+        if (asrBound) {
+            asrBound = false
+            EngineBindings.unbind(asrConnection)
+        }
     }
 
     private fun clearSpeech() {

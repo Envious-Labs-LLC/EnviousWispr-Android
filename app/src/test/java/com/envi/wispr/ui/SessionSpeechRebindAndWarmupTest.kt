@@ -199,10 +199,10 @@ class SessionSpeechRebindAndWarmupTest {
         val polishListener = rig.polish.awaitRequest()
         rig.awaitHistoryIdle()
 
-        // Assert BEFORE polish completes: raw words are already durable in Room under STATUS_PROCESSING.
+        // Assert BEFORE polish completes: raw words are already durable in Room under originalText while finalText stays blank for rescue precedence.
         val checkpointRow = rig.dao.rows.values.single()
         assertEquals("draft words before kill", checkpointRow.originalText)
-        assertEquals("draft words before kill", checkpointRow.finalText)
+        assertEquals("", checkpointRow.finalText)
         assertEquals(TranscriptEntity.STATUS_PROCESSING, checkpointRow.status)
         assertEquals("Parakeet", checkpointRow.speechEngine)
 
@@ -354,5 +354,94 @@ class SessionSpeechRebindAndWarmupTest {
             Locale.setDefault(previousLocale)
             trRig.close()
         }
+    }
+
+    @Test
+    fun rescuedFinishedTranscriptUpgradesRawCheckpointAndMidPolishKillPromotesRawWords() = kotlinx.coroutines.runBlocking {
+        // Subcase A: SIGKILL after polish + RescuedWords file write, before final Room write.
+        // Recovery must preserve the rescued finished text instead of keeping raw words and deleting the rescue file.
+        val takeA = "11111111-1111-1111-1111-111111111111"
+        val rowAId = rig.dao.insert(
+            TranscriptEntity(
+                originalText = "raw spoken words",
+                finalText = "",
+                createdAtMs = 1_000L,
+                durationMs = 2_000L,
+                speechEngine = "Parakeet",
+                polishEngine = "not_recorded",
+                polishLatencyMs = 0L,
+                insertionResult = "pending",
+                status = TranscriptEntity.STATUS_PROCESSING,
+                stateChangedAtMs = 1_000L,
+                takeId = takeA,
+            ),
+        )
+        val rescueFileA = java.io.File(rig.rescueDir, "$takeA.words")
+        rescueFileA.writeText("1000:engine=parakeet\nPolished finished words.")
+
+        // Subcase B: SIGKILL mid-polish with NO rescue file -> recovery promotes raw originalText into finalText.
+        val takeB = "22222222-2222-2222-2222-222222222222"
+        val rowBId = rig.dao.insert(
+            TranscriptEntity(
+                originalText = "raw words before kill",
+                finalText = "",
+                createdAtMs = 1_000L,
+                durationMs = 2_000L,
+                speechEngine = "Parakeet",
+                polishEngine = "not_recorded",
+                polishLatencyMs = 0L,
+                insertionResult = "pending",
+                status = TranscriptEntity.STATUS_PROCESSING,
+                stateChangedAtMs = 1_000L,
+                takeId = takeB,
+            ),
+        )
+
+        // Subcase C: already-finalized row stays untouched by recovery.
+        val takeC = "33333333-3333-3333-3333-333333333333"
+        val rowCId = rig.dao.insert(
+            TranscriptEntity(
+                originalText = "old raw",
+                finalText = "Already finished.",
+                createdAtMs = 1_000L,
+                durationMs = 2_000L,
+                speechEngine = "Parakeet",
+                polishEngine = "Local S1",
+                polishLatencyMs = 50L,
+                insertionResult = "pasted",
+                status = TranscriptEntity.STATUS_COMPLETED,
+                stateChangedAtMs = 1_000L,
+                takeId = takeC,
+            ),
+        )
+        val rescueFileC = java.io.File(rig.rescueDir, "$takeC.words")
+        rescueFileC.writeText("1000:engine=parakeet\nStale rescue text.")
+
+        val recoveryClock = 1_000L + com.envi.wispr.history.TranscriptRepository.STALE_OPEN_ROW_AGE_MS + 1_000L
+        val coordinator = com.envi.wispr.history.HistoryRecoveryCoordinator(
+            repository = rig.transcripts,
+            rescuedWords = rig.rescuedWords,
+            scope = rig.saveScope,
+            clock = { recoveryClock },
+            log = { rig.log.log(it) },
+            warn = { rig.log.warn(it) },
+            recordRecovered = {},
+        )
+        val outcome = coordinator.recover().await()
+        assertEquals("no recovery failure", null, outcome.failure)
+
+        val rowA = checkNotNull(rig.dao.rows[rowAId])
+        assertEquals("Polished finished words.", rowA.finalText)
+        assertEquals(TranscriptEntity.STATUS_INSERTION_INTERRUPTED, rowA.status)
+        assertTrue("rescue file settled after upgrade", !rescueFileA.exists())
+
+        val rowB = checkNotNull(rig.dao.rows[rowBId])
+        assertEquals("raw words before kill", rowB.originalText)
+        assertEquals("raw words before kill", rowB.finalText)
+        assertEquals(TranscriptEntity.STATUS_INTERRUPTED, rowB.status)
+
+        val rowC = checkNotNull(rig.dao.rows[rowCId])
+        assertEquals("Already finished.", rowC.finalText)
+        assertEquals(TranscriptEntity.STATUS_COMPLETED, rowC.status)
     }
 }

@@ -1236,6 +1236,18 @@ internal class DictationSessionRig {
             recover(cutoffMs, { it.status == TranscriptEntity.STATUS_PROCESSING }) {
                 it.copy(status = TranscriptEntity.STATUS_INTERRUPTED, insertionResult = com.envi.wispr.insertion.InsertionResults.DELIVERY_UNKNOWN, interrupted = true)
             }
+        override suspend fun promoteInterruptedRawCheckpoints(): Int = synchronized(recoveryLock) {
+            var updated = 0
+            rows.keys.forEach { id ->
+                rows.computeIfPresent(id) { _, row ->
+                    if (row.status == TranscriptEntity.STATUS_INTERRUPTED && row.finalText.isEmpty() && row.originalText.isNotEmpty()) {
+                        updated++
+                        row.copy(finalText = row.originalText)
+                    } else row
+                }
+            }
+            updated
+        }
         override suspend fun recoverStaleReadyRows(cutoffMs: Long, nowMs: Long): Int =
             recover(cutoffMs, { it.status == TranscriptEntity.STATUS_READY_FOR_INSERTION && it.insertionResult == "pending" }) {
                 it.copy(status = TranscriptEntity.STATUS_INSERTION_INTERRUPTED, insertionResult = com.envi.wispr.insertion.InsertionResults.INSERTION_INTERRUPTED, stateChangedAtMs = nowMs, interrupted = true)

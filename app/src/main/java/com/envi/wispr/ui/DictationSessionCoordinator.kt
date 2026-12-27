@@ -177,7 +177,6 @@ internal class DictationSessionCoordinator(
     private var learnedInventory: Deferred<LearnedUseInventory?>? = null
     private var learnedWarmup: java.io.Closeable? = null
     private var learnedWarmupJob: kotlinx.coroutines.Job? = null
-    private var learnedUseRoute: LearnedUseRoute? = null
     @Volatile private var captureCloseState = CaptureCloseState.SAFE
     private var endingFailureLine: String? = null
 
@@ -232,8 +231,6 @@ internal class DictationSessionCoordinator(
     private val warmupLock = Any()
     private var warmupClosed = false
     private var learnedUseRouteDeferred: Deferred<LearnedUseRoute?>? = null
-    /** Once-per-take latch for silent cross-engine fallback user notice (`multilang P1-8`). */
-    @Volatile private var fallbackNoticeShown = false
     @Volatile private var recordingDurationMs = 0L
     /** The capture clock's last reading, in milliseconds: the speech bound's second source for the take's length (#356). */
     @Volatile private var lastTickMs = 0L
@@ -1187,12 +1184,10 @@ internal class DictationSessionCoordinator(
     }
 
     private fun maybeNotifySpeechFallback(facts: SpeechRunFacts) {
-        val fallback = facts.fallback ?: return
+        if (facts.fallback == null) return
         val ran = SpeechEngine.ofModel(facts.modelId) ?: return
         val requested = sessionPreferences.speechEngine
-        if (ran == requested || fallbackNoticeShown) return
-        if (fallback != SpeechRunFacts.Fallback.OPEN_FAILED && fallback != SpeechRunFacts.Fallback.NOT_INSTALLED) return
-        fallbackNoticeShown = true
+        if (ran == requested) return
         val line = "Used ${ran.historyName} because ${requested.historyName} wasn't ready."
         if (host.onMainThread()) {
             if (!destroyed.get()) runCatching { host.toastFromApplication(line) }
@@ -1635,7 +1630,6 @@ internal class DictationSessionCoordinator(
             learnedWarmupJob = null
             learnedUseRouteDeferred?.cancel()
             learnedUseRouteDeferred = null
-            learnedUseRoute = null
             learnedWarmup.also { learnedWarmup = null }
         }
         runCatching { toClose?.close() }
@@ -1668,15 +1662,10 @@ internal class DictationSessionCoordinator(
             return
         }
         val prewarm = if (memorySaver) null else prewarmLearnedUse
+        if (prewarm == null) return
         val job = scope.launch(Dispatchers.IO) {
             try {
                 val route = routeDeferred.await() ?: return@launch
-                synchronized(warmupLock) {
-                    if (!warmupClosed && !destroyed.get() && take.takeId == takeId && learnedInventory === inventory) {
-                        learnedUseRoute = route
-                    }
-                }
-                if (prewarm == null) return@launch
                 val loaded = inventory.await() ?: return@launch
                 if (!loaded.pairs.any { it.heard != null && it.replacement != null }) return@launch
                 withContext(mainDispatcher) {
@@ -1688,7 +1677,7 @@ internal class DictationSessionCoordinator(
                             take.arbiter.isOpen &&
                             (liveState == SessionState.STARTING || liveState == SessionState.RECORDING || liveState == SessionState.PROCESSING) &&
                             learnedInventory === inventory &&
-                            learnedUseRoute === route
+                            learnedUseRouteDeferred === routeDeferred
                     }
                     if (!live) return@withContext
                     val handle = runCatching { prewarm.invoke(route) }.getOrNull() ?: return@withContext
@@ -1727,7 +1716,6 @@ internal class DictationSessionCoordinator(
             learnedUseRouteDeferred?.cancel()
             learnedUseRouteDeferred = null
             learnedInventory = null
-            learnedUseRoute = null
             learnedWarmup.also { learnedWarmup = null }
         }
         if (toClose != null) {

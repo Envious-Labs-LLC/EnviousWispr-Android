@@ -6,8 +6,9 @@ import com.envi.wispr.history.WriteKind
 import com.envi.wispr.polish.PolishEngineLabels
 
 /**
- * CR-P1-4b: persists raw ASR words onto the take's existing History row before polish runs, so a
- * main-process kill during a long local or cloud polish preserves the spoken text in Room.
+ * CR-P1-4b: persists raw ASR words into `originalText` on the take's existing History row before polish runs,
+ * leaving `finalText` blank so a later `RescuedWords` finished transcript always upgrades the row on recovery,
+ * while `HistoryRecoveryCoordinator` promotes `originalText` into `finalText` when no finished rescue exists.
  */
 internal fun checkpointRawTranscript(
     writes: HistoryWriteQueue,
@@ -23,7 +24,7 @@ internal fun checkpointRawTranscript(
             repository.finalize(
                 id = id,
                 originalText = rawText,
-                finalText = rawText,
+                finalText = "",
                 speechEngine = speechEngine,
                 polishEngine = PolishEngineLabels.NOT_RECORDED,
                 polishLatencyMs = 0L,

@@ -127,6 +127,15 @@ internal class HistoryRecoveryCoordinator(
             warn("Unable to recover rescued words: ${error.javaClass.simpleName}")
             error
         }
+        if (rescueFailure == null && !rescuedWords.hasTrackedTakes()) {
+            try {
+                withTimeoutOrNull(staleBoundMs) { repository.promoteInterruptedRawCheckpoints() }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                warn("Unable to promote interrupted raw checkpoints: ${error.javaClass.simpleName}")
+            }
+        }
         return Outcome(staleFailure, rescued, rescueFailure)
     }
 

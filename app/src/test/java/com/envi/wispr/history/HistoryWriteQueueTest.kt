@@ -51,6 +51,7 @@ class HistoryWriteQueueTest {
         override suspend fun finalizeInsertionOutcome(id: Long, status: String, result: String, stateChangedAtMs: Long, interrupted: Boolean, insertionMs: Long?, endToEndMs: Long?): Int { landed += "outcome:$result"; return 1 }
         override suspend fun recoverStaleDrafts(cutoffMs: Long, nowMs: Long): Int = 0
         override suspend fun recoverStaleProcessingRows(cutoffMs: Long, nowMs: Long): Int = 0
+        override suspend fun promoteInterruptedRawCheckpoints(): Int = 0
         override suspend fun recoverStaleReadyRows(cutoffMs: Long, nowMs: Long): Int = 0
         override suspend fun staleReadyRowIds(cutoffMs: Long): List<Long> = emptyList()
         override suspend fun promoteUnroutedToReady(id: Long, nowMs: Long): Int { landed += "promote"; return 1 }

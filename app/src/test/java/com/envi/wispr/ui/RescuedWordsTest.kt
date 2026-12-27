@@ -51,39 +51,43 @@ class RescuedWordsTest {
 
     private fun file() = File(dir, "$take.words")
 
-    /** Harness Contract: pending, failed and zero-id receipts are not proof that words survived. */
+    /** Harness Contract: pending receipt stays open until both writes settle; dual failure completes false so FileLocks release. */
     @Test fun anUnconfirmedWordsSaveDoesNotAuthorizeAudioDisposal() {
         for (outcome in listOf(SaveOutcome.Failed(IllegalStateException("fixture")), SaveOutcome.Saved(0L))) {
             val saved = SaveSlot()
             val rescue = CompletableDeferred<RescueOutcome>()
-            val proof = CompletableDeferred<Unit>()
+            val proof = CompletableDeferred<Boolean>()
             observeDurableWords(saved, rescue, proof)
             assertFalse("starting both writes is not persistence", proof.isCompleted)
             saved.answer(outcome) { 0L }
+            assertFalse("waiting on rescue while History failed keeps proof open", proof.isCompleted)
             rescue.complete(RescueOutcome.FAILED)
-            assertFalse("neither failed path authorizes disposal", proof.isCompleted)
+            assertTrue("dual failure must complete false instead of deadlocking", proof.isCompleted)
+            assertFalse("neither failed path authorizes disposal", proof.getCompleted())
         }
     }
 
     /** Harness Contract: an actual positive History id permits disposal without waiting on rescue. */
     @Test fun aPositiveHistoryReceiptAuthorizesAudioDisposal() {
         val saved = SaveSlot()
-        val proof = CompletableDeferred<Unit>()
+        val proof = CompletableDeferred<Boolean>()
         observeDurableWords(saved, CompletableDeferred(), proof)
         saved.answer(SaveOutcome.Saved(7L)) { 0L }
         assertTrue(proof.isCompleted)
+        assertTrue(proof.getCompleted())
     }
 
     /** Harness Contract: the existing KEPT rescue receipt suffices when History failed. */
     @Test fun aKeptRescueReceiptAuthorizesAudioDisposal() {
         val saved = SaveSlot()
         val rescue = CompletableDeferred<RescueOutcome>()
-        val proof = CompletableDeferred<Unit>()
+        val proof = CompletableDeferred<Boolean>()
         observeDurableWords(saved, rescue, proof)
         saved.answer(SaveOutcome.Failed(IllegalStateException("fixture"))) { 0L }
         assertFalse(proof.isCompleted)
         rescue.complete(RescueOutcome.KEPT)
         assertTrue(proof.isCompleted)
+        assertTrue(proof.getCompleted())
     }
 
     private fun awaitUntil(what: String, condition: () -> Boolean) {

@@ -6,6 +6,8 @@ import android.security.keystore.KeyProperties
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.security.KeyStore
+import com.envi.wispr.telemetry.AppDefect
+import com.envi.wispr.telemetry.Telemetry
 import java.util.UUID
 import java.util.concurrent.locks.ReentrantLock
 import javax.crypto.KeyGenerator
@@ -31,7 +33,12 @@ internal enum class RecoveryReservationClose { REQUESTED, RELEASED, UNCERTAIN }
  * worker, never UI/capture. No session, model, database, editor or idle worker lives here.
  */
 internal class RecoveryAudioStore(context: Context) : RecoveryStore {
-    private val core = RecoveryStoreCore(AndroidRecoveryStoreBackend(context))
+    private val core = RecoveryStoreCore(
+        backend = AndroidRecoveryStoreBackend(context),
+        onQuarantined = { reason ->
+            Telemetry.defect(AppDefect.RecoveryStoreQuarantined, mapOf("recovery_reason" to reason))
+        },
+    )
 
     override fun reserveOnWorker(context: FrozenRecoveryContext): RecoveryStoreResult<Reservation> =
         mapResult(core.reserveOnWorker(context)) { Reservation(it) }
@@ -184,7 +191,7 @@ internal class RecoveryAudioStore(context: Context) : RecoveryStore {
             while (buffer.hasRemaining()) {
                 if (channel.write(buffer) <= 0) throw RecoveryStoreException(RecoveryStoreFailure.IO_UNAVAILABLE)
             }
-            channel.force(true)
+            channel.force(false)
         }
 
         override fun close() = channel.close()

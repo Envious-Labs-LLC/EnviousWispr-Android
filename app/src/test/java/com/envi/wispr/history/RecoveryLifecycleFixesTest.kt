@@ -96,11 +96,15 @@ class RecoveryLifecycleFixesTest {
 
     private fun cleanupOptions() = CleanupOptions(true, false, true, EnglishSpelling.AMERICAN, emptySet())
 
-    private fun contextFixture(takeId: UUID = UUID.randomUUID(), createdAtMs: Long = 1_000L) =
+    private fun contextFixture(
+        takeId: UUID = UUID.randomUUID(),
+        createdAtMs: Long = 1_000L,
+        recipeId: String = SpeechEngine.PARAKEET.recipeId,
+    ) =
         FrozenRecoveryContext.freeze(
             takeId,
             createdAtMs,
-            SpeechEngine.PARAKEET.recipeId,
+            recipeId,
             "android-pcm-s16le-16000-mono-v1",
             cleanupOptions(),
             emptyList(),
@@ -114,6 +118,7 @@ class RecoveryLifecycleFixesTest {
         keyStage: RecoveryKeyStage = RecoveryKeyStage.SETTLED,
         disposition: RecoveryDisposition = RecoveryDisposition.NONE,
         attempt: UUID? = null,
+        recipeId: String = SpeechEngine.PARAKEET.recipeId,
         writeContext: Boolean = keyStage == RecoveryKeyStage.SETTLED,
         writeAudio: Boolean = phase in setOf(
             RecoveryRecordPhase.ARMABLE,
@@ -125,7 +130,7 @@ class RecoveryLifecycleFixesTest {
         ),
         existingSlots: List<RecoveryRecord?>? = null,
     ): Pair<RecoveryRecordRef, RecoveryRecord> {
-        val ctx = contextFixture(createdAtMs = generation * 100L)
+        val ctx = contextFixture(createdAtMs = generation * 100L, recipeId = recipeId)
         val encoded = RecoveryContextCodec.encode(ctx)
         val identity = RecoveryRecordIdentity(ctx.takeId, generation, RecoveryContextCodec.digest(encoded))
         val record = RecoveryRecord(identity, ctx.createdAtMs, keyStage, phase, disposition, attempt)
@@ -164,6 +169,10 @@ class RecoveryLifecycleFixesTest {
     }
 
     private fun newRecovery(
+        resolveEngineForRecipe: suspend (String) -> SpeechEngine? = { recipeId ->
+            if (recipeId == SpeechEngine.PARAKEET.recipeId) SpeechEngine.PARAKEET else null
+        },
+        showRecoveredToast: () -> Unit = {},
         transportFactory: (
             engine: SpeechEngine,
             result: (RecoveryResult?) -> Unit,
@@ -190,8 +199,8 @@ class RecoveryLifecycleFixesTest {
         isMainThread = { Thread.currentThread() === mainThread },
         postMain = { mainExecutor.execute(it) },
         deviceSupported = { true },
-        resolveEngine = { SpeechEngine.PARAKEET },
-        showRecoveredToast = {},
+        resolveEngineForRecipe = resolveEngineForRecipe,
+        showRecoveredToast = showRecoveredToast,
         transportFactory = transportFactory,
     )
 
@@ -254,13 +263,14 @@ class RecoveryLifecycleFixesTest {
         assertFalse(backend.hasKey(RecoveryKeyAliases.of(ref3)))
     }
 
-    @Test fun audioHistoryRecoverySkipsCreateMayHaveRunAndRescuedWordsOrPendingProtection() = runBlocking {
+    @Test fun audioHistoryRecoveryReclaimsOrphansAndCreateMayHaveRunSafelyWhenClaimed() = runBlocking {
         val storeId = UUID.randomUUID()
         val audio = newRecovery()
 
-        val (_, recCreate) = seedRecord(
+        val (refCreate, _) = seedRecord(
             storeId, slot = 0, generation = 1L, phase = RecoveryRecordPhase.RESERVED, keyStage = RecoveryKeyStage.CREATE_MAY_HAVE_RUN,
         )
+        backend.putKey(RecoveryKeyAliases.of(refCreate), backend.generateAesKey())
         val (refPendingWords, recPendingWords) = seedRecord(
             storeId, slot = 1, generation = 2L, phase = RecoveryRecordPhase.TEXT_PENDING, attempt = UUID.randomUUID(),
         )
@@ -271,8 +281,218 @@ class RecoveryLifecycleFixesTest {
         runCleanup(audio)
 
         val slots = backend.readLedger().slots
-        assertEquals("CREATE_MAY_HAVE_RUN stays capacity-bearing", recCreate.identity, slots[0]?.identity)
+        assertNull("Idle CREATE_MAY_HAVE_RUN slot is reclaimed once all 3 claims are free", slots[0])
+        assertFalse(backend.hasKey(RecoveryKeyAliases.of(refCreate)))
         assertEquals("In-flight rescued words take is not prematurely reclaimed", recPendingWords.identity, slots[1]?.identity)
+    }
+
+    @Test fun foregroundStopAfterReserveAttemptLetsInFlightReplayFinishAndSavesRecoveredWords() = runBlocking {
+        val storeId = UUID.randomUUID()
+        val (refSealed, _) = seedRecord(storeId, slot = 0, generation = 1L, phase = RecoveryRecordPhase.SEALED)
+        val reserveEntered = CountDownLatch(1)
+        val allowReserveCommit = CountDownLatch(1)
+        val reserveCommitReleased = java.util.concurrent.atomic.AtomicBoolean(false)
+        val boundLatch = CountDownLatch(1)
+        val resultGate = CompletableDeferred<RecoveryResult?>()
+        var toastCount = 0
+        backend.onWriteLedger = { ledger ->
+            if (ledger.slots[0]?.phase == RecoveryRecordPhase.ATTEMPT_RESERVED) {
+                backend.onWriteLedger = null
+                reserveEntered.countDown()
+                if (!allowReserveCommit.await(30, TimeUnit.SECONDS)) {
+                    throw AssertionError("reserve commit gate timed out")
+                }
+                reserveCommitReleased.set(true)
+            }
+        }
+        val audio = newRecovery(
+            showRecoveredToast = { toastCount++ },
+            transportFactory = { _, result, drained ->
+                var hasPermit = false
+                object : RecoverySpeechTransport {
+                    override fun admit(wanted: () -> Boolean): Boolean {
+                        val ok = gate.admitTake { gate.idle && wanted() } == ModelSwapGate.Admission.ADMITTED
+                        if (ok) hasPermit = true else drained()
+                        return ok
+                    }
+                    override fun bind(replay: RecoveryReplayRef): Boolean {
+                        boundLatch.countDown()
+                        resultGate.invokeOnCompletion {
+                            result(resultGate.getCompleted())
+                            drained()
+                        }
+                        return true
+                    }
+                    override fun close() {
+                        if (hasPermit) { hasPermit = false; gate.releaseTake() }
+                        drained()
+                    }
+                }
+            },
+        )
+        val lease = withContext(mainDispatcher) { audio.foregroundStarted { true } }
+        try {
+            assertTrue("expected worker to enter reserveAttemptOnWorker()", reserveEntered.await(10, TimeUnit.SECONDS))
+            // Simulate SettingsActivity.onStop() / rotation while reserveAttemptOnWorker() is mid-commit.
+            withContext(mainDispatcher) { lease.close() }
+            allowReserveCommit.countDown()
+            assertTrue("in-flight attempt must survive foreground stop and bind after reservation", boundLatch.await(10, TimeUnit.SECONDS))
+            assertTrue("worker must pass reserve commit gate without timing out", reserveCommitReleased.get())
+            assertEquals(RecoveryRecordPhase.ATTEMPT_RESERVED, backend.readLedger().slots[0]?.phase)
+            resultGate.complete(
+                RecoveryResult(
+                    replay = RecoveryReplayRef(refSealed, backend.readLedger().slots[0]!!.attempt!!),
+                    firstSample = 0L,
+                    sampleCount = 2L,
+                    completedCapture = true,
+                    model = RecoveryModelIdentity.loaded(SpeechEngine.PARAKEET, SpeechEngine.PARAKEET.descriptor),
+                    rawText = "recovered after rotation",
+                ),
+            )
+            drainScopeJobs()
+            awaitHistoryQueueIdle()
+        } finally {
+            backend.onWriteLedger = null
+            allowReserveCommit.countDown()
+            resultGate.complete(null)
+            withContext(mainDispatcher) { lease.close() }
+        }
+
+        val savedRow = dao.findByTakeId(refSealed.identity.takeId.toString())
+        assertNotNull("in-flight reserved replay must finish saving after onStop()", savedRow)
+        assertEquals("recovered after rotation", savedRow!!.finalText)
+        assertEquals("toast must be suppressed while backgrounded", 0, toastCount)
+        assertNull("slot cleaned up after TEXT_SAVED", backend.readLedger().slots[0])
+    }
+
+    @Test fun recoveryDefersWhenRecordingEngineRecipeIsNotInstalledInsteadOfReplayingThroughOtherEngine() = runBlocking {
+        val storeId = UUID.randomUUID()
+        val (refCohere, _) = seedRecord(
+            storeId,
+            slot = 0,
+            generation = 1L,
+            phase = RecoveryRecordPhase.SEALED,
+            recipeId = SpeechEngine.COHERE_SMALL.recipeId,
+        )
+        val cohereAvailable = AtomicBoolean(false)
+        var bindCalls = 0
+        val audio = newRecovery(
+            resolveEngineForRecipe = { recipeId ->
+                when (recipeId) {
+                    SpeechEngine.PARAKEET.recipeId -> SpeechEngine.PARAKEET
+                    SpeechEngine.COHERE_SMALL.recipeId -> if (cohereAvailable.get()) SpeechEngine.COHERE_SMALL else null
+                    else -> null
+                }
+            },
+            transportFactory = { engine, result, drained ->
+                var hasPermit = false
+                object : RecoverySpeechTransport {
+                    override fun admit(wanted: () -> Boolean): Boolean {
+                        val ok = gate.admitTake { gate.idle && wanted() } == ModelSwapGate.Admission.ADMITTED
+                        if (ok) hasPermit = true else drained()
+                        return ok
+                    }
+                    override fun bind(replay: RecoveryReplayRef): Boolean {
+                        bindCalls++
+                        assertEquals(SpeechEngine.COHERE_SMALL, engine)
+                        result(
+                            RecoveryResult(
+                                replay = replay,
+                                firstSample = 0L,
+                                sampleCount = 2L,
+                                completedCapture = true,
+                                model = RecoveryModelIdentity.loaded(SpeechEngine.COHERE_SMALL, SpeechEngine.COHERE_SMALL.descriptor),
+                                rawText = "cohere words",
+                            ),
+                        )
+                        drained()
+                        return true
+                    }
+                    override fun close() {
+                        if (hasPermit) { hasPermit = false; gate.releaseTake() }
+                        drained()
+                    }
+                }
+            },
+        )
+        // First pass: only Parakeet is usable -> Cohere recording must remain untouched & SEALED.
+        runForegroundPass(audio)
+        assertEquals(0, bindCalls)
+        assertEquals(RecoveryRecordPhase.SEALED, backend.readLedger().slots[0]?.phase)
+        assertNull(backend.readLedger().slots[0]?.attempt)
+        assertTrue(backend.hasKey(RecoveryKeyAliases.of(refCohere)))
+
+        // Second pass: Cohere becomes usable -> recovers using Cohere Small.
+        cohereAvailable.set(true)
+        runForegroundPass(audio)
+        awaitHistoryQueueIdle()
+        assertEquals(1, bindCalls)
+        assertEquals("cohere words", dao.findByTakeId(refCohere.identity.takeId.toString())?.finalText)
+        assertNull(backend.readLedger().slots[0])
+    }
+
+    @Test fun dualHistoryAndRescueFailureReleasesFileLockAndKeepsSlotReplayEligible() = runBlocking {
+        val takeId = UUID.randomUUID()
+        val protection = recordings.begin(takeId.toString(), 1_000L)
+        val armed = CountDownLatch(1)
+        protection.arm(cleanupOptions(), emptyList(), SpeechEngine.PARAKEET.recipeId) { armed.countDown() }
+        assertTrue(armed.await(5, TimeUnit.SECONDS))
+        val ref = checkNotNull(protection.recordRef)
+
+        val failedSave = SaveSlot().apply { answer(SaveOutcome.Failed(IllegalStateException("db failed"))) { 1_000L } }
+        protection.observeWords(failedSave, CompletableDeferred(RescueOutcome.FAILED))
+        protection.ended(TerminalReason.COMPLETED)
+        assertTrue("dual failure must release FileLocks promptly", withTimeout(5_000L) { protection.awaitConfirmedEnding() })
+        assertFalse(takeId in recordings.pendingTakeIds())
+        assertEquals(RecoveryRecordPhase.ARMABLE, backend.readLedger().slots[0]?.phase)
+        assertTrue(backend.hasKey(RecoveryKeyAliases.of(ref)))
+
+        val sealed = store.sealOrphanOnWorker(ref)
+        assertTrue("MAIN_0 lock must be released so recovery can seal slot", sealed is RecoveryStoreResult.Ready)
+        assertEquals(RecoveryClaimRelease.RELEASED, (sealed as RecoveryStoreResult.Ready).value.closeOnWorker())
+    }
+
+    @Test fun runtimeAudioAndAsrDeathsWithoutCancelPreserveSealedBackupForReplay() = runBlocking {
+        for (reason in listOf(
+            TerminalReason.AUDIO_PROCESS_DIED,
+            TerminalReason.ASR_PROCESS_DIED,
+            TerminalReason.CAPTURE_CLOSE_UNSAFE,
+        )) {
+            val takeId = UUID.randomUUID()
+            val protection = recordings.begin(takeId.toString(), 1_000L)
+            val armed = CountDownLatch(1)
+            protection.arm(cleanupOptions(), emptyList(), SpeechEngine.PARAKEET.recipeId) { armed.countDown() }
+            assertTrue(armed.await(5, TimeUnit.SECONDS))
+            val ref = checkNotNull(protection.recordRef)
+
+            protection.ended(reason)
+            assertTrue("expected releaseForReplay to finish for $reason", withTimeout(5_000L) { protection.awaitConfirmedEnding() })
+            assertFalse(takeId in recordings.pendingTakeIds())
+            assertEquals("slot for $reason must remain non-terminal", RecoveryRecordPhase.ARMABLE, backend.readLedger().slots[0]?.phase)
+            assertEquals(RecoveryDisposition.NONE, backend.readLedger().slots[0]?.disposition)
+            assertTrue(backend.hasKey(RecoveryKeyAliases.of(ref)))
+
+            val sealed = store.sealOrphanOnWorker(ref)
+            assertTrue("MAIN_0 lock must be released after $reason", sealed is RecoveryStoreResult.Ready)
+            assertEquals(RecoveryClaimRelease.RELEASED, (sealed as RecoveryStoreResult.Ready).value.closeOnWorker())
+            // Clean slot before next loop iteration.
+            assertTrue(store.markTerminalOnWorker(ref, RecoveryDisposition.NO_REPLAY) is RecoveryStoreResult.Ready)
+            assertTrue(store.cleanupOnWorker(ref) is RecoveryStoreResult.Ready)
+        }
+
+        // Control: cancel() + AUDIO_PROCESS_DIED marks DISCARDED and deletes files.
+        val cancelledTake = UUID.randomUUID()
+        val cancelledProtection = recordings.begin(cancelledTake.toString(), 2_000L)
+        val armedCancelled = CountDownLatch(1)
+        cancelledProtection.arm(cleanupOptions(), emptyList(), SpeechEngine.PARAKEET.recipeId) { armedCancelled.countDown() }
+        assertTrue(armedCancelled.await(5, TimeUnit.SECONDS))
+        val cancelledRef = checkNotNull(cancelledProtection.recordRef)
+        cancelledProtection.cancel()
+        cancelledProtection.ended(TerminalReason.AUDIO_PROCESS_DIED)
+        assertTrue(withTimeout(5_000L) { cancelledProtection.awaitConfirmedEnding() })
+        drainScopeJobs()
+        assertNull("cancelled runtime death must remove slot", backend.readLedger().slots[0])
+        assertFalse(backend.hasKey(RecoveryKeyAliases.of(cancelledRef)))
     }
 
     @Test fun audioHistoryRecoveryAdmitsGateBeforeAttemptReserveAndPreservesSealedWhenPreempted() = runBlocking {
@@ -519,7 +739,7 @@ class RecoveryLifecycleFixesTest {
         assertEquals(1, dao.rows.size)
         backend.contextFile(0).delete()
 
-        // Case 3: Quarantined store + CREATE_MAY_HAVE_RUN + corrupt-context SETTLED slot -> succeeds, tombstones, preserves quarantine!
+        // Case 3: Quarantined store + CREATE_MAY_HAVE_RUN + corrupt-context SETTLED slot -> succeeds, tombstones, cleans up both slots, preserves quarantine!
         val storeId = UUID.randomUUID()
         val (_, recCreate) = seedRecord(
             storeId, slot = 0, generation = 1L, phase = RecoveryRecordPhase.RESERVED, keyStage = RecoveryKeyStage.CREATE_MAY_HAVE_RUN,
@@ -538,8 +758,7 @@ class RecoveryLifecycleFixesTest {
         assertTrue(repository.isTakeDeleted(recCreate.identity.takeId.toString()))
         assertTrue(repository.isTakeDeleted(refCorruptSealed.identity.takeId.toString()))
         assertNull("Corrupt SEALED slot cleaned up after deleteAll commit", backend.readLedger().slots[1])
-        assertEquals(RecoveryRecordPhase.TERMINAL, backend.readLedger().slots[0]?.phase)
-        assertEquals(RecoveryKeyStage.CREATE_MAY_HAVE_RUN, backend.readLedger().slots[0]?.keyStage)
+        assertNull("CREATE_MAY_HAVE_RUN slot cleaned up once all 3 claims are free", backend.readLedger().slots[0])
         assertTrue(backend.isQuarantined())
 
         // Case 4: Live AUDIO_1 claim Busy on a TERMINAL slot winding down after cancellation ->

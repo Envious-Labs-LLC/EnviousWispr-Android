@@ -33,6 +33,8 @@ internal class JvmRecoveryStoreBackend(parentDir: File) : RecoveryStoreBackend {
     @Volatile var failReadLedger: RecoveryStoreFailure? = null
     @Volatile var failRemoveRecordFiles = false
     @Volatile var failVerifyLayout = false
+    @Volatile var onObserveAliases: (() -> Unit)? = null
+    @Volatile var onWriteLedger: ((RecoveryLedger) -> Unit)? = null
 
     fun contextFile(slot: Int): File = File(root, "slot-$slot.context")
     fun audioFile(slot: Int): File = File(root, "slot-$slot.audio")
@@ -104,6 +106,7 @@ internal class JvmRecoveryStoreBackend(parentDir: File) : RecoveryStoreBackend {
     }
 
     override fun writeLedger(value: RecoveryLedger) {
+        onWriteLedger?.invoke(value)
         val bytes = RecoveryLedgerCodec.encode(value)
         pendingLedgerFile.writeBytes(bytes)
         if (!pendingLedgerFile.renameTo(ledgerFile)) {
@@ -246,8 +249,10 @@ internal class JvmRecoveryStoreBackend(parentDir: File) : RecoveryStoreBackend {
         keys.remove(alias)
     }
 
-    override fun observeRecoveryAliases(): RecoveryKeyAliases.Observation =
-        RecoveryKeyAliases.observe(Collections.enumeration(keys.keys.toList()))
+    override fun observeRecoveryAliases(): RecoveryKeyAliases.Observation {
+        onObserveAliases?.invoke()
+        return RecoveryKeyAliases.observe(Collections.enumeration(keys.keys.toList()))
+    }
 
     override fun tryLockInitialization(): Boolean = initializationLock.tryLock()
 

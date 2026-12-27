@@ -63,7 +63,7 @@ internal class BlockRing(
     }
 
     /**
-     * Consumer side. Copies the oldest block out.
+     * Consumer side. Copies the oldest block out and zeroes the consumed slot before releasing it.
      *
      * @return how many bytes were written into [destination], or -1 when the ring is empty.
      */
@@ -74,7 +74,8 @@ internal class BlockRing(
         val length = lengths[slot]
         System.arraycopy(slots[slot], 0, destination, 0, length)
         lastPolledTag = tags[slot]
-        // Released last: the producer only reuses this slot after the bytes and the tag are out.
+        slots[slot].fill(0)
+        // Released last: the producer only reuses this slot after the bytes, tag, and scrub complete.
         readIndex.set(read + 1)
         return length
     }
@@ -83,4 +84,18 @@ internal class BlockRing(
     fun clear() {
         readIndex.set(writeIndex.get())
     }
+
+    /**
+     * Zeroes every slot, length, and tag after the producer has stopped offering blocks, so no
+     * unread plaintext PCM remains retained in heap buffers.
+     */
+    fun scrubAfterProducerStopped() {
+        for (slot in slots) slot.fill(0)
+        lengths.fill(0)
+        tags.fill(0L)
+        readIndex.set(writeIndex.get())
+    }
+
+    /** True iff every byte across all ring slots is zero (for verifying post-poll/post-stop scrubbing). */
+    internal fun allSlotsZeroed(): Boolean = slots.all { slot -> slot.all { it == 0.toByte() } }
 }

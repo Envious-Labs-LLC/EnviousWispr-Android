@@ -26,6 +26,7 @@ import com.envi.wispr.telemetry.Telemetry
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -232,14 +233,41 @@ internal sealed interface SaveOutcome {
 /** The save's answer and the monotonic time the History worker produced it (#277), never the time someone saw it. */
 internal class SaveAnswer(val outcome: SaveOutcome, val answeredAtMs: Long)
 
-/** Only an actual positive persistence receipt makes an ordinary recording dispensable. */
-internal fun observeDurableWords(saved: SaveSlot, rescue: Deferred<RescueOutcome>?, proof: CompletableDeferred<Unit>) {
+/**
+ * Two-sided persistence proof (`coroutines P0-3`): completes `true` as soon as EITHER History or Rescue
+ * durably holds the words; completes `false` once BOTH have failed (or History failed with no Rescue),
+ * so `RecordingProtection.finish()` releases its `MAIN_0`/`MAIN_1` OS `FileLock` and leaves the encrypted
+ * backup replay-eligible instead of deadlocking forever.
+ */
+internal fun observeDurableWords(
+    saved: SaveSlot,
+    rescue: Deferred<RescueOutcome>?,
+    outcome: CompletableDeferred<Boolean>,
+) {
+    val lock = Any()
+    var saveFailed = false
+    var rescueFailed = rescue == null
+    fun checkBothFailed() {
+        val lost = synchronized(lock) { saveFailed && rescueFailed }
+        if (lost) outcome.complete(false)
+    }
     saved.onAnswered { answer ->
-        val outcome = answer.outcome
-        if (outcome is SaveOutcome.Saved && outcome.id > 0L) proof.complete(Unit)
+        val result = answer.outcome
+        if (result is SaveOutcome.Saved && result.id > 0L) {
+            outcome.complete(true)
+        } else {
+            synchronized(lock) { saveFailed = true }
+            checkBothFailed()
+        }
     }
     rescue?.invokeOnCompletion { failure ->
-        if (failure == null && rescue.getCompleted() == RescueOutcome.KEPT) proof.complete(Unit)
+        val kept = failure == null && runCatching { rescue.getCompleted() == RescueOutcome.KEPT }.getOrDefault(false)
+        if (kept) {
+            outcome.complete(true)
+        } else {
+            synchronized(lock) { rescueFailed = true }
+            checkBothFailed()
+        }
     }
 }
 
@@ -364,9 +392,13 @@ internal class SessionFinalizer(
                             snippetWordSpacing = publication.snippetWordSpacing,
                         )
                         // The draft is gone: re-created unless the user deleted it, which is never undone (#288).
-                        if (updated > 0) existingId else repository.insertSavedTranscript(publication, takeId)
+                        if (updated > 0) existingId else repository.insertSavedTranscript(publication, takeId).also { inserted ->
+                            if (inserted > 0L) Telemetry.journal?.associate(takeId, inserted)
+                        }
                     } else {
-                        repository.insertSavedTranscript(publication, takeId)
+                        repository.insertSavedTranscript(publication, takeId).also { inserted ->
+                            if (inserted > 0L) Telemetry.journal?.associate(takeId, inserted)
+                        }
                     }
                     history.remember(persistedId)
                     persistedId
@@ -458,7 +490,7 @@ internal class SessionFinalizer(
             Telemetry.capture(
                 AnalyticsEvent.InsertionTerminal(
                     takeId = takeId, handoff = handoff, result = resultKind, route = InsertionRouteKind.of(resultKind),
-                    targetApp = null, latencyMs = null, clipboard = clipboard.name.lowercase(), recovered = false,
+                    targetApp = null, latencyMs = null, clipboard = clipboard.name.lowercase(Locale.ROOT), recovered = false,
                 ),
             )
         } else {

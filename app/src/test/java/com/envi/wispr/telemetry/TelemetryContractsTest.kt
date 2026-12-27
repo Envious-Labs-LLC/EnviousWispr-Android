@@ -111,6 +111,8 @@ class TelemetryContractsTest {
             "silence_writer_exit_wedged" to "audio.silence_writer_exit_wedged",
             // #333: a warm hold's stopped silent track whose release did not return by the bound.
             "silent_track_release_unconfirmed" to "audio.silent_track_release_unconfirmed",
+            // Protected-recovery allocator entered quarantine on unrecoverable alias/layout uncertainty.
+            "recovery_store_quarantined" to "recovery.store_quarantined",
             "debug_probe" to "debug.probe",
         )
         val all = AppDefect.all()

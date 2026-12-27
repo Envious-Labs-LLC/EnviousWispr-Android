@@ -49,6 +49,8 @@ jobs:
         with:
           cache-provider: basic
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+          # Submodule third_party/MNN ships an unused flatbuffers sample gradle-wrapper.jar.
+          validate-wrappers: false
       - if: steps.classify.outputs.class == 'build'
         uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master 2026-12-01
         with:

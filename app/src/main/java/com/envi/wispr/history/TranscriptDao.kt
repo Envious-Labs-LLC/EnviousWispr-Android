@@ -155,6 +155,16 @@ internal interface TranscriptDao {
     suspend fun recoverStaleProcessingRows(cutoffMs: Long, nowMs: Long): Int
 
     /**
+     * CR-P1-4b: after rescued finished words have been recovered, promotes any remaining interrupted
+     * pre-polish raw checkpoints (`finalText == ''`, `originalText != ''`) so History shows and copies them.
+     */
+    @Query(
+        "UPDATE transcripts SET finalText = originalText " +
+            "WHERE status = '${TranscriptEntity.STATUS_INTERRUPTED}' AND finalText = '' AND originalText != ''",
+    )
+    suspend fun promoteInterruptedRawCheckpoints(): Int
+
+    /**
      * A scheduled handoff's row, promoted from neutral to ready AFTER the handoff and never awaited (#235):
      * conditional, so an outcome that already landed wins and this updates nothing.
      */

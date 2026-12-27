@@ -76,6 +76,9 @@ internal class RescuedWords(
      */
     private val live: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
+    /** Whether any in-process take still has a tracked rescue write whose file recovery defers. */
+    fun hasTrackedTakes(): Boolean = tracked.isNotEmpty()
+
     private fun record(takeId: String, outcome: RescueOutcome) = synchronized(outcomes) { outcomes[takeId] = outcome }
 
     /**

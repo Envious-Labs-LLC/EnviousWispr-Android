@@ -163,6 +163,12 @@ internal interface PipelineController {
      */
     fun releaseSpeech()
 
+    /**
+     * Tears down a dead speech binding (`onBindingDied` / `onNullBinding`) and creates a fresh `:asr` binding
+     * for [engine], so live capture survives an idle `:asr` kill and Attempt 1 gets its one retry (#709 AUDIO-P0-2).
+     */
+    fun rebindSpeech(engine: SpeechEngine): Boolean
+
     /** `stopService` on the capture service, for the paths that stop it rather than let it hold the earbuds. */
     fun stopAudioService()
 

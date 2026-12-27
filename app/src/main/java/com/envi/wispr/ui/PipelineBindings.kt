@@ -43,8 +43,8 @@ internal class PipelineBindings(
     private val appContext: Context,
     private val mainHandler: Handler,
     private val log: SessionLog,
-    private val bindAudioService: (Context, ServiceConnection) -> Boolean = ::bindTakeAudioService,
     private val postToMain: (Runnable) -> Unit = { mainHandler.post(it) },
+    private val bindAudioService: (Context, ServiceConnection) -> Boolean = ::bindTakeAudioService,
 ) : PipelineController {
     @Volatile override var capture: CaptureLink? = null
         private set
@@ -94,12 +94,12 @@ internal class PipelineBindings(
         }
 
         override fun onBindingDied(name: ComponentName?) {
-            clearSpeech()
+            releaseSpeechBinding()
             listener?.onSpeechBindingDied()
         }
 
         override fun onNullBinding(name: ComponentName?) {
-            clearSpeech()
+            releaseSpeechBinding()
             listener?.onSpeechBindingDied()
         }
     }
@@ -155,7 +155,11 @@ internal class PipelineBindings(
         this.listener = listener
         this.bindMemorySaver = memorySaver
         audioBound = bindAudioService(appContext, audioConnection)
-        if (!audioBound) return PipelineController.BindOutcome(PipelineController.BindResult.AUDIO_BIND_FAILED, polishBound = false)
+        if (!audioBound) {
+            // Android asks for unbindService even when bindService returned false so the connection does not leak.
+            runCatching { appContext.unbindService(audioConnection) }
+            return PipelineController.BindOutcome(PipelineController.BindResult.AUDIO_BIND_FAILED, polishBound = false)
+        }
 
         // Through the engine registry (#108, #711): Memory Saver revokes any cold polish hold and waits for exit off-main.
         val speechDisp = EngineBindings.bindForResult(
@@ -230,6 +234,22 @@ internal class PipelineBindings(
     }
 
     override fun releaseSpeech() {
+        releaseSpeechBinding()
+    }
+
+    override fun rebindSpeech(engine: SpeechEngine): Boolean {
+        releaseSpeechBinding()
+        return EngineBindings.bind(
+            context = appContext,
+            engine = EngineBindings.Engine.SPEECH,
+            connection = asrConnection,
+            flags = Context.BIND_AUTO_CREATE,
+            speechEngine = engine,
+            onRevoked = { clearSpeech() },
+        )
+    }
+
+    private fun releaseSpeechBinding() {
         clearSpeech()
         EngineBindings.unbind(asrConnection)
     }

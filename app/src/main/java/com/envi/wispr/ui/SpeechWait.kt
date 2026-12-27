@@ -16,7 +16,7 @@ internal class SpeechWait(private val host: SessionHost) {
     }
     private sealed interface Retry {
         data object First : Retry
-        data class Used(val failedPeer: SpeechLink) : Retry
+        data class Used(val failedPeer: SpeechLink?) : Retry
     }
     private val lock = Any()
     private var state: State = State.New
@@ -95,8 +95,43 @@ internal class SpeechWait(private val host: SessionHost) {
         return loss
     }
 
-    /** Terminal binding loss (`onBindingDied` / `onNullBinding`): Android will never reconnect on this binding. */
+    /**
+     * Permanent binding loss (`onBindingDied` / `onNullBinding`): unlike transient disconnect, Android will
+     * never auto-reconnect this binding, so the coordinator must call `pipeline.rebindSpeech()`.
+     * In `State.Open`, consumes the single retry budget (same as [disconnected]) so Attempt 1 gets one
+     * fresh bind instead of killing the take immediately (#709 AUDIO-P0-2 fix).
+     */
     fun bindingDied(): Loss {
+        var abandoned: SpeechSubmission? = null
+        val loss = synchronized(lock) {
+            when (val current = state) {
+                State.New -> Loss.WAITING
+                State.BindingDead, is State.Answered, State.Closed -> Loss.FINISHED
+                is State.Open -> {
+                    val slot = current.slot
+                    abandoned = slot?.submission
+                    when (retry) {
+                        Retry.First -> {
+                            retry = Retry.Used(slot?.attempt?.peer)
+                            state = State.Open(null)
+                            Loss.RETRYING
+                        }
+                        is Retry.Used -> {
+                            state = State.Closed
+                            onExpired = null
+                            host.cancelMainDelayed(expiry)
+                            Loss.EXHAUSTED
+                        }
+                    }
+                }
+            }
+        }
+        abandoned?.cancel()
+        return loss
+    }
+
+    /** Called when `pipeline.rebindSpeech()` returns false: marks the binding dead or exhausts an open wait immediately. */
+    fun rebindFailed(): Loss {
         var abandoned: SpeechSubmission? = null
         val loss = synchronized(lock) {
             when (val current = state) {

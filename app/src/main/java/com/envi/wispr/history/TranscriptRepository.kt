@@ -167,4 +167,7 @@ internal class TranscriptRepository(private val dao: TranscriptDao, private val 
         val unknownCount = dao.recoverStaleProcessingRows(cutoffMs, nowMs) + dao.recoverStaleUnroutedRows(cutoffMs, nowMs)
         return RecoveredRows(dao.recoverStaleReadyRowsReturningIds(cutoffMs, nowMs), unknownCount)
     }
+
+    /** CR-P1-4b: exposes pre-polish raw checkpoints in `finalText` after rescued finished words have had first chance. */
+    suspend fun promoteInterruptedRawCheckpoints(): Int = dao.promoteInterruptedRawCheckpoints()
 }

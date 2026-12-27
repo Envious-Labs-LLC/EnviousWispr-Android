@@ -21,6 +21,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.Collections
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -196,7 +197,7 @@ internal class SessionPreferencesSource(
                     termsSnapshot.set(
                         TermsSnapshot(
                             PreferenceRead.Fresh,
-                            BuiltinVocabulary.withUserTerms(userTerms),
+                            withUserTermsCached(userTerms),
                             userTerms.map { it.spelling },
                             userTerms,
                         ),
@@ -318,4 +319,27 @@ internal class SessionPreferencesSource(
             memorySaver = start.settings.memorySaver,
             speechEngine = start.settings.speechEngine,
         )
+
+    private data class BuiltinTermsCache(
+        val userTerms: List<CustomTerm>,
+        val mergedTerms: List<CustomTerm>,
+    )
+
+    companion object {
+        @Volatile
+        private var builtinTermsCache: BuiltinTermsCache? = null
+
+        internal fun withUserTermsCached(userTerms: List<CustomTerm>): List<CustomTerm> {
+            val cached = builtinTermsCache
+            if (cached != null && cached.userTerms == userTerms) return cached.mergedTerms
+            val userSnapshot = userTerms.map { term -> term.copy(aliases = term.aliases.toList()) }
+            val merged = Collections.unmodifiableList(BuiltinVocabulary.withUserTerms(userSnapshot))
+            builtinTermsCache = BuiltinTermsCache(userSnapshot, merged)
+            return merged
+        }
+
+        internal fun clearBuiltinTermsCacheForTest() {
+            builtinTermsCache = null
+        }
+    }
 }

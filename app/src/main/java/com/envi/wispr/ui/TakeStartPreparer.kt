@@ -60,8 +60,30 @@ internal class TakeStartPreparer(
     private val scope: CoroutineScope,
     private val log: SessionLog,
 ) {
+    private val useDefaultMatcherCache: Boolean = compileMatcher == DEFAULT_COMPILE_MATCHER
+
     /** A start preparation's answer and the host time its job finished (#290 review): late means stamped past the deadline. */
     private data class Timed<T>(val result: Prepared<T>, val finishedAtMs: Long)
+
+    private data class CachedMatcher(
+        val terms: List<CustomTerm>,
+        val matcher: StructuredTermRestorer.Matcher,
+    )
+
+    companion object {
+        private val DEFAULT_COMPILE_MATCHER: (List<CustomTerm>) -> StructuredTermRestorer.Matcher =
+            StructuredTermRestorer::compile
+
+        @Volatile
+        private var cachedMatcher: CachedMatcher? = null
+
+        internal fun clearMatcherCacheForTest() {
+            cachedMatcher = null
+        }
+
+        private fun snapshotTerms(terms: List<CustomTerm>): List<CustomTerm> =
+            terms.map { term -> term.copy(aliases = term.aliases.toList()) }
+    }
 
     /**
      * Runs the four steps in order and stamps each on [facts] as it completes. [jobs] receives the matcher and policy
@@ -111,14 +133,25 @@ internal class TakeStartPreparer(
         // deadline or replaced by its fallback, and a job that answers late is ignored. The policy has been running
         // since the start (#345), so it has at least as long as before.
         val deadlineMs = clock() + preparationBoundMs
-        val matcherJob = scope.async(Dispatchers.Default) { Timed(preparing { compileMatcher(termsSnapshot) }, clock()) }
-        // Take-owned (#290 review): a cancel of the starting take cancels both. Published, then the state is
-        // rechecked, so a cancel that landed between the launch and the publication still cancels them.
-        val launched = listOf(matcherJob, policyJob)
-        jobs(launched)
-        if (!stillStarting()) launched.forEach { it.cancel() }
-        val matcher = awaitBy(matcherJob, deadlineMs)
-        facts.matcherReadyMs = sinceAccepted()
+        val cached = cachedDefaultMatcher(termsSnapshot)
+        val matcher: Prepared<StructuredTermRestorer.Matcher>
+        val launched: List<Job>
+        if (cached != null) {
+            facts.matcherReadyMs = sinceAccepted()
+            matcher = Prepared.Ready(cached)
+            launched = listOf(policyJob)
+        } else {
+            val matcherJob = scope.async(Dispatchers.Default) {
+                Timed(preparing { compileAndCacheMatcher(termsSnapshot) }, clock())
+            }
+            // Take-owned (#290 review): a cancel of the starting take cancels both. Published, then the state is
+            // rechecked, so a cancel that landed between the launch and the publication still cancels them.
+            launched = listOf(matcherJob, policyJob)
+            jobs(launched)
+            if (!stillStarting()) launched.forEach { it.cancel() }
+            matcher = awaitBy(matcherJob, deadlineMs)
+            facts.matcherReadyMs = sinceAccepted()
+        }
         val policy = awaitBy(policyJob, deadlineMs)
         facts.policyLoadedMs = sinceAccepted()
         // Admission is written before capture starts, under a deadline that never gates the take:
@@ -138,6 +171,20 @@ internal class TakeStartPreparer(
             if (landed == null) log.warn("Journal admission did not land within $JOURNAL_ADMISSION_DEADLINE_MS ms; starting anyway")
         }
         return TakeStartPreparation(start, matcher, policy, priorPolicy, launched)
+    }
+
+    private fun cachedDefaultMatcher(terms: List<CustomTerm>): StructuredTermRestorer.Matcher? {
+        if (!useDefaultMatcherCache) return null
+        val cached = cachedMatcher ?: return null
+        return cached.matcher.takeIf { cached.terms == terms }
+    }
+
+    private fun compileAndCacheMatcher(terms: List<CustomTerm>): StructuredTermRestorer.Matcher {
+        if (!useDefaultMatcherCache) return compileMatcher(terms)
+        val snapshot = snapshotTerms(terms)
+        val compiled = compileMatcher(snapshot)
+        cachedMatcher = CachedMatcher(snapshot, compiled)
+        return compiled
     }
 
     /** Runs one preparation step as a limb (#290): an ordinary exception is an `error`, cancellation is rethrown. */

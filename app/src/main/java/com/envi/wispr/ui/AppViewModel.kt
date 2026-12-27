@@ -13,11 +13,14 @@ import com.envi.wispr.telemetry.AppLaunchFacts
 import com.envi.wispr.telemetry.TakeFacts
 import com.envi.wispr.telemetry.Telemetry
 import com.envi.wispr.vad.SilenceStopDetector
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
@@ -48,6 +51,17 @@ internal class EnviousWisprViewModel(
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = EnviousWisprUiState(),
     )
+
+    private val _pendingRoute = MutableStateFlow<SettingsRouteRequest?>(null)
+    val pendingRoute: StateFlow<SettingsRouteRequest?> = _pendingRoute.asStateFlow()
+
+    fun requestRoute(request: SettingsRouteRequest) {
+        _pendingRoute.value = request
+    }
+
+    fun consumeRoute(id: Long) {
+        _pendingRoute.update { if (it?.id == id) null else it }
+    }
 
     /** A stage is reported when the stored step actually moves to it, so a repeated write reports nothing (#563). */
     fun setOnboardingStep(step: Int): Job = viewModelScope.launch {

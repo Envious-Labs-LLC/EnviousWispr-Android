@@ -114,6 +114,16 @@
             android:taskAffinity=""
             android:theme="@style/Theme.EnviousWispr.Launcher" />
 
+        <!-- The earbud-refusal notification's tap (#656): non-exported so external intents cannot spoof telemetry,
+             opens Microphone settings and finishes. -->
+        <activity
+            android:name=".ui.EarbudGuidanceLinkActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.EnviousWispr.Launcher" />
+
         <!-- Headless owner for the complete dictation session. -->
         <service
             android:name=".ui.DictationSessionService"

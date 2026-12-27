@@ -142,6 +142,9 @@ class DictationSessionService : Service() {
             DictationNotificationController.showPolishNotice(this@DictationSessionService, notice)
         }
 
+        override fun showEarbudRefusalNotice(notice: EarbudRefusalNotice): EarbudGuidanceNoticeResult =
+            DictationNotificationController.showEarbudRefusalNotice(this@DictationSessionService, notice)
+
         override fun copyToClipboard(text: String): Boolean = runCatching {
             getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("EnviousWispr", text))
         }.isSuccess

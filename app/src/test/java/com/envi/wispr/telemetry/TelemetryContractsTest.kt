@@ -235,6 +235,7 @@ class TelemetryContractsTest {
             "settings.changed", "api_key.changed", "api_key.validation_completed",
             "review_prompt.requested", "review_prompt.held", "review_link.opened",
             "review_notice.result", "review_notice.opened",
+            "earbud_guidance.shown", "earbud_guidance.opened",
         )
         val built = listOf(
             AnalyticsEvent.AppLaunched("m", "16", false, true, true, true, true, 0, InstallSource.PLAY, false, emptyMap()).name,
@@ -256,6 +257,15 @@ class TelemetryContractsTest {
             AnalyticsEvent.ReviewLinkOpened(true).name,
             AnalyticsEvent.ReviewNoticeResult(com.envi.wispr.about.RatingNoticeResult.POSTED).name,
             AnalyticsEvent.ReviewNoticeOpened(true).name,
+            AnalyticsEvent.EarbudGuidanceShown(
+                "0a1b2c3d-4e5f-4a6b-8c7d-9e8f7a6b5c4d",
+                com.envi.wispr.ui.EarbudRefusalCause.IN_CALL,
+                com.envi.wispr.ui.EarbudGuidanceNoticeResult.POSTED,
+            ).name,
+            AnalyticsEvent.EarbudGuidanceOpened(
+                com.envi.wispr.ui.EarbudRefusalCause.IN_CALL,
+                com.envi.wispr.ui.EarbudGuidanceAction.OPEN_MICROPHONE_SETTINGS,
+            ).name,
         )
         assertEquals(names, built)
         // #307: the debug log prints only these names; every subclass literal is in the set, and nothing else is.

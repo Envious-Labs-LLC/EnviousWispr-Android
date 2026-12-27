@@ -4,6 +4,9 @@ import com.envi.wispr.snippets.SnippetLibrary
 import com.envi.wispr.snippets.newSnippet
 import com.envi.wispr.snippets.expand
 import com.envi.wispr.audio.AudioCaptureService
+import com.envi.wispr.audio.AudioModeKind
+import com.envi.wispr.audio.EarbudFacts
+import com.envi.wispr.audio.EarbudRequest
 import com.envi.wispr.audio.SpectrumAnalyzer
 import com.envi.wispr.history.TranscriptEntity
 import com.envi.wispr.paste.AutoPasteAvailability
@@ -861,7 +864,104 @@ class DictationSessionCoordinatorTest {
 
         assertEquals(TerminalReason.CAPTURE_START_EARBUDS_REFUSED, rig.endings.awaitOne())
         rig.host.awaitStopped()
-        assertTrue(rig.host.events.contains("toast:Earbuds could not be used."))
+        rig.onMain {}
+        val expected = EarbudRefusalNotice.forCause(EarbudRefusalCause.AUTO_UNAVAILABLE)
+        assertTrue("expected toast: ${rig.host.events}", rig.host.events.contains("toast:${expected.toastLine}"))
+        assertTrue("expected notification: ${rig.host.events}", rig.host.events.contains("earbud-refusal-notice:auto_unavailable"))
+        val shown = rig.capturedEvents.filterIsInstance<com.envi.wispr.telemetry.AnalyticsEvent.EarbudGuidanceShown>().single()
+        assertEquals(EarbudRefusalCause.AUTO_UNAVAILABLE, shown.cause)
+        assertEquals(EarbudGuidanceNoticeResult.POSTED, shown.result)
+    }
+
+    @Test
+    fun refusedEarbudsInCallShowsInCallGuidance() {
+        val coordinator = rig.coordinator()
+        startAndStayStarting(coordinator)
+        rig.capture.startFailure = AudioCaptureService.START_FAILURE_EARBUDS
+        rig.capture.pushEarbuds(EarbudFacts(audioMode = AudioModeKind.IN_CALL))
+        rig.capture.endOnItsOwn(AudioCaptureService.TERMINAL_REASON_ERROR)
+
+        assertEquals(TerminalReason.CAPTURE_START_EARBUDS_REFUSED, rig.endings.awaitOne())
+        rig.host.awaitStopped()
+        rig.onMain {}
+        val expected = EarbudRefusalNotice.forCause(EarbudRefusalCause.IN_CALL)
+        assertTrue(rig.host.events.contains("toast:${expected.toastLine}"))
+        assertTrue(rig.host.events.contains("earbud-refusal-notice:in_call"))
+        val shown = rig.capturedEvents.filterIsInstance<com.envi.wispr.telemetry.AnalyticsEvent.EarbudGuidanceShown>().single()
+        assertEquals(EarbudRefusalCause.IN_CALL, shown.cause)
+        assertEquals(EarbudGuidanceNoticeResult.POSTED, shown.result)
+    }
+
+    @Test
+    fun refusedEarbudsOtherRecorderShowsOtherRecorderGuidance() {
+        val coordinator = rig.coordinator()
+        startAndStayStarting(coordinator)
+        rig.capture.startFailure = AudioCaptureService.START_FAILURE_EARBUDS
+        rig.capture.pushEarbuds(EarbudFacts(audioMode = AudioModeKind.NORMAL, otherRecorder = true))
+        rig.capture.endOnItsOwn(AudioCaptureService.TERMINAL_REASON_ERROR)
+
+        assertEquals(TerminalReason.CAPTURE_START_EARBUDS_REFUSED, rig.endings.awaitOne())
+        rig.host.awaitStopped()
+        rig.onMain {}
+        val expected = EarbudRefusalNotice.forCause(EarbudRefusalCause.OTHER_RECORDER)
+        assertTrue(rig.host.events.contains("toast:${expected.toastLine}"))
+        assertTrue(rig.host.events.contains("earbud-refusal-notice:other_recorder"))
+        val shown = rig.capturedEvents.filterIsInstance<com.envi.wispr.telemetry.AnalyticsEvent.EarbudGuidanceShown>().single()
+        assertEquals(EarbudRefusalCause.OTHER_RECORDER, shown.cause)
+    }
+
+    @Test
+    fun refusedEarbudsNoSinkShowsNoCallAudioGuidance() {
+        val coordinator = rig.coordinator()
+        startAndStayStarting(coordinator)
+        rig.capture.startFailure = AudioCaptureService.START_FAILURE_EARBUDS
+        rig.capture.pushEarbuds(EarbudFacts(audioMode = AudioModeKind.NORMAL, otherRecorder = false, request = EarbudRequest.NO_SINK))
+        rig.capture.endOnItsOwn(AudioCaptureService.TERMINAL_REASON_ERROR)
+
+        assertEquals(TerminalReason.CAPTURE_START_EARBUDS_REFUSED, rig.endings.awaitOne())
+        rig.host.awaitStopped()
+        rig.onMain {}
+        val expected = EarbudRefusalNotice.forCause(EarbudRefusalCause.NO_CALL_AUDIO_LINK)
+        assertTrue(rig.host.events.contains("toast:${expected.toastLine}"))
+        assertTrue(rig.host.events.contains("earbud-refusal-notice:no_call_audio_link"))
+        val shown = rig.capturedEvents.filterIsInstance<com.envi.wispr.telemetry.AnalyticsEvent.EarbudGuidanceShown>().single()
+        assertEquals(EarbudRefusalCause.NO_CALL_AUDIO_LINK, shown.cause)
+    }
+
+    @Test
+    fun refusedEarbudsExplicitPickWithNullFactsShowsExplicitPickGuidance() {
+        rig.preferenceStates.value = AppPreferencesState(inputDevicePick = "7|Pixel Buds Pro")
+        val coordinator = rig.coordinator()
+        startAndStayStarting(coordinator)
+        rig.capture.startFailure = AudioCaptureService.START_FAILURE_EARBUDS
+        rig.capture.endOnItsOwn(AudioCaptureService.TERMINAL_REASON_ERROR)
+
+        assertEquals(TerminalReason.CAPTURE_START_EARBUDS_REFUSED, rig.endings.awaitOne())
+        rig.host.awaitStopped()
+        rig.onMain {}
+        val expected = EarbudRefusalNotice.forCause(EarbudRefusalCause.EXPLICIT_PICK_UNAVAILABLE)
+        assertTrue(rig.host.events.contains("toast:${expected.toastLine}"))
+        assertTrue(rig.host.events.contains("earbud-refusal-notice:explicit_pick_unavailable"))
+        val shown = rig.capturedEvents.filterIsInstance<com.envi.wispr.telemetry.AnalyticsEvent.EarbudGuidanceShown>().single()
+        assertEquals(EarbudRefusalCause.EXPLICIT_PICK_UNAVAILABLE, shown.cause)
+    }
+
+    @Test
+    fun refusedEarbudsWithNotificationsOffStillToastsStopsAndRecordsTelemetry() {
+        rig.host.earbudRefusalNoticeResult = EarbudGuidanceNoticeResult.NOTIFICATIONS_OFF
+        val coordinator = rig.coordinator()
+        startAndStayStarting(coordinator)
+        rig.capture.startFailure = AudioCaptureService.START_FAILURE_EARBUDS
+        rig.capture.endOnItsOwn(AudioCaptureService.TERMINAL_REASON_ERROR)
+
+        assertEquals(TerminalReason.CAPTURE_START_EARBUDS_REFUSED, rig.endings.awaitOne())
+        rig.host.awaitStopped()
+        rig.onMain {}
+        val expected = EarbudRefusalNotice.forCause(EarbudRefusalCause.AUTO_UNAVAILABLE)
+        assertTrue(rig.host.events.contains("toast:${expected.toastLine}"))
+        val shown = rig.capturedEvents.filterIsInstance<com.envi.wispr.telemetry.AnalyticsEvent.EarbudGuidanceShown>().single()
+        assertEquals(EarbudRefusalCause.AUTO_UNAVAILABLE, shown.cause)
+        assertEquals(EarbudGuidanceNoticeResult.NOTIFICATIONS_OFF, shown.result)
     }
 
     // #213 row 17: a capture process that ends itself during the start (to recover a recorder that was never

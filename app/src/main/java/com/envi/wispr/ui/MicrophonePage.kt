@@ -20,15 +20,22 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.envi.wispr.settings.AppPreferencesState
 
@@ -39,6 +46,8 @@ internal fun MicrophonePage(
     onRequestMicrophone: () -> Unit,
     onInputDevicePickChanged: (InputDevicePick) -> Unit,
     onKeepEarbudsReadyChanged: (Boolean) -> Unit,
+    refusalCause: EarbudRefusalCause? = null,
+    onDismissRefusalNotice: () -> Unit = {},
 ) {
     val view = LocalView.current
     val inputs = rememberConnectedInputs()
@@ -55,6 +64,12 @@ internal fun MicrophonePage(
                 ready = readiness.microphoneGranted,
                 enabled = !readiness.microphoneGranted,
                 onClick = onRequestMicrophone,
+            )
+        }
+        refusalCause?.let { cause ->
+            EarbudRefusalRecoveryCard(
+                notice = EarbudRefusalNotice.forCause(cause),
+                onDismiss = onDismissRefusalNotice,
             )
         }
         // The macOS "Input Device" row (catalog `microphone-selection`), as a list: Auto, then every
@@ -103,6 +118,14 @@ internal fun MicrophonePage(
                     onKeepEarbudsReadyChanged(it)
                 },
             )
+            HorizontalDivider(Modifier.padding(horizontal = 18.dp))
+            Text(
+                "If earbuds fail to start, check that Calls audio is turned on for them in Bluetooth " +
+                    "settings, or select Phone above. You can switch back to Auto anytime.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
+            )
         }
         Text(
             "Each dictation names the microphone that recorded it on its History card.",
@@ -141,6 +164,55 @@ private fun rememberConnectedInputs(): List<InputDeviceCandidate> {
         onDispose { audioManager?.unregisterAudioDeviceCallback(callback) }
     }
     return inputs
+}
+
+@Composable
+private fun EarbudRefusalRecoveryCard(
+    notice: EarbudRefusalNotice,
+    onDismiss: () -> Unit,
+) {
+    ElevatedCard(
+        colors = CardDefaults.elevatedCardColors(
+            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+        ),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                notice.pageBannerTitle,
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.semantics { heading() },
+            )
+            Text(
+                notice.pageBannerLead,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            notice.pageBannerSteps.forEach { step ->
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("•", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.clearAndSetSemantics {})
+                    Text(step, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                TextButton(
+                    onClick = onDismiss,
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    ),
+                ) {
+                    Text("Dismiss")
+                }
+            }
+        }
+    }
 }
 
 @Composable

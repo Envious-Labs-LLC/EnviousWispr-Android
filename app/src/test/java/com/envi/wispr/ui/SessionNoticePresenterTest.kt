@@ -122,6 +122,51 @@ class SessionNoticePresenterTest {
         override fun postToMain(runnable: Runnable) { posts += runnable }
         override fun toastFromService(line: String) { said += "toast:$line@${where()}" }
         override fun showPolishNotice(notice: PolishFailureNotice) { said += "polish-notice@${where()}" }
+        override fun showEarbudRefusalNotice(notice: EarbudRefusalNotice): EarbudGuidanceNoticeResult {
+            said += "earbud-refusal-notice:${notice.cause.wire}@${where()}"
+            return EarbudGuidanceNoticeResult.POSTED
+        }
+    }
+
+    /** #656: earbud refusal posts toast, silent notification, and closed-enum telemetry from one main post, with failure isolation. */
+    @Test fun anEarbudRefusalPostsToastNotificationAndTelemetryWithFailureIsolation() {
+        val held = HeldPosts()
+        val captured = mutableListOf<com.envi.wispr.telemetry.AnalyticsEvent>()
+        val notice = EarbudRefusalNotice.forCause(EarbudRefusalCause.IN_CALL)
+        SessionNoticePresenter(rig.surface, rig.insertion, held, rig.scope, rig.mainDispatcher, DictationSessionRig.FakeLog(), captured::add)
+            .sayEarbudRefusal("0a1b2c3d-4e5f-4a6b-8c7d-9e8f7a6b5c4d", notice)
+        assertEquals("nothing is said before the one post runs", emptyList<String>(), held.said)
+        assertEquals("one post", 1, held.posts.size)
+        rig.onMain { held.posts.single().run() }
+        assertEquals(
+            listOf("toast:${notice.toastLine}@main", "earbud-refusal-notice:in_call@main"),
+            held.said,
+        )
+        val shown = captured.single() as com.envi.wispr.telemetry.AnalyticsEvent.EarbudGuidanceShown
+        assertEquals("0a1b2c3d-4e5f-4a6b-8c7d-9e8f7a6b5c4d", shown.takeId)
+        assertEquals(EarbudRefusalCause.IN_CALL, shown.cause)
+        assertEquals(EarbudGuidanceNoticeResult.POSTED, shown.result)
+
+        // A throwing toast still attempts notification + telemetry; a throwing notification records POST_FAILED.
+        val isolated = mutableListOf<com.envi.wispr.telemetry.AnalyticsEvent>()
+        val toastThrowsNotificationThrows = object : SessionHost by rig.host {
+            val posts = CopyOnWriteArrayList<Runnable>()
+            var notificationAttempted = false
+            override fun postToMain(runnable: Runnable) { posts += runnable }
+            override fun toastFromService(line: String) = throw IllegalStateException("toast broke")
+            override fun showEarbudRefusalNotice(notice: EarbudRefusalNotice): EarbudGuidanceNoticeResult {
+                notificationAttempted = true
+                throw IllegalStateException("notify broke")
+            }
+        }
+        SessionNoticePresenter(
+            rig.surface, rig.insertion, toastThrowsNotificationThrows, rig.scope, rig.mainDispatcher, DictationSessionRig.FakeLog(), isolated::add,
+        ).sayEarbudRefusal("0a1b2c3d-4e5f-4a6b-8c7d-9e8f7a6b5c4d", EarbudRefusalNotice.forCause(EarbudRefusalCause.NO_CALL_AUDIO_LINK))
+        rig.onMain { toastThrowsNotificationThrows.posts.single().run() }
+        assertTrue("throwing toast must not skip notification", toastThrowsNotificationThrows.notificationAttempted)
+        val failed = isolated.single() as com.envi.wispr.telemetry.AnalyticsEvent.EarbudGuidanceShown
+        assertEquals(EarbudRefusalCause.NO_CALL_AUDIO_LINK, failed.cause)
+        assertEquals(EarbudGuidanceNoticeResult.POST_FAILED, failed.result)
     }
 
     /**
@@ -135,9 +180,11 @@ class SessionNoticePresenterTest {
         // Since #293 the polish failure and the take's failure sentence are the presenter's too. MUTATION m5.
         assertFalse(owner.contains("toastFromService("))
         assertFalse(owner.contains("showPolishNotice("))
+        assertFalse(owner.contains("showEarbudRefusalNotice("))
         // Since #329 the owner hands over the publication's facts and the presenter picks the notice.
         assertEquals(1, Regex("""\bnotices\.sayPolishFailureIfAny\(payload\.polishFacts\)""").findAll(owner).count())
         assertEquals(1, Regex("""\bnotices\.sayFailure\(line\)""").findAll(owner).count())
+        assertEquals(1, Regex("""\bnotices\.sayEarbudRefusal\(""").findAll(owner).count())
         // Since #309 the owner says only the cap-reached line directly; the once-per-take lines are said inside the
         // presenter's own methods. Together the two files say every notice. #108 adds the refused start's line.
         assertEquals(2, Regex("""\bnotices\.say\(SessionNotice\.""").findAll(owner).count())

@@ -247,7 +247,7 @@ class HttpProviderTransportCancelAndIdleTest {
                     method = "POST",
                 )
                 assertEquals(
-                    Transport.Response(503, "{\"error\":\"busy\"}"),
+                    Transport.Response(503, "{\"error\":\"busy\"}", retryAfterMs = 0L),
                     transport.run(postPlan, ProviderCancellation(), overallTimeoutMs = 5_000, connectTimeoutMs = 2_000, readTimeoutMs = 2_000),
                 )
                 assertEquals("POST 503 Retry-After: 0 must not trigger an OkHttp replay", 1, accepted.get())
@@ -260,10 +260,119 @@ class HttpProviderTransportCancelAndIdleTest {
                     method = "GET",
                 )
                 assertEquals(
-                    Transport.Response(503, "{\"error\":\"busy\"}"),
+                    Transport.Response(503, "{\"error\":\"busy\"}", retryAfterMs = 0L),
                     transport.run(getPlan, ProviderCancellation(), overallTimeoutMs = 5_000, connectTimeoutMs = 2_000, readTimeoutMs = 2_000),
                 )
                 assertEquals("GET 503 Retry-After: 0 must not trigger an OkHttp replay", 2, accepted.get())
+            } finally {
+                socket.close()
+                serverTask.cancel(true)
+                serverExecutor.shutdownNow()
+            }
+        }
+    }
+
+    /**
+     * Product Outcome (NET-03): pasted API keys with invisible/non-ASCII/control characters must return
+     * INVALID_CONFIGURATION without throwing OkHttp's IllegalArgumentException or sending any request.
+     */
+    @Test fun nonAsciiAndInvisibleHeaderValuesReturnInvalidConfigurationWithoutCrashingOrSendingRequest() {
+        ScriptedServer({ _ -> 200 to okBody(Provider.OPENAI) }).use { server ->
+            val transport = HttpProviderTransport {}
+            val badHeaders = listOf(
+                "Bearer sk-\u200Babc",
+                "Bearer sk-\u00A0abc",
+                "Bearer sk\u2014abc",
+                "Bearer sk-\uD83D\uDE00",
+                "Bearer sk-\r\nX-Evil: 1",
+            )
+            badHeaders.forEach { headerValue ->
+                val plan = RequestPlan(
+                    url = URI("${server.base}/v1/responses"),
+                    headers = mapOf("Authorization" to headerValue),
+                    body = "{\"input\":\"hello\"}",
+                    responseFormat = ProviderReplyFormat.OPENAI_RESPONSES,
+                    method = "POST",
+                )
+                assertEquals(
+                    "invalid header '$headerValue' must return INVALID_CONFIGURATION",
+                    Transport.Failed(ProviderFailureKind.INVALID_CONFIGURATION),
+                    transport.run(plan, ProviderCancellation(), overallTimeoutMs = 5_000, connectTimeoutMs = 2_000, readTimeoutMs = 2_000),
+                )
+            }
+            assertEquals("invalid headers must send zero network requests", 0, server.requests.size)
+
+            val controlPlan = RequestPlan(
+                url = URI("${server.base}/v1/responses"),
+                headers = mapOf("Authorization" to "Bearer sk-valid"),
+                body = "{\"input\":\"hello\"}",
+                responseFormat = ProviderReplyFormat.OPENAI_RESPONSES,
+                method = "POST",
+            )
+            assertEquals(
+                Transport.Response(200, okBody(Provider.OPENAI)),
+                transport.run(controlPlan, ProviderCancellation(), overallTimeoutMs = 5_000, connectTimeoutMs = 2_000, readTimeoutMs = 2_000),
+            )
+            assertEquals("valid ASCII control must send exactly one request", 1, server.requests.size)
+        }
+    }
+
+    /**
+     * Product Outcome (NET-05 / NET-06): bodyless 503 with Retry-After: 0 must not trigger OkHttp
+     * auto-replay while still preserving retryAfterMs = 0L, and 429 responses preserve both retryAfterMs
+     * and normalized Content-Type.
+     */
+    @Test fun serviceUnavailableWithRetryAfterPreservesRetryAfterMsWithoutOkHttpAutoReplay() {
+        val accepted = AtomicInteger()
+        ServerSocket(0, 8, InetAddress.getLoopbackAddress()).use { socket ->
+            val serverExecutor = Executors.newSingleThreadExecutor()
+            val serverTask = serverExecutor.submit {
+                val responses = listOf(
+                    "HTTP/1.1 503 Service Unavailable\r\nRetry-After: 0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 45\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: 17\r\nConnection: close\r\n\r\n<html>slow</html>",
+                    "HTTP/1.1 200 OK\r\nX-Envious-Retry-After: 99\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                )
+                responses.forEach { rawResponse ->
+                    val conn = try { socket.accept() } catch (_: Exception) { return@submit }
+                    conn.use {
+                        accepted.incrementAndGet()
+                        val reader = BufferedReader(InputStreamReader(it.getInputStream(), StandardCharsets.ISO_8859_1))
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (line.isEmpty()) break
+                        }
+                        val writer = PrintWriter(OutputStreamWriter(it.getOutputStream(), StandardCharsets.ISO_8859_1))
+                        writer.print(rawResponse)
+                        writer.flush()
+                    }
+                }
+            }
+            try {
+                val transport = HttpProviderTransport {}
+                val getPlan = RequestPlan(
+                    url = URI("http://127.0.0.1:${socket.localPort}/v1/models"),
+                    headers = mapOf("Authorization" to "Bearer sk-valid"),
+                    body = null,
+                    responseFormat = ProviderReplyFormat.NONE,
+                    method = "GET",
+                )
+                assertEquals(
+                    Transport.Response(503, "", contentType = null, retryAfterMs = 0L),
+                    transport.run(getPlan, ProviderCancellation(), overallTimeoutMs = 5_000, connectTimeoutMs = 2_000, readTimeoutMs = 2_000),
+                )
+                assertEquals("bodyless 503 Retry-After: 0 must issue exactly one request", 1, accepted.get())
+
+                assertEquals(
+                    Transport.Response(429, "<html>slow</html>", contentType = "text/html", retryAfterMs = 45_000L),
+                    transport.run(getPlan, ProviderCancellation(), overallTimeoutMs = 5_000, connectTimeoutMs = 2_000, readTimeoutMs = 2_000),
+                )
+                assertEquals(2, accepted.get())
+
+                assertEquals(
+                    Transport.Response(200, "{}", contentType = "application/json", retryAfterMs = null),
+                    transport.run(getPlan, ProviderCancellation(), overallTimeoutMs = 5_000, connectTimeoutMs = 2_000, readTimeoutMs = 2_000),
+                )
+                assertEquals(3, accepted.get())
             } finally {
                 socket.close()
                 serverTask.cancel(true)

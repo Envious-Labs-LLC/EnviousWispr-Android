@@ -3,10 +3,12 @@ package com.envi.wispr.providers
 import com.envi.wispr.debug.DebugLogger
 import com.envi.wispr.polish.PolishFailure
 
+import java.util.concurrent.CancellationException
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * The key check (#61) and the live model list (#84), moved whole out of `ProviderPolishClient` (#189) so
@@ -42,7 +44,7 @@ internal class ProviderModelDiscoveryClient(
     override fun check(provider: Provider, apiKey: String): ProviderKeyCheck {
         val adapter = ProviderAdapters.of(provider)
         val url = adapter.listUrl(keyCheckOverrides[provider]) ?: return ProviderKeyCheck.NotApplicable
-        if (apiKey.isBlank() || apiKey.any(Char::isISOControl)) {
+        if (apiKey.isBlank() || !ProviderConfigurationValidator.hasValidApiKeyChars(apiKey)) {
             return ProviderKeyCheck.Unverified(PolishFailure.BAD_REQUEST)
         }
         val plan = RequestPlan(url, adapter.authHeaders(apiKey), body = null, responseFormat = ProviderReplyFormat.NONE, method = "GET")
@@ -71,7 +73,11 @@ internal class ProviderModelDiscoveryClient(
                 },
                 transport.status,
             )
-            is Transport.Response -> adapter.keyCheckVerdict(transport.status, transport.body)
+            is Transport.Response -> if (transport.status == 200 && transport.contentType != null && !isJsonContentType(transport.contentType)) {
+                ProviderKeyCheck.Unverified(PolishFailure.BAD_REQUEST, transport.status)
+            } else {
+                adapter.keyCheckVerdict(transport.status, transport.body)
+            }
         }
         // Provider, status and verdict only: never the key, never the body.
         logInfo("Key check: $provider status=${keyCheckStatus(verdict)} verdict=${verdict::class.simpleName}")
@@ -85,12 +91,22 @@ internal class ProviderModelDiscoveryClient(
      * about the KEY (401, or a KEY_REJECTED body) refuses the whole discovery; a transport failure never
      * locks a row. Nothing here carries user content: the list has no body and the probe says "Hi".
      */
-    override fun discoverModels(provider: Provider, apiKey: String): ProviderDiscovery {
+    override fun discoverModels(provider: Provider, apiKey: String): ProviderDiscovery =
+        discoverModels(provider, apiKey, ProviderCancellation())
+
+    override fun discoverModels(
+        provider: Provider,
+        apiKey: String,
+        cancellation: ProviderCancellation,
+    ): ProviderDiscovery {
         val adapter = ProviderAdapters.of(provider)
         val listOverride = keyCheckOverrides[provider]
         var url = adapter.firstListPage(listOverride) ?: return ProviderDiscovery.Refused(ProviderKeyCheck.NotApplicable)
-        if (apiKey.isBlank() || apiKey.any(Char::isISOControl)) {
+        if (apiKey.isBlank() || !ProviderConfigurationValidator.hasValidApiKeyChars(apiKey)) {
             return ProviderDiscovery.Refused(ProviderKeyCheck.Unverified(PolishFailure.BAD_REQUEST))
+        }
+        if (cancellation.isCancelled) {
+            return ProviderDiscovery.Refused(ProviderKeyCheck.Unverified(PolishFailure.UNEXPECTED))
         }
         val deadline = nanoTime() + TimeUnit.MILLISECONDS.toNanos(discoveryTimeoutMs.coerceAtLeast(1).toLong())
         fun remaining(): Int = ProviderDeadlines.remainingMillis(deadline, nanoTime())
@@ -100,12 +116,18 @@ internal class ProviderModelDiscoveryClient(
         val seenCursors = HashSet<String>()
         var pages = 0
         while (pages < MAX_LIST_PAGES) {
+            if (cancellation.isCancelled) {
+                return ProviderDiscovery.Refused(ProviderKeyCheck.Unverified(PolishFailure.UNEXPECTED))
+            }
             pages++
             val plan = RequestPlan(url, adapter.authHeaders(apiKey), body = null, responseFormat = ProviderReplyFormat.NONE, method = "GET")
             val left = remaining()
             if (left <= 0) return ProviderDiscovery.Refused(ProviderKeyCheck.Unverified(PolishFailure.TIMED_OUT))
-            when (val transport = transport.run(plan, ProviderCancellation(), left.coerceAtMost(KEY_CHECK_TIMEOUT_MS), connectTimeoutMs.coerceIn(1, ProviderPolishClient.MAX_CONNECT_TIMEOUT_MS), readTimeoutMs.coerceIn(1, KEY_CHECK_TIMEOUT_MS))) {
+            when (val transport = transport.run(plan, cancellation, left.coerceAtMost(KEY_CHECK_TIMEOUT_MS), connectTimeoutMs.coerceIn(1, ProviderPolishClient.MAX_CONNECT_TIMEOUT_MS), readTimeoutMs.coerceIn(1, KEY_CHECK_TIMEOUT_MS))) {
                 is Transport.Failed -> {
+                    if (cancellation.isCancelled) {
+                        return ProviderDiscovery.Refused(ProviderKeyCheck.Unverified(PolishFailure.UNEXPECTED))
+                    }
                     if (rows.isNotEmpty()) break // a later page failed: the rows so far are the list
                     return ProviderDiscovery.Refused(ProviderKeyCheck.Unverified(unverifiedFailure(transport.kind), transport.status))
                 }
@@ -117,7 +139,11 @@ internal class ProviderModelDiscoveryClient(
                             ProviderKeyCheck.NotApplicable, is ProviderKeyCheck.Rejected, is ProviderKeyCheck.Denied, is ProviderKeyCheck.Unverified -> ProviderDiscovery.Refused(verdict)
                         }
                     }
-                    val page = adapter.parseModelRows(transport.body)
+                    val page = if (transport.contentType != null && !isJsonContentType(transport.contentType)) {
+                        null
+                    } else {
+                        adapter.parseModelRows(transport.body)
+                    }
                     if (page == null) {
                         // A malformed LATER page keeps the rows already fetched; a malformed first page is a refusal.
                         if (rows.isEmpty()) return ProviderDiscovery.Refused(ProviderKeyCheck.Unverified(PolishFailure.BAD_REQUEST, 200))
@@ -132,6 +158,9 @@ internal class ProviderModelDiscoveryClient(
                     }
                 }
             }
+        }
+        if (cancellation.isCancelled) {
+            return ProviderDiscovery.Refused(ProviderKeyCheck.Unverified(PolishFailure.UNEXPECTED))
         }
         val listed = rows.size
         val kept = adapter.filterModelRows(rows)
@@ -152,19 +181,38 @@ internal class ProviderModelDiscoveryClient(
         val toProbe = kept
             .sortedWith(compareBy({ it.releasedAt == null }, { -(it.releasedAt ?: 0L) }))
             .take(MAX_PROBES)
+        val probeCancellation = ProviderCancellation()
+        val consecutiveRateLimits = AtomicInteger(0)
+        val cancelProbeRegistration = cancellation.onCancel { probeCancellation.cancel() }
         val futures = toProbe.map { row ->
-            PROBE_EXECUTOR.submit<ProbeOutcome> { probe(adapter, row.id, apiKey, remaining()) }
+            PROBE_EXECUTOR.submit<ProbeOutcome> {
+                probe(adapter, row.id, apiKey, remaining(), probeCancellation, consecutiveRateLimits)
+            }
+        }
+        val cancelFuturesRegistration = cancellation.onCancel {
+            futures.asReversed().forEach { it.cancel(true) }
         }
         val access = HashMap<String, ModelAccess>()
         var cutOff = 0
         try {
             futures.forEachIndexed { index, future ->
+                if (cancellation.isCancelled) {
+                    return ProviderDiscovery.Refused(ProviderKeyCheck.Unverified(PolishFailure.UNEXPECTED))
+                }
                 // A probe the deadline cuts off is UNVERIFIED, never locked; the list still comes back.
                 val left = remaining()
                 val outcome = if (left <= 0) null else try {
                     future.get(left.toLong(), TimeUnit.MILLISECONDS)
                 } catch (_: TimeoutException) {
                     null
+                } catch (_: CancellationException) {
+                    null
+                } catch (failure: ExecutionException) {
+                    logWarn("Discovery: $provider probe failed (${failure.cause?.javaClass?.simpleName ?: failure.javaClass.simpleName})")
+                    ProbeOutcome.Access(ModelAccess.UNVERIFIED)
+                }
+                if (cancellation.isCancelled) {
+                    return ProviderDiscovery.Refused(ProviderKeyCheck.Unverified(PolishFailure.UNEXPECTED))
                 }
                 when (outcome) {
                     null -> cutOff++
@@ -178,9 +226,10 @@ internal class ProviderModelDiscoveryClient(
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
             return ProviderDiscovery.Refused(ProviderKeyCheck.Unverified(PolishFailure.UNEXPECTED))
-        } catch (_: ExecutionException) {
-            return ProviderDiscovery.Refused(ProviderKeyCheck.Unverified(PolishFailure.UNEXPECTED))
         } finally {
+            cancelFuturesRegistration.close()
+            cancelProbeRegistration.close()
+            probeCancellation.cancel()
             // Cancel the FIFO tail first. Interrupting a running probe frees its worker
             // to send another request if the queued probes are still runnable.
             futures.asReversed().forEach { it.cancel(true) }
@@ -224,13 +273,29 @@ internal class ProviderModelDiscoveryClient(
      * One attempt's verdict, with the status and the reading that produced it, so the caller can tell WHY
      * it is unverified: the provider answered and said nothing useful, or it never answered at all.
      */
-    private class ProbeAttempt(val outcome: ProbeOutcome, val status: Int?, val reply: ModelListRules.ProbeReply?)
+    private class ProbeAttempt(
+        val outcome: ProbeOutcome,
+        val reply: ModelListRules.ProbeReply?,
+        val canRetry: Boolean = false,
+    )
+
+    private class ProbeReplyReading(
+        val reply: ModelListRules.ProbeReply,
+        val retryableInconclusive: Boolean,
+    )
 
     /**
      * One capped ask using production's model settings, then one larger-cap ask if it was inconclusive.
      * A failed second ask never condemns the model; both asks share one deadline and the chosen id.
      */
-    private fun probe(adapter: ProviderAdapter, model: String, apiKey: String, remainingMs: Int): ProbeOutcome {
+    private fun probe(
+        adapter: ProviderAdapter,
+        model: String,
+        apiKey: String,
+        remainingMs: Int,
+        cancellation: ProviderCancellation,
+        consecutiveRateLimits: AtomicInteger,
+    ): ProbeOutcome {
         // ONE DEADLINE FOR THE WHOLE LOGICAL PROBE, clamped to a single `probeTimeoutMs` and fixed before
         // the first ask. Both asks then share it by construction, which is why there is no test for the
         // arithmetic: the two attempts cannot each take a full timeout because there is only one budget to
@@ -242,19 +307,11 @@ internal class ProviderModelDiscoveryClient(
         val budget = remainingMs.coerceAtMost(probeTimeoutMs.coerceAtLeast(1))
         if (budget <= 0) return ProbeOutcome.Access(ModelAccess.UNVERIFIED)
         val deadline = nanoTime() + TimeUnit.MILLISECONDS.toNanos(budget.toLong())
-        val first = probeOnce(adapter, model, apiKey, deadline, ProbeStyle.DEFAULT)
+        val first = probeOnce(adapter, model, apiKey, deadline, ProbeStyle.DEFAULT, cancellation, consecutiveRateLimits)
             ?: return ProbeOutcome.Access(ModelAccess.UNVERIFIED)
-        // ONLY a model that ANSWERED and said nothing useful is worth asking again, and 200 is the whole
-        // condition: every other status has already decided the model, and at 200 an inconclusive reading
-        // is the only way to reach UNVERIFIED.
-        //
-        // Two ways this went wrong, both found in review. Gating on the reading alone spent a second
-        // request on a 403, whose empty body reads as inconclusive while the model is plainly refused.
-        // Gating on the VERDICT alone still fired on 429 and 5xx, whose error envelopes also read as
-        // inconclusive, so the retry doubled traffic during a rate limit or an outage and spent the
-        // discovery deadline without testing another model.
-        if (first.status != 200 || first.reply != ModelListRules.ProbeReply.INCONCLUSIVE) return first.outcome
-        val retry = probeOnce(adapter, model, apiKey, deadline, ProbeStyle.MORE_OUTPUT) ?: return first.outcome
+        if (!first.canRetry) return first.outcome
+        val retry = probeOnce(adapter, model, apiKey, deadline, ProbeStyle.MORE_OUTPUT, cancellation, consecutiveRateLimits)
+            ?: return first.outcome
         // A key revoked between asks is news; otherwise only a text answer improves the first verdict.
         if (retry.outcome is ProbeOutcome.KeyRejected) return retry.outcome
         return if (retry.reply == ModelListRules.ProbeReply.TEXT) retry.outcome else first.outcome
@@ -262,27 +319,44 @@ internal class ProviderModelDiscoveryClient(
 
     /**
      * One request to one model, spending whatever is left of the LOGICAL PROBE's deadline. Null when this
-     * provider has no plan for this style, or when the deadline has already gone, so there is nothing to ask.
+     * provider has no plan for this style, or when cancelled, rate-limit tripped, or out of budget.
      *
      * It takes a deadline rather than a duration on purpose: a duration was clamped to `probeTimeoutMs`
      * here, once per call, so two calls could spend two full timeouts.
      */
-    private fun probeOnce(adapter: ProviderAdapter, model: String, apiKey: String, deadline: Long, style: ProbeStyle): ProbeAttempt? {
+    private fun probeOnce(
+        adapter: ProviderAdapter,
+        model: String,
+        apiKey: String,
+        deadline: Long,
+        style: ProbeStyle,
+        cancellation: ProviderCancellation,
+        consecutiveRateLimits: AtomicInteger,
+    ): ProbeAttempt? {
+        if (cancellation.isCancelled || consecutiveRateLimits.get() >= MAX_CONSECUTIVE_429) return null
         val plan = adapter.probePlan(model, apiKey, style, endpointOverrides[adapter.provider]) ?: return null
         val budget = ProviderDeadlines.remainingMillis(deadline, nanoTime())
         if (budget <= 0) return null
-        return when (val transport = transport.run(plan, ProviderCancellation(), budget, connectTimeoutMs.coerceIn(1, ProviderPolishClient.MAX_CONNECT_TIMEOUT_MS), readTimeoutMs.coerceIn(1, budget))) {
+        return when (val transport = transport.run(plan, cancellation, budget, connectTimeoutMs.coerceIn(1, ProviderPolishClient.MAX_CONNECT_TIMEOUT_MS), readTimeoutMs.coerceIn(1, budget))) {
             // A transport failure has no body at all; the null status makes this UNVERIFIED before the
             // reply is ever read, and the null reading stops it earning a retry it cannot use.
             is Transport.Failed ->
-                ProbeAttempt(adapter.probeOutcome(null, null, ModelListRules.ProbeReply.NO_TEXT), null, null)
+                ProbeAttempt(adapter.probeOutcome(null, null, ModelListRules.ProbeReply.NO_TEXT), null)
             is Transport.Response -> {
-                val reply = probeReply(plan.responseFormat, transport.body)
-                ProbeAttempt(
-                    adapter.probeOutcome(transport.status, transport.body, reply),
-                    transport.status,
-                    reply,
-                )
+                val reading = probeReply(plan.responseFormat, transport.body, transport.contentType)
+                val outcome = adapter.probeOutcome(transport.status, transport.body, reading.reply)
+                // Only transient/generic rate limits (UNVERIFIED) trip the circuit breaker; per-model
+                // zero-quota refusals (Gemini `limit: 0` -> UNAVAILABLE) must not halt probing of
+                // later models the key can use.
+                if (transport.status == 429 && outcome == ProbeOutcome.Access(ModelAccess.UNVERIFIED)) {
+                    consecutiveRateLimits.incrementAndGet()
+                } else {
+                    consecutiveRateLimits.set(0)
+                }
+                val canRetry = transport.status == 200 &&
+                    reading.reply == ModelListRules.ProbeReply.INCONCLUSIVE &&
+                    reading.retryableInconclusive
+                ProbeAttempt(outcome, reading.reply, canRetry)
             }
         }
     }
@@ -295,16 +369,30 @@ internal class ProviderModelDiscoveryClient(
         is ProviderKeyCheck.Unverified -> verdict.status
     }
 
+    private fun isJsonContentType(contentType: String): Boolean =
+        contentType == "application/json" || contentType.endsWith("+json")
+
     /**
      * What this probe body carried, judged the way polish judges a real reply.
      *
-     * A body that will not parse is NO_TEXT rather than inconclusive: every provider here answers a 200
-     * with JSON, so one that does not is not a model this app can use.
+     * Non-JSON content types (e.g. a captive portal's `200 text/html` login page) and unparseable bodies
+     * are non-retryable [ModelListRules.ProbeReply.INCONCLUSIVE] rather than NO_TEXT so they map to
+     * UNVERIFIED and preserve cached AVAILABLE models instead of locking every model out.
      */
-    private fun probeReply(format: ProviderReplyFormat, body: String): ModelListRules.ProbeReply {
-        val parsed = ProviderJson.parseOrNull(body) ?: return ModelListRules.ProbeReply.NO_TEXT
-        if (!format.replyText(parsed.root).isNullOrEmpty()) return ModelListRules.ProbeReply.TEXT
-        return if (format.endedOfItsOwnAccord(parsed.root)) ModelListRules.ProbeReply.NO_TEXT else ModelListRules.ProbeReply.INCONCLUSIVE
+    private fun probeReply(format: ProviderReplyFormat, body: String, contentType: String?): ProbeReplyReading {
+        if (contentType != null && !isJsonContentType(contentType)) {
+            return ProbeReplyReading(ModelListRules.ProbeReply.INCONCLUSIVE, retryableInconclusive = false)
+        }
+        val parsed = ProviderJson.parseOrNull(body)
+            ?: return ProbeReplyReading(ModelListRules.ProbeReply.INCONCLUSIVE, retryableInconclusive = false)
+        if (!format.replyText(parsed.root).isNullOrEmpty()) {
+            return ProbeReplyReading(ModelListRules.ProbeReply.TEXT, retryableInconclusive = false)
+        }
+        return if (format.endedOfItsOwnAccord(parsed.root)) {
+            ProbeReplyReading(ModelListRules.ProbeReply.NO_TEXT, retryableInconclusive = false)
+        } else {
+            ProbeReplyReading(ModelListRules.ProbeReply.INCONCLUSIVE, retryableInconclusive = true)
+        }
     }
 
     internal companion object {
@@ -318,5 +406,6 @@ internal class ProviderModelDiscoveryClient(
         const val PROBE_TIMEOUT_MS = 10_000
         const val MAX_LIST_PAGES = 10
         const val MAX_PROBES = 40
+        const val MAX_CONSECUTIVE_429 = 3
     }
 }

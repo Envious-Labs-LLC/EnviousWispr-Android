@@ -188,4 +188,97 @@ class ProviderPolishPromptTest {
         val frozenOff = source.freeze(start, matcher, com.envi.wispr.polish.PolishPolicy.Off).policy
         assertEquals(com.envi.wispr.polish.PolishPolicy.Off, frozenOff)
     }
+
+    /**
+     * Product Outcome (W2-01: polish-prompts-guards P1-2, P1-4, P1-6, P2-3):
+     * long spaceless CJK transcripts do not trigger SHORT_INPUT_GUARD, user-spoken lead-in phrases are
+     * accepted while model-added wrappers are rejected, vocabulary sanitizes framing/bidi chars, filters
+     * empty entries before taking 50, skips oversize terms without dropping later shorter terms, and
+     * Ollama self-hosted plans disable thinking.
+     */
+    @Test fun cjkLongTranscriptSkipsShortGuardAndVocabularySanitizesAndContinuesPastOversizeTerm() {
+        val guard = "\n\nIMPORTANT: Very short input. Return as-is with only minimal punctuation fixes."
+        val longJapanese = "今日は午後の会議で新しいデザイン案とスケジュールについてチーム全員で確認します"
+        assertTrue("fixture must exceed 24 CJK chars", longJapanese.length > ProviderPolishPrompt.SHORT_INPUT_CJK_CHARS)
+        assertFalse(ProviderPolishPrompt.isShortInput(longJapanese))
+        assertFalse(ProviderPolishPrompt.systemInstruction(longJapanese).endsWith(guard))
+
+        val shortJapanese = "おはようございます"
+        assertTrue(ProviderPolishPrompt.isShortInput(shortJapanese))
+        assertTrue(ProviderPolishPrompt.systemInstruction(shortJapanese).endsWith(guard))
+
+        // Input-aware commentary wrapper check preserves user-spoken lead-ins while rejecting model-added wrappers.
+        assertTrue(ProviderPolishPrompt.isTranscriptOnly("Here is the plan for Monday", "Here is the plan for Monday."))
+        assertTrue(ProviderPolishPrompt.isTranscriptOnly("Final answer: we ship Friday", "Final answer: we ship Friday."))
+        assertTrue(ProviderPolishPrompt.isTranscriptOnly("final answer we ship Friday", "Final answer: we ship Friday."))
+        assertFalse(ProviderPolishPrompt.isTranscriptOnly("hello", "Here is the polished transcript: hello"))
+        assertFalse(ProviderPolishPrompt.isTranscriptOnly("hello", "Final answer: hello"))
+
+        // Oversize term is skipped (`continue`), allowing subsequent shorter terms to be rendered.
+        val oversizeAndShort = listOf(
+            com.envi.wispr.vocabulary.CustomTerm("Oversize_" + "a".repeat(CustomVocabularyFormatter.MAX_CHARS), priority = 10),
+            com.envi.wispr.vocabulary.CustomTerm("Qualtrics", priority = 0),
+        )
+        val renderedAfterOversize = CustomVocabularyFormatter.render(oversizeAndShort)!!
+        assertTrue(renderedAfterOversize.contains("- Qualtrics"))
+
+        // Control and bidi characters are stripped while ordinary title/spelling punctuation stays intact.
+        val sanitizedTitles = CustomVocabularyFormatter.render(
+            listOf(
+                com.envi.wispr.vocabulary.CustomTerm("Star Trek: Voyager\u202E\u0007", aliases = listOf("star trek: voyager (tv)\u200F")),
+            ),
+        )!!
+        assertEquals(
+            CustomVocabularyFormatter.FULL_HEADER + "\n- Star Trek: Voyager (may be misheard as: star trek: voyager (tv))",
+            sanitizedTitles,
+        )
+
+        // Blank, control-only, and bidi-only entries are filtered BEFORE take(MAX_WORDS), never wasting slots.
+        val blankHighPriority = listOf(
+            com.envi.wispr.vocabulary.CustomTerm("   ", priority = 100),
+            com.envi.wispr.vocabulary.CustomTerm("<>", priority = 99),
+            com.envi.wispr.vocabulary.CustomTerm("\u202E\u200F\u0007", priority = 98),
+        )
+        val fiftyValid = (1..CustomVocabularyFormatter.MAX_WORDS).map { i ->
+            com.envi.wispr.vocabulary.CustomTerm("Valid%02d".format(i), priority = 0)
+        }
+        val renderedFifty = CustomVocabularyFormatter.render(blankHighPriority + fiftyValid)!!
+        assertEquals(CustomVocabularyFormatter.MAX_WORDS, renderedFifty.lines().drop(1).size)
+        assertTrue(renderedFifty.contains("- Valid50"))
+
+        // Single all-lowercase cased terms allow sentence-case matching instead of forcing lowercase.
+        val lowercaseOnly = CustomVocabularyFormatter.render(
+            listOf(
+                com.envi.wispr.vocabulary.CustomTerm("kubernetes"),
+                com.envi.wispr.vocabulary.CustomTerm("EnviousWispr"),
+            ),
+        )!!
+        assertTrue(lowercaseOnly.contains("- kubernetes (match sentence case)"))
+        assertTrue(lowercaseOnly.contains("- EnviousWispr"))
+        assertFalse(lowercaseOnly.contains("- EnviousWispr (match sentence case)"))
+
+        // SelfHostedAdapter emits "think":false for Ollama and omits it for OpenAI-compatible.
+        val ollamaPlan = SelfHostedAdapter.polishPlan(
+            ProviderPolishRequest(
+                Provider.SELF_HOSTED_POLISH,
+                "qwen3:8b",
+                eleven,
+                endpoint = "http://localhost:11434",
+                selfHostedProtocol = SelfHostedProtocol.OLLAMA,
+            ),
+            null,
+        )!!
+        val openAiCompatPlan = SelfHostedAdapter.polishPlan(
+            ProviderPolishRequest(
+                Provider.SELF_HOSTED_POLISH,
+                "qwen3:8b",
+                eleven,
+                endpoint = "http://localhost:11434",
+                selfHostedProtocol = SelfHostedProtocol.OPENAI_COMPATIBLE,
+            ),
+            null,
+        )!!
+        assertTrue(ollamaPlan.body!!.contains("\"think\":false"))
+        assertFalse(openAiCompatPlan.body!!.contains("\"think\":false"))
+    }
 }

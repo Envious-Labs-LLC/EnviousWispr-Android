@@ -135,7 +135,10 @@ private class JsonParser(private val input: String) {
             require(index < input.length && input[index].isDigit()) { "invalid exponent" }
             while (index < input.length && input[index].isDigit()) index++
         }
-        return input.substring(start, index).toDoubleOrNull() ?: throw IllegalArgumentException("invalid number")
+        val parsed = input.substring(start, index).toDoubleOrNull()
+            ?: throw IllegalArgumentException("invalid number")
+        require(parsed.isFinite()) { "non-finite number" }
+        return parsed
     }
 
     private fun parseLiteral(literal: String, value: Any?): Any? {

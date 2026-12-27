@@ -9,6 +9,7 @@ import com.envi.wispr.processing.ProcessingQualification
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.envi.wispr.debug.DebugLogger
 import com.envi.wispr.polish.LocalPolishModel
 import com.envi.wispr.polish.PolishPolicy
 import com.envi.wispr.polish.S1Context
@@ -67,12 +68,18 @@ internal class ProviderConfigurationRepository internal constructor(
     private val secrets: SecretStore,
     /** Asked before any cloud key is written (#61); the production checker is the cloud client itself. */
     private val keyCheck: ProviderKeyChecker,
-) {
     /**
      * #574 review r2 #4: called BEFORE the saved local model is written, so a later-use approval taken for the previous
      * model fails its publication recheck (the dictionary authorization advances first). Set by the production constructor.
      */
-    private var beforeSavedModelChange: () -> Unit = {}
+    private var beforeSavedModelChange: () -> Unit,
+) {
+    /** Keeps the original three-argument entry point so trailing-lambda [keyCheck] callers bind unambiguously. */
+    internal constructor(
+        preferences: SharedPreferences,
+        secrets: SecretStore,
+        keyCheck: ProviderKeyChecker,
+    ) : this(preferences, secrets, keyCheck, {})
 
     /** Production: the app's own preference file, the Keystore-backed store and the live key check. */
     constructor(
@@ -92,10 +99,10 @@ internal class ProviderConfigurationRepository internal constructor(
      * `mode` by every non-Off write, so the two cannot disagree; never `OFF`. Absent or unreadable reads as
      * This phone, which is the safe engine: it never routes text to a provider it cannot prove.
      */
-    fun loadMode(): PolishMode = decodeMode(preferences.all)
+    fun loadMode(): PolishMode = synchronized(PROCESSING_LOCK) { decodeMode(preferences.all) }
 
     fun load(): SelectedProviderConfiguration? {
-        val selection = decodeSelection(preferences.all) ?: return null
+        val selection = synchronized(PROCESSING_LOCK) { decodeSelection(preferences.all) } ?: return null
         val apiKey = runCatching { secrets.get(selection.provider) }.getOrNull()
         // The stored key is validated too: a key carrying a control character is not a usable selection,
         // which is the acceptance this method has always had.
@@ -144,9 +151,18 @@ internal class ProviderConfigurationRepository internal constructor(
      *
      * This mirrors [keyCheck], which the repository has always run against the key inside its own call.
      */
-    fun discoverModelsWithStoredKey(provider: Provider, discoverer: ProviderModelDiscoverer): ProviderDiscovery? {
+    fun discoverModelsWithStoredKey(
+        provider: Provider,
+        discoverer: ProviderModelDiscoverer,
+    ): ProviderDiscovery? = discoverModelsWithStoredKey(provider, discoverer, ProviderCancellation())
+
+    fun discoverModelsWithStoredKey(
+        provider: Provider,
+        discoverer: ProviderModelDiscoverer,
+        cancellation: ProviderCancellation,
+    ): ProviderDiscovery? {
         val key = runCatching { secrets.get(provider) }.getOrNull()?.takeIf(String::isNotBlank) ?: return null
-        return discoverer.discoverModels(provider, key)
+        return discoverer.discoverModels(provider, key, cancellation)
     }
 
     /**
@@ -157,7 +173,7 @@ internal class ProviderConfigurationRepository internal constructor(
     fun loadPolicy(): PolicyRead = loadPolicyWith { synchronized(PROCESSING_LOCK) { preferences.all } }
 
     /** The persisted S1-mini picks for the screen (#152). The engine never calls this; it reads [loadPolicy]. */
-    fun loadS1Control(): S1ControlSettings = decodeS1Control(preferences.all)
+    fun loadS1Control(): S1ControlSettings = synchronized(PROCESSING_LOCK) { decodeS1Control(preferences.all) }
 
     fun loadLocalPolishModel(): LocalPolishModel = synchronized(PROCESSING_LOCK) {
         decodeLocalPolishModel(preferences.all)
@@ -318,10 +334,14 @@ internal class ProviderConfigurationRepository internal constructor(
                     else -> error("Unknown preference value type")
                 }
             }
-            check(restore.commit()) { "Could not confirm processing settings restoration" }
+            val restored = runCatching { restore.commit() }
+            if (!restored.getOrDefault(false)) {
+                DebugLogger.error("ProviderConfigRepo", "Failed to roll back processing settings")
+                throw IllegalStateException("Could not confirm processing settings restoration", restored.exceptionOrNull())
+            }
         }
         // Bumped again after the commit, so a re-verification that ran in between and read the old model is superseded.
-        if (KEY_LOCAL_POLISH_MODEL in values) beforeSavedModelChange()
+        if (accepted && KEY_LOCAL_POLISH_MODEL in values) beforeSavedModelChange()
         commit.exceptionOrNull()?.let { throw it }
         check(committed) { "Could not save processing settings" }
         return accepted
@@ -331,7 +351,7 @@ internal class ProviderConfigurationRepository internal constructor(
      * All three axes in ONE commit, so a session snapshot can never see two of the new picks with one
      * old one. Stores the trained wire token, which is the closed value set the enum owns.
      */
-    fun setS1Control(control: S1ControlSettings) {
+    fun setS1Control(control: S1ControlSettings) = synchronized(PROCESSING_LOCK) {
         val committed = preferences.edit()
             .putString(KEY_S1_STYLING, control.styling.token)
             .putString(KEY_S1_STRUCTURE, control.structure.token)
@@ -352,12 +372,12 @@ internal class ProviderConfigurationRepository internal constructor(
         require(model.isNotBlank() && model.length <= MAX_MODEL_CHARS && model.none(Char::isISOControl)) {
             "invalid provider model"
         }
-        // A supplied key is judged on its RAW value first (control characters are a refusal, never
+        // A supplied key is judged on its RAW value first (invalid characters are a refusal, never
         // trimmed away), then trimmed ONCE; that trimmed value is what gets checked and stored. A blank
         // key means "keep the existing encrypted key" when editing model/endpoint, and a stored key is
         // never re-normalised. The key is read only for validation, the check and runtime selection; it
         // never enters preferences or UI.
-        require(apiKey?.any(Char::isISOControl) != true) { "invalid provider configuration" }
+        require(apiKey == null || ProviderConfigurationValidator.hasValidApiKeyChars(apiKey)) { "invalid provider configuration" }
         val suppliedKey = apiKey?.trim()?.takeIf(String::isNotEmpty)
         // The previous credential is read BEFORE anything is written (#81), because the Keystore put below
         // happens before the preferences commit and a failed commit must give the old key back. For a
@@ -370,8 +390,8 @@ internal class ProviderConfigurationRepository internal constructor(
             ProviderConfigurationValidator.validate(ProviderConfiguration(provider, endpoint), effectiveApiKey)
                 is ValidationResult.Valid,
         ) { "invalid provider configuration" }
-        // The live check (#61) runs before the first write, so nothing is stored unless the provider
-        // accepted the key. Self-hosted takes no key and is never asked.
+        // The live check (#61) runs before the first write (and never holds PROCESSING_LOCK across network
+        // I/O), so nothing is stored unless the provider accepted the key. Self-hosted takes no key.
         if (provider.capabilities().requiresApiKey) {
             // Only an explicit Accepted writes; NotApplicable is a self-hosted answer and, for a provider
             // that needs a key, a checker fault, so it refuses like every other non-acceptance.
@@ -384,22 +404,25 @@ internal class ProviderConfigurationRepository internal constructor(
                 -> throw ProviderKeyRefusedException(provider, verdict)
             }
         }
-        if (suppliedKey != null) secrets.put(provider, suppliedKey)
-        val values = preferences.edit()
-            .putString(KEY_MODE, PolishMode.PROVIDER.name)
-            .putString(KEY_PROVIDER, provider.name)
-            .putString(KEY_MODEL, model)
-            .putString(KEY_PROTOCOL, selfHostedProtocol.name)
-        if (provider.capabilities().requiresEndpoint) values.putString(KEY_ENDPOINT, endpoint)
-        else values.remove(KEY_ENDPOINT)
-        if (!synchronized(PROCESSING_LOCK) { values.remove(KEY_LOCAL_POLISH_DOWNLOAD).commit() }) {
-            // Compensation: the metadata did not change, so the key must not have either. A compensation
-            // that fails is reported as what it is; "nothing changed" would be a lie the UI repeats.
-            if (suppliedKey != null) {
-                val restored = runCatching { if (previousKey != null) secrets.put(provider, previousKey) else secrets.remove(provider) }
-                if (restored.isFailure) throw InconsistentProviderStorageException(provider, restored.exceptionOrNull())
+        synchronized(PROCESSING_LOCK) {
+            val rollbackKey = if (suppliedKey != null) readPreviousKeyForRollback(provider) else previousKey
+            if (suppliedKey != null) secrets.put(provider, suppliedKey)
+            val values = preferences.edit()
+                .putString(KEY_MODE, PolishMode.PROVIDER.name)
+                .putString(KEY_PROVIDER, provider.name)
+                .putString(KEY_MODEL, model)
+                .putString(KEY_PROTOCOL, selfHostedProtocol.name)
+            if (provider.capabilities().requiresEndpoint) values.putString(KEY_ENDPOINT, endpoint)
+            else values.remove(KEY_ENDPOINT)
+            if (!values.remove(KEY_LOCAL_POLISH_DOWNLOAD).commit()) {
+                // Compensation: the metadata did not change, so the key must not have either. A compensation
+                // that fails is reported as what it is; "nothing changed" would be a lie the UI repeats.
+                if (suppliedKey != null) {
+                    val restored = runCatching { if (rollbackKey != null) secrets.put(provider, rollbackKey) else secrets.remove(provider) }
+                    if (restored.isFailure) throw InconsistentProviderStorageException(provider, restored.exceptionOrNull())
+                }
+                error("could not persist provider configuration")
             }
-            error("could not persist provider configuration")
         }
     }
 
@@ -433,14 +456,14 @@ internal class ProviderConfigurationRepository internal constructor(
      * from [decodeSelection], so a selection this build considers unusable still counts as selected and
      * cannot be left behind pointing at a key that has just been deleted.
      */
-    fun removeKey(provider: Provider) {
+    fun removeKey(provider: Provider) = synchronized(PROCESSING_LOCK) {
         val selected = (preferences.all[KEY_PROVIDER] as? String)?.let { name ->
             runCatching { Provider.valueOf(name) }.getOrNull()
         }
         if (selected == provider) clearSelection() else secrets.remove(provider)
     }
 
-    fun clearSelection() {
+    fun clearSelection() = synchronized(PROCESSING_LOCK) {
         val selectedProvider = preferences.getString(KEY_PROVIDER, null)?.let { name ->
             runCatching { Provider.valueOf(name) }.getOrNull()
         }

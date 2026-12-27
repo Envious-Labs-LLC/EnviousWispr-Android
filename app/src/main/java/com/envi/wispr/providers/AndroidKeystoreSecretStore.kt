@@ -5,6 +5,7 @@ import android.security.KeyStoreException as AndroidKeyStoreException
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
+import com.envi.wispr.debug.DebugLogger
 import java.io.File
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
@@ -111,15 +112,7 @@ internal class AndroidKeystoreSecretStore(context: Context) : SecretStore {
             check(!backup.exists() || backup.delete()) { "could not clear provider secret backup" }
             check(file.renameTo(backup)) { "could not back up provider secrets" }
         }
-        try {
-            check(temporary.renameTo(file)) { "could not persist provider secrets" }
-            if (backup.exists()) check(backup.delete()) { "could not clear provider secret backup" }
-        } catch (failure: RuntimeException) {
-            if (!file.exists() && backup.exists()) backup.renameTo(file)
-            throw failure
-        } finally {
-            if (temporary.exists()) temporary.delete()
-        }
+        commitPreparedFile(temporary, file, backup)
     }
 
     private fun recoverFiles() {
@@ -228,6 +221,27 @@ internal class AndroidKeystoreSecretStore(context: Context) : SecretStore {
         private const val TAG_BITS = 128
         private const val MIN_ENCRYPTED_PAYLOAD_BYTES = NONCE_BYTES + TAG_BITS / Byte.SIZE_BITS
         private const val MAX_CAUSE_DEPTH = 8
+
+        internal fun commitPreparedFile(
+            temporary: File,
+            target: File,
+            backup: File,
+            deleteBackup: (File) -> Boolean = File::delete,
+            logWarn: (String) -> Unit = { message -> DebugLogger.warn("ProviderSecretStore", message) },
+        ) {
+            try {
+                check(temporary.renameTo(target)) { "could not persist provider secrets" }
+            } catch (failure: RuntimeException) {
+                if (!target.exists() && backup.exists()) backup.renameTo(target)
+                throw failure
+            } finally {
+                if (temporary.exists()) temporary.delete()
+            }
+            // Post-commit cleanup: never fail a committed write; recoverFiles() cleans stale .bak on next access.
+            if (backup.exists() && !deleteBackup(backup)) {
+                logWarn("Could not delete stale provider secret backup")
+            }
+        }
 
         /**
          * Validates the v1 prefix, Base64 encoding, and minimum payload length (12-byte GCM nonce +

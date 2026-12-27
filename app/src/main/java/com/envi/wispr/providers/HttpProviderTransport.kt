@@ -17,6 +17,7 @@ import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.URI
 import java.nio.charset.StandardCharsets
+import java.util.Locale
 import java.util.concurrent.CancellationException
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.ExecutorService
@@ -49,7 +50,12 @@ internal data class RequestPlan(
 
 /** What one connection produced, before any parsing: the provider's status with its body, or the failure that stopped the read. */
 internal sealed interface Transport {
-    data class Response(val status: Int, val body: String) : Transport
+    data class Response(
+        val status: Int,
+        val body: String,
+        val contentType: String? = null,
+        val retryAfterMs: Long? = null,
+    ) : Transport
     data class Failed(val kind: ProviderFailureKind, val status: Int? = null) : Transport
 }
 
@@ -115,17 +121,22 @@ internal class HttpProviderTransport internal constructor(
             plan.method.equals("POST", ignoreCase = true) -> OneShotRequestBody(ByteArray(0), null)
             else -> null
         }
-        val requestBuilder = Request.Builder()
-            .url(httpUrl)
-            .method(plan.method, requestBody)
-        plan.headers.forEach { (name, value) -> requestBuilder.header(name, value) }
+        val request = try {
+            val requestBuilder = Request.Builder()
+                .url(httpUrl)
+                .method(plan.method, requestBody)
+            plan.headers.forEach { (name, value) -> requestBuilder.header(name, value) }
+            requestBuilder.build()
+        } catch (_: IllegalArgumentException) {
+            return Transport.Failed(ProviderFailureKind.INVALID_CONFIGURATION)
+        }
 
         val callClient = BASE_CLIENT.newBuilder()
             .connectTimeout(ProviderDeadlines.minTimeout(connectTimeoutMs, remainingMs).toLong(), TimeUnit.MILLISECONDS)
             .readTimeout(ProviderDeadlines.minTimeout(readTimeoutMs, remainingMs).toLong(), TimeUnit.MILLISECONDS)
             .writeTimeout(ProviderDeadlines.minTimeout(readTimeoutMs, remainingMs).toLong(), TimeUnit.MILLISECONDS)
             .build()
-        val call = callClient.newCall(requestBuilder.build())
+        val call = callClient.newCall(request)
         call.timeout().deadlineNanoTime(deadline)
 
         val callerInterrupted = AtomicBoolean(false)
@@ -200,9 +211,16 @@ internal class HttpProviderTransport internal constructor(
                 if (status in 300..399) {
                     Transport.Failed(ProviderFailureKind.REDIRECT_REJECTED, status)
                 } else {
+                    val contentType = response.header("Content-Type")
+                        ?.substringBefore(';')
+                        ?.trim()
+                        ?.takeIf(String::isNotEmpty)
+                        ?.lowercase(Locale.ROOT)
+                    val retryAfterMs = (response.header("Retry-After") ?: response.header(SYNTHETIC_RETRY_AFTER_HEADER))
+                        ?.let(ProviderRetryPolicy::parseRetryAfterMs)
                     when (val read = readResponse(response, cancellation, deadline, callerInterrupted)) {
                         is ResponseRead.Failure -> Transport.Failed(read.kind, status)
-                        is ResponseRead.Success -> Transport.Response(status, read.body)
+                        is ResponseRead.Success -> Transport.Response(status, read.body, contentType, retryAfterMs)
                     }
                 }
             }
@@ -305,6 +323,7 @@ internal class HttpProviderTransport internal constructor(
 
     internal companion object {
         const val IDLE_THREAD_KEEP_ALIVE_MS = 15_000L
+        private const val SYNTHETIC_RETRY_AFTER_HEADER = "X-Envious-Retry-After"
         private val JSON_MEDIA_TYPE: MediaType = "application/json".toMediaType()
 
         private val BASE_CLIENT: OkHttpClient = OkHttpClient.Builder()
@@ -313,12 +332,21 @@ internal class HttpProviderTransport internal constructor(
             .retryOnConnectionFailure(false)
             .connectionPool(ConnectionPool(4, IDLE_THREAD_KEEP_ALIVE_MS, TimeUnit.MILLISECONDS))
             // OkHttp 4.12 still retries a bodyless 503 carrying `Retry-After: 0` even when
-            // `retryOnConnectionFailure` is false. Strip the header before OkHttp's follow-up logic
-            // sees it so ProviderPolishClient remains the sole owner of retry budgeting.
+            // `retryOnConnectionFailure` is false. Copy the raw value into a synthetic header and strip
+            // `Retry-After` before OkHttp's follow-up logic sees it so ProviderPolishClient remains the
+            // sole owner of retry budgeting while still receiving the server's Retry-After hint.
             .addNetworkInterceptor { chain ->
                 val response = chain.proceed(chain.request())
-                if (response.code == 503 && response.header("Retry-After") != null) {
-                    response.newBuilder().removeHeader("Retry-After").build()
+                val retryAfter = response.header("Retry-After")
+                if (response.code == 503 && retryAfter != null) {
+                    response.newBuilder()
+                        .removeHeader("Retry-After")
+                        .header(SYNTHETIC_RETRY_AFTER_HEADER, retryAfter)
+                        .build()
+                } else if (response.header(SYNTHETIC_RETRY_AFTER_HEADER) != null) {
+                    response.newBuilder()
+                        .removeHeader(SYNTHETIC_RETRY_AFTER_HEADER)
+                        .build()
                 } else {
                     response
                 }

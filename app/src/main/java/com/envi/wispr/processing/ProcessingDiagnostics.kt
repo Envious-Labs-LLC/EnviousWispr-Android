@@ -151,14 +151,14 @@ internal fun processingCardDiagnostics(
                 "Check GPU or switch to Automatic to use GPU first."
             }
             val detail = fallbackPrefix + when {
+                gpuUnqualified && gpuFailedPreviously && !gpuFallbackAvailable ->
+                    "Custom order puts CPU ahead of GPU. GPU failed on an earlier dictation. $checkStep"
                 gpuUnqualified && gpuAttemptedFailed && !gpuFallbackAvailable ->
                     if (cpuQualified) {
                         "Custom order puts CPU ahead of GPU. GPU failed on this version of Android. Check GPU again, then move it above CPU, or switch to Automatic to try GPU first."
                     } else {
                         "Custom order puts CPU ahead of GPU. GPU failed on this version of Android. Check GPU again or switch to Automatic to try GPU first."
                     }
-                gpuUnqualified && gpuFailedPreviously && !gpuFallbackAvailable ->
-                    "Custom order puts CPU ahead of GPU. GPU failed on an earlier dictation. $checkStep"
                 gpuUnqualified && gpuFallbackAvailable ->
                     "Custom order puts CPU ahead of GPU. GPU is available as a fallback. $checkStep"
                 gpuUnqualified ->
@@ -270,14 +270,14 @@ internal fun otherChoiceBackendMessage(
     backend !in implemented -> "Not supported for this model in this version."
     !modelReady -> "Download and verify the model first."
     checking -> "Checking on this device"
-    checkStatus == ProcessingCheckStatus.RUNTIME_FAILED -> "Local model software could not start."
-    checkStatus == ProcessingCheckStatus.MODEL_MISSING -> "Download the model first."
-    checkStatus == ProcessingCheckStatus.EXPIRED -> "The check did not finish. Try again."
-    checkStatus != null -> "This option did not pass its model check."
     failedRevision != null && preference.retryRevision > failedRevision && candidates.firstOrNull() == backend ->
         "Failed earlier. ${backend.shortLabel} will be tried first on your next dictation."
     failedRevision != null && preference.retryRevision > failedRevision && backend in candidates ->
         "Failed earlier. ${backend.shortLabel} is available as a fallback on your next dictation."
+    checkStatus == ProcessingCheckStatus.RUNTIME_FAILED -> "Local model software could not start."
+    checkStatus == ProcessingCheckStatus.MODEL_MISSING -> "Download the model first."
+    checkStatus == ProcessingCheckStatus.EXPIRED -> "The check did not finish. Try again."
+    checkStatus != null -> "This option did not pass its model check."
     failedRevision != null ->
         "Failed on an earlier dictation. Retry or check to try again."
     attemptedFailed ->

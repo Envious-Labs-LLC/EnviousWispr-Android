@@ -438,7 +438,7 @@ class ProcessingDiagnosticsTest {
             implemented = geniex,
             modelReady = true,
             checking = false,
-            checkStatus = null,
+            checkStatus = ProcessingCheckStatus.LOAD_FAILED,
             preference = gpuFirst.retry(),
             failedRevision = 0L,
             attemptedFailed = true,
@@ -447,6 +447,22 @@ class ProcessingDiagnosticsTest {
         )
         assertEquals("Failed earlier. GPU will be tried first on your next dictation.", gpuFirstRow)
         assertCleanCopy(gpuFirstRow)
+
+        // A new failed check at the current retry revision reports the check failure again.
+        val failedAtCurrentRevision = otherChoiceBackendMessage(
+            backend = gpu,
+            implemented = geniex,
+            modelReady = true,
+            checking = false,
+            checkStatus = ProcessingCheckStatus.LOAD_FAILED,
+            preference = gpuFirst.retry(),
+            failedRevision = 1L,
+            attemptedFailed = true,
+            candidates = listOf(cpu),
+            gpuUnavailableReason = null,
+        )
+        assertEquals("This option did not pass its model check.", failedAtCurrentRevision)
+        assertCleanCopy(failedAtCurrentRevision)
 
         val sidelinedRow = otherChoiceBackendMessage(
             backend = gpu,

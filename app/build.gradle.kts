@@ -131,7 +131,28 @@ android {
 
     packaging {
         jniLibs {
+            // Keep true while GenieX 0.4.0's GenieXSdk.init() checks
+            // File(nativeLibraryDir, "libgeniex_plugin_<id>.so").exists() and the llama_cpp
+            // plugin points ADSP_LIBRARY_PATH at extracted files.
             useLegacyPackaging = true
+            // GenieX 0.4.0 QNN/HTP/Hexagon/Calculator libs (34 files, 186,168,352 B = 177.54 MiB unpacked,
+            // 69,882,793 B = 66.65 MiB DEFLATE) with zero DT_NEEDED edges from the 17 required llama_cpp +
+            // qairt plugin libs. Unused because S1GenieXRuntime disables Hexagon (GGML_HEXAGON_ARCH=75,
+            // GGML_HEXAGON_NDEV=0, #473) and only uses runtime_id = "llama_cpp".
+            // Do NOT exclude libmtmd.so, libggml-hexagon.so, libgeniex_vlm.so, or libgeniex-proc-vision.so
+            // (all four are hard DT_NEEDED dependencies). Revalidate on any GENIEX_VERSION bump.
+            excludes += listOf(
+                "**/libQnn*.so",
+                "**/libPlatformValidatorShared.so",
+                "**/libhta_hexagon_runtime_qnn.so",
+                "**/libhta_hexagon_runtime_snpe.so",
+                "**/libggml-htp-v73.so",
+                "**/libggml-htp-v75.so",
+                "**/libggml-htp-v79.so",
+                "**/libggml-htp-v81.so",
+                "**/libcalculator.so",
+                "**/libCalculator_skel.so",
+            )
         }
     }
 
@@ -254,6 +275,12 @@ tasks.withType<Test>().configureEach {
     inputs.file("test-proguard-rules.pro").withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.file("recovery-qualification-proguard-rules.pro").withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.file("../gradle.properties").withPathSensitivity(PathSensitivity.RELATIVE)
+    // `GenieXPackagingContractTest` reads AndroidManifest.xml and (when checked out) llama.cpp's CMakeLists.txt.
+    inputs.file("src/main/AndroidManifest.xml").withPathSensitivity(PathSensitivity.RELATIVE)
+    val llamaGgmlCmake = file("../third_party/llama.cpp/ggml/src/CMakeLists.txt")
+    if (llamaGgmlCmake.isFile) {
+        inputs.file(llamaGgmlCmake).withPathSensitivity(PathSensitivity.RELATIVE)
+    }
 }
 
 dependencies {

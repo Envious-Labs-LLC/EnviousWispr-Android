@@ -1,5 +1,4 @@
 #include <android/log.h>
-#include <dirent.h>
 #include <dlfcn.h>
 #include <jni.h>
 
@@ -7,7 +6,6 @@
 #include <atomic>
 #include <cmath>
 #include <numeric>
-#include <cstring>
 #include <mutex>
 #include <sstream>
 #include <string>
@@ -26,10 +24,20 @@ namespace {
 
 constexpr const char * LOG_TAG = "S1Native";
 constexpr int BATCH_SIZE = 512;
-// The CPU variant modules this library builds (CMakeLists.txt keeps their names; only the shared libraries are
-// renamed). The app APK also carries GenieX's libggml-cpu.so, libggml-opencl.so and libggml-hexagon.so, which are
-// compiled for newer processors, so the loader below never looks at anything but these names (#449).
-constexpr const char * CPU_VARIANT_PREFIX = "libggml-cpu-android_";
+// Exact Android ARM64 CPU variant modules built by third_party/llama.cpp/ggml/src/CMakeLists.txt:532-538.
+// The app APK also carries GenieX's libggml-cpu.so, libggml-opencl.so and libggml-hexagon.so, which are
+// compiled for newer processors, so the loader below never probes anything outside this explicit list (#449).
+// Probed via bare soname first (works under both useLegacyPackaging=false APK mapping and true extraction),
+// falling back to nativeLibraryDir + "/" + name.
+constexpr const char * CPU_VARIANT_NAMES[] = {
+    "libggml-cpu-android_armv8.0_1.so",
+    "libggml-cpu-android_armv8.2_1.so",
+    "libggml-cpu-android_armv8.2_2.so",
+    "libggml-cpu-android_armv8.6_1.so",
+    "libggml-cpu-android_armv9.0_1.so",
+    "libggml-cpu-android_armv9.2_1.so",
+    "libggml-cpu-android_armv9.2_2.so",
+};
 
 // How the last generation ended (#449), read by S1Native.lastEnd. Codes match S1PortableRuntime; END_NONE means
 // the call failed before it could end (an ERROR: string), never a timeout.
@@ -83,30 +91,27 @@ bool abort_requested(void *) {
 // processor's feature report), then registers only that one. Never ggml_backend_load_all_from_path: with no
 // variant of a name it falls back to a base libggml-<name>.so, which in this APK is GenieX's (#449).
 bool load_cpu_backend(const std::string & directory) {
-    DIR * dir = opendir(directory.c_str());
-    if (dir == nullptr) return false;
     int best_score = 0;
-    std::string best_path;
+    std::string best_spec;
     std::string best_name;
-    const size_t prefix_length = std::strlen(CPU_VARIANT_PREFIX);
-    while (dirent * entry = readdir(dir)) {
-        const std::string name = entry->d_name;
-        if (name.compare(0, prefix_length, CPU_VARIANT_PREFIX) != 0) continue;
-        if (name.size() < 3 || name.compare(name.size() - 3, 3, ".so") != 0) continue;
-        const std::string path = directory + "/" + name;
-        void * handle = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+    for (const char * name : CPU_VARIANT_NAMES) {
+        std::string spec = name;
+        void * handle = dlopen(spec.c_str(), RTLD_NOW | RTLD_LOCAL);
+        if (handle == nullptr && !directory.empty()) {
+            spec = directory + "/" + name;
+            handle = dlopen(spec.c_str(), RTLD_NOW | RTLD_LOCAL);
+        }
         if (handle == nullptr) continue;
         auto score = reinterpret_cast<int (*)()>(dlsym(handle, "ggml_backend_score"));
         const int value = score == nullptr ? 0 : score();
         if (value > best_score) {
             best_score = value;
-            best_path = path;
+            best_spec = spec;
             best_name = name;
         }
         dlclose(handle);
     }
-    closedir(dir);
-    if (best_score == 0 || ggml_backend_load(best_path.c_str()) == nullptr) return false;
+    if (best_score == 0 || ggml_backend_load(best_spec.c_str()) == nullptr) return false;
     g_cpu_variant = best_name;
     return true;
 }

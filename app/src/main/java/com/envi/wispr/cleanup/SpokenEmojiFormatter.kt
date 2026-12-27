@@ -6,7 +6,7 @@ import java.util.Locale
 /** Explicit trigger first, then canonical/synonym lookup, then guarded phonetic lookup. */
 internal object SpokenEmojiFormatter {
     private val trigger = cleaningRegex("\\b(?:emoji|emoticon)\\b", RegexOption.IGNORE_CASE)
-    private val token = cleaningRegex("[\\p{L}\\p{N}'-]+")
+    private val token = cleaningRegex("[\\p{L}\\p{N}'\\u2019-]+")
     private val discussion = setOf("category", "categories", "feature", "features", "name", "names", "symbol", "symbols", "word", "words", "button", "buttons", "glyph", "glyphs", "icon", "icons", "character", "characters", "version", "format", "library", "set", "picker", "keyboard", "meaning", "description", "usage", "shortcode", "unicode", "code")
     private data class Surface(val text: String, val entry: CleanupResources.Emoji)
     private data class Dictionary(val canonical: Map<String, Surface>, val synonyms: Map<String, Surface>, val phonetic: Map<String, List<Surface>>, val longest: Int)
@@ -54,7 +54,7 @@ internal object SpokenEmojiFormatter {
                     val span = tail.takeLast(size)
                     val phrase = span.joinToString(" ") { it.value.lowercase(Locale.ROOT) }
                     val candidates = data.phonetic[StructuredTermRestorer.soundex(phrase.filter(Char::isLetter))].orEmpty()
-                    val byGlyph = if (isBlockedPhoneticQuery(phrase)) {
+                    val byGlyph = if (!hasSpaceOnlyGaps(text, span) || isBlockedPhoneticQuery(phrase)) {
                         emptyList()
                     } else {
                         candidates.filter(::isSafePhoneticSurface).groupBy { it.entry.phrase }.map { (_, forms) ->
@@ -114,19 +114,12 @@ internal object SpokenEmojiFormatter {
         "don't", "doesn't", "didn't", "can't", "won't", "say", "said", "make", "made", "give", "gave", "leave",
         "left", "or",
     )
-    private val noFollowingProse = setOf(
-        "please", "thanks", "support", "needed", "required", "allowed", "available", "here", "there", "left",
-        "found", "yet", "anymore", "either", "at", "in", "on", "for", "with", "from", "to", "is", "are", "was", "were",
-    )
     private val pickPrecedingProse = setOf(
         "to", "can", "could", "will", "would", "should", "may", "might", "must", "please", "just", "go", "let",
         "lets", "let's", "help", "i", "you", "we", "they",
     )
-    private val pickFollowingProse = setOf(
-        "from", "out", "up", "one", "any", "some", "another", "the", "a", "an", "my", "your", "our", "their",
-        "for", "in", "on", "to", "with", "at", "by", "here", "there", "instead", "later",
-    )
     private val coolPrecedingProse = setOf("a", "an", "the", "this", "that", "some", "any", "very", "really", "so", "pretty", "super")
+    private val boundaryChars = charArrayOf('.', '!', '?', '\u2026', '\n', '\r', '\u2028', '\u2029')
 
     private fun isSafePhoneticSurface(surface: Surface): Boolean {
         val full = surface.text == surface.entry.phrase.lowercase(Locale.ROOT) ||
@@ -141,22 +134,30 @@ internal object SpokenEmojiFormatter {
         return words.first() in leadingProseStopwords || words.all { it in phoneticStopwords }
     }
 
+    private fun hasSpaceOnlyGaps(text: String, span: List<MatchResult>): Boolean =
+        span.zipWithNext().all { (left, right) ->
+            text.substring(left.range.last + 1, right.range.first).all { it == ' ' || it == '\t' }
+        }
+
     private fun tailWithinSentence(text: String, tail: List<MatchResult>, triggerStart: Int): List<MatchResult> {
-        val lastBoundary = text.substring(0, triggerStart).lastIndexOfAny(charArrayOf('.', '!', '?', '\u2026', '\n', '\r'))
+        val lastBoundary = text.substring(0, triggerStart).lastIndexOfAny(boundaryChars)
         return if (lastBoundary < 0) tail else tail.filter { it.range.first > lastBoundary }
     }
 
-    private fun keepDotsAndBangs(text: String): String =
-        text.lowercase(Locale.ROOT).replace(cleaningRegex("\\s+"), " ").trim()
-
     private fun crossesSentenceOrLine(text: String, spanStart: Int, spanEnd: Int, triggerStart: Int, entry: CleanupResources.Emoji?): Boolean {
-        if (text.substring(spanEnd, triggerStart).any { it in ".!?…\n\r" }) return true
+        if (text.substring(spanEnd, triggerStart).any { it in boundaryChars }) return true
         val interior = text.substring(spanStart, spanEnd)
-        if (interior.any { it in "?…\n\r" }) return true
+        if (interior.any { it in "?\u2026\n\r\u2028\u2029" }) return true
         if (interior.any { it in ".!" }) {
-            val kept = keepDotsAndBangs(interior)
-            val exactPunctMatch = entry != null && (listOf(entry.phrase) + entry.synonyms).any { keepDotsAndBangs(it) == kept }
-            if (!exactPunctMatch) return true
+            val collapsed = interior.replace(cleaningRegex("\\s+"), " ").trim()
+            val surfaces = entry?.let { listOf(it.phrase) + it.synonyms }.orEmpty()
+            val matchesPunct = if ('!' in interior) {
+                collapsed in surfaces.map { it.replace(cleaningRegex("\\s+"), " ").trim() }
+            } else {
+                val lower = collapsed.lowercase(Locale.ROOT)
+                lower in surfaces.map { it.lowercase(Locale.ROOT).replace(cleaningRegex("\\s+"), " ").trim() }
+            }
+            if (!matchesPunct) return true
         }
         return false
     }
@@ -173,18 +174,21 @@ internal object SpokenEmojiFormatter {
     ): Boolean {
         val prevTokenObj = tokens.getOrNull(tokenCursor - size - 1)?.takeIf { it.range.first >= cursor }
         val prevToken = prevTokenObj?.takeIf {
-            !text.substring(it.range.last + 1, spanStart).any { ch -> ch in ".!?…\n\r" }
-        }?.value?.lowercase(Locale.ROOT)
+            !text.substring(it.range.last + 1, spanStart).any { ch -> ch in boundaryChars }
+        }?.value?.replace('\u2019', '\'')?.lowercase(Locale.ROOT)
         val afterTrigger = text.substring(triggerEnd)
-        val gapToNextWord = afterTrigger.takeWhile { it.isWhitespace() || it in ",;:" }
-        val nextWord = if (gapToNextWord.any { it == '\n' || it == '\r' }) {
+        val gapToNextWord = afterTrigger.takeWhile {
+            it.isWhitespace() || it in ",;:—–-\u00A0\u202F"
+        }
+        val nextWord = if (gapToNextWord.any { it == '\n' || it == '\r' || it == '\u2028' || it == '\u2029' }) {
             null
         } else {
             token.find(afterTrigger.substring(gapToNextWord.length))?.takeIf { it.range.first == 0 }?.value?.lowercase(Locale.ROOT)
         }
+        if (nextWord != null) return true
         return when (normalized) {
-            "no" -> prevToken in noPrecedingProse || nextWord in noFollowingProse
-            "pick" -> prevToken in pickPrecedingProse || nextWord in pickFollowingProse
+            "no" -> prevToken in noPrecedingProse
+            "pick" -> prevToken in pickPrecedingProse
             "cool" -> prevToken in coolPrecedingProse
             else -> false
         }

@@ -1,12 +1,35 @@
 package com.envi.wispr.cleanup
 
+import java.util.Locale
+
 /** The reference's ordered slash reading table. Backslash remains under spoken punctuation. */
 internal object SpokenSlash {
     private enum class Reading { WORD, PAIR, PREFIX, GLUE, UNRESOLVED }
     private data class Token(val raw: String, val core: String, val edge: Int)
     private val t = CleanupReferenceTables
     private val marker = cleaningRegex("[^\\S\\r\\n]*(?:(?<=\\S),)?[^\\S\\r\\n]*(?<![^\\s\"'(\\[{“‘«])(back[^\\S\\r\\n]*slash|(?:forward[^\\S\\r\\n]+)?slash)(?![^\\s.,;:!?])(?![.,;:!?]\\S)[^\\S\\r\\n]*", RegexOption.IGNORE_CASE)
-    internal val sentenceBreak = cleaningRegex("(?:(?<![^\\p{L}\\p{M}][\\p{L}\\p{M}])(?<!^[\\p{L}\\p{M}])(?<!\\b(?i:${t.slashAbbreviations.joinToString("|")}))\\.|[!?…])[\"'”’»)\\]}]*\\s|\\R")
+    private val sentenceAbbreviations = (
+        t.slashAbbreviations + setOf(
+            "hr", "fr", "sra", "sig", "dott", "ii", "iii", "iv",
+            "rev", "hon", "capt", "col", "lt", "sgt", "cmdr", "adm", "esq",
+            "ave", "blvd", "rd", "ln", "hwy", "ste", "ft", "dept",
+            "inc", "ltd", "corp", "co", "llc", "llp", "plc",
+            "approx", "est", "fig", "vol", "pp", "cf", "viz",
+        )
+    )
+    internal val sentenceBreak = cleaningRegex("(?:(?<![^\\p{L}\\p{M}][\\p{L}\\p{M}])(?<!^[\\p{L}\\p{M}])(?<!\\b(?i:${sentenceAbbreviations.joinToString("|")}))\\.|[!?…])[\"'”’»)\\]}]*\\s|\\R")
+    private val ewsnipSentinel = cleaningRegex("EWSNIP[0-9a-f]{32}")
+    // Verb objects and noun modifiers that keep ordinary prose "slash" as a word when not inside a path/command-verb frame.
+    private val slashProseObjects = setOf(
+        "prices", "costs", "budgets", "rates", "fares", "taxes", "jobs", "headcount",
+        "spending", "expenses", "inventory", "overhead", "wages", "salaries",
+        "trees", "tires", "tyres", "wounds", "marks", "fiction", "pine", "chords",
+    )
+    private val slashProseCompounds = mapOf("interest" to setOf("rate", "rates"))
+    private val slashSentenceVerbs = setOf(
+        "played", "cost", "costs", "cut", "cuts", "hurt", "hurts", "means", "makes", "takes",
+        "went", "was", "were", "has", "had",
+    )
     private fun horizontal(c: Char) = c.isWhitespace() && c != '\r' && c != '\n'
     /** What a neighbour may carry and still be the same word. A written symbol such as "+" or "~" is a neighbour itself. */
     private const val AROUND_A_WORD = "\"'“”‘’([{<«)]}>».,;:!?-—–*•"
@@ -14,7 +37,7 @@ internal object SpokenSlash {
         var value = raw.trim { it in AROUND_A_WORD }
         if (left) value = value.substringAfterLast('/').substringAfterLast('\\')
         else value = value.substringBefore('/').substringBefore('\\')
-        return value.replace('’', '\'').lowercase()
+        return value.replace('’', '\'').lowercase(Locale.ROOT)
     }
     private fun before(text: String, position: Int): Token {
         var end = position
@@ -75,6 +98,9 @@ internal object SpokenSlash {
         val proseAfter = afterRight in t.slashDeterminers || afterRight in pronouns
         if (r in t.slashPrepositions && (!adjacent || proseAfter)) return Reading.WORD
         if (r in t.slashParticles) return Reading.WORD
+        val isProseObject = r in slashProseObjects || afterRight in slashProseCompounds[r].orEmpty() || (l.isEmpty() && r in slashSentenceVerbs)
+        val hasUrlOrPathLeft = '.' in left.core || '/' in left.raw || ':' in left.raw
+        if (isProseObject && !adjacent && !chain && !hasUrlOrPathLeft && l !in t.slashCommandVerbs && !(l == "and" && beforeLeft.core == "ahead") && !(l.isEmpty() && r == "prices")) return Reading.WORD
         if (afterRight in t.slashCommandNouns) return Reading.PREFIX
         if (l in t.slashDeterminers) return Reading.WORD
         if (adjacent) return Reading.GLUE
@@ -95,7 +121,7 @@ internal object SpokenSlash {
             if (sentenceBreak.containsMatchIn(text.substring(previousEnd, group.range.first))) previous = null
             previousEnd = group.range.last + 1
             val command = group.value
-            if (command.lowercase().startsWith("back")) {
+            if (command.lowercase(Locale.ROOT).startsWith("back")) {
                 previous = if (punctuation) Reading.GLUE else Reading.WORD
                 if (punctuation) (if (',' in m.value) ",\\" else "\\") else m.value
             } else {
@@ -113,12 +139,12 @@ internal object SpokenSlash {
                     Reading.WORD, Reading.UNRESOLVED -> m.value
                     Reading.PAIR, Reading.GLUE -> if (right.core == "slash" && left.core in t.slashSchemes && !left.raw.endsWith(':')) ":/" else "/"
                     Reading.PREFIX -> {
-                        wrote = true
+                        if (!ewsnipSentinel.containsMatchIn(right.raw)) wrote = true
                         if (left.raw.isEmpty()) "/" else text.substring(m.range.first, group.range.first) + "/"
                     }
                 }
             }
         }
-        return if (wrote && cleaningRegex("^\\s*(/[\\p{L}\\p{N}_][\\p{L}\\p{N}_-]*)\\s*\\.?\\s*$").matches(result)) result.trim().removeSuffix(".").trim().lowercase() else result
+        return if (wrote && cleaningRegex("^\\s*(/[\\p{L}\\p{N}_][\\p{L}\\p{N}_-]*)\\s*\\.?\\s*$").matches(result)) result.trim().removeSuffix(".").trim().lowercase(Locale.ROOT) else result
     }
 }

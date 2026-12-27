@@ -31,9 +31,11 @@ private const val NOTICES_BOUND_MS = 10_000L
 class LicensesPageDeviceTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
+    private val legal = "Copyright (C) 2026 Envious Labs LLC"
     private val first = "EnviousWispr Android proof of concept third-party notices"
+    private val deps = "PART 2 - MAVEN DEPENDENCIES ON THE RELEASE RUNTIME CLASSPATH"
 
-    /** The first paragraph of the Rust notices file, about 620 paragraphs into the page. */
+    /** The first paragraph of the Rust notices file, scrolled past main and deps notices. */
     private val rust = "EnviousWispr Android: Rust crates in the dictionary word reader"
 
     private fun awaitNotices() = compose.waitUntil(NOTICES_BOUND_MS) {
@@ -43,7 +45,10 @@ class LicensesPageDeviceTest {
     @Test fun licensesShowNoticesFromTheApk() {
         compose.setContent { MaterialTheme { LicensesPage() } }
         awaitNotices()
+        compose.onNodeWithText(legal, substring = true).assertIsDisplayed()
         compose.onNodeWithText(first).assertIsDisplayed()
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(deps, substring = true))
+        compose.onNodeWithText(deps, substring = true).assertIsDisplayed()
         compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(rust, substring = true))
         compose.onNodeWithText(rust, substring = true).assertIsDisplayed()
     }

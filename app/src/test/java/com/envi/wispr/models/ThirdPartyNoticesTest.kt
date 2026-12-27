@@ -82,11 +82,7 @@ class ThirdPartyNoticesTest {
         // The failing shape is not an absent revision, it is a SECOND one left behind beside the right
         // one. Anything shaped like a full commit hash has to be a revision something still pins.
         val known = ModelManifest.all.map { it.pinnedRevision }.toSet() + SUBMODULE_LLAMA_CPP + SUBMODULE_MNN + WORD_LIST_SOURCE
-        // PART 3B reproduces each Rust crate's own licence files verbatim; links inside them are not our pins.
-        val root = rootFile.readText().let { text ->
-            val crates = text.indexOf("PART 3B")
-            if (crates < 0) text else text.substring(0, crates) + text.substring(text.indexOf("PART 4 - FULL LICENCE TEXTS", crates))
-        }
+        val root = rootOwnSections()
         listOf("the shipped notices" to shipped, "the root notices" to root)
             .forEach { (label, text) ->
                 val named = Regex("[0-9a-f]{40}").findAll(text).map { it.value }.toSet()
@@ -120,11 +116,7 @@ class ThirdPartyNoticesTest {
         assertTrue("the committed copy of llama.cpp's licence must exist", committed.isFile())
         val declared = committed.readLines().first { it.isNotBlank() }.trim()
 
-        // PART 3B reproduces each Rust crate's own licence files verbatim; links inside them are not our pins.
-        val root = rootFile.readText().let { text ->
-            val crates = text.indexOf("PART 3B")
-            if (crates < 0) text else text.substring(0, crates) + text.substring(text.indexOf("PART 4 - FULL LICENCE TEXTS", crates))
-        }
+        val root = rootOwnSections()
         listOf("the shipped notices" to shipped, "the root notices" to root)
             .forEach { (label, text) ->
                 val entries = text.split("\n\n")
@@ -280,6 +272,19 @@ class ThirdPartyNoticesTest {
                 assertTrue("$module is listed twice, as '$previous' and again", previous == null)
             }
         return rows
+    }
+
+    /**
+     * Root notices excluding PART 3B (Rust crates) and PART 5 (verbatim embedded JAR/AAR notices and upstream model
+     * links), which reproduce external texts verbatim and carry external commit URLs rather than app pins.
+     */
+    private fun rootOwnSections(): String {
+        val text = rootFile.readText()
+        val withoutPart3B = text.indexOf("PART 3B").let { crates ->
+            if (crates < 0) text else text.substring(0, crates) + text.substring(text.indexOf("PART 4 - FULL LICENCE TEXTS", crates))
+        }
+        val part5 = withoutPart3B.indexOf("PART 5 - EMBEDDED")
+        return if (part5 < 0) withoutPart3B else withoutPart3B.substring(0, part5)
     }
 
     private companion object {

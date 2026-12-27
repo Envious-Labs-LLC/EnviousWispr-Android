@@ -54,6 +54,7 @@ import kotlinx.coroutines.launch
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -223,6 +224,16 @@ internal class DictationSessionCoordinator(
      * from STARTING (issue #135 plan §3 "Stop and cancel").
      */
     @Volatile private var stopAfterRecording = false
+    /** True when `:asr` binding died while STARTING/RECORDING or before speech wait armed; rebound lazily for transcription (#709 AUDIO-P0-2). */
+    @Volatile private var speechNeedsRebind = false
+    /** Outer `beginSession` preparation coroutine; cancelled on cancel/destroy so an ended take never mutates state. */
+    @Volatile private var preparationLaunchJob: Job? = null
+    /** Guards `learnedWarmup` lifecycle against concurrent completion vs teardown (`coroutines-leaks P1-1`). */
+    private val warmupLock = Any()
+    private var warmupClosed = false
+    private var learnedUseRouteDeferred: Deferred<LearnedUseRoute?>? = null
+    /** Once-per-take latch for silent cross-engine fallback user notice (`multilang P1-8`). */
+    @Volatile private var fallbackNoticeShown = false
     @Volatile private var recordingDurationMs = 0L
     /** The capture clock's last reading, in milliseconds: the speech bound's second source for the take's length (#356). */
     @Volatile private var lastTickMs = 0L
@@ -421,25 +432,26 @@ internal class DictationSessionCoordinator(
         // The pre-capture chain's origin (#258): the accepted start command, right after IDLE -> STARTING.
         val acceptedAtMs = host.elapsedRealtimeMs()
         historyRecovery.recordAdmitted()
-        val takeId = UUID.randomUUID().toString().lowercase()
+        val takeId = UUID.randomUUID().toString().lowercase(Locale.ROOT)
         runCatching { onTakeAdmitted() }
         PasteAccessibilityService.noteDictionaryTake(takeId)
-        learnedInventory?.cancel()
-        val dictionaryRevision = DictionaryVocabularyRevision.readable()
-            .takeIf { loadLearnedInventory != null && dictionaryReady() }
-        learnedInventory = loadLearnedInventory?.takeIf { dictionaryRevision != null }?.let { load ->
-            scope.async {
-                try {
-                    load()?.takeIf { it.revision == dictionaryRevision }
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    null
+        synchronized(warmupLock) {
+            learnedInventory?.cancel()
+            val dictionaryRevision = DictionaryVocabularyRevision.readable()
+                .takeIf { loadLearnedInventory != null && dictionaryReady() }
+            learnedInventory = loadLearnedInventory?.takeIf { dictionaryRevision != null }?.let { load ->
+                scope.async {
+                    try {
+                        load()?.takeIf { it.revision == dictionaryRevision }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        null
+                    }
                 }
             }
         }
-        closeLearnedWarmupOnMain()
-        learnedUseRoute = if (learnedInventory != null) runCatching { chooseLearnedUse?.invoke() }.getOrNull() else null
+        resetLearnedWarmupForTake()
         runCatching { host.beginRecordingFeedback(takeId) }
         // The take's own log (#378), before any of its lines: it carries the id to the local log file and starts
         // this process's timing of the take.
@@ -494,24 +506,6 @@ internal class DictationSessionCoordinator(
         // The take, published once (#216). `beginSession` is one uninterrupted main-thread call, and nothing
         // is bound and no coroutine launched before this line, so nothing reads half of one take.
         take = TakeContext(takeId, trigger, takeFacts, outcome, arbiter, targetPin, TakeHistory(historyWrites), acceptedAtMs, takeLog, protection)
-        // B6-R9: warm only once the inventory has loaded and holds a learned pair, off the recording path.
-        // Launched after `take` publication so `take.arbiter.isOpen` reflects the admitted take; all mutations stay on Main.
-        val inventory = learnedInventory
-        val use = learnedUseRoute
-        learnedWarmupJob = if (inventory != null && use != null && prewarmLearnedUse != null) {
-            scope.launch(mainDispatcher) {
-                val loaded = runCatching { inventory.await() }.getOrNull()
-                val liveState = state.get()
-                val stillLive = !destroyed.get() &&
-                    (liveState == SessionState.STARTING || liveState == SessionState.RECORDING || liveState == SessionState.PROCESSING) &&
-                    take.arbiter.isOpen
-                if (stillLive && loaded != null && loaded.pairs.any { it.heard != null && it.replacement != null } &&
-                    learnedInventory === inventory && learnedUseRoute === use
-                ) {
-                    learnedWarmup = runCatching { prewarmLearnedUse.invoke(use) }.getOrNull()
-                }
-            }
-        } else null
         // After the take, in the same main-thread call, and before anything is bound (#237).
         polish = TakePolishController(
             lock = polishSubmissionLock,
@@ -539,7 +533,7 @@ internal class DictationSessionCoordinator(
         lastTickMs = 0L
         lastElapsedSecond = -1
         pendingCancel = null
-        scope.launch {
+        preparationLaunchJob = scope.launch {
             // The four steps before the bind (#281): settings, matcher, policy, admission wait. The jobs are published
             // to this owner as they launch, so a cancel of the starting take cancels them.
             val prepared = preparer.prepare(
@@ -548,12 +542,12 @@ internal class DictationSessionCoordinator(
                 admission = admission,
                 sinceAccepted = ::sinceAccepted,
                 jobs = { preparationJobs = it },
-                stillStarting = { state.get() == SessionState.STARTING },
+                stillStarting = { state.get() == SessionState.STARTING && take.takeId == takeId },
             )
             withContext(mainDispatcher) {
                 // Checked BEFORE any fallback is reported or taken (#290): a take cancelled or ended during the wait
                 // reports nothing and freezes nothing.
-                if (state.get() != SessionState.STARTING) {
+                if (destroyed.get() || state.get() != SessionState.STARTING || take.takeId != takeId) {
                     prepared.jobs.forEach { it.cancel() }
                     return@withContext
                 }
@@ -577,6 +571,9 @@ internal class DictationSessionCoordinator(
                 sessionPreferences = preferences.freeze(prepared.start, matcher, policy)
                 outcome.memoryModeFrozen(policy, sessionPreferences.memorySaver)
                 outcome.speechEngineFrozen(sessionPreferences.speechEngine)
+                synchronized(warmupLock) { learnedInventory }?.let { inventory ->
+                    launchLearnedWarmup(takeId, inventory, memorySaver = sessionPreferences.memorySaver)
+                }
                 protection?.arm(sessionPreferences.cleanup, prepared.effectiveTerms, sessionPreferences.speechEngine.recipeId) { ref ->
                     host.postToMain {
                         if (!destroyed.get() && take.takeId == takeId && take.arbiter.isOpen &&
@@ -693,17 +690,23 @@ internal class DictationSessionCoordinator(
     override fun onSpeechBindingDied() {
         log.warn("Speech service binding died permanently")
         when (state.get()) {
-            SessionState.STARTING -> {
-                speechWait.bindingDied()
-                failWhileStarting(TerminalReason.ASR_PROCESS_DIED)
-            }
-            SessionState.RECORDING -> {
-                speechWait.bindingDied()
-                handleServiceFailure(TerminalReason.ASR_PROCESS_DIED)
+            SessionState.STARTING, SessionState.RECORDING -> {
+                // Never abort live capture or delete encrypted recovery audio when idle :asr dies (#709 AUDIO-P0-2).
+                speechNeedsRebind = true
+                take.log.warn("Speech binding died while ${state.get()}; deferring rebind until stop")
             }
             SessionState.PROCESSING -> when (speechWait.bindingDied()) {
-                SpeechWait.Loss.WAITING -> log.log("Speech service binding died before speech request was armed")
-                SpeechWait.Loss.RETRYING -> Unit
+                SpeechWait.Loss.WAITING -> {
+                    // Died during STOP_GRACE_MS before wait.arm(); continueAfterEnding will rebind.
+                    speechNeedsRebind = true
+                    take.log.warn("Speech binding died before request armed; will rebind for transcription")
+                }
+                SpeechWait.Loss.RETRYING -> {
+                    take.log.warn("Speech binding died during Attempt 1; rebinding speech service once")
+                    if (!pipeline.rebindSpeech(sessionPreferences.speechEngine)) {
+                        if (speechWait.rebindFailed() == SpeechWait.Loss.EXHAUSTED) failSpeechExhausted()
+                    }
+                }
                 SpeechWait.Loss.EXHAUSTED -> failSpeechExhausted()
                 SpeechWait.Loss.FINISHED -> log.log("Speech service binding died after transcript received; polish continues")
             }
@@ -1049,104 +1052,125 @@ internal class DictationSessionCoordinator(
                     failFromWorker(TerminalReason.AUDIO_FILE_MISSING)
                     return@launch
                 }
-                // Armed BEFORE the request (#356), so no answer can arrive ahead of it. The length is the larger of
-                // the file's and the capture clock's, so a failed file read never shrinks a long take's bound.
-                // A take that ended before this point (a cancel or a destroy) closed the wait already:
-                // the arm is refused and the request is never sent (#356 review round 1).
+                // Armed on main alongside any lazy speech rebind so `onSpeechBindingDied` (also on main) cannot
+                // interleave between clearing `speechNeedsRebind` and `wait.arm` (#709 AUDIO-P0-2).
                 val wait = speechWait
-                speechAudioPath = audioFilePath
-                if (!wait.arm(maxOf(recordingDurationMs, lastTickMs)) { onSpeechUnresponsive(current, audioFilePath) }) {
-                    capturedAudio.delete(audioFilePath)
-                    if (wait.isBindingDead) {
-                        failFromWorker(TerminalReason.ASR_PROCESS_DIED)
-                    } else {
+                val asrRequestedAtMs = withContext(mainDispatcher) {
+                    if (destroyed.get() || state.get() != SessionState.PROCESSING) {
+                        capturedAudio.delete(audioFilePath)
                         current.log.log("The take ended before its speech request; not sent")
+                        return@withContext null
                     }
-                    return@launch
-                }
-                requested = true
-                val asrRequestedAtMs = host.elapsedRealtimeMs()
-                current.log.mark("asr_request")
-                sendSpeechRequest = {
-                    scope.launch request@{
-                        // Read the volatile proxy under the same claim lock that disconnect closes.
-                        // A worker cannot admit an old snapshot after the platform already cleared it.
-                        val attempt = wait.claimAttempt { pipeline.speech } ?: return@request
-                        val speechService = attempt.peer
-                        try {
-                            val submission = speechService.prepareFileForTake(audioFilePath, takeId, sessionPreferences.speechEngine, object : SpeechListener {
-                                /** The named-engine request never answers this; kept for the interface, and it names no engine. */
-                                override fun onResult(text: String?) = onEngineResult(text, SpeechRunFacts.NONE)
+                    if (speechNeedsRebind) {
+                        speechNeedsRebind = false
+                        if (!pipeline.rebindSpeech(sessionPreferences.speechEngine)) {
+                            wait.rebindFailed()
+                            capturedAudio.delete(audioFilePath)
+                            failFromWorker(TerminalReason.ASR_PROCESS_DIED)
+                            return@withContext null
+                        }
+                    }
+                    speechAudioPath = audioFilePath
+                    if (!wait.arm(maxOf(recordingDurationMs, lastTickMs)) { onSpeechUnresponsive(current, audioFilePath) }) {
+                        capturedAudio.delete(audioFilePath)
+                        if (wait.isBindingDead) {
+                            failFromWorker(TerminalReason.ASR_PROCESS_DIED)
+                        } else {
+                            current.log.log("The take ended before its speech request; not sent")
+                        }
+                        return@withContext null
+                    }
+                    requested = true
+                    val startedAtMs = host.elapsedRealtimeMs()
+                    current.log.mark("asr_request")
+                    sendSpeechRequest = {
+                        scope.launch request@{
+                            // Read the volatile proxy under the same claim lock that disconnect closes.
+                            // A worker cannot admit an old snapshot after the platform already cleared it.
+                            val attempt = wait.claimAttempt { pipeline.speech } ?: return@request
+                            val speechService = attempt.peer
+                            try {
+                                val submission = speechService.prepareFileForTake(audioFilePath, takeId, sessionPreferences.speechEngine, object : SpeechListener {
+                                    /** The named-engine request never answers this; kept for the interface, and it names no engine. */
+                                    override fun onResult(text: String?) = onEngineResult(text, SpeechRunFacts.NONE)
 
-                                override fun onEngineResult(text: String?, facts: SpeechRunFacts) {
-                                    // An answer after the bound, a cancel or a destroy touches nothing (#356): not the file,
-                                    // which whatever closed the wait already deleted, and not the take's facts.
-                                    if (!wait.answer(attempt)) return lateSpeechAnswer()
-                                    // Posted to main by the speech proxy (#253); the file delete runs on its own worker.
-                                    capturedAudio.delete(audioFilePath)
-                                    outcome.speechRan(facts)
-                                    outcome.asrResult(host.elapsedRealtimeMs() - asrRequestedAtMs, text?.length ?: 0)
-                                    current.log.log("Transcription result received (chars=${text?.length ?: 0})")
-                                    current.log.words("raw_arrived") { text.orEmpty() }
-                                    current.log.mark("result_received")
-                                    outcome.asrDone()
-                                    // #37: an accepted transcript with words starts the "Unload model after" countdown.
-                                    if (!text.isNullOrBlank()) host.speechModelUsed(current.takeId)
-                                    // Memory saver (#621, #639): one heavy model at a time. Speech lets go before local
-                                    // polish loads; off keeps both. The take's frozen answer, as at connect.
-                                    if (!text.isNullOrBlank() && sessionPreferences.deferLocalPolish) {
-                                        host.speechModelReleaseForLocalPolish(current.takeId)
-                                        pipeline.releaseSpeech()
+                                    override fun onEngineResult(text: String?, facts: SpeechRunFacts) {
+                                        // An answer after the bound, a cancel or a destroy touches nothing (#356): not the file,
+                                        // which whatever closed the wait already deleted, and not the take's facts.
+                                        if (!wait.answer(attempt)) return lateSpeechAnswer()
+                                        // Posted to main by the speech proxy (#253); the file delete runs on its own worker.
+                                        capturedAudio.delete(audioFilePath)
+                                        outcome.speechRan(facts)
+                                        maybeNotifySpeechFallback(facts)
+                                        outcome.asrResult(host.elapsedRealtimeMs() - startedAtMs, text?.length ?: 0)
+                                        current.log.log("Transcription result received (chars=${text?.length ?: 0})")
+                                        current.log.words("raw_arrived") { text.orEmpty() }
+                                        current.log.mark("result_received")
+                                        outcome.asrDone()
+                                        // #37: an accepted transcript with words starts the "Unload model after" countdown.
+                                        if (!text.isNullOrBlank()) host.speechModelUsed(current.takeId)
+                                        // Memory saver (#621, #639): one heavy model at a time. Speech lets go before local
+                                        // polish loads; off keeps both. The take's frozen answer, as at connect.
+                                        if (!text.isNullOrBlank() && sessionPreferences.deferLocalPolish) {
+                                            host.speechModelReleaseForLocalPolish(current.takeId)
+                                            pipeline.releaseSpeech()
+                                            polish?.warmAfterSpeechReleased(sessionPreferences.policy)
+                                        }
+                                        polishAndPublish(text.orEmpty())
                                     }
-                                    polishAndPublish(text.orEmpty())
-                                }
 
-                                /** The versioned request never answers this; a legacy sentence here is a service defect. */
-                                override fun onError(message: String?) {
-                                    if (!wait.answer(attempt)) return lateSpeechAnswer()
+                                    /** The versioned request never answers this; a legacy sentence here is a service defect. */
+                                    override fun onError(message: String?) {
+                                        if (!wait.answer(attempt)) return lateSpeechAnswer()
+                                        capturedAudio.delete(audioFilePath)
+                                        current.log.error("Legacy onError on a versioned request")
+                                        // The fact is written before the claim so the ending's row carries it; a claim
+                                        // that loses leaves an unread fact, never a rewritten row (G1 D2).
+                                        outcome.asrFailed(AsrFailureReason.UNKNOWN) { host.elapsedRealtimeMs() - startedAtMs }
+                                        if (!current.arbiter.commitNow(TerminalReason.ASR_FAILED)) return
+                                        current.history.markStatus(TranscriptEntity.STATUS_ASR_ERROR, insertionResult = "asr_error")
+                                        endAsFailure(TerminalReason.ASR_FAILED)
+                                    }
+
+                                    override fun onFailure(reason: Int, detail: String?) = onEngineFailure(reason, detail, SpeechRunFacts.NONE)
+
+                                    override fun onEngineFailure(reason: Int, detail: String?, facts: SpeechRunFacts) {
+                                        if (!wait.answer(attempt)) return lateSpeechAnswer()
+                                        capturedAudio.delete(audioFilePath)
+                                        outcome.speechRan(facts)
+                                        val failure = AsrFailureReason.fromCode(reason)
+                                        outcome.asrFailed(failure) { host.elapsedRealtimeMs() - startedAtMs }
+                                        // Claim FIRST: a cancel that already owns the take must not see its History row
+                                        // rewritten or a failure toast over its acknowledgement (G1 D2).
+                                        if (!current.arbiter.commitNow(TerminalReason.ASR_FAILED)) return
+                                        current.history.markStatus(TranscriptEntity.STATUS_ASR_ERROR, insertionResult = "asr_error")
+                                        // The detail is local diagnostics and stops here: never a toast, never the wire.
+                                        current.log.error("ASR failed: ${failure.name} (code $reason) ${detail.orEmpty()}")
+                                        endAsFailure(TerminalReason.ASR_FAILED)
+                                    }
+                                })
+                                if (wait.attach(attempt, submission)) submission.submit()
+                            } catch (error: Exception) {
+                                if (error is android.os.DeadObjectException) {
+                                    host.postToMain { onSpeechLost(attempt) }
+                                } else if (wait.answer(attempt)) {
                                     capturedAudio.delete(audioFilePath)
-                                    current.log.error("Legacy onError on a versioned request")
-                                    // The fact is written before the claim so the ending's row carries it; a claim
-                                    // that loses leaves an unread fact, never a rewritten row (G1 D2).
-                                    outcome.asrFailed(AsrFailureReason.UNKNOWN) { host.elapsedRealtimeMs() - asrRequestedAtMs }
-                                    if (!current.arbiter.commitNow(TerminalReason.ASR_FAILED)) return
-                                    current.history.markStatus(TranscriptEntity.STATUS_ASR_ERROR, insertionResult = "asr_error")
-                                    endAsFailure(TerminalReason.ASR_FAILED)
+                                    current.log.error("Transcription failed", error)
+                                    failFromWorker(TerminalReason.ASR_CALLBACK_EXCEPTION)
+                                } else {
+                                    current.log.warn("Speech request threw after the take ended: ${error.javaClass.simpleName}")
                                 }
-
-                                override fun onFailure(reason: Int, detail: String?) = onEngineFailure(reason, detail, SpeechRunFacts.NONE)
-
-                                override fun onEngineFailure(reason: Int, detail: String?, facts: SpeechRunFacts) {
-                                    if (!wait.answer(attempt)) return lateSpeechAnswer()
-                                    capturedAudio.delete(audioFilePath)
-                                    outcome.speechRan(facts)
-                                    val failure = AsrFailureReason.fromCode(reason)
-                                    outcome.asrFailed(failure) { host.elapsedRealtimeMs() - asrRequestedAtMs }
-                                    // Claim FIRST: a cancel that already owns the take must not see its History row
-                                    // rewritten or a failure toast over its acknowledgement (G1 D2).
-                                    if (!current.arbiter.commitNow(TerminalReason.ASR_FAILED)) return
-                                    current.history.markStatus(TranscriptEntity.STATUS_ASR_ERROR, insertionResult = "asr_error")
-                                    // The detail is local diagnostics and stops here: never a toast, never the wire.
-                                    current.log.error("ASR failed: ${failure.name} (code $reason) ${detail.orEmpty()}")
-                                    endAsFailure(TerminalReason.ASR_FAILED)
-                                }
-                            })
-                            if (wait.attach(attempt, submission)) submission.submit()
-                        } catch (error: Exception) {
-                            if (error is android.os.DeadObjectException) {
-                                host.postToMain { onSpeechLost(attempt) }
-                            } else if (wait.answer(attempt)) {
-                                capturedAudio.delete(audioFilePath)
-                                current.log.error("Transcription failed", error)
-                                failFromWorker(TerminalReason.ASR_CALLBACK_EXCEPTION)
-                            } else {
-                                current.log.warn("Speech request threw after the take ended: ${error.javaClass.simpleName}")
                             }
                         }
                     }
+                    if (pipeline.speech == null) current.log.log("Waiting for speech service connection")
+                    sendSpeechRequest?.invoke()
+                    startedAtMs
                 }
-                if (pipeline.speech == null) current.log.log("Waiting for speech service connection")
-                sendSpeechRequest?.invoke()
+                if (asrRequestedAtMs == null) return@launch
+            } catch (cancelled: CancellationException) {
+                if (!requested) capturedAudio.delete(ending.audioFilePath)
+                throw cancelled
             } catch (error: Exception) {
                 // A request that threw after its bound, a cancel or a destroy already ended the take: the side that
                 // closed the wait owns the file and the row (#356 review round 1).
@@ -1158,6 +1182,23 @@ internal class DictationSessionCoordinator(
                 capturedAudio.delete(ending.audioFilePath)
                 current.log.error("Transcription failed", error)
                 failFromWorker(TerminalReason.ASR_CALLBACK_EXCEPTION)
+            }
+        }
+    }
+
+    private fun maybeNotifySpeechFallback(facts: SpeechRunFacts) {
+        val fallback = facts.fallback ?: return
+        val ran = SpeechEngine.ofModel(facts.modelId) ?: return
+        val requested = sessionPreferences.speechEngine
+        if (ran == requested || fallbackNoticeShown) return
+        if (fallback != SpeechRunFacts.Fallback.OPEN_FAILED && fallback != SpeechRunFacts.Fallback.NOT_INSTALLED) return
+        fallbackNoticeShown = true
+        val line = "Used ${ran.historyName} because ${requested.historyName} wasn't ready."
+        if (host.onMainThread()) {
+            if (!destroyed.get()) runCatching { host.toastFromApplication(line) }
+        } else {
+            host.postToMain {
+                if (!destroyed.get()) runCatching { host.toastFromApplication(line) }
             }
         }
     }
@@ -1176,6 +1217,16 @@ internal class DictationSessionCoordinator(
             finishSession()
             return
         }
+        val current = take
+        val speechEngineName = (SpeechEngine.ofModel(current.facts.speechRun?.modelId) ?: sessionPreferences.speechEngine).historyName
+        checkpointRawTranscript(
+            writes = historyWrites,
+            history = current.history,
+            rawText = rawText,
+            speechEngine = speechEngineName,
+            durationMs = recordingDurationMs,
+            captureDevice = captureDeviceLabel,
+        )
         checkNotNull(polish).prepare(rawText, sessionPreferences)
     }
 
@@ -1183,14 +1234,13 @@ internal class DictationSessionCoordinator(
 
     /** The optional check gets one chance above the existing publication reservation. */
     private fun publishPrepared(prepared: PreparedText) {
-        val inventory = learnedInventory
+        val (inventory, routeDeferred) = synchronized(warmupLock) { learnedInventory to learnedUseRouteDeferred }
         val check = checkLearnedUse
-        val route = learnedUseRoute
         // D11: later use runs only on confident English; the fallback carries no resolved language, so it abstains.
-        val english = prepared.languageCode?.substringBefore('-')?.lowercase() == "en"
+        val english = prepared.languageCode?.substringBefore('-')?.lowercase(Locale.ROOT) == "en"
         // A take where a snippet fired carries snippet text the user never dictated: no learned use on it.
         val snippetFired = prepared.snippetWordSpacing != null
-        if (inventory == null || !inventory.isCompleted || check == null || route == null || !english || snippetFired) {
+        if (inventory == null || !inventory.isCompleted || check == null || routeDeferred == null || !english || snippetFired) {
             publishPreparedText(prepared)
             return
         }
@@ -1203,6 +1253,7 @@ internal class DictationSessionCoordinator(
         scope.launch(mainDispatcher, start = CoroutineStart.UNDISPATCHED) {
             val decision = scope.async {
                 try {
+                    val route = routeDeferred.await() ?: return@async null
                     val proposal = inventory.takeUnless { it.isCancelled }?.await()?.propose(prepared.text)
                         ?: return@async null
                     val canSend = {
@@ -1210,7 +1261,7 @@ internal class DictationSessionCoordinator(
                             DictionaryVocabularyRevision.readable() == proposal.revision &&
                             host.autoPasteAvailability() == AutoPasteAvailability.LIVE && host.elapsedRealtimeMs() < deadline
                     }
-                    proposal.takeIf { canSend() && check(it, prepared.text, deadline, canSend, route) == true }
+                    proposal.takeIf { canSend() && check(it, prepared.text, deadline, canSend, route) == true }?.let { it to route }
                 } catch (cancelled: CancellationException) {
                     // Only this coroutine's own cancellation propagates; a checker-side one is an abstention.
                     if (!isActive) throw cancelled
@@ -1229,7 +1280,7 @@ internal class DictationSessionCoordinator(
                 decision.cancel()
             }
             if (!destroyed.get() && current === take && current.arbiter.isOpen) {
-                publishPreparedText(prepared, approved?.let { ApprovedLearnedUse(it, deadline, route) })
+                publishPreparedText(prepared, approved?.let { (use, route) -> ApprovedLearnedUse(use, deadline, route) })
             }
         }
     }
@@ -1473,6 +1524,8 @@ internal class DictationSessionCoordinator(
         val cancel = synchronized(publishLock) {
             if (!state.compareAndSet(SessionState.STARTING, SessionState.CANCELLING)) return
             // The take's preparation stops with it (#290 review): nothing it would answer is read any more.
+            preparationLaunchJob?.cancel()
+            preparationLaunchJob = null
             preparationJobs.forEach { it.cancel() }
             surface.showProcessing()
             take.arbiter.reserve(Claimants.CANCEL)
@@ -1575,20 +1628,121 @@ internal class DictationSessionCoordinator(
         if (speechWait.close()) capturedAudio.delete(speechAudioPath)
     }
 
-    /** Main thread only: cancels any pending warmup and closes any live warmup binding. */
-    private fun closeLearnedWarmupOnMain() {
-        learnedWarmupJob?.cancel()
-        learnedWarmupJob = null
-        learnedWarmup?.close()
-        learnedWarmup = null
+    private fun resetLearnedWarmupForTake() {
+        val toClose = synchronized(warmupLock) {
+            warmupClosed = false
+            learnedWarmupJob?.cancel()
+            learnedWarmupJob = null
+            learnedUseRouteDeferred?.cancel()
+            learnedUseRouteDeferred = null
+            learnedUseRoute = null
+            learnedWarmup.also { learnedWarmup = null }
+        }
+        runCatching { toClose?.close() }
+    }
+
+    private fun launchLearnedWarmup(
+        takeId: String,
+        inventory: Deferred<LearnedUseInventory?>,
+        memorySaver: Boolean,
+    ) {
+        val choose = chooseLearnedUse ?: return
+        val routeDeferred = scope.async(Dispatchers.IO) {
+            try {
+                choose.invoke()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+        }
+        val cancelDeferred = synchronized(warmupLock) {
+            if (warmupClosed || destroyed.get() || take.takeId != takeId) true
+            else {
+                learnedUseRouteDeferred = routeDeferred
+                false
+            }
+        }
+        if (cancelDeferred) {
+            routeDeferred.cancel()
+            return
+        }
+        val prewarm = if (memorySaver) null else prewarmLearnedUse
+        val job = scope.launch(Dispatchers.IO) {
+            try {
+                val route = routeDeferred.await() ?: return@launch
+                synchronized(warmupLock) {
+                    if (!warmupClosed && !destroyed.get() && take.takeId == takeId && learnedInventory === inventory) {
+                        learnedUseRoute = route
+                    }
+                }
+                if (prewarm == null) return@launch
+                val loaded = inventory.await() ?: return@launch
+                if (!loaded.pairs.any { it.heard != null && it.replacement != null }) return@launch
+                withContext(mainDispatcher) {
+                    val live = synchronized(warmupLock) {
+                        val liveState = state.get()
+                        !warmupClosed &&
+                            !destroyed.get() &&
+                            take.takeId == takeId &&
+                            take.arbiter.isOpen &&
+                            (liveState == SessionState.STARTING || liveState == SessionState.RECORDING || liveState == SessionState.PROCESSING) &&
+                            learnedInventory === inventory &&
+                            learnedUseRoute === route
+                    }
+                    if (!live) return@withContext
+                    val handle = runCatching { prewarm.invoke(route) }.getOrNull() ?: return@withContext
+                    val shouldClose = synchronized(warmupLock) {
+                        if (warmupClosed || destroyed.get() || take.takeId != takeId || !take.arbiter.isOpen) {
+                            true
+                        } else {
+                            learnedWarmup = handle
+                            false
+                        }
+                    }
+                    if (shouldClose) runCatching { handle.close() }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Warmup is a limb; never fail the take.
+            }
+        }
+        val cancelJob = synchronized(warmupLock) {
+            if (warmupClosed || destroyed.get() || take.takeId != takeId) true
+            else {
+                learnedWarmupJob = job
+                false
+            }
+        }
+        if (cancelJob) job.cancel()
+    }
+
+    /** Thread-safe teardown: marks warmup closed immediately so any in-flight prewarm closes its handle, and closes on main. */
+    private fun closeLearnedWarmup() {
+        val toClose = synchronized(warmupLock) {
+            warmupClosed = true
+            learnedWarmupJob?.cancel()
+            learnedWarmupJob = null
+            learnedUseRouteDeferred?.cancel()
+            learnedUseRouteDeferred = null
+            learnedInventory = null
+            learnedUseRoute = null
+            learnedWarmup.also { learnedWarmup = null }
+        }
+        if (toClose != null) {
+            if (host.onMainThread()) runCatching { toClose.close() }
+            else host.postToMain { runCatching { toClose.close() } }
+        }
     }
 
     private fun finishSession() {
         closeSpeechWait()
         if (state.getAndSet(SessionState.FINISHING) == SessionState.FINISHING) return
-        val closingTake = take
-        if (host.onMainThread()) closeLearnedWarmupOnMain()
-        else host.postToMain { if (take === closingTake) closeLearnedWarmupOnMain() }
+        preparationLaunchJob?.cancel()
+        preparationLaunchJob = null
+        preparationJobs.forEach { it.cancel() }
+        closeLearnedWarmup()
         polish?.cancelOpen()
         surface.showProcessing()
         if (take.protection?.potentiallyProtected != true || take.arbiter.committed == TerminalReason.COMPLETED) {
@@ -1663,7 +1817,10 @@ internal class DictationSessionCoordinator(
         soundCue.abandon()
         runCatching { host.finishRecordingFeedback(take.takeId) }
         destroyed.set(true)
-        closeLearnedWarmupOnMain()
+        preparationLaunchJob?.cancel()
+        preparationLaunchJob = null
+        preparationJobs.forEach { it.cancel() }
+        closeLearnedWarmup()
         // Invalidate a live wait or a running take BEFORE any cleanup, under the same lock the live
         // transition publishes under: after this, no pill can appear for a take being torn down.
         val destroyedState = synchronized(publishLock) {

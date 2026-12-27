@@ -94,11 +94,19 @@ internal class PipelineBindings(
 
         override fun onBindingDied(name: ComponentName?) {
             clearSpeech()
+            if (asrBound) {
+                asrBound = false
+                EngineBindings.unbind(asrConnection)
+            }
             listener?.onSpeechBindingDied()
         }
 
         override fun onNullBinding(name: ComponentName?) {
             clearSpeech()
+            if (asrBound) {
+                asrBound = false
+                EngineBindings.unbind(asrConnection)
+            }
             listener?.onSpeechBindingDied()
         }
     }
@@ -128,7 +136,11 @@ internal class PipelineBindings(
     override fun bind(listener: PipelineController.Listener, engine: SpeechEngine): PipelineController.BindOutcome {
         this.listener = listener
         audioBound = bindAudioService(appContext, audioConnection)
-        if (!audioBound) return PipelineController.BindOutcome(PipelineController.BindResult.AUDIO_BIND_FAILED, polishBound = false)
+        if (!audioBound) {
+            // Android asks for unbindService even when bindService returned false so the connection does not leak.
+            runCatching { appContext.unbindService(audioConnection) }
+            return PipelineController.BindOutcome(PipelineController.BindResult.AUDIO_BIND_FAILED, polishBound = false)
+        }
 
         // Through the engine registry (#108): a take holds a swap permit, so these are never refused for a swap.
         asrBound = EngineBindings.bind(appContext, EngineBindings.Engine.SPEECH, asrConnection, Context.BIND_AUTO_CREATE, engine) { asrBound = false; clearSpeech() }
@@ -162,6 +174,25 @@ internal class PipelineBindings(
         clearSpeech()
         if (asrBound) EngineBindings.unbind(asrConnection)
         asrBound = false
+    }
+
+    override fun rebindSpeech(engine: SpeechEngine): Boolean {
+        clearSpeech()
+        if (asrBound) {
+            asrBound = false
+            EngineBindings.unbind(asrConnection)
+        }
+        asrBound = EngineBindings.bind(
+            appContext,
+            EngineBindings.Engine.SPEECH,
+            asrConnection,
+            Context.BIND_AUTO_CREATE,
+            engine,
+        ) {
+            asrBound = false
+            clearSpeech()
+        }
+        return asrBound
     }
 
     private fun clearSpeech() {

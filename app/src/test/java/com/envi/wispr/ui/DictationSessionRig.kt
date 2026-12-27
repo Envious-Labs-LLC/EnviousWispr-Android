@@ -153,6 +153,7 @@ internal class DictationSessionRig {
         terms = terms,
         migrateLegacyTerms = {},
         log = log,
+        totalMemoryBytes = com.envi.wispr.settings.MemorySaver.FAST_FROM_TOTAL_BYTES,
     )
 
     fun coordinator(
@@ -354,7 +355,11 @@ internal class DictationSessionRig {
             return if (processing) processingForeground else initialForeground
         }
         override fun updateProcessingNotification() { events += "processing-notification" }
-        override fun updateSurfacePhase(phase: DictationSurfaceState.Phase) { events += "phase:${phase.name}" }
+        @Volatile var onPhaseUpdate: ((DictationSurfaceState.Phase) -> Unit)? = null
+        override fun updateSurfacePhase(phase: DictationSurfaceState.Phase) {
+            events += "phase:${phase.name}"
+            onPhaseUpdate?.invoke(phase)
+        }
         override fun beginRecordingFeedback(takeId: String) { events += "cue-admit" }
         @Volatile var soundReady: (() -> Unit)? = null
         override fun prepareRecordingSound(takeId: String, pairing: com.envi.wispr.audio.RecordingSoundPairing, volume: com.envi.wispr.audio.RecordingSoundVolume, onReady: () -> Unit) { events += "cue-prepare:${pairing.storageKey}:${volume.storageKey}"; soundReady = onReady }
@@ -1041,6 +1046,18 @@ internal class DictationSessionRig {
             events += "releaseSpeech"
             timeline += "releaseSpeech"
         }
+        val speechRebindCalls = java.util.concurrent.atomic.AtomicInteger(0)
+        val speechRebindEngines = CopyOnWriteArrayList<com.envi.wispr.asr.SpeechEngine>()
+        @Volatile var speechRebindResult = true
+        @Volatile var onSpeechRebind: ((com.envi.wispr.asr.SpeechEngine) -> Unit)? = null
+        override fun rebindSpeech(engine: com.envi.wispr.asr.SpeechEngine): Boolean {
+            speechRebindCalls.incrementAndGet()
+            speechRebindEngines += engine
+            events += "rebindSpeech:${engine.id}"
+            timeline += "rebindSpeech"
+            onSpeechRebind?.invoke(engine)
+            return speechRebindResult
+        }
         override fun stopAudioService() { events += "stopAudioService" }
 
         /** The platform reporting a helper's death, on main. */
@@ -1171,10 +1188,11 @@ internal class DictationSessionRig {
         /** Counted down when a held publication write has been entered. */
         val finalizeEntered = CountDownLatch(1)
         override suspend fun finalize(id: Long, originalText: String, finalText: String, speechEngine: String, polishEngine: String, polishLatencyMs: Long, insertionResult: String, durationMs: Long, stateChangedAtMs: Long, polishReason: String, polishStatus: Int, polishContext: String, captureDevice: String, status: String, interrupted: Boolean, liveAfterMs: Long?, asrMs: Long?, snippetWordSpacing: Boolean?): Int {
-            holdFinalize?.let { held -> finalizeEntered.countDown(); held.await() }
-            if (failInserts || failFinalize) throw IllegalStateException("disk full")
+            val isPublication = status != TranscriptEntity.STATUS_PROCESSING
+            if (isPublication) holdFinalize?.let { held -> finalizeEntered.countDown(); held.await() }
+            if (failInserts || (isPublication && failFinalize)) throw IllegalStateException("disk full")
             val written = if (rows.computeIfPresent(id) { _, row -> row.copy(originalText = originalText, finalText = finalText, speechEngine = speechEngine, polishEngine = polishEngine, polishLatencyMs = polishLatencyMs, insertionResult = insertionResult, durationMs = durationMs, stateChangedAtMs = stateChangedAtMs, polishReason = polishReason, polishStatus = polishStatus, polishContext = polishContext, captureDevice = captureDevice, status = status, interrupted = interrupted, liveAfterMs = liveAfterMs ?: row.liveAfterMs, snippetWordSpacing = snippetWordSpacing, asrMs = asrMs ?: row.asrMs) } != null) 1 else 0
-            afterFinalize?.invoke()
+            if (isPublication) afterFinalize?.invoke()
             return written
         }
         /** When set, an insertion-outcome write throws, as a failed Room update would (#235 row 13). */

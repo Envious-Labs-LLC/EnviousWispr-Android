@@ -348,4 +348,83 @@ class PipelineProxyTest {
     /** Product Outcome (F-04): real PipelineBindings unbinds direct audio once and forwards onNullBinding for all three services. */
     @Test fun pipelineBindingsForwardsOnNullBindingAcrossAllThreeServices() =
         verifyPipelineBindingLoss { it.onNullBinding(null) }
+
+    /** Product Outcome (P2-2/AUDIO-P0-2): failed audio bind unbinds its ServiceConnection and asr onBindingDied allows rebindSpeech. */
+    @Test fun audioBindReturningFalseUnbindsConnectionAndAsrBindingDiedAllowsRebindSpeech() {
+        com.envi.wispr.models.ModelSwapGate.main.recovered()
+        val unboundOnRefuse = mutableListOf<android.content.ServiceConnection>()
+        val refuseContext = object : android.content.ContextWrapper(null) {
+            override fun getPackageName(): String = "com.envi.wispr"
+            override fun unbindService(conn: android.content.ServiceConnection) {
+                unboundOnRefuse += conn
+            }
+        }
+        val noopListener = object : PipelineController.Listener {
+            override fun onCaptureConnected() = Unit
+            override fun onCaptureDisconnected() = Unit
+            override fun onSpeechConnected() = Unit
+            override fun onSpeechDisconnected() = Unit
+            override fun onSpeechBindingDied() = Unit
+            override fun onPolishConnected() = Unit
+            override fun onPolishDisconnected() = Unit
+        }
+        val noopLog = object : SessionLog {
+            override fun log(message: String) = Unit
+            override fun warn(message: String) = Unit
+            override fun error(message: String, throwable: Throwable?) = Unit
+            override fun mark(event: String) = Unit
+            override fun pipelineSummary(): String = ""
+        }
+        val refusedBindings = PipelineBindings(refuseContext, android.os.Handler(), noopLog) { _, _ -> false }
+        val refusedOutcome = refusedBindings.bind(noopListener, com.envi.wispr.asr.SpeechEngine.PARAKEET)
+        assertEquals(PipelineController.BindResult.AUDIO_BIND_FAILED, refusedOutcome.result)
+        assertEquals("bindAudioService returning false must still call unbindService once", 1, unboundOnRefuse.size)
+
+        val bound = mutableListOf<android.content.ServiceConnection>()
+        val unbound = mutableListOf<android.content.ServiceConnection>()
+        val liveContext = object : android.content.ContextWrapper(null) {
+            override fun getPackageName(): String = "com.envi.wispr"
+            override fun bindService(service: android.content.Intent, conn: android.content.ServiceConnection, flags: Int): Boolean {
+                bound += conn
+                return true
+            }
+            override fun unbindService(conn: android.content.ServiceConnection) {
+                unbound += conn
+            }
+        }
+        var diedCount = 0
+        val listener = object : PipelineController.Listener {
+            override fun onCaptureConnected() = Unit
+            override fun onCaptureDisconnected() = Unit
+            override fun onSpeechConnected() = Unit
+            override fun onSpeechDisconnected() = Unit
+            override fun onSpeechBindingDied() { diedCount++ }
+            override fun onPolishConnected() = Unit
+            override fun onPolishDisconnected() = Unit
+        }
+        val bindings = PipelineBindings(liveContext, android.os.Handler(), noopLog) { ctx, conn ->
+            ctx.bindService(android.content.Intent(), conn, android.content.Context.BIND_AUTO_CREATE)
+        }
+        try {
+            val outcome = bindings.bind(listener, com.envi.wispr.asr.SpeechEngine.PARAKEET)
+            assertEquals(PipelineController.BindResult.BOUND, outcome.result)
+            assertEquals(3, bound.size)
+            val firstAsrWrapper = bound[1]
+
+            firstAsrWrapper.onBindingDied(null)
+            assertEquals(1, diedCount)
+            assertEquals(1, unbound.count { it === firstAsrWrapper })
+
+            assertTrue("rebindSpeech succeeds cleanly after onBindingDied", bindings.rebindSpeech(com.envi.wispr.asr.SpeechEngine.COHERE_SMALL))
+            assertEquals("fresh speech ServiceConnection wrapper bound", 4, bound.size)
+            val reboundAsrWrapper = bound[3]
+            assertTrue(reboundAsrWrapper !== firstAsrWrapper)
+            reboundAsrWrapper.onBindingDied(null)
+            assertEquals(2, diedCount)
+            assertEquals(1, unbound.count { it === reboundAsrWrapper })
+        } finally {
+            bindings.unbind()
+            com.envi.wispr.models.EngineBindings.revokeAll { it.run() }
+        }
+    }
 }

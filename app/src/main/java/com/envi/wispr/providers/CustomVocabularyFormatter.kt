@@ -52,7 +52,7 @@ internal object CustomVocabularyFormatter {
     private fun isAllLowercaseCased(value: String): Boolean =
         value == value.lowercase(Locale.ROOT) && value != value.uppercase(Locale.ROOT)
 
-    /** Strip prompt-injection-risky, framing, control, and bidi characters and collapse whitespace. */
+    /** Strip prompt-injection-risky, control, and bidi characters while preserving ordinary spelling punctuation. */
     fun sanitize(text: String): String =
         text.trim()
             .replace(LINE_BREAK, " ")
@@ -64,9 +64,6 @@ internal object CustomVocabularyFormatter {
     private fun Char.isDisallowedPromptChar(): Boolean =
         this == '<' ||
             this == '>' ||
-            this == '(' ||
-            this == ')' ||
-            this == ':' ||
             this.isISOControl() ||
             this in '\u202A'..'\u202E' ||
             this in '\u2066'..'\u2069' ||

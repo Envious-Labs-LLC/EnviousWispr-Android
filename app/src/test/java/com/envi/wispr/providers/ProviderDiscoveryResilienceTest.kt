@@ -238,6 +238,36 @@ class ProviderDiscoveryResilienceTest {
             ProbeOutcome.Access(ModelAccess.UNAVAILABLE),
             GeminiAdapter.probeOutcome(429, "{\"error\":{\"message\":\"Quota exceeded, limit: 0\"}}", ModelListRules.ProbeReply.INCONCLUSIVE),
         )
+
+        // (d) Gemini per-model `limit: 0` refusals (UNAVAILABLE) must NOT trip the rate-limit circuit
+        // breaker and must allow later working models in the same discovery to be probed.
+        val geminiList = "{\"models\":[" + listOf("gemini-2.5-pro", "gemini-2.5-pro-2", "gemini-2.5-pro-3", "gemini-2.5-pro-4", "gemini-3.6-flash").joinToString(",") {
+            "{\"name\":\"models/$it\",\"displayName\":\"$it\",\"supportedGenerationMethods\":[\"generateContent\"]}"
+        } + "]}"
+        val geminiTransport = object : ProviderTransport {
+            override fun run(
+                plan: RequestPlan,
+                cancellation: ProviderCancellation,
+                overallTimeoutMs: Int,
+                connectTimeoutMs: Int,
+                readTimeoutMs: Int,
+            ): Transport {
+                if (plan.method == "GET") {
+                    return Transport.Response(200, geminiList, contentType = "application/json")
+                }
+                return if (plan.url.toString().contains("gemini-3.6-flash")) {
+                    Transport.Response(200, okBody(Provider.GEMINI), contentType = "application/json")
+                } else {
+                    Transport.Response(429, "{\"error\":{\"message\":\"Quota exceeded, limit: 0\"}}", contentType = "application/json")
+                }
+            }
+        }
+        val geminiClient = ProviderModelDiscoveryClient(transport = geminiTransport, logInfo = {}, logWarn = {})
+        val geminiListed = (geminiClient.discoverModels(Provider.GEMINI, "AIza-valid") as ProviderDiscovery.Listed)
+            .models.associate { it.id to it.access }
+        assertEquals(ModelAccess.AVAILABLE, geminiListed["gemini-3.6-flash"])
+        assertEquals(ModelAccess.UNAVAILABLE, geminiListed["gemini-2.5-pro"])
+        assertEquals(ModelAccess.UNAVAILABLE, geminiListed["gemini-2.5-pro-4"])
     }
 
     private fun drainProbePool() {

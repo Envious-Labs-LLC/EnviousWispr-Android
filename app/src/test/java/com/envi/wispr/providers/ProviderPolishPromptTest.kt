@@ -222,22 +222,22 @@ class ProviderPolishPromptTest {
         val renderedAfterOversize = CustomVocabularyFormatter.render(oversizeAndShort)!!
         assertTrue(renderedAfterOversize.contains("- Qualtrics"))
 
-        // Framing, bidi, and control characters are stripped.
-        val hostile = CustomVocabularyFormatter.render(
+        // Control and bidi characters are stripped while ordinary title/spelling punctuation stays intact.
+        val sanitizedTitles = CustomVocabularyFormatter.render(
             listOf(
-                com.envi.wispr.vocabulary.CustomTerm("Acme(Corp):\u202E\u0007Inc", aliases = listOf("ack(me):\u200Finc")),
+                com.envi.wispr.vocabulary.CustomTerm("Star Trek: Voyager\u202E\u0007", aliases = listOf("star trek: voyager (tv)\u200F")),
             ),
         )!!
         assertEquals(
-            CustomVocabularyFormatter.FULL_HEADER + "\n- AcmeCorpInc (may be misheard as: ackmeinc)",
-            hostile,
+            CustomVocabularyFormatter.FULL_HEADER + "\n- Star Trek: Voyager (may be misheard as: star trek: voyager (tv))",
+            sanitizedTitles,
         )
 
-        // Blank and punctuation-only entries are filtered BEFORE take(MAX_WORDS), never wasting slots.
+        // Blank, control-only, and bidi-only entries are filtered BEFORE take(MAX_WORDS), never wasting slots.
         val blankHighPriority = listOf(
             com.envi.wispr.vocabulary.CustomTerm("   ", priority = 100),
-            com.envi.wispr.vocabulary.CustomTerm("():", priority = 99),
-            com.envi.wispr.vocabulary.CustomTerm("\u202E\u200F", priority = 98),
+            com.envi.wispr.vocabulary.CustomTerm("<>", priority = 99),
+            com.envi.wispr.vocabulary.CustomTerm("\u202E\u200F\u0007", priority = 98),
         )
         val fiftyValid = (1..CustomVocabularyFormatter.MAX_WORDS).map { i ->
             com.envi.wispr.vocabulary.CustomTerm("Valid%02d".format(i), priority = 0)

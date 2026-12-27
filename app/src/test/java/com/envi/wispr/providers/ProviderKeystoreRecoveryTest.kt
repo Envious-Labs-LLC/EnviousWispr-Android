@@ -297,29 +297,41 @@ class ProviderKeystoreRecoveryTest {
         assertEquals("accepted local-model commit must fire pre-commit and post-commit barriers", 2, successBumps.get())
 
         val failedCommitBumps = AtomicInteger()
-        val failFirstOnlyPrefs = InMemoryPreferences(failCommitCount = 1)
+        // Mutates in-memory values before failing commit (matching Android SharedPreferencesImpl) so this
+        // test fails if writeProcessing skips restoring the previous model in memory.
+        val failFirstOnlyPrefs = InMemoryPreferences(mutateMemoryBeforeFail = true)
         val failCommitRepo = ProviderConfigurationRepository(
             failFirstOnlyPrefs,
             ScriptedSecrets(),
             RecordingKeyChecker(),
             beforeSavedModelChange = { failedCommitBumps.incrementAndGet() },
         )
-        assertThrows(IllegalStateException::class.java) {
+        failCommitRepo.setLocalPolishModel(LocalPolishModel.S1_MINI)
+        failedCommitBumps.set(0)
+        failFirstOnlyPrefs.failNextCommits(1)
+        val commitFailure = assertThrows(IllegalStateException::class.java) {
             failCommitRepo.setLocalPolishModel(LocalPolishModel.EG1_MICRO)
         }
+        assertEquals("Could not save processing settings", commitFailure.message)
+        assertEquals(
+            "failed commit must roll back uncommitted in-memory SharedPreferences value",
+            LocalPolishModel.S1_MINI,
+            failCommitRepo.loadLocalPolishModel(),
+        )
         assertEquals("failed local-model commit must keep pre-commit #574 barrier and skip post-commit bump", 1, failedCommitBumps.get())
 
-        // Failed restoration also throws cleanly without a second barrier bump.
+        // Failed restoration throws the explicit restoration failure without a second barrier bump.
         val failedRestoreBumps = AtomicInteger()
         val alwaysFailRepo = ProviderConfigurationRepository(
-            InMemoryPreferences(failCommit = true),
+            InMemoryPreferences(failCommit = true, mutateMemoryBeforeFail = true),
             ScriptedSecrets(),
             RecordingKeyChecker(),
             beforeSavedModelChange = { failedRestoreBumps.incrementAndGet() },
         )
-        assertThrows(IllegalStateException::class.java) {
+        val restoreFailure = assertThrows(IllegalStateException::class.java) {
             alwaysFailRepo.setLocalPolishModel(LocalPolishModel.EG1_MICRO)
         }
+        assertEquals("Could not confirm processing settings restoration", restoreFailure.message)
         assertEquals(1, failedRestoreBumps.get())
 
         // (3) Non-ASCII keys fail validation before keyCheck or secret writes.
@@ -372,9 +384,14 @@ class ProviderKeystoreRecoveryTest {
     private class InMemoryPreferences(
         private val failCommit: Boolean = false,
         failCommitCount: Int = 0,
+        private val mutateMemoryBeforeFail: Boolean = false,
     ) : SharedPreferences {
         private val remainingFailedCommits = AtomicInteger(failCommitCount)
         val values = ConcurrentHashMap<String, Any>()
+
+        fun failNextCommits(count: Int) {
+            remainingFailedCommits.set(count)
+        }
 
         override fun getAll(): MutableMap<String, *> = HashMap(values)
         override fun getString(key: String, defValue: String?): String? = values[key] as? String ?: defValue
@@ -402,11 +419,12 @@ class ProviderKeystoreRecoveryTest {
             override fun remove(key: String) = apply { removes.add(key) }
             override fun clear() = apply { clearAll = true }
             override fun commit(): Boolean {
-                if (failCommit || remainingFailedCommits.getAndUpdate { if (it > 0) it - 1 else 0 } > 0) return false
+                val shouldFail = failCommit || remainingFailedCommits.getAndUpdate { if (it > 0) it - 1 else 0 } > 0
+                if (shouldFail && !mutateMemoryBeforeFail) return false
                 if (clearAll) values.clear()
                 removes.forEach { values.remove(it) }
                 values.putAll(puts)
-                return true
+                return !shouldFail
             }
             override fun apply() { commit() }
         }

@@ -72,8 +72,14 @@ internal class ProviderConfigurationRepository internal constructor(
      * #574 review r2 #4: called BEFORE the saved local model is written, so a later-use approval taken for the previous
      * model fails its publication recheck (the dictionary authorization advances first). Set by the production constructor.
      */
-    private var beforeSavedModelChange: () -> Unit = {},
+    private var beforeSavedModelChange: () -> Unit,
 ) {
+    /** Keeps the original three-argument entry point so trailing-lambda [keyCheck] callers bind unambiguously. */
+    internal constructor(
+        preferences: SharedPreferences,
+        secrets: SecretStore,
+        keyCheck: ProviderKeyChecker,
+    ) : this(preferences, secrets, keyCheck, {})
 
     /** Production: the app's own preference file, the Keystore-backed store and the live key check. */
     constructor(

@@ -421,8 +421,10 @@ class PolishSettingsViewModelTest {
         awaitDone(build())
 
         // Non-ASCII draft fails immediately without calling discoverer.
+        val callsBefore = discoverer.callCount()
         val (_, badJob) = tap { viewModel.discoverModels(Provider.OPENAI, "sk-\u200Babc") }
         awaitDone(badJob)
+        assertEquals("invalid non-ASCII draft must never call discoverer", callsBefore, discoverer.callCount())
         assertEquals(ProviderDiscoveryUiState.Phase.FAILED, viewModel.providerDiscovery.value.phase)
         assertNotNull(viewModel.providerDiscovery.value.line)
 
@@ -521,6 +523,9 @@ class PolishSettingsViewModelTest {
 
         private val armed = ConcurrentHashMap<String, ConcurrentLinkedQueue<Gate>>()
         private val all = ConcurrentLinkedQueue<Gate>()
+        private val calls = java.util.concurrent.atomic.AtomicInteger()
+
+        fun callCount(): Int = calls.get()
 
         fun hold(apiKey: String): Gate = Gate().also { gate ->
             armed.getOrPut(apiKey) { ConcurrentLinkedQueue() }.add(gate)
@@ -537,6 +542,7 @@ class PolishSettingsViewModelTest {
             apiKey: String,
             cancellation: ProviderCancellation,
         ): ProviderDiscovery {
+            calls.incrementAndGet()
             val gate = checkNotNull(armed[apiKey]?.poll()) { "no held discovery armed for this key" }
             gate.cancellation = cancellation
             gate.hold.enter()

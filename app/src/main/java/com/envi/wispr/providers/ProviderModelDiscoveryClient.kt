@@ -275,9 +275,8 @@ internal class ProviderModelDiscoveryClient(
      */
     private class ProbeAttempt(
         val outcome: ProbeOutcome,
-        val status: Int?,
         val reply: ModelListRules.ProbeReply?,
-        val retryableInconclusive: Boolean = false,
+        val canRetry: Boolean = false,
     )
 
     private class ProbeReplyReading(
@@ -297,9 +296,6 @@ internal class ProviderModelDiscoveryClient(
         cancellation: ProviderCancellation,
         consecutiveRateLimits: AtomicInteger,
     ): ProbeOutcome {
-        if (cancellation.isCancelled || consecutiveRateLimits.get() >= MAX_CONSECUTIVE_429) {
-            return ProbeOutcome.Access(ModelAccess.UNVERIFIED)
-        }
         // ONE DEADLINE FOR THE WHOLE LOGICAL PROBE, clamped to a single `probeTimeoutMs` and fixed before
         // the first ask. Both asks then share it by construction, which is why there is no test for the
         // arithmetic: the two attempts cannot each take a full timeout because there is only one budget to
@@ -313,12 +309,7 @@ internal class ProviderModelDiscoveryClient(
         val deadline = nanoTime() + TimeUnit.MILLISECONDS.toNanos(budget.toLong())
         val first = probeOnce(adapter, model, apiKey, deadline, ProbeStyle.DEFAULT, cancellation, consecutiveRateLimits)
             ?: return ProbeOutcome.Access(ModelAccess.UNVERIFIED)
-        // ONLY a model that ANSWERED 200 with a parsed JSON envelope and said nothing useful is worth
-        // asking again: every other status has already decided the model, and non-JSON/HTML captive-portal
-        // replies are non-retryable inconclusive readings so we never double traffic against portals.
-        if (first.status != 200 || first.reply != ModelListRules.ProbeReply.INCONCLUSIVE || !first.retryableInconclusive) {
-            return first.outcome
-        }
+        if (!first.canRetry) return first.outcome
         val retry = probeOnce(adapter, model, apiKey, deadline, ProbeStyle.MORE_OUTPUT, cancellation, consecutiveRateLimits)
             ?: return first.outcome
         // A key revoked between asks is news; otherwise only a text answer improves the first verdict.
@@ -328,7 +319,7 @@ internal class ProviderModelDiscoveryClient(
 
     /**
      * One request to one model, spending whatever is left of the LOGICAL PROBE's deadline. Null when this
-     * provider has no plan for this style, or when the deadline has already gone, so there is nothing to ask.
+     * provider has no plan for this style, or when cancelled, rate-limit tripped, or out of budget.
      *
      * It takes a deadline rather than a duration on purpose: a duration was clamped to `probeTimeoutMs`
      * here, once per call, so two calls could spend two full timeouts.
@@ -350,16 +341,22 @@ internal class ProviderModelDiscoveryClient(
             // A transport failure has no body at all; the null status makes this UNVERIFIED before the
             // reply is ever read, and the null reading stops it earning a retry it cannot use.
             is Transport.Failed ->
-                ProbeAttempt(adapter.probeOutcome(null, null, ModelListRules.ProbeReply.NO_TEXT), null, null)
+                ProbeAttempt(adapter.probeOutcome(null, null, ModelListRules.ProbeReply.NO_TEXT), null)
             is Transport.Response -> {
-                if (transport.status == 429) consecutiveRateLimits.incrementAndGet() else consecutiveRateLimits.set(0)
                 val reading = probeReply(plan.responseFormat, transport.body, transport.contentType)
-                ProbeAttempt(
-                    adapter.probeOutcome(transport.status, transport.body, reading.reply),
-                    transport.status,
-                    reading.reply,
-                    reading.retryableInconclusive,
-                )
+                val outcome = adapter.probeOutcome(transport.status, transport.body, reading.reply)
+                // Only transient/generic rate limits (UNVERIFIED) trip the circuit breaker; per-model
+                // zero-quota refusals (Gemini `limit: 0` -> UNAVAILABLE) must not halt probing of
+                // later models the key can use.
+                if (transport.status == 429 && outcome == ProbeOutcome.Access(ModelAccess.UNVERIFIED)) {
+                    consecutiveRateLimits.incrementAndGet()
+                } else {
+                    consecutiveRateLimits.set(0)
+                }
+                val canRetry = transport.status == 200 &&
+                    reading.reply == ModelListRules.ProbeReply.INCONCLUSIVE &&
+                    reading.retryableInconclusive
+                ProbeAttempt(outcome, reading.reply, canRetry)
             }
         }
     }

@@ -48,7 +48,7 @@ internal object ModelDownloadPolicy {
         updatePending && !onWifi && !anyNetwork && revisionKey(model) !in answered
 
     /**
-     * Wi-Fi only accepts the Wi-Fi transport, including Wi-Fi advertised by a VPN.
+     * Wi-Fi only waits for validated Wi-Fi, including Wi-Fi advertised by a VPN.
      * The worker opens the transfer on a validated Wi-Fi network.
      */
     fun constraints(anyNetwork: Boolean): Constraints {
@@ -98,5 +98,6 @@ internal object ModelDownloadPolicy {
         .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
         .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
         .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        .addCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
         .build()
 }

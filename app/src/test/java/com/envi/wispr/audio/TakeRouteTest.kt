@@ -163,10 +163,13 @@ class TakeRouteTest {
 
     private class FakeCommunicationAccess(
         private val offered: List<FakeSink>,
+        private val inputs: List<FakeSink> = emptyList(),
+        private val onSetPreferredInput: (FakeSink) -> Boolean = { true },
         private val onSelect: (FakeSink) -> Boolean,
     ) : CommunicationDeviceAccess<FakeSink> {
         val events = ArrayList<String>()
         var selected: FakeSink? = null
+        var preferredInput: FakeSink? = null
 
         override fun offeredSinks(): List<FakeSink> = offered
         override fun describe(device: FakeSink): InputDeviceCandidate = device.candidate()
@@ -177,6 +180,12 @@ class TakeRouteTest {
             events += "select(${device.id})"
             selected = device
             return onSelect(device)
+        }
+        override fun offeredInputs(): List<FakeSink> = inputs
+        override fun setPreferredInput(device: FakeSink): Boolean {
+            events += "preferred(${device.id})"
+            preferredInput = device
+            return onSetPreferredInput(device)
         }
     }
 
@@ -269,9 +278,15 @@ class TakeRouteTest {
                     listener.awaitDelivery()
                 },
                 onRefused = { throw AssertionError("unexpected refusal") },
-                performReset = {
+                performReset = { done ->
                     resetCalls++
-                    route.resetWith(stale.candidate(), access)
+                    route.resetWith(
+                        original = stale.candidate(),
+                        access = access,
+                        locked = { it() },
+                        stillWaiting = { recording && route.gate.state == LiveGate.State.WAITING },
+                        onComplete = done,
+                    )
                 },
             )
 
@@ -279,7 +294,10 @@ class TakeRouteTest {
             clock.advanceTo(3_600L)
             assertFalse("3.0 s silence bound must not preempt the 3.5 s Bluetooth reset", listener.silenceBoundFired)
             assertFalse("8.0 s live wait bound has not elapsed", listener.liveDeadlineFired)
-            assertEquals("reset fired once at 3.5 s", 1, resetCalls)
+            assertEquals("reset started once at 3.5 s", 1, resetCalls)
+            assertEquals("clear ran immediately; select waits 150 ms settle", listOf("clear"), access.events)
+            // Advance 150 ms settle gap (3,750 ms): select runs with the fresh device handle.
+            clock.advanceTo(3_600L + TakeRoute.RESET_SETTLE_MS)
             assertSame("reset selected the fresh device handle", fresh, access.selected)
             assertEquals(true, route.earbudFacts()?.resetDone)
             assertTrue("waiting heartbeats arrived before reset", listener.tickTimesMs.size >= 3)
@@ -346,9 +364,9 @@ class TakeRouteTest {
                     listener.awaitDelivery()
                 },
                 onRefused = { throw AssertionError("2nd deadline at 9 s must not beat 8 s live cap") },
-                performReset = {
+                performReset = { done ->
                     resetAtMs = clock.nowMs
-                    true
+                    done(true)
                 },
             )
 
@@ -385,10 +403,10 @@ class TakeRouteTest {
      */
     @Test
     fun waitingTicksContinueAcrossResetAndStopOnForceOrRefusal() {
-        // Subcase A: admissible -> FORCED at 7,000 ms, waiting tick removed immediately.
+        // Subcase A: admissible with read returned -> FORCED at 7,000 ms, waiting tick removed immediately.
         run {
             val clock = VirtualClockScheduler()
-            val route = bluetoothRoute(clock)
+            val route = bluetoothRoute(clock).also { it.anyReadReturned = true }
             var ticks = 0
             var resets = 0
             var refused = false
@@ -397,7 +415,7 @@ class TakeRouteTest {
                 stillWaiting = { route.gate.state == LiveGate.State.WAITING },
                 onWaitingTick = { ticks++ },
                 onRefused = { refused = true },
-                performReset = { resets++; true },
+                performReset = { done -> resets++; done(true) },
             )
             clock.advanceTo(2 * LiveGate.DEADLINE_MS)
             assertEquals(1, resets)
@@ -415,7 +433,7 @@ class TakeRouteTest {
             val phoneObserved = EffectiveDevice(InputRouteReason.AUTO).also {
                 it.observe(AudioDeviceInfo.TYPE_BUILTIN_MIC, "Phone")
             }
-            val route = bluetoothRoute(clock, effective = phoneObserved)
+            val route = bluetoothRoute(clock, effective = phoneObserved).also { it.anyReadReturned = true }
             var ticks = 0
             var resets = 0
             var refused = false
@@ -424,7 +442,7 @@ class TakeRouteTest {
                 stillWaiting = { !refused && route.gate.state == LiveGate.State.WAITING },
                 onWaitingTick = { ticks++ },
                 onRefused = { refused = true },
-                performReset = { resets++; true },
+                performReset = { done -> resets++; done(true) },
             )
             clock.advanceTo(2 * LiveGate.DEADLINE_MS)
             assertEquals(1, resets)
@@ -467,7 +485,7 @@ class TakeRouteTest {
                         listener.awaitDelivery()
                     },
                     onRefused = {},
-                    performReset = { true },
+                    performReset = { done -> done(true) },
                 )
                 clock.advanceTo(1_500L)
                 assertEquals("ticks at 0 ms and 1,000 ms", listOf(0L, 1_000L), listener.tickTimesMs.toList())
@@ -499,7 +517,7 @@ class TakeRouteTest {
                 stillWaiting = { true },
                 onWaitingTick = { ticks++ },
                 onRefused = {},
-                performReset = { true },
+                performReset = { done -> done(true) },
             )
             assertEquals("deadline and waiting tick were armed", 2, posted.size)
             val tickRunnable = posted[1]
@@ -543,9 +561,19 @@ class TakeRouteTest {
                 stillWaiting = { route.gate.state == LiveGate.State.WAITING },
                 onWaitingTick = {},
                 onRefused = {},
-                performReset = { route.resetWith(original.candidate(), access) },
+                performReset = { done ->
+                    route.resetWith(
+                        original = original.candidate(),
+                        access = access,
+                        locked = { it() },
+                        stillWaiting = { route.gate.state == LiveGate.State.WAITING },
+                        onComplete = done,
+                    )
+                },
             )
             clock.advanceTo(LiveGate.DEADLINE_MS)
+            assertEquals(listOf("clear"), access.events)
+            clock.advanceTo(LiveGate.DEADLINE_MS + TakeRoute.RESET_SETTLE_MS)
             assertEquals(listOf("clear", "select(99)"), access.events)
             assertSame("select received the exact current handle", fresh, access.selected)
             assertEquals(true, route.earbudFacts()?.resetDone)
@@ -563,6 +591,8 @@ class TakeRouteTest {
             val access = FakeCommunicationAccess(listOf(otherPair, samePair)) { true }
 
             assertTrue(route.resetWith(original.candidate(), access))
+            assertEquals(listOf("clear"), access.events)
+            clock.advanceTo(TakeRoute.RESET_SETTLE_MS)
             assertEquals(listOf("clear", "select(42)"), access.events)
             assertSame(samePair, access.selected)
         }
@@ -579,6 +609,7 @@ class TakeRouteTest {
 
             assertFalse(route.resetWith(original.candidate(), access))
             assertEquals("no clear or select when sink is absent", emptyList<String>(), access.events)
+            assertEquals("nothing scheduled when sink is absent", 0, clock.pendingCount)
             route.close(keepRoute = false)
             assertEquals("failed reset did not mark RouteHold", 0, holdCleared)
         }
@@ -586,7 +617,7 @@ class TakeRouteTest {
         // Case D: select throws IllegalArgumentException -> caught, returns false, 2nd deadline still runs.
         run {
             val clock = VirtualClockScheduler()
-            val route = bluetoothRoute(clock)
+            val route = bluetoothRoute(clock).also { it.anyReadReturned = true }
             val original = FakeSink(id = 42, type = AudioDeviceInfo.TYPE_BLUETOOTH_SCO, name = "Galaxy Buds")
             val fresh = FakeSink(id = 99, type = AudioDeviceInfo.TYPE_BLUETOOTH_SCO, name = "Galaxy Buds")
             val access = FakeCommunicationAccess(listOf(fresh)) { throw IllegalArgumentException("HAL rejected") }
@@ -596,14 +627,168 @@ class TakeRouteTest {
                 stillWaiting = { route.gate.state == LiveGate.State.WAITING },
                 onWaitingTick = {},
                 onRefused = {},
-                performReset = { route.resetWith(original.candidate(), access) },
+                performReset = { done ->
+                    route.resetWith(
+                        original = original.candidate(),
+                        access = access,
+                        locked = { it() },
+                        stillWaiting = { route.gate.state == LiveGate.State.WAITING },
+                        onComplete = done,
+                    )
+                },
             )
             clock.advanceTo(LiveGate.DEADLINE_MS)
+            assertEquals(listOf("clear"), access.events)
+            clock.advanceTo(LiveGate.DEADLINE_MS + TakeRoute.RESET_SETTLE_MS)
             assertEquals(listOf("clear", "select(99)"), access.events)
             assertEquals(false, route.earbudFacts()?.resetDone)
             // Second deadline still fires at 2 * DEADLINE_MS and forces cleanly.
             clock.advanceTo(2 * LiveGate.DEADLINE_MS)
             assertEquals(LiveGate.State.FORCED, route.gate.state)
+        }
+    }
+
+    /**
+     * W2-04 P0-05 Product Outcome: route reset splits `clear()` and `select()` by 150 ms so the audio
+     * broker settles before re-selecting, then refreshes `AudioRecord.setPreferredDevice(freshInput)` on
+     * the re-enumerated input handle and clears `preferredRefused`. Also proves `stopWatching()` during
+     * the 150 ms settle cancels the delayed `select()`.
+     */
+    @Test
+    fun routeResetSplitsClearAndSelectBy150msAndRefreshesAudioRecordPreferredInput() {
+        run {
+            val clock = VirtualClockScheduler()
+            val route = bluetoothRoute(clock).also { it.preferredRefused = true }
+            val staleSink = FakeSink(id = 101, type = AudioDeviceInfo.TYPE_BLUETOOTH_SCO, name = "Galaxy Buds", isSink = true)
+            val freshSink = FakeSink(id = 202, type = AudioDeviceInfo.TYPE_BLUETOOTH_SCO, name = "Galaxy Buds", isSink = true)
+            val unrelatedInput = FakeSink(id = 301, type = AudioDeviceInfo.TYPE_BUILTIN_MIC, name = "Phone", isSink = false)
+            val freshInput = FakeSink(id = 303, type = AudioDeviceInfo.TYPE_BLUETOOTH_SCO, name = "Galaxy Buds", isSink = false)
+            val access = FakeCommunicationAccess(
+                offered = listOf(freshSink),
+                inputs = listOf(unrelatedInput, freshInput),
+                onSetPreferredInput = { it === freshInput },
+                onSelect = { it === freshSink },
+            )
+
+            route.armDeadline(
+                locked = { it() },
+                stillWaiting = { route.gate.state == LiveGate.State.WAITING },
+                onWaitingTick = {},
+                onRefused = {},
+                performReset = { done ->
+                    route.resetWith(
+                        original = staleSink.candidate(),
+                        access = access,
+                        locked = { it() },
+                        stillWaiting = { route.gate.state == LiveGate.State.WAITING },
+                        onComplete = done,
+                    )
+                },
+            )
+
+            // At 3,500 ms: clear ran immediately; select and setPreferredInput must NOT have run yet.
+            clock.advanceTo(LiveGate.DEADLINE_MS)
+            assertEquals(listOf("clear"), access.events)
+            assertEquals(null, access.selected)
+            assertEquals(null, access.preferredInput)
+
+            // Still before 150 ms settle (3,649 ms): still waiting.
+            clock.advanceTo(LiveGate.DEADLINE_MS + TakeRoute.RESET_SETTLE_MS - 1L)
+            assertEquals(listOf("clear"), access.events)
+
+            // At 3,650 ms (150 ms after clear): select(202) then setPreferredInput(303) run in order.
+            clock.advanceTo(LiveGate.DEADLINE_MS + TakeRoute.RESET_SETTLE_MS)
+            assertEquals(listOf("clear", "select(202)", "preferred(303)"), access.events)
+            assertSame(freshSink, access.selected)
+            assertSame(freshInput, access.preferredInput)
+            assertFalse("successful preferred refresh clears preferredRefused", route.preferredRefused)
+            assertEquals(true, route.earbudFacts()?.resetDone)
+        }
+
+        // Cancelling during the 150 ms settle removes the pending select cleanly.
+        run {
+            val clock = VirtualClockScheduler()
+            val route = bluetoothRoute(clock)
+            val sink = FakeSink(id = 202, type = AudioDeviceInfo.TYPE_BLUETOOTH_SCO, name = "Galaxy Buds", isSink = true)
+            val access = FakeCommunicationAccess(offered = listOf(sink)) { true }
+            assertTrue(route.resetWith(sink.candidate(), access))
+            assertEquals(listOf("clear"), access.events)
+            route.stopWatching()
+            clock.advanceTo(TakeRoute.RESET_SETTLE_MS + 100L)
+            assertEquals("stopWatching cancelled delayed select during settle", listOf("clear"), access.events)
+        }
+    }
+
+    /**
+     * W2-04 P0-05 Product Outcome: LE Audio (`TYPE_BLE_HEADSET`) refusal falls back to a same-name classic
+     * SCO source/sink pair (never mismatched names), and the second deadline refuses instead of forcing
+     * whenever `anyReadReturned` is false or `preferredRefused` is true.
+     */
+    @Test
+    fun bleHeadsetRefusalFallsBackToSameNameClassicScoAndNoReadRefusesForce() {
+        // (a) LE Audio -> same-name classic SCO fallback matching.
+        val bleSource = InputDeviceCandidate(10, AudioDeviceInfo.TYPE_BLE_HEADSET, "Galaxy Buds3 Pro", isSource = true, isSink = false)
+        val scoSource = InputDeviceCandidate(11, AudioDeviceInfo.TYPE_BLUETOOTH_SCO, "Galaxy Buds3 Pro", isSource = true, isSink = false)
+        val otherScoSource = InputDeviceCandidate(12, AudioDeviceInfo.TYPE_BLUETOOTH_SCO, "Other Buds", isSource = true, isSink = false)
+        val scoSink = InputDeviceCandidate(21, AudioDeviceInfo.TYPE_BLUETOOTH_SCO, "Galaxy Buds3 Pro", isSource = false, isSink = true)
+        val otherScoSink = InputDeviceCandidate(22, AudioDeviceInfo.TYPE_BLUETOOTH_SCO, "Other Buds", isSource = false, isSink = true)
+        val matched = InputDeviceResolver.bluetoothScoFallbackFor(
+            target = bleSource,
+            sources = listOf(bleSource, otherScoSource, scoSource),
+            sinks = listOf(otherScoSink, scoSink),
+        )
+        assertEquals(scoSource to scoSink, matched)
+        assertEquals(
+            "mismatched names must not fall back",
+            null,
+            InputDeviceResolver.bluetoothScoFallbackFor(bleSource, listOf(bleSource, otherScoSource), listOf(otherScoSink)),
+        )
+        assertEquals(
+            "missing SCO sink must not fall back",
+            null,
+            InputDeviceResolver.bluetoothScoFallbackFor(bleSource, listOf(bleSource, scoSource), listOf(otherScoSink)),
+        )
+        assertEquals(
+            "non-BLE target does not invoke LE->SCO fallback",
+            null,
+            InputDeviceResolver.bluetoothScoFallbackFor(scoSource, listOf(scoSource), listOf(scoSink)),
+        )
+
+        // (b) Second deadline with anyReadReturned = false refuses instead of forcing a dead route.
+        run {
+            val clock = VirtualClockScheduler()
+            val route = bluetoothRoute(clock).also { it.anyReadReturned = false }
+            var refused = false
+            route.armDeadline(
+                locked = { it() },
+                stillWaiting = { !refused && route.gate.state == LiveGate.State.WAITING },
+                onWaitingTick = {},
+                onRefused = { refused = true },
+                performReset = { done -> done(true) },
+            )
+            clock.advanceTo(2 * LiveGate.DEADLINE_MS)
+            assertTrue("zero reads returned must refuse rather than FORCE", refused)
+            assertEquals(LiveGate.State.WAITING, route.gate.state)
+        }
+
+        // (c) Second deadline with preferredRefused = true refuses even if reads arrived.
+        run {
+            val clock = VirtualClockScheduler()
+            val route = bluetoothRoute(clock).also {
+                it.anyReadReturned = true
+                it.preferredRefused = true
+            }
+            var refused = false
+            route.armDeadline(
+                locked = { it() },
+                stillWaiting = { !refused && route.gate.state == LiveGate.State.WAITING },
+                onWaitingTick = {},
+                onRefused = { refused = true },
+                performReset = { done -> done(true) },
+            )
+            clock.advanceTo(2 * LiveGate.DEADLINE_MS)
+            assertTrue("refused preferred device must refuse rather than FORCE", refused)
+            assertEquals(LiveGate.State.WAITING, route.gate.state)
         }
     }
 }

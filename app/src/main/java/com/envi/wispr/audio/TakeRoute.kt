@@ -47,6 +47,9 @@ internal interface CommunicationDeviceAccess<T> {
     fun describe(device: T): InputDeviceCandidate
     fun clear()
     fun select(device: T): Boolean
+    /** Fresh input sources (`GET_DEVICES_INPUTS`) so `AudioRecord.setPreferredDevice` updates on port re-enumeration (`P0-05`). */
+    fun offeredInputs(): List<T> = emptyList()
+    fun setPreferredInput(device: T): Boolean = true
 }
 
 /**
@@ -78,6 +81,9 @@ internal class TakeRoute(
          * 3.0 s `TAKE_SILENT_BOUND_MS` before the 3.5 s `LiveGate.DEADLINE_MS` reset can run.
          */
         internal const val WAITING_TICK_MS = 1_000L
+
+        /** Settle gap between `clearCommunicationDevice()` and `setCommunicationDevice()` on reset (`P0-05`). */
+        internal const val RESET_SETTLE_MS = 150L
 
         /**
          * The platform route request, built BEFORE the session so every failure path can release it. Its
@@ -114,26 +120,33 @@ internal class TakeRoute(
             val infos = audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS).toList()
             val candidates = infos.map(InputDeviceCandidate::from)
             val resolution = InputDeviceResolver.resolve(pick, candidates)
-            val target = resolution.target ?: run { handedOver?.route?.release(); return null }
+            var target = resolution.target ?: run { handedOver?.route?.release(); return null }
             var reason = resolution.reason
             var sinkInfo: AudioDeviceInfo? = null
             var request: EarbudRequest? = null
 
             if (InputDeviceResolver.needsBluetoothRoute(target)) {
-                val opened = runCatching {
-                    val available = audioManager.availableCommunicationDevices
-                    val sink = InputDeviceResolver.communicationSinkFor(target, available.map(InputDeviceCandidate::from))
+                var available: List<AudioDeviceInfo> = emptyList()
+                var availableCandidates: List<InputDeviceCandidate> = emptyList()
+                fun openBluetoothLink(candidate: InputDeviceCandidate): Boolean = runCatching {
+                    if (available.isEmpty()) {
+                        available = audioManager.availableCommunicationDevices
+                        availableCandidates = available.map(InputDeviceCandidate::from)
+                    }
+                    val sink = InputDeviceResolver.communicationSinkFor(candidate, availableCandidates)
                         ?: run { request = EarbudRequest.NO_SINK; return@runCatching false }
-                    sinkInfo = available.first { it.id == sink.id }
-                    val held = handedOver != null && handedOver.sinkType == sink.type && handedOver.sinkName == sink.name
+                    val matchedSink = available.first { it.id == sink.id }
+                    sinkInfo = matchedSink
+                    val held = handedOver != null && !handedOver.route.isReleased &&
+                        handedOver.sinkType == sink.type && handedOver.sinkName == sink.name
                     if (held) {
                         hold.adoptCommunicationFrom(handedOver!!.route)
-                        log.log("route adopt=${target.label} from the warm hold")
+                        log.log("route adopt=${candidate.label} from the warm hold")
                         request = EarbudRequest.ADOPTED
                         true
                     } else {
                         handedOver?.route?.release()
-                        audioManager.setCommunicationDevice(sinkInfo!!).also {
+                        audioManager.setCommunicationDevice(matchedSink).also {
                             if (it) hold.markCommunicationSet()
                             request = if (it) EarbudRequest.ACCEPTED else EarbudRequest.DECLINED
                         }
@@ -142,6 +155,23 @@ internal class TakeRoute(
                     log.warn("setCommunicationDevice threw: ${e.javaClass.simpleName}")
                     request = EarbudRequest.THREW
                     false
+                }
+
+                var opened = openBluetoothLink(target)
+                if (!opened && target.type == AudioDeviceInfo.TYPE_BLE_HEADSET && available.isNotEmpty()) {
+                    val fallback = InputDeviceResolver.bluetoothScoFallbackFor(target, candidates, availableCandidates)
+                    if (fallback != null && infos.any { it.id == fallback.first.id }) {
+                        val leSink = sinkInfo
+                        val leRequest = request
+                        if (openBluetoothLink(fallback.first)) {
+                            target = fallback.first
+                            opened = true
+                            log.log("route fallback LE->SCO for ${target.label}")
+                        } else {
+                            sinkInfo = leSink
+                            request = leRequest
+                        }
+                    }
                 }
                 if (!opened) {
                     log.warn("Bluetooth link refused for ${target.label}; staying on the earbuds")
@@ -189,8 +219,20 @@ internal class TakeRoute(
     @Volatile var sinkGone: Boolean = false
     @Volatile private var sinkWatch: AudioDeviceCallback? = null
 
+    /** Set when `AudioRecord.setPreferredDevice` refused at start; cleared if reset re-applies it cleanly. */
+    @Volatile var preferredRefused: Boolean = false
+        internal set
+
+    /** Set on the capture thread as soon as any `AudioRecord.read` returns > 0 bytes. */
+    @Volatile var anyReadReturned: Boolean = false
+
+    @Volatile private var preferredInputSetter: ((AudioDeviceInfo) -> Boolean)? = null
+
     /** The route thread's deadline message for this take, removed at every end. */
     @Volatile private var deadline: Runnable? = null
+
+    /** Pending second half of split `resetWith` (`clear -> RESET_SETTLE_MS -> select`), removed at stopWatching/close. */
+    @Volatile private var resetPendingRunnable: Runnable? = null
 
     /** The route thread's waiting heartbeat while the Bluetooth gate is WAITING, removed on live/force/stop. */
     @Volatile private var waitingTick: Runnable? = null
@@ -208,9 +250,11 @@ internal class TakeRoute(
      * Android routes, reported truthfully by `routedDevice`, never by the target.
      */
     fun applyPreferred(record: AudioRecord) {
+        preferredInputSetter = { device -> runCatching { record.setPreferredDevice(device) }.getOrDefault(false) }
         if (!resolved.needsBluetooth && resolved.reason != InputRouteReason.PICKED) return
         val accepted = runCatching { record.setPreferredDevice(resolved.info) }.getOrDefault(false)
         if (!accepted) {
+            preferredRefused = true
             log.warn("setPreferredDevice refused for ${resolved.target.label}")
             effective.markReason(InputRouteReason.PREFERRED_REFUSED)
             // The link is given back; listener ownership stays with the take so its route changes are recorded.
@@ -295,6 +339,8 @@ internal class TakeRoute(
     private val announceLive = Runnable {
         deadline?.let { scheduler.removeCallbacks(it) }
         deadline = null
+        resetPendingRunnable?.let { runCatching { scheduler.removeCallbacks(it) } }
+        resetPendingRunnable = null
         stopWaitingTick()
         log.log("route live=${effective.label()} after ${liveAtMs - startedAtMs} ms " +
                 "resets=${gate.resetsUsed} state=${gate.state}",
@@ -410,7 +456,7 @@ internal class TakeRoute(
         stillWaiting = stillWaiting,
         onWaitingTick = onWaitingTick,
         onRefused = onRefused,
-        performReset = { reset(audioManager) },
+        performReset = { done -> reset(audioManager, locked, stillWaiting, done) },
     )
 
     internal fun armDeadline(
@@ -418,7 +464,7 @@ internal class TakeRoute(
         stillWaiting: () -> Boolean,
         onWaitingTick: () -> Unit,
         onRefused: () -> Unit,
-        performReset: () -> Boolean,
+        performReset: ((Boolean) -> Unit) -> Unit,
     ) {
         val tick = object : Runnable {
             override fun run() {
@@ -446,19 +492,21 @@ internal class TakeRoute(
                             return@locked
                         }
                         LiveGate.DeadlineAction.RESET -> {
-                            val reset = performReset()
-                            resetDone = reset
-                            log.warn("route reset=${effective.label()} performed=$reset after ${LiveGate.DEADLINE_MS} ms")
+                            performReset { reset ->
+                                resetDone = reset
+                                log.warn("route reset=${effective.label()} performed=$reset after ${LiveGate.DEADLINE_MS} ms")
+                            }
                             deadline = this
                             scheduler.postDelayed(this, LiveGate.DEADLINE_MS)
                         }
                         LiveGate.DeadlineAction.FORCE -> {
                             deadline = null
                             stopWaitingTick()
-                            if (admissible()) {
-                                gate.force()
-                                liveAtMs = SystemClock.elapsedRealtime()
-                                log.warn("route forced=${effective.label()} after ${liveAtMs - startedAtMs} ms")
+                            if (admissible() && anyReadReturned && !preferredRefused) {
+                                if (gate.force()) {
+                                    liveAtMs = SystemClock.elapsedRealtime()
+                                    log.warn("route forced=${effective.label()} after ${liveAtMs - startedAtMs} ms")
+                                }
                             } else {
                                 log.warn("route refused=${effective.label()}: earbuds connected, phone would record; failing the take")
                                 onRefused()
@@ -474,13 +522,12 @@ internal class TakeRoute(
         scheduler.post(tick)
     }
 
-    /**
-     * Route thread, under the session lock. Clear and re-select the live offered sink matching [original]
-     * (preferring an exact `(isSink, id, type, name)` match, else [InputDeviceResolver.communicationSinkFor]
-     * so Samsung port-ID re-enumeration re-selects the current handle rather than a stale snapshot).
-     */
-    internal fun <T> resetWith(original: InputDeviceCandidate, access: CommunicationDeviceAccess<T>): Boolean {
-        val current = runCatching {
+    private fun warnResetThrew(e: Throwable) {
+        log.warn("communication device reset threw: ${e.javaClass.simpleName}")
+    }
+
+    private fun <T> resolveLiveSink(original: InputDeviceCandidate, access: CommunicationDeviceAccess<T>): T? =
+        runCatching {
             val offered = access.offeredSinks()
             val candidates = offered.map(access::describe)
             val exactIndex = candidates.indexOfFirst {
@@ -493,38 +540,120 @@ internal class TakeRoute(
                 if (fallback != null) candidates.indexOfFirst { it === fallback } else -1
             }
             offered.getOrNull(matchedIndex)
-        }.getOrNull() ?: return false
-        return runCatching {
-            access.clear()
-            access.select(current).also { if (it) hold.markCommunicationSet() }
-        }.getOrElse { e ->
-            log.warn("communication device reset threw: ${e.javaClass.simpleName}")
-            false
+        }.getOrNull()
+
+    private fun <T> refreshPreferredInput(access: CommunicationDeviceAccess<T>) {
+        val inputs = runCatching { access.offeredInputs() }.getOrDefault(emptyList())
+        if (inputs.isEmpty()) return
+        val candidates = inputs.map(access::describe)
+        val wanted = resolved.target
+        val exactIndex = candidates.indexOfFirst {
+            it.isSource && it.id == wanted.id && it.type == wanted.type && it.name == wanted.name
         }
+        val matchedIndex = if (exactIndex >= 0) {
+            exactIndex
+        } else {
+            candidates.indexOfFirst {
+                it.isSource && it.type == wanted.type && it.name == wanted.name
+            }
+        }
+        val freshInput = inputs.getOrNull(matchedIndex) ?: return
+        val applied = runCatching { access.setPreferredInput(freshInput) }.getOrDefault(false)
+        preferredRefused = !applied
+    }
+
+    /**
+     * Route thread, under the session lock. Split communication-device reset: clear now, then after
+     * [RESET_SETTLE_MS] re-query and select the live offered sink matching [original] (preferring an exact
+     * `(isSink, id, type, name)` match, else [InputDeviceResolver.communicationSinkFor] so Samsung port-ID
+     * re-enumeration re-selects the current handle rather than a stale snapshot) and refresh
+     * `AudioRecord.setPreferredDevice` on the fresh input handle.
+     */
+    internal fun <T> resetWith(
+        original: InputDeviceCandidate,
+        access: CommunicationDeviceAccess<T>,
+        locked: (() -> Unit) -> Unit = { it() },
+        stillWaiting: () -> Boolean = { !closed.get() && gate.state == LiveGate.State.WAITING },
+        onComplete: (Boolean) -> Unit = {},
+    ): Boolean {
+        if (resolveLiveSink(original, access) == null) {
+            onComplete(false)
+            return false
+        }
+        val cleared = runCatching { access.clear() }.onFailure(::warnResetThrew).isSuccess
+        if (!cleared) {
+            onComplete(false)
+            return false
+        }
+        resetPendingRunnable?.let { runCatching { scheduler.removeCallbacks(it) } }
+        val pending = object : Runnable {
+            override fun run() {
+                locked {
+                    if (resetPendingRunnable !== this) return@locked
+                    resetPendingRunnable = null
+                    if (closed.get() || !stillWaiting()) {
+                        onComplete(false)
+                        return@locked
+                    }
+                    val current = resolveLiveSink(original, access) ?: run {
+                        onComplete(false)
+                        return@locked
+                    }
+                    val selected = runCatching {
+                        access.select(current).also { if (it) hold.markCommunicationSet() }
+                    }.getOrElse { e ->
+                        warnResetThrew(e)
+                        false
+                    }
+                    if (selected) {
+                        refreshPreferredInput(access)
+                    }
+                    onComplete(selected)
+                }
+            }
+        }
+        resetPendingRunnable = pending
+        scheduler.postDelayed(pending, RESET_SETTLE_MS)
+        return true
     }
 
     /** Route thread, under the session lock. Clear and re-select the sink, only while it is still offered. */
-    private fun reset(audioManager: AudioManager): Boolean {
-        val original = sink ?: return false
-        val originalCandidate = runCatching { InputDeviceCandidate.from(original) }.getOrNull() ?: return false
-        return resetWith(
+    private fun reset(
+        audioManager: AudioManager,
+        locked: (() -> Unit) -> Unit,
+        stillWaiting: () -> Boolean,
+        onComplete: (Boolean) -> Unit,
+    ) {
+        val original = sink ?: run { onComplete(false); return }
+        val originalCandidate = runCatching { InputDeviceCandidate.from(original) }.getOrNull() ?: run { onComplete(false); return }
+        resetWith(
             original = originalCandidate,
             access = object : CommunicationDeviceAccess<AudioDeviceInfo> {
                 override fun offeredSinks(): List<AudioDeviceInfo> = audioManager.availableCommunicationDevices
                 override fun describe(device: AudioDeviceInfo): InputDeviceCandidate = InputDeviceCandidate.from(device)
                 override fun clear() { audioManager.clearCommunicationDevice() }
                 override fun select(device: AudioDeviceInfo): Boolean = audioManager.setCommunicationDevice(device)
+                override fun offeredInputs(): List<AudioDeviceInfo> =
+                    audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS).toList()
+                override fun setPreferredInput(device: AudioDeviceInfo): Boolean =
+                    preferredInputSetter?.invoke(device) ?: true
             },
+            locked = locked,
+            stillWaiting = stillWaiting,
+            onComplete = onComplete,
         )
     }
 
     /**
-     * The deadline, waiting heartbeat and sink watch go, under the session lock, first thing at release:
-     * a late deadline, heartbeat or removal callback then finds nothing to do. Idempotent; [close] runs it again.
+     * The deadline, pending reset settle, waiting heartbeat and sink watch go, under the session lock, first
+     * thing at release: a late deadline, reset select, heartbeat or removal callback then finds nothing to do.
+     * Idempotent; [close] runs it again.
      */
     fun stopWatching() {
         deadline?.let { runCatching { scheduler.removeCallbacks(it) } }
         deadline = null
+        resetPendingRunnable?.let { runCatching { scheduler.removeCallbacks(it) } }
+        resetPendingRunnable = null
         stopWaitingTick()
         sinkWatch?.let { runCatching { unregisterDeviceCallback(it) } }
         sinkWatch = null

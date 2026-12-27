@@ -1,5 +1,6 @@
 package com.envi.wispr.audio
 
+import android.media.AudioDeviceInfo
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -30,6 +31,7 @@ internal class WarmHold(
      * failure after it started is reported once through [play]'s `onFailed` (#241).
      */
     interface SilentTrack {
+        fun setPreferredDevice(sink: AudioDeviceInfo) {}
         fun play(onFailed: () -> Unit)
         fun stop()
         /** Its writer thread has left its loop, or never started (#257). */
@@ -81,5 +83,6 @@ internal class WarmHold(
         const val END_NEW_TAKE = "new-take"
         const val END_DESTROYED = "destroyed"
         const val END_TRACK_FAILED = "track-failed"
+        const val END_MODE_CHANGED = "mode-changed"
     }
 }

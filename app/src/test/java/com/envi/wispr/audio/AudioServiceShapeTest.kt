@@ -88,6 +88,8 @@ class AudioServiceShapeTest {
             "endCaptureProcess",
             // #220: the two operations both interfaces share; the binders themselves left with #361.
             "startTake", "finishTakeHold",
+            // W2-04 P0-1: mid-take call / silenced interruption handler and watcher cleanup.
+            "onCallOrSilencedInterruption", "stopCallWatchersLocked",
         )
         val actualFunctions = Regex("^ {4}(?:(?:private|internal|public|protected|inline|suspend|operator|tailrec|infix)\\s+)*fun\\s+(\\w+)\\s*\\(", RegexOption.MULTILINE)
             .findAll(service).map { it.groupValues[1] }.toSet()
@@ -104,11 +106,19 @@ class AudioServiceShapeTest {
             "processEnd",
             // #220: the slots and which binding set each.
             "listenerSlots", "recoveryAttachment",
+            // W2-04 CR-P0-2: recovery writer awaiting bounded flush after finishOnCaptureClosed.
+            "pendingRecoveryFlush",
         )
         val actualFields = Regex("^ {4}(?:@\\w+(?:\\([^)]*\\))?\\s+)*(?:(?:private|internal|public|protected|lateinit|const)\\s+)*(?:val|var)\\s+(\\w+)\\b", RegexOption.MULTILINE)
             .findAll(service).map { it.groupValues[1] }.toSet()
         assertEquals("the service holds only its own fields", expectedFields, actualFields)
-        val expectedSessionFields = setOf("record", "file", "output", "readBuffer", "token", "detector", "picture", "route", "keepEarbudsReady", "takeId", "log", "liveVisible", "bytesWritten", "endingClaim", "stopRequested", "grace", "recovery")
+        val expectedSessionFields = setOf(
+            "record", "file", "output", "readBuffer", "token", "detector", "picture", "route",
+            "keepEarbudsReady", "takeId", "log", "liveVisible", "bytesWritten", "endingClaim",
+            "stopRequested", "grace", "recovery",
+            // W2-04: capture-thread PCM aligner, tracked grace fallback, and call/silenced watchers.
+            "pcmAligner", "graceFallbackRunnable", "silencedDebounce", "recordingCallback", "modeListener",
+        )
         val actualSessionFields = Regex("^ {8}(?:@\\w+\\s+)*(?:(?:private|internal)\\s+)?(?:val|var)\\s+(\\w+)\\b", RegexOption.MULTILINE)
             .findAll(service.substringAfter("private class CaptureSession(").substringBefore("\n    }\n")).map { it.groupValues[1] }.toSet()
         assertEquals("the session carries the recorder, the file, the token and three owners, nothing of the owners' insides", expectedSessionFields, actualSessionFields)
@@ -132,12 +142,13 @@ class AudioServiceShapeTest {
         assertTrue("the session carries the file's own token", start.contains("token = token,"))
         assertTrue("the exact-file stale check stays", start.contains("if (file.exists() && !file.delete())"))
         assertTrue(
-            "only a production take sweeps",
-            start.contains("if (CaptureFiles.isProductionTake(takeId)) sweepEarlierTakeFiles(keep = file.name)"),
+            "only a production take sweeps, off sessionLock with epoch fence",
+            start.contains("routeHandler.post { sweepEarlierTakeFiles(keep = file.name, expectedEpoch = sweepEpoch) }"),
         )
         assertFalse("no capture filename literal", Regex("\"[^\"\\n]*\\.pcm\"").containsMatchIn(service))
-        val sweep = member(service, "private fun sweepEarlierTakeFiles(keep: String)")
+        val sweep = service.substringAfter("internal fun sweepProductionFiles(").substringBefore("\n        /**")
         assertTrue(sweep.contains("!CaptureFiles.isSweptAtTakeStart(entry.name)"))
+        assertTrue(sweep.contains("if (currentEpoch() != expectedEpoch) return 0 to 0"))
         assertEquals("the sweep is the only other delete of a capture file", 2, Regex("\\.delete\\(\\)").findAll(service).count())
     }
 
@@ -172,6 +183,7 @@ class AudioServiceShapeTest {
             "log: route change=\${} at \${} bytes",
             "log: route earbuds already gone at start; the phone may record",
             "log: route earbuds removed while \${}; the phone may record",
+            "log: route fallback LE->SCO for \${}",
             "log: route hold end=\${} device=\${}",
             "log: route hold start=\${} ms=\${}",
             "log: route live=\${} after \${} ms ",
@@ -187,6 +199,8 @@ class AudioServiceShapeTest {
             "thread: WarmHoldSilence",
             // #257: the process's one worker for the silence writers' bounded exit check.
             "thread: SilenceWriterWatch",
+            "warn: Audio mode listener not registered: \${}",
+            "warn: Audio recording callback not registered: \${}",
             "warn: AudioRecord stop failed: \${}",
             "warn: Auto-stop abandoned for this take",
             "warn: Auto-stop refused: pause \${} is out of range",
@@ -197,6 +211,7 @@ class AudioServiceShapeTest {
             "warn: Auto-stop unavailable: the detector gave up mid-take",
             // #115 review round 2: a failed recorder release keeps the process lease held.
             "warn: Recorder release failed; the process's recorder lease stays held",
+            "warn: Refusing capture start while audio mode=\${}",
             "warn: Auto-stop unavailable: the detector reported so",
             "warn: Auto-stop unavailable: the feeder failed, \${}",
             "warn: Bluetooth link refused for \${}; staying on the earbuds",
@@ -218,6 +233,7 @@ class AudioServiceShapeTest {
             "warn: hold could not keep the service: \${}",
             "warn: hold device callback not registered: \${}",
             "warn: hold listener not registered: \${}",
+            "warn: hold mode listener not registered: \${}",
             // #257: a failed report of an overdue silence writer.
             "warn: silence writer defect not reported: \${}",
             // #333: the release defect's own send.

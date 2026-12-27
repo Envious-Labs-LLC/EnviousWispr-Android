@@ -19,7 +19,7 @@ class CaptureEndingTest {
     fun anUnknownEndingIsAFailureNotATranscription() {
         // The value this build does not recognise is the one a future version, or a stale separately
         // installed client, can send. Guessing that it was fine transcribes audio of unknown provenance.
-        listOf(5, 6, 99, -1, Int.MAX_VALUE, Int.MIN_VALUE).forEach { unknown ->
+        listOf(6, 99, -1, Int.MAX_VALUE, Int.MIN_VALUE).forEach { unknown ->
             assertEquals("$unknown must not be treated as ordinary", CaptureEnding.Failure, CaptureEnding.fromAidl(unknown))
             assertFalse(CaptureEnding.fromAidl(unknown).transcribes)
         }
@@ -95,6 +95,16 @@ class CaptureEndingTest {
         assertEquals(CaptureEnding.MANUAL, AudioCaptureService.TERMINAL_REASON_MANUAL)
         assertEquals(CaptureEnding.ERROR, AudioCaptureService.TERMINAL_REASON_ERROR)
         assertEquals(CaptureEnding.SILENCE, AudioCaptureService.TERMINAL_REASON_SILENCE)
+        assertEquals(CaptureEnding.INTERRUPTED_CALL, AudioCaptureService.TERMINAL_REASON_INTERRUPTED_CALL)
+    }
+
+    @Test
+    fun callInterruptionMapsToTranscribingManualEnding() {
+        assertEquals(5, CaptureEnding.INTERRUPTED_CALL)
+        assertTrue(CaptureEnding.isCallInterrupted(CaptureEnding.INTERRUPTED_CALL))
+        assertFalse(CaptureEnding.isCallInterrupted(CaptureEnding.MANUAL))
+        assertEquals(CaptureEnding.Manual, CaptureEnding.fromAidl(CaptureEnding.INTERRUPTED_CALL))
+        assertTrue(CaptureEnding.fromAidl(CaptureEnding.INTERRUPTED_CALL).transcribes)
     }
 
     @Test

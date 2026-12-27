@@ -127,8 +127,13 @@ class SpokenEmojiAndSlashProseTest {
         assertFalse(SpokenSlash.sentenceBreak.containsMatchIn("at Acme Inc. and"))
         assertFalse(SpokenSlash.sentenceBreak.containsMatchIn("at Acme Corp. and"))
         assertTrue(SpokenSlash.sentenceBreak.containsMatchIn("sentence end. And"))
+        // SpokenSlash keeps lowercase "and" and command state across "Acme Inc."; DeterministicCleanup.formatText uppercases after ". ".
         assertEquals(
             "Use /help at Acme Inc. and /exit",
+            SpokenSlash.apply("Use slash help at Acme Inc. and slash exit", punctuation = false),
+        )
+        assertEquals(
+            "Use /help at Acme Inc. And /exit",
             DeterministicCleanup.apply("Use slash help at Acme Inc. and slash exit", defaultOpts).text,
         )
         assertEquals(
@@ -177,6 +182,10 @@ class SpokenEmojiAndSlashProseTest {
         )
         assertEquals(
             "the (at Acme Inc. today)",
+            SpokenSymbols.apply("the open paren at Acme Inc. today close paren", keepWordGap = true),
+        )
+        assertEquals(
+            "the (at Acme Inc. Today)",
             DeterministicCleanup.apply("the open paren at Acme Inc. today close paren", CleanupOptions(spokenPunctuation = true)).text,
         )
         assertEquals(

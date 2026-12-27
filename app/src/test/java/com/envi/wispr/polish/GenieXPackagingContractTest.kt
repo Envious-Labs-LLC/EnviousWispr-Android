@@ -682,7 +682,7 @@ class GenieXPackagingContractTest {
             "libhta_hexagon_runtime_snpe.so",
         )
 
-        /** Complete 51-file `jni/arm64-v8a/*.so` inventory measured from `geniex-android-0.4.0.aar`. */
+        /** Complete 51-file arm64-v8a `.so` inventory measured from `geniex-android-0.4.0.aar`. */
         val GENIEX_040_SO_NAMES = REQUIRED_GENIEX_040_SO_NAMES + EXCLUDED_GENIEX_040_SO_NAMES
 
         /** Non-GenieX required app/ORT/MNN/llama/MLKit `.so`s that no exclude glob may ever touch. */

@@ -23,10 +23,12 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.io.OutputStream
+import kotlin.coroutines.coroutineContext
 
 /**
  * Retains transient snippet import, review, selection, pending export snapshot, and in-flight
@@ -275,6 +277,7 @@ internal suspend fun writeSnippetExport(
     } catch (error: IllegalArgumentException) {
         failureMessage = error.message ?: "Couldn't read these snippets."
     } catch (_: Exception) {
+        coroutineContext.ensureActive()
         failureMessage = "Couldn't write the snippet file. Check the file and try again."
     } finally {
         if (!completed) {

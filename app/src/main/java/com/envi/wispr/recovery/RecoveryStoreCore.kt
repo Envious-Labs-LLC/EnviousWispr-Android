@@ -785,14 +785,17 @@ internal class RecoveryStoreCore(
     }
 
     private fun quarantineFor(reason: String): RecoveryStoreResult<Unit> {
-        val quarantined = runCatching {
-            withLedger {
-                backend.quarantineAllocation()
+        val result = withLedger {
+            backend.quarantineAllocation()
+        }
+        return when (result) {
+            is RecoveryStoreResult.Ready -> {
+                runCatching { onQuarantined(reason) }
+                RecoveryStoreResult.Unavailable(RecoveryStoreFailure.OWNERSHIP_UNCERTAIN)
             }
-        }.getOrNull()
-        runCatching { onQuarantined(reason) }
-        return if (quarantined is RecoveryStoreResult.Unavailable) quarantined
-        else RecoveryStoreResult.Unavailable(RecoveryStoreFailure.OWNERSHIP_UNCERTAIN)
+            RecoveryStoreResult.Busy -> RecoveryStoreResult.Busy
+            is RecoveryStoreResult.Unavailable -> result
+        }
     }
 
     private fun ensureInitialized() {

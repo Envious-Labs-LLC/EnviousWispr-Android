@@ -204,12 +204,19 @@ internal class AudioHistoryRecovery(
                         )
                         client = transport
                         next = transport
-                        transport.admit { wanted() }
+                        val allowed = transport.admit { wanted() }
+                        // Enter the foreground-stop-safe state atomically on Main BEFORE reserveAttemptOnWorker()
+                        // begins, so onStop()/rotation can never race the one-shot reservation commit and lose the backup.
+                        if (allowed) inFlightAttempt = true
+                        allowed
                     }
                 }
-                if (!admitted || !live.get()) return
-                val authorization = value(lease.reserveAttemptOnWorker()) ?: return
-                inFlightAttempt = true
+                if (!admitted || preempted.get()) return
+                val authorization = value(lease.reserveAttemptOnWorker()) ?: run {
+                    // Reservation did not commit; allow a subsequent foreground stop to stop cleanly.
+                    withContext(mainDispatcher) { inFlightAttempt = false }
+                    return
+                }
                 disposition = RecoveryDisposition.NO_REPLAY // Spent failure/preemption/empty closes quietly.
                 val bound = withContext(mainDispatcher) {
                     if (preempted.get()) false else checkNotNull(next).bind(authorization)
@@ -255,8 +262,7 @@ internal class AudioHistoryRecovery(
                 }
             } finally {
                 withContext(NonCancellable) {
-                    inFlightAttempt = false
-                    withContext(mainDispatcher) { client?.close(); client = null; claimed = false }
+                    withContext(mainDispatcher) { inFlightAttempt = false; client?.close(); client = null; claimed = false }
                     withContext(Dispatchers.IO) {
                         val terminal = disposition?.let { store.markTerminalOnWorker(ref, it) is RecoveryStoreResult.Ready } == true
                         val released = lease.closeOnWorker() == RecoveryClaimRelease.RELEASED

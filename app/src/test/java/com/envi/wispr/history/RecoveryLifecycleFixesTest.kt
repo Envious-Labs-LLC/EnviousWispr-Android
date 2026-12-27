@@ -289,9 +289,11 @@ class RecoveryLifecycleFixesTest {
     @Test fun foregroundStopAfterReserveAttemptLetsInFlightReplayFinishAndSavesRecoveredWords() = runBlocking {
         val storeId = UUID.randomUUID()
         val (refSealed, _) = seedRecord(storeId, slot = 0, generation = 1L, phase = RecoveryRecordPhase.SEALED)
+        val admittedLatch = CountDownLatch(1)
         val boundLatch = CountDownLatch(1)
         val resultGate = CompletableDeferred<RecoveryResult?>()
         var toastCount = 0
+        var leaseToClose: AutoCloseable? = null
         val audio = newRecovery(
             showRecoveredToast = { toastCount++ },
             transportFactory = { _, result, drained ->
@@ -299,17 +301,20 @@ class RecoveryLifecycleFixesTest {
                 object : RecoverySpeechTransport {
                     override fun admit(wanted: () -> Boolean): Boolean {
                         val ok = gate.admitTake { gate.idle && wanted() } == ModelSwapGate.Admission.ADMITTED
-                        if (ok) hasPermit = true else drained()
+                        if (ok) {
+                            hasPermit = true
+                            admittedLatch.countDown()
+                        } else {
+                            drained()
+                        }
                         return ok
                     }
                     override fun bind(replay: RecoveryReplayRef): Boolean {
                         boundLatch.countDown()
-                        val scopeJob = appScope
                         resultGate.invokeOnCompletion {
                             result(resultGate.getCompleted())
                             drained()
                         }
-                        check(scopeJob.coroutineContext[Job]!!.isActive)
                         return true
                     }
                     override fun close() {
@@ -319,12 +324,13 @@ class RecoveryLifecycleFixesTest {
                 }
             },
         )
-        val lease = withContext(mainDispatcher) { audio.foregroundStarted { true } }
-        assertTrue("expected attempt to bind", boundLatch.await(5, TimeUnit.SECONDS))
-        assertEquals(RecoveryRecordPhase.ATTEMPT_RESERVED, backend.readLedger().slots[0]?.phase)
+        val lease = withContext(mainDispatcher) { audio.foregroundStarted { true }.also { leaseToClose = it } }
+        assertTrue("expected transport admit before foreground stop", admittedLatch.await(5, TimeUnit.SECONDS))
 
-        // Simulate SettingsActivity.onStop() / rotation after reserveAttemptOnWorker() succeeded.
-        withContext(mainDispatcher) { lease.close() }
+        // Simulate SettingsActivity.onStop() / rotation immediately after admit (racing reserveAttemptOnWorker()).
+        withContext(mainDispatcher) { leaseToClose?.close() }
+        assertTrue("in-flight attempt must survive foreground stop and bind after reservation", boundLatch.await(5, TimeUnit.SECONDS))
+        assertEquals(RecoveryRecordPhase.ATTEMPT_RESERVED, backend.readLedger().slots[0]?.phase)
         resultGate.complete(
             RecoveryResult(
                 replay = RecoveryReplayRef(refSealed, backend.readLedger().slots[0]!!.attempt!!),
@@ -337,6 +343,7 @@ class RecoveryLifecycleFixesTest {
         )
         drainScopeJobs()
         awaitHistoryQueueIdle()
+        withContext(mainDispatcher) { lease.close() }
 
         val savedRow = dao.findByTakeId(refSealed.identity.takeId.toString())
         assertNotNull("in-flight reserved replay must finish saving after onStop()", savedRow)

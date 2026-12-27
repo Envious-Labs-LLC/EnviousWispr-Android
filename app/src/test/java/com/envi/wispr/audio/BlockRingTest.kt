@@ -148,6 +148,49 @@ class BlockRingTest {
         assertTrue("outcome must report failed", outcome.failed)
         assertEquals(1, closeCount)
         assertTrue("writer ring must be scrubbed on producer-closed exit", writer.allRingSlotsZeroed())
+
+        // Healthy writer reports failed=false even though post-exit abandoned is true.
+        val healthyHandle = object : com.envi.wispr.recovery.RecoveryAudioWriterHandle {
+            override var firstSample: Long? = null
+            override var sampleCount: Int = 0
+            override fun appendOnWorker(startSample: Long, pcm: ByteArray) {
+                if (firstSample == null) firstSample = startSample
+                sampleCount += pcm.size / 2
+            }
+            override fun completeOnWorker(endSample: Long): Boolean = true
+            override fun closeOnWorker(): com.envi.wispr.recovery.RecoveryClaimRelease =
+                com.envi.wispr.recovery.RecoveryClaimRelease.RELEASED
+        }
+        val healthyWriter = com.envi.wispr.recovery.RecoveryAudioWriter.startOnWorker(
+            com.envi.wispr.recovery.RecoveryAudioStore.AudioWriterLease(healthyHandle),
+        )!!
+        healthyWriter.offer(chunk, chunk.size, 0L)
+        healthyWriter.finishOnCaptureClosed(chunk.size.toLong(), complete = true)
+        val healthyOutcome = healthyWriter.completion.get(5, TimeUnit.SECONDS)
+        assertFalse("healthy writer outcome must report failed=false", healthyOutcome.failed)
+        assertTrue("healthy writer outcome must report completedCapture=true", healthyOutcome.completedCapture)
+        assertTrue("healthy writer ring must be scrubbed", healthyWriter.allRingSlotsZeroed())
+
+        // Error exit BEFORE finishOnCaptureClosed still scrubs unread PCM once finishOnCaptureClosed arrives.
+        val earlyFailHandle = object : com.envi.wispr.recovery.RecoveryAudioWriterHandle {
+            override val firstSample: Long? = null
+            override val sampleCount: Int = 0
+            override fun appendOnWorker(startSample: Long, pcm: ByteArray) {
+                throw java.io.IOException("early disk full")
+            }
+            override fun completeOnWorker(endSample: Long): Boolean = false
+            override fun closeOnWorker(): com.envi.wispr.recovery.RecoveryClaimRelease =
+                com.envi.wispr.recovery.RecoveryClaimRelease.RELEASED
+        }
+        val earlyWriter = com.envi.wispr.recovery.RecoveryAudioWriter.startOnWorker(
+            com.envi.wispr.recovery.RecoveryAudioStore.AudioWriterLease(earlyFailHandle),
+        )!!
+        earlyWriter.offer(chunk, chunk.size, 0L)
+        earlyWriter.offer(chunk, chunk.size, chunk.size.toLong())
+        val earlyOutcome = earlyWriter.completion.get(5, TimeUnit.SECONDS)
+        assertTrue(earlyOutcome.failed)
+        earlyWriter.finishOnCaptureClosed((chunk.size * 2).toLong(), complete = false)
+        assertTrue("late finishOnCaptureClosed must scrub unread ring slots after early writer exit", earlyWriter.allRingSlotsZeroed())
     }
 
     @Test

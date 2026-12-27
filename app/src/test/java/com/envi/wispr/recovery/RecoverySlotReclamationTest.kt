@@ -243,15 +243,23 @@ class RecoverySlotReclamationTest {
         assertFalse(backend.isQuarantined())
         assertTrue(defects.isEmpty())
 
-        // (c) Oversized recovery alias quarantines and emits exactly one content-free defect.
+        // (c) Busy STORE during quarantine defers with Busy and emits zero defects;
+        // once STORE is free, oversized recovery alias quarantines and emits exactly one defect.
         val oversizeAlias = "enviouswispr.recovery." + "x".repeat(200)
         backend.putKey(oversizeAlias, backend.generateAesKey())
         val blockedStore = RecoveryStoreCore(backend, onQuarantined = { defects += it })
         val blockedRes = (blockedStore.reserveOnWorker(fixture()) as RecoveryStoreResult.Ready).value
         try {
+            backend.peerHeldLocks = setOf(RecoveryLockName.STORE)
+            assertSame(RecoveryStoreResult.Busy, blockedRes.prepareOnWorker())
+            assertFalse("quarantine marker must not exist when STORE was Busy", backend.isQuarantined())
+            assertTrue("defect must not emit when STORE was Busy", defects.isEmpty())
+
+            backend.peerHeldLocks = emptySet()
             val prep = blockedRes.prepareOnWorker() as RecoveryStoreResult.Unavailable
             assertEquals(RecoveryStoreFailure.OWNERSHIP_UNCERTAIN, prep.reason)
         } finally {
+            backend.peerHeldLocks = emptySet()
             assertEquals(RecoveryReservationClose.RELEASED, blockedRes.closeOnWorker())
         }
         assertTrue(backend.isQuarantined())

@@ -8,13 +8,13 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -32,10 +32,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.envi.wispr.models.ModelHealth
 import com.envi.wispr.models.ModelUiState
@@ -165,7 +169,7 @@ internal fun PolishScreen(
 
     ScreenContainer(subtitle = "Clean up and rewrite your dictation with AI.") {
         RungHeader("1 · WHERE POLISH RUNS")
-        Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+        ChoiceTileGroup(labels = listOf("Off", "This phone", "Cloud")) {
             RungOneButton(
                 label = "Off", selected = rungOne == RungOne.OFF, enabled = !saving,
                 onClick = { pendingCloudActivationName = null; cloudSetup = false; start(WriteKind.MODE) { onSetMode(PolishMode.OFF) } },
@@ -329,17 +333,23 @@ private fun CloudReactivationDialog(
 }
 
 @Composable
-internal fun RungHeader(text: String, error: Boolean = false) {
+internal fun RungHeader(text: String, error: Boolean = false, modifier: Modifier = Modifier) {
     Text(
         text,
         style = MaterialTheme.typography.labelSmall,
         color = if (error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+        modifier = modifier.semantics { heading() },
     )
 }
 
 @Composable
 internal fun ErrorLine(text: String) {
-    Text(text, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+    Text(
+        text,
+        color = MaterialTheme.colorScheme.error,
+        style = MaterialTheme.typography.bodySmall,
+        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+    )
 }
 
 @Composable
@@ -352,7 +362,7 @@ private fun QuietCard(text: String) {
     }
 }
 
-/** One of the three equal rung-1 buttons: a fixed height so a two-line label cannot make one taller. */
+/** One of the three rung-1 mode buttons, sized with at least 72 dp height so larger text scales cleanly. */
 @Composable
 private fun RungOneButton(
     label: String,
@@ -362,16 +372,31 @@ private fun RungOneButton(
     modifier: Modifier = Modifier,
     glyph: @Composable (Color) -> Unit,
 ) {
+    val stacked = LocalChoiceTilesStacked.current
     val fg = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
     Surface(
-        modifier = modifier.height(72.dp).selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick),
+        modifier = modifier
+            .heightIn(min = 72.dp)
+            .let { if (stacked) it else it.fillMaxHeight() }
+            .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick),
         shape = RoundedCornerShape(14.dp),
         color = if (selected) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surfaceVariant,
         border = brandCardBorder(selected = selected),
     ) {
-        Column(Modifier.padding(horizontal = 10.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            glyph(fg)
-            Text(label, style = MaterialTheme.typography.labelLarge, color = fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (stacked) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                glyph(fg)
+                Text(label, style = MaterialTheme.typography.labelLarge, color = fg)
+            }
+        } else {
+            Column(Modifier.padding(horizontal = 10.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                glyph(fg)
+                Text(label, style = MaterialTheme.typography.labelLarge, color = fg)
+            }
         }
     }
 }

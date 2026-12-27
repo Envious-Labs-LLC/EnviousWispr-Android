@@ -1,7 +1,7 @@
-# Google Play Store Listing Draft
+# Google Play Store Listing
 
-**STATUS: PENDING CONSOLE SUBMISSION (NOT LIVE YET).**
-Founder-ready draft prepared 2026-12-25 to replace the older store listing copy. Do not edit Google Play Console live without founder review and approval. Current live production release (`405`, version `0.5.5`, confirmed 2026-12-24) and release status: [maintenance](../maintenance.md). Reconcile any future changes with `PrivacyDisclosure.kt`, `Provider.kt`, the privacy policy, and [Data Safety](../play-data-safety-answers.md) before submitting in Console.
+**STATUS: SUBMITTED FOR REVIEW (2026-12-27 with Production 411 / 0.6.0; NOT LIVE YET).**
+Founder-approved `0.6.0` store listing copy submitted together with Production `411 (0.6.0)` on 2026-12-27 (`In review`). Current live production release remains `405` (`0.5.5`, confirmed 2026-12-24) until Google Play confirms publication. Reconcile any future changes with `PrivacyDisclosure.kt`, `Provider.kt`, the privacy policy, and [Data Safety](../play-data-safety-answers.md) before editing Console.
 
 ## App name
 

@@ -10,6 +10,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.SystemClock
 import android.os.VibrationEffect
@@ -662,6 +663,60 @@ internal class AccessibilityInsertionRunner(
                 if (asked) throw error
                 PasteOutcome.TARGET_GONE
             }
+        }
+
+        override fun selectRange(expectedBaseline: String?, start: Int, end: Int): Boolean {
+            if (expectedBaseline == null || start < 0 || start >= end || end > expectedBaseline.length) return false
+            return runCatching {
+                tracker.withPinnedNode(requireWindowFocus = true) { node ->
+                    if (!tracker.pinnedWindowFocused()) return@withPinnedNode false
+                    val before = snapshotOf(node)
+                    val collapsed = AccessibilityInsertionRules.EditorSelection(end, end)
+                    if (before.baseline != expectedBaseline || before.selection != collapsed) return@withPinnedNode false
+                    val args = Bundle().apply {
+                        putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, start)
+                        putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, end)
+                    }
+                    if (!node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, args)) return@withPinnedNode false
+                    if (!node.refresh()) return@withPinnedNode false
+                    val after = snapshotOf(node)
+                    if (after.baseline == expectedBaseline &&
+                        after.selection == AccessibilityInsertionRules.EditorSelection(start, end)
+                    ) {
+                        true
+                    } else {
+                        if (after.baseline == expectedBaseline && after.selection != collapsed && tracker.pinnedWindowFocused()) {
+                            val restore = Bundle().apply {
+                                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, end)
+                                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, end)
+                            }
+                            node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, restore)
+                        }
+                        false
+                    }
+                } == true
+            }.getOrDefault(false)
+        }
+
+        override fun abandonJoinSelection(expectedBaseline: String?, join: PendingFullStop.Join): Boolean {
+            if (join.start == join.end) return true
+            return runCatching {
+                tracker.withPinnedNode(requireWindowFocus = true) { node ->
+                    if (!tracker.pinnedWindowFocused()) return@withPinnedNode false
+                    val now = snapshotOf(node)
+                    if (now.baseline == expectedBaseline &&
+                        now.selection == AccessibilityInsertionRules.EditorSelection(join.start, join.end)
+                    ) {
+                        val restore = Bundle().apply {
+                            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, join.end)
+                            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, join.end)
+                        }
+                        node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, restore)
+                    } else {
+                        true
+                    }
+                } == true
+            }.getOrDefault(false)
         }
 
         override fun readTarget(): AccessibilityInsertionRules.EditorRead? =

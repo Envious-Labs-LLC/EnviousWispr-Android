@@ -34,6 +34,9 @@ internal enum class S1Styling(val token: String) {
     SEMI_FORMAL("semi-formal"),
     FORMAL("formal");
 
+    /** Whether this S1 register omits final periods by training contract (#152). */
+    val dropsFinalPeriod: Boolean get() = this == CASUAL || this == SEMI_CASUAL
+
     companion object {
         fun fromToken(token: String?): S1Styling = entries.firstOrNull { it.token == token } ?: S1ControlSettings.DEFAULT.styling
     }

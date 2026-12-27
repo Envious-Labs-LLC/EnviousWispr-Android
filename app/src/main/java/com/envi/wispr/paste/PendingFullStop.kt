@@ -30,29 +30,56 @@ internal class PendingFullStop private constructor(
      */
     data class Join(val start: Int, val end: Int, val payload: String, val before: String)
 
+    sealed interface Evaluation {
+        /** Whether the earlier Casual take still owes a full stop at this seam. */
+        val owesFullStop: Boolean
+
+        data class Ready(val join: Join) : Evaluation {
+            override val owesFullStop: Boolean get() = true
+        }
+
+        data object Unprovable : Evaluation {
+            override val owesFullStop: Boolean get() = true
+        }
+
+        data object ChangedOrSkipped : Evaluation {
+            override val owesFullStop: Boolean get() = false
+        }
+    }
+
+    /** Evaluates whether this take should put [mark] back before [text], or explains why not. */
+    fun evaluate(text: String, window: SurroundingWindow?, fieldLength: Int?): Evaluation {
+        val first = text.firstOrNull() ?: return Evaluation.ChangedOrSkipped
+        if (first.isWhitespace() || first in OWN_MARKS) return Evaluation.ChangedOrSkipped
+        if (window == null) return Evaluation.Unprovable
+        if (window.selected.isNotEmpty() || window.after.isNotBlank()) return Evaluation.ChangedOrSkipped
+        val last = ending ?: return Evaluation.Unprovable
+        if (window.offset < 0 || fieldLength == null || !window.coversDocumentEnd(fieldLength)) {
+            return Evaluation.Unprovable
+        }
+        val at = window.offset + window.before.length
+        if (abs(at - last.caret) > 1) return Evaluation.ChangedOrSkipped
+        val ended = window.before.trimEnd()
+        if ('\uFFFC' in ended.takeLast(WINDOW_CHARS)) return Evaluation.ChangedOrSkipped
+        val gap = foldSpaces(window.before.substring(ended.length))
+        if (gap.isNotEmpty() && gap != " " || !digestOf(ended).contentEquals(last.digest)) {
+            return Evaluation.ChangedOrSkipped
+        }
+
+        val stopped = ended + mark
+        val left = if (UnspacedWriting.endsAt(ended) || UnspacedWriting.startsAt(text)) stopped else "$stopped "
+        val next = InsertionText.smartPayload(left + window.after, text, left.length, left.length)
+        return Evaluation.Ready(Join(at - gap.length, at, left.substring(ended.length) + next, ended))
+    }
+
     /**
      * How [text] joins the earlier take, or null for an ordinary insertion. [window] is the read around the caret and
      * [fieldLength] the node's own length, the proof that the read reaches the end of the field. Anything the user
      * did since that is not plainly "nothing" answers null: a selection, text after the caret, a moved caret, a line
      * break, a changed ending. So does a take that brings its own mark (", and then").
      */
-    fun joinWith(text: String, window: SurroundingWindow, fieldLength: Int?): Join? {
-        val last = ending ?: return null
-        val first = text.firstOrNull() ?: return null
-        if (first.isWhitespace() || first in OWN_MARKS) return null
-        if (window.selected.isNotEmpty() || window.after.isNotBlank()) return null
-        if (fieldLength == null || !window.coversDocumentEnd(fieldLength)) return null
-        val at = window.offset + window.before.length
-        if (abs(at - last.caret) > 1) return null
-        val ended = window.before.trimEnd()
-        val gap = foldSpaces(window.before.substring(ended.length))
-        if (gap.isNotEmpty() && gap != " " || !digestOf(ended).contentEquals(last.digest)) return null
-
-        val stopped = ended + mark
-        val left = if (UnspacedWriting.endsAt(ended) || UnspacedWriting.startsAt(text)) stopped else "$stopped "
-        val next = InsertionText.smartPayload(left + window.after, text, left.length, left.length)
-        return Join(at - gap.length, at, left.substring(ended.length) + next, ended)
-    }
+    fun joinWith(text: String, window: SurroundingWindow, fieldLength: Int?): Join? =
+        (evaluate(text, window, fieldLength) as? Evaluation.Ready)?.join
 
     companion object {
         private const val OWN_MARKS = ".,!?;:%)]}\u2026\u3002\u3001\uFF0C\uFF01\uFF1F\u0964"
@@ -64,7 +91,11 @@ internal class PendingFullStop private constructor(
         private fun endingOf(landed: SurroundingWindow?): Ending? {
             if (landed == null || landed.offset < 0 || landed.after.isNotBlank()) return null
             val ended = landed.before.trimEnd()
-            return if (ended.isEmpty()) null else Ending(landed.offset + landed.before.length, digestOf(ended))
+            return if (ended.isEmpty() || '\uFFFC' in ended.takeLast(WINDOW_CHARS)) {
+                null
+            } else {
+                Ending(landed.offset + landed.before.length, digestOf(ended))
+            }
         }
 
         private fun digestOf(ended: String): ByteArray =

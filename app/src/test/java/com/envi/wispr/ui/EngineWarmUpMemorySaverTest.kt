@@ -9,16 +9,20 @@ import android.os.Binder
 import android.os.IBinder
 import com.envi.wispr.models.EngineBindings
 import com.envi.wispr.models.ModelSwapGate
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * Product Outcome (P2-4 / Memory saver during Onboarding Practice): when Memory saver is active and
@@ -46,7 +50,20 @@ class EngineWarmUpMemorySaverTest {
     }
 
     private val context = FakeContext()
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+    private val scopeJob = SupervisorJob()
+    private val unexpectedScopeErrors = CopyOnWriteArrayList<Throwable>()
+    private val scope = CoroutineScope(
+        scopeJob + Dispatchers.Unconfined + CoroutineExceptionHandler { _, error ->
+            // EngineWarmUp.polish starts a best-effort IO policy lookup on onServiceConnected;
+            // FakeContext wraps null, so isolate only that expected stub NPE instead of leaking
+            // it to kotlinx.coroutines.test's global uncaught-exception handler.
+            val isExpectedStubNpe = error is NullPointerException &&
+                error.stackTrace.any { it.className == "com.envi.wispr.providers.ProviderConfigurationRepository" }
+            if (!isExpectedStubNpe) {
+                unexpectedScopeErrors += error
+            }
+        },
+    )
 
     init {
         ModelSwapGate.main.recovered()
@@ -59,7 +76,11 @@ class EngineWarmUpMemorySaverTest {
             if (wrapper !in context.unbound) wrapper.onServiceConnected(null, Binder())
         }
         EngineBindings.revokeAll { it.run() }
-        scope.cancel()
+        runBlocking { withTimeout(10_000) { scopeJob.cancelAndJoin() } }
+        assertTrue(
+            "unexpected async exceptions in EngineWarmUp test scope: $unexpectedScopeErrors",
+            unexpectedScopeErrors.isEmpty(),
+        )
     }
 
     /** REVERT: omit `EngineWarmUp.releaseActiveForLocalPolish()`; setup keeps `:asr` bound during Local S1 polish. */

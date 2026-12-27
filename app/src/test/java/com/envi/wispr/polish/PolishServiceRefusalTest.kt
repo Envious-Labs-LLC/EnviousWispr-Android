@@ -26,7 +26,7 @@ class PolishServiceRefusalTest {
     private val contextId = "a".repeat(64)
     private val sha = "b".repeat(64)
     private val cpu = ProcessingBackend.CPU
-    private val custom = ProcessingPreference.DEFAULT.custom(listOf(cpu))
+    private val custom = ProcessingPreference.DEFAULT.custom()
 
     /**
      * Product Outcome (F4): MNN and portable S1 prompt-context refusals map to `Answer.Refused` (never `LOCAL_FAILED`),

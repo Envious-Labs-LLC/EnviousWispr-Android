@@ -1,6 +1,7 @@
 package com.envi.wispr.cleanup
 
 import com.envi.wispr.vocabulary.StructuredTermRestorer
+import java.util.Locale
 
 /** Explicit trigger first, then canonical/synonym lookup, then guarded phonetic lookup. */
 internal object SpokenEmojiFormatter {
@@ -14,11 +15,11 @@ internal object SpokenEmojiFormatter {
             val canon = rows.map { Surface(normalize(it.phrase), it) }
             val synonyms = rows.flatMap { entry -> entry.synonyms.map { Surface(normalize(it), entry) } }
             val all = canon + synonyms
-            val phoneticSurfaces = rows.flatMap { row -> (listOf(row.phrase) + row.synonyms).flatMap { surface -> listOf(surface.lowercase()) + surface.lowercase().split(' ') }.map { Surface(it, row) } }
+            val phoneticSurfaces = rows.flatMap { row -> (listOf(row.phrase) + row.synonyms).flatMap { surface -> listOf(surface.lowercase(Locale.ROOT)) + surface.lowercase(Locale.ROOT).split(' ') }.map { Surface(it, row) } }
             Dictionary(canon.associateBy { it.text }, synonyms.associateBy { it.text }, phoneticSurfaces.groupBy { StructuredTermRestorer.soundex(it.text.filter(Char::isLetter)) }, all.maxOf { it.text.split(' ').size })
         }
     }
-    private fun normalize(text: String) = text.lowercase(java.util.Locale.ROOT).replace(cleaningRegex("[\\s,.!?—–-]+"), " ").trim()
+    private fun normalize(text: String) = text.lowercase(Locale.ROOT).replace(cleaningRegex("[\\s,.!?—–-]+"), " ").trim()
     fun format(text: String): String {
         if (!trigger.containsMatchIn(text)) return text
         val data = dictionary ?: return text
@@ -27,7 +28,7 @@ internal object SpokenEmojiFormatter {
         for (match in trigger.findAll(text)) {
             if (match.range.first < cursor) continue
             val following = text.substring(match.range.last + 1).dropWhile(Char::isWhitespace)
-            val noun = token.find(following)?.takeIf { it.range.first == 0 }?.value?.lowercase()
+            val noun = token.find(following)?.takeIf { it.range.first == 0 }?.value?.lowercase(Locale.ROOT)
             if (noun in discussion) continue
             while (tokenCursor < tokens.size && tokens[tokenCursor].range.last < match.range.first) tokenCursor++
             val lookStart = 0
@@ -49,7 +50,7 @@ internal object SpokenEmojiFormatter {
                 val tail = preceding.filter { it.range.first >= maxOf(cursor, match.range.first - 80) }.takeLast(4)
                 for (size in tail.size downTo 1) {
                     val span = tail.takeLast(size)
-                    val phrase = span.joinToString(" ") { it.value.lowercase() }
+                    val phrase = span.joinToString(" ") { it.value.lowercase(Locale.ROOT) }
                     val candidates = data.phonetic[StructuredTermRestorer.soundex(phrase.filter(Char::isLetter))].orEmpty()
                     val byGlyph = candidates.groupBy { it.entry.phrase }.map { (_, forms) ->
                         forms.maxBy { StructuredTermRestorer.levenshteinSimilarity(phrase, it.text) }

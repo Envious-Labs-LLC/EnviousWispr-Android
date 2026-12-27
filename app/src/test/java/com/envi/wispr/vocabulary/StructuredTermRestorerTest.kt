@@ -365,6 +365,16 @@ class StructuredTermRestorerTest {
         assertEquals("I met L. da Vinci yesterday.", restore("I met L. Vincy yesterday.", words))
     }
 
+    @Test fun easternEuropeanCcTldsRecognizedAsDomainShapedWithoutDuplicateSuffix() {
+        val tlds = listOf("cz", "sk", "hu", "hr", "si", "bg", "ro", "ee", "lt", "lv", "ua")
+        for (tld in tlds) {
+            val term = CustomTerm("Firma.$tld", aliases = listOf("firmma"))
+            assertEquals("tld=$tld", "Firma.$tld", restore("firmma.com", listOf(term)))
+            val bare = CustomTerm("Firma", aliases = listOf("firmma"))
+            assertEquals("peel tld=$tld", "Firma.$tld", restore("firmma.$tld", listOf(bare)))
+        }
+    }
+
     private fun restore(text: String, terms: List<CustomTerm>): String =
         StructuredTermRestorer.restore(text, terms)
 }

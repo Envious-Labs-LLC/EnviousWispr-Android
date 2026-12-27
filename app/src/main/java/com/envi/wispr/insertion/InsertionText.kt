@@ -2,6 +2,7 @@ package com.envi.wispr.insertion
 
 import com.envi.wispr.text.SentenceStart
 import com.envi.wispr.text.UnspacedWriting
+import java.util.Locale
 
 internal object InsertionText {
     private const val CONTEXT_LIMIT = 64
@@ -29,7 +30,7 @@ internal object InsertionText {
         val left = existing.substring(0, selectionStart).takeLast(CONTEXT_LIMIT)
         val right = existing.substring(selectionEnd).take(CONTEXT_LIMIT)
         if (selectionStart == selectionEnd && insideWord(left, right)) return null
-        val before = left.trimEnd(' ', '\t').lastOrNull() ?: return null
+        val before = left.trimEnd(SentenceStart::isHorizontalSpace).lastOrNull() ?: return null
         if (!before.isLetterOrDigit() && before !in SENTENCE_GOES_ON || SentenceStart.isAt(left, left.length)) return null
         return ContinuationSeam(left, inserted)
     }
@@ -117,13 +118,12 @@ internal object InsertionText {
     }
 
     private fun capitalizeAtSentenceStart(value: String, left: String): String {
-        val trimmedLeft = left.trimEnd()
-        val sentenceStart = left.lastOrNull()?.let { it in "\n\r" } == true ||
-            trimmedLeft.isEmpty() || trimmedLeft.last() in ".!?"
-        if (!sentenceStart) return value
+        if (!SentenceStart.isAt(left, left.length)) return value
         val index = value.indexOfFirst(Char::isLetter)
-        if (index < 0 || value[index].isUpperCase()) return value
-        return value.replaceRange(index, index + 1, value[index].uppercase())
+        if (index < 0) return value
+        val firstWord = value.substring(index).takeWhile { it.isLetterOrDigit() || it in "'’_-" }
+        if (firstWord.any(Char::isUpperCase)) return value
+        return value.replaceRange(index, index + 1, value[index].uppercase(Locale.ROOT))
     }
 
     private fun removeDuplicateSeamWord(value: String, context: String, fromStart: Boolean): String {
@@ -144,6 +144,6 @@ internal object InsertionText {
     private fun String.trimStartIf(enabled: Boolean): String = if (enabled) trimStart() else this
     private fun String.trimEndIf(enabled: Boolean): String = if (enabled) trimEnd() else this
 
-    private fun attachesToLeft(char: Char): Boolean = char in ".,!?;:%)]}'\"\u2019\u201D-/"
-    private fun opensRight(char: Char): Boolean = char in "([{'\"\u2018\u201C-/"
+    private fun attachesToLeft(char: Char): Boolean = char in ".,!?;:%)]}'\"\u2019\u201D\u00BB\u2026-/"
+    private fun opensRight(char: Char): Boolean = SentenceStart.isOpeningMark(char) || char in "-/"
 }

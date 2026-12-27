@@ -1,5 +1,7 @@
 package com.envi.wispr.cleanup
 
+import java.util.Locale
+
 /**
  * What the app knows about the language of one dictation, and nothing more.
  *
@@ -118,7 +120,7 @@ internal object CleanupLanguagePolicy {
      * never become a `Known` language named "und".
      */
     fun baseCode(tag: String?): String? {
-        val base = tag?.trim()?.lowercase()?.substringBefore('-')?.substringBefore('_') ?: return null
+        val base = tag?.trim()?.lowercase(Locale.ROOT)?.substringBefore('-')?.substringBefore('_') ?: return null
         if (base.isEmpty() || base == "und") return null
         if (!base.all(Char::isLetter)) return null
         return canonicalAliases[base] ?: base

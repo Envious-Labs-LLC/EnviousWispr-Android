@@ -433,22 +433,22 @@ internal object DeterministicCleanup {
             "(?<![@\\w.-])([a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)\\s+dot\\s+($tlds)((?:\\s+slash\\s+[a-z0-9-]+)*)",
             RegexOption.IGNORE_CASE,
         ).replace(text) {
-            if (hasUnresolvedUrlContext(text, it) || it.groupValues[1].lowercase() in CleanupReferenceTables.englishProseDomainWords) it.value
+            if (hasUnresolvedUrlContext(text, it) || it.groupValues[1].lowercase(Locale.ROOT) in CleanupReferenceTables.englishProseDomainWords) it.value
             else it.groupValues[1] + "." + it.groupValues[2] + cleaningRegex("(?i)\\s+slash\\s+").replace(it.groupValues[3], "/")
         }
         text = cleaningRegex(
             "(?<![@\\w.-])([a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\\.(?:$tlds|ai|app|xyz))((?:\\s+slash\\s+[a-z0-9-]+)+)",
             RegexOption.IGNORE_CASE,
         ).replace(text) {
-            if (hasUnresolvedUrlContext(text, it) || it.groupValues[1].lowercase() in CleanupReferenceTables.englishProseDomainWords) it.value
+            if (hasUnresolvedUrlContext(text, it) || it.groupValues[1].lowercase(Locale.ROOT) in CleanupReferenceTables.englishProseDomainWords) it.value
             else it.groupValues[1] + cleaningRegex("(?i)\\s+slash\\s+").replace(it.groupValues[2], "/")
         }
         return if (!hadStrayDot && cleaningRegex("(?i)^\\s*(?:https?://)?[a-z0-9.-]+\\.(?:$tlds|ai|app|xyz)(?:/[a-z0-9-]+)*\\.\\s*$").matches(text)) text.trim().removeSuffix(".") else text
     }
 
     private fun hasUnresolvedUrlContext(text: String, match: MatchResult): Boolean {
-        val before = text.substring(0, match.range.first).trimEnd().lowercase()
-        val after = text.substring(match.range.last + 1).trimStart().lowercase()
+        val before = text.substring(0, match.range.first).trimEnd().lowercase(Locale.ROOT)
+        val after = text.substring(match.range.last + 1).trimStart().lowercase(Locale.ROOT)
         val beforeWords = before.split(cleaningRegex("\\s+")).filter(String::isNotEmpty)
         val emailLikeAt = beforeWords.size <= 2 && beforeWords.lastOrNull() == "at"
         val blockedBefore = emailLikeAt || listOf("@", "slash slash", " dot", " dash").any(before::endsWith)
@@ -466,7 +466,7 @@ internal object DeterministicCleanup {
             val digitRead = if (rawWhole.trim().split(cleaningRegex("\\s+")).size > 1) spokenDigits(rawWhole) else null
             val whole = digitRead ?: wordsToLong(rawWhole)?.toString() ?: return@replace match.value
             val digits = spokenDigits(match.groupValues[2]) ?: return@replace match.value
-            val scale = scales[match.groupValues[3].lowercase()]
+            val scale = scales[match.groupValues[3].lowercase(Locale.ROOT)]
             if (scale == null) "$whole.$digits" else runCatching {
                 BigDecimal("$whole.$digits").multiply(BigDecimal(scale))
                     .setScale(0, RoundingMode.HALF_EVEN).longValueExact().let(::comma)
@@ -510,13 +510,13 @@ internal object DeterministicCleanup {
     private fun times(input: String): String {
         val hourToken = "(?:$numberNoAndAlt|\\d{1,2})"
         var text = cleaningRegex("(?i)\\b(?:oh|o)\\s+($digitAlt)\\s+hundred\\b").replace(input) {
-            val hour = units[it.groupValues[1].lowercase()] ?: return@replace it.value
+            val hour = units[it.groupValues[1].lowercase(Locale.ROOT)] ?: return@replace it.value
             "${hour}00"
         }
         text = cleaningRegex("(?i)(?<!\\S)($hourToken)(?:\\s+((?:and[ -]+)*$numberRun))?\\s+([ap])\\s*m\\b").replace(text) {
             val hour = wordsToLong(it.groupValues[1]) ?: return@replace it.value
             val minute = if (it.groupValues[2].isBlank()) 0 else wordsToLong(it.groupValues[2]) ?: spokenDigits(it.groupValues[2])?.toLongOrNull() ?: return@replace it.value
-            if (hour !in 1..12 || minute !in 0..59) it.value else "$hour:${minute.toString().padStart(2, '0')} ${it.groupValues[3].uppercase()}M"
+            if (hour !in 1..12 || minute !in 0..59) it.value else "$hour:${minute.toString().padStart(2, '0')} ${it.groupValues[3].uppercase(Locale.ROOT)}M"
         }
         // Only a spelled hour becomes "3:00". The engine's own "3 o'clock" is already right.
         return cleaningRegex("(?i)\\b($numberWordRun)\\s+o'?clock\\b").replace(text) {
@@ -528,9 +528,9 @@ internal object DeterministicCleanup {
     private fun dates(input: String): String {
         val monthAlt = months.keys.joinToString("|")
         return cleaningRegex("(?i)\\b($monthAlt)\\s+($dateOrdinalAlt|\\d{1,2}),?\\s+($numberRun)\\b").replace(input) {
-            val day = dateOrdinals[it.groupValues[2].lowercase()] ?: it.groupValues[2].toIntOrNull() ?: return@replace it.value
+            val day = dateOrdinals[it.groupValues[2].lowercase(Locale.ROOT)] ?: it.groupValues[2].toIntOrNull() ?: return@replace it.value
             val year = parseYear(it.groupValues[3]) ?: return@replace it.value
-            if (day !in 1..31 || year !in 1000..2999) it.value else "${months.getValue(it.groupValues[1].lowercase())} $day, $year"
+            if (day !in 1..31 || year !in 1000..2999) it.value else "${months.getValue(it.groupValues[1].lowercase(Locale.ROOT))} $day, $year"
         }
     }
 
@@ -551,7 +551,7 @@ internal object DeterministicCleanup {
         text = cleaningRegex("(?i)\\b($centuries)\\s+($centuryLow)\\b").replace(text) {
             val century = wordsToLong(it.groupValues[1]) ?: return@replace it.value
             val lowRaw = it.groupValues[2]
-            val low = if (cleaningRegex("(?i)^(oh|o)\\s+").containsMatchIn(lowRaw)) units[lowRaw.trim().split(cleaningRegex("\\s+")).last().lowercase()]?.toLong() else wordsToLong(lowRaw)
+            val low = if (cleaningRegex("(?i)^(oh|o)\\s+").containsMatchIn(lowRaw)) units[lowRaw.trim().split(cleaningRegex("\\s+")).last().lowercase(Locale.ROOT)]?.toLong() else wordsToLong(lowRaw)
             if (low != null && low in 1..99) "${century * 100 + low}" else it.value
         }
         return text
@@ -566,19 +566,19 @@ internal object DeterministicCleanup {
         )
         val scaleOrdinalAlt = scaleOrdinals.keys.joinToString("|")
         var text = cleaningRegex("(?i)\\b(?:($numberRun)\\s+)?($scaleOrdinalAlt)\\b").replace(input) {
-            val scaleWord = scaleOrdinals.getValue(it.groupValues[2].lowercase())
+            val scaleWord = scaleOrdinals.getValue(it.groupValues[2].lowercase(Locale.ROOT))
             val lead = it.groupValues[1]
             val value = (if (lead.isBlank()) scales[scaleWord] else wordsToLong("$lead $scaleWord")) ?: return@replace it.value
             val after = input.substring(it.range.last + 1).trimStart()
             if (after.startsWith("of ", ignoreCase = true)) it.value else "${comma(value)}${ordinalSuffix(value.toInt())}"
         }
         text = cleaningRegex("(?i)\\b($numberRun)\\s+($ordinalAlt)\\b").replace(text) {
-            val tailWord = it.groupValues[2].lowercase()
+            val tailWord = it.groupValues[2].lowercase(Locale.ROOT)
             val after = text.substring(it.range.last + 1).trimStart()
             if (tailWord == "second" && durationNoun(after)) return@replace it.value
             if (after.startsWith("of ", ignoreCase = true)) return@replace it.value
             val base = wordsToLong(it.groupValues[1]) ?: return@replace it.value
-            val lastCardinal = it.groupValues[1].lowercase().split(cleaningRegex("\\s+"))
+            val lastCardinal = it.groupValues[1].lowercase(Locale.ROOT).split(cleaningRegex("\\s+"))
                 .lastOrNull { word -> word != "and" }
             if (lastCardinal !in scales) return@replace it.value
             val value = base + ordinals.getValue(tailWord)
@@ -586,20 +586,20 @@ internal object DeterministicCleanup {
         }
         val unitOrdinal = ordinals.filterValues { it in 1..9 }.keys.joinToString("|")
         text = cleaningRegex("(?i)\\b(${tens.keys.joinToString("|")})\\s+($unitOrdinal)\\b").replace(text) {
-            val tailWord = it.groupValues[2].lowercase()
+            val tailWord = it.groupValues[2].lowercase(Locale.ROOT)
             val after = text.substring(it.range.last + 1).trimStart()
             if (tailWord == "second" && durationNoun(after)) return@replace it.value
-            val value = tens.getValue(it.groupValues[1].lowercase()) + ordinals.getValue(tailWord)
+            val value = tens.getValue(it.groupValues[1].lowercase(Locale.ROOT)) + ordinals.getValue(tailWord)
             "$value${ordinalSuffix(value)}"
         }
         return cleaningRegex("(?i)\\b($ordinalAlt)\\b").replace(text) {
-            val value = ordinals.getValue(it.value.lowercase())
+            val value = ordinals.getValue(it.value.lowercase(Locale.ROOT))
             if (value < 10) it.value else "$value${ordinalSuffix(value)}"
         }
     }
 
     private fun durationNoun(after: String): Boolean {
-        val next = after.takeWhile { it.isLetter() }.lowercase()
+        val next = after.takeWhile { it.isLetter() }.lowercase(Locale.ROOT)
         return next in setOf(
             "second", "seconds", "video", "clip", "ad", "ads", "advert", "advertisement",
             "commercial", "timer", "countdown", "break", "intro", "introduction", "delay", "pause", "window",
@@ -626,7 +626,7 @@ internal object DeterministicCleanup {
         // A run that starts inside an amount ("1.5 250 1000") is left alone whole, not from its second figure on.
         if (it.groupValues[1].isNotEmpty()) return@replace it.value
         val tokens = it.value.split(cleaningRegex("\\s+"))
-        val groups = tokens.map { token -> units[token.lowercase()]?.takeIf { n -> n < 10 }?.toString() ?: token }
+        val groups = tokens.map { token -> units[token.lowercase(Locale.ROOT)]?.takeIf { n -> n < 10 }?.toString() ?: token }
         val digits = groups.joinToString("")
         val dashes = groups.runningFold(0) { end, group -> end + group.length }
         val amount = amountAhead.containsMatchIn(input.substring(it.range.last + 1))
@@ -634,7 +634,7 @@ internal object DeterministicCleanup {
         when {
             phone && digits.length == 10 && 6 in dashes -> "${digits.take(3)}-${digits.substring(3, 6)}-${digits.takeLast(4)}"
             phone && digits.length == 7 -> "${digits.take(3)}-${digits.takeLast(4)}"
-            tokens.any { token -> token.lowercase() in setOf("zero", "oh", "o") } && digits.length <= 6 &&
+            tokens.any { token -> token.lowercase(Locale.ROOT) in setOf("zero", "oh", "o") } && digits.length <= 6 &&
                 !(amount && groups[0] == "0" && groups.any { group -> group.length > 1 }) -> digits
             else -> it.value
         }
@@ -664,7 +664,7 @@ internal object DeterministicCleanup {
             val parts = it.value.split(cleaningRegex("(?i)\\s+by\\s+"))
             val values = parts.map(::wordsToLong)
             val after = text.substring(it.range.last + 1).trimStart()
-            val followedByUnit = after.takeWhile(Char::isLetter).lowercase() in unitNouns
+            val followedByUnit = after.takeWhile(Char::isLetter).lowercase(Locale.ROOT) in unitNouns
             if (values.any { value -> value == null } || values.all { value -> value == 1L } && !followedByUnit) {
                 it.value
             } else {
@@ -684,7 +684,7 @@ internal object DeterministicCleanup {
         val oneToNine = units.filterValues { it in 1..9 }.keys.joinToString("|")
         val dosageUnits = "milligram|milligrams|mg|milliliter|milliliters|ml"
         return cleaningRegex("(?i)\\b($numberNoAndAlt)\\s+($oneToNine)(?=\\s+(?:$dosageUnits)\\b)").replace(input) {
-            val digit = units[it.groupValues[2].lowercase()] ?: return@replace it.value
+            val digit = units[it.groupValues[2].lowercase(Locale.ROOT)] ?: return@replace it.value
             "${it.groupValues[1]} $digit"
         }
     }
@@ -699,29 +699,29 @@ internal object DeterministicCleanup {
         val cardinalText = words.joinToString(" ")
         val value = wordsToLong(cardinalText) ?: return@replace it.value
         val after = input.substring(it.range.last + 1).trimStart()
-        val next = after.takeWhile(Char::isLetter).lowercase()
+        val next = after.takeWhile(Char::isLetter).lowercase(Locale.ROOT)
         val before = input.substring(0, it.range.first).trimEnd()
         val sentenceInitial = before.isBlank() || before.lastOrNull()?.let { it in ".!?\n\"'([" } == true
         val titleLike = words.drop(1).any { word -> word.firstOrNull()?.isUpperCase() == true }
         val firstCapital = words.firstOrNull()?.firstOrNull()?.isUpperCase() == true
-        val allCaps = cardinalText.any(Char::isLetter) && cardinalText == cardinalText.uppercase()
+        val allCaps = cardinalText.any(Char::isLetter) && cardinalText == cardinalText.uppercase(Locale.ROOT)
         val inputLetters = input.filter(Char::isLetter)
-        val shout = inputLetters.length > 1 && inputLetters == inputLetters.uppercase()
+        val shout = inputLetters.length > 1 && inputLetters == inputLetters.uppercase(Locale.ROOT)
         val beforeWord = before.takeLastWhile(Char::isLetter)
         val afterWord = after.takeWhile(Char::isLetter)
         val adjacentAllCaps = listOf(beforeWord, afterWord).any { word ->
-            word.length > 1 && word == word.uppercase()
+            word.length > 1 && word == word.uppercase(Locale.ROOT)
         }
         val capitalizedSingleTitle = firstCapital && words.size == 1 && afterWord.firstOrNull()?.isUpperCase() == true
         val hyphenWord = after.removePrefix("-").takeWhile(Char::isLetter)
         val capitalizedHyphenTitle = after.startsWith("-") && hyphenWord.firstOrNull()?.isUpperCase() == true &&
-            (hyphenWord.lowercase() in numberWords || hyphenWord.lowercase() in ordinals)
+            (hyphenWord.lowercase(Locale.ROOT) in numberWords || hyphenWord.lowercase(Locale.ROOT) in ordinals)
         val midSentenceCapital = firstCapital && !sentenceInitial && !allCaps
         val afterWords = after.split(cleaningRegex("\\s+")).filter(String::isNotEmpty)
-        val modifiedUnit = next in setOf("square", "cubic") && afterWords.getOrNull(1)?.lowercase() in unitNouns
+        val modifiedUnit = next in setOf("square", "cubic") && afterWords.getOrNull(1)?.lowercase(Locale.ROOT) in unitNouns
         val age = next in agePeriods && afterWords.getOrNull(1)?.equals("old", ignoreCase = true) == true
         val hyphenatedUnit = after.startsWith("-") && after.substringBefore(' ').split('-')
-            .any { word -> word.lowercase() in unitNouns }
+            .any { word -> word.lowercase(Locale.ROOT) in unitNouns }
         val force = next in unitNouns || modifiedUnit || age || hyphenatedUnit ||
             cleaningRegex("(?i)^-(?:year|month|week|day)s?-old\\b").containsMatchIn(after)
         val replacement = if (value >= 10 || force) comma(value) else it.value
@@ -755,12 +755,12 @@ internal object DeterministicCleanup {
         value = value.replace(cleaningRegex("$horizontalSpace+([,;:?!])"), "$1")
         // The space between a word or a mark and a leading-dot decimal stays ("is .567", "1, .5"). Every other one closes.
         value = value.replace(cleaningRegex("(?<![\\p{L}\\s.,;:?!])$horizontalSpace+(?=\\.)|$horizontalSpace+(?=\\.(?!\\d))"), "")
-        value = value.replace(cleaningRegex("([.!?]\\s+)([\\p{Ll}])")) { "${it.groupValues[1]}${it.groupValues[2].uppercase()}" }
+        value = value.replace(cleaningRegex("([.!?]\\s+)([\\p{Ll}])")) { "${it.groupValues[1]}${it.groupValues[2].uppercase(Locale.ROOT)}" }
         return value.trim()
     }
 
     internal fun wordsToLong(raw: String): Long? {
-        val tokens = raw.lowercase().replace("-", " ").trim().split(cleaningRegex("\\s+"))
+        val tokens = raw.lowercase(Locale.ROOT).replace("-", " ").trim().split(cleaningRegex("\\s+"))
         if (tokens.all { it == "and" }) return null
         if (tokens.size == 1 && tokens[0] in setOf("zero", "0")) return 0
         var total = 0L
@@ -823,14 +823,14 @@ internal object DeterministicCleanup {
     internal fun spokenDigits(raw: String): String? {
         val output = StringBuilder()
         for (token in raw.trim().split(cleaningRegex("\\s+"))) {
-            val digit = units[token.lowercase()]?.takeIf { it < 10 } ?: return null
+            val digit = units[token.lowercase(Locale.ROOT)]?.takeIf { it < 10 } ?: return null
             output.append(digit)
         }
         return output.toString()
     }
 
     internal fun parseYear(raw: String): Long? {
-        val tokens = raw.lowercase().split(cleaningRegex("\\s+")).filter(String::isNotBlank)
+        val tokens = raw.lowercase(Locale.ROOT).split(cleaningRegex("\\s+")).filter(String::isNotBlank)
         if (tokens.size < 2) return null
         if ("thousand" in tokens || "hundred" in tokens) return wordsToLong(raw)
         for (split in 1 until tokens.size) {
@@ -936,13 +936,13 @@ internal object TextSafety {
      * matched. A model that merges repeated values ("5, 5, 5" to "5") is refused: that costs the polish only.
      */
     internal fun numbersMissing(input: String, output: String): Int {
-        val lowerInput = input.lowercase()
+        val lowerInput = input.lowercase(Locale.ROOT)
         val tails = spokenCount.findAll(lowerInput).mapNotNull { run ->
             cleaningRegex(countItem).findAll(run.value).lastOrNull()?.value
         }.toList()
         if (tails.isEmpty()) return 0
         val inputValues = numberValues(lowerInput)
-        val lowerOutput = output.lowercase()
+        val lowerOutput = output.lowercase(Locale.ROOT)
         val outputValues = numberValues(lowerOutput)
         return tails.distinct().count { item ->
             val tail = valueOfItem(item) ?: return@count false
@@ -1033,7 +1033,7 @@ internal object TextSafety {
         if (text.contains('?')) return true
         // Tokens shed every boundary mark, quotes and apostrophes included (an internal apostrophe, "i'm", stays),
         // so a quoted start still matches.
-        val words = text.lowercase().trim().split(cleaningRegex("\\s+"))
+        val words = text.lowercase(Locale.ROOT).trim().split(cleaningRegex("\\s+"))
             .map { token -> token.trim { !it.isLetterOrDigit() } }
             .filter { it.isNotEmpty() }
             .toMutableList()

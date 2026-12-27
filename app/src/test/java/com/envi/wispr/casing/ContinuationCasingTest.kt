@@ -224,6 +224,30 @@ class ContinuationCasingTest {
         }
     }
 
+    @Test
+    fun bcp47RegionAndCaseVariantsReduceBeforeLanguageLookup() {
+        val cases = listOf(
+            Triple("pt-BR", "Eu quero ", "Fazer isso hoje.") to "fazer isso hoje.",
+            Triple("EN_GB", "Can you ", "Ask them to send it?") to "ask them to send it?",
+            Triple("de-AT", "Ich komme ", "Später nach Hause.") to "später nach Hause.",
+            Triple("FR", "Nous devons ", "Aller vite.") to "aller vite.",
+            Triple("IT-IT", "Dobbiamo ", "Andare via.") to "andare via.",
+        )
+        for ((input, expected) in cases) {
+            val (tag, left, dictation) = input
+            val answer = decide(tag, left, dictation)
+            assertEquals("$tag: $left|$dictation", expected to Outcome.LOWERED, answer.text to answer.outcome)
+        }
+        val ruLatn = decide("ru-Latn", "eto ", "Privet mir.")
+        assertEquals("Privet mir." to Outcome.UNKNOWN_WORD, ruLatn.text to ruLatn.outcome)
+    }
+
+    @Test
+    fun italianArticulatedPrepositionsLowerWhenInContext() {
+        assertEquals("all'inizio del giorno.", decide("it", "siamo ", "All'inizio del giorno.").text)
+        assertEquals("dell'ufficio oggi.", decide("it", "parliamo ", "Dell'ufficio oggi.").text)
+    }
+
     private data class Row(val language: String, val left: String, val dictation: String, val inserted: String, val outcome: Outcome)
 }
 

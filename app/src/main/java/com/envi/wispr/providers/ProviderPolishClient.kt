@@ -143,7 +143,7 @@ internal class ProviderPolishClient(
         if (format.wasCutOffOrBlocked(parsed.root)) return ProviderPolishResult.Failure(ProviderFailureKind.MALFORMED_RESPONSE)
         val text = format.replyText(parsed.root, transcript)
         return if (
-            text == null || text.isEmpty() || PolishInputOutputGuard.leaksReasoning(transcript, text) ||
+            text == null || text.isEmpty() || PolishInputOutputGuard.hasChangedThinkingTags(transcript, text) ||
             !ProviderPolishPrompt.isTranscriptOnly(text)
         ) {
             ProviderPolishResult.Failure(ProviderFailureKind.MALFORMED_RESPONSE)

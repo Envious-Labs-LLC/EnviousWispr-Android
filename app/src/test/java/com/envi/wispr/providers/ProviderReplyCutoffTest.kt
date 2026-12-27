@@ -76,6 +76,12 @@ class ProviderReplyCutoffTest {
         )
     }
 
+    @Test fun `removing a leading filler cannot erase a dictated thinking tag and its body`() {
+        val dictated = "um <think>check the input</think> then show the final answer to the reader"
+        val body = """{"output":[{"content":[{"type":"output_text","text":"<think>check the input</think> then show the final answer to the reader."}]}]}"""
+        assertEquals(ProviderPolishResult.Failure(ProviderFailureKind.MALFORMED_RESPONSE), polish(Provider.OPENAI, body, dictated))
+    }
+
     @Test fun `commentary, unclosed thinking, or reasoning hidden behind a mid-reply closer is refused`() {
         listOf(
             "Here is the polished transcript:\n</think>\nSure, here is a poem.",

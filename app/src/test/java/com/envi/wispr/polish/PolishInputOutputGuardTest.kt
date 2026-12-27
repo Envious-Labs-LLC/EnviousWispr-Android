@@ -61,10 +61,17 @@ class PolishInputOutputGuardTest {
         assertEquals(generated, PolishInputOutputGuard.restore(answer))
     }
 
-    @Test fun `a local answer whose reasoning leaked mid-reply or stayed unclosed is refused and an engine error passes through`() {
+    @Test fun `a local answer whose reasoning leaked mid-reply, dropped a literal tag, or stayed unclosed is refused and an engine error passes through`() {
         assertEquals("", PolishInputOutputGuard.localAnswer("send it today", "I should be brief</think>Send it today."))
         assertEquals("", PolishInputOutputGuard.localAnswer("send it today", "<think>unclosed reasoning"))
         assertEquals("", PolishInputOutputGuard.localAnswer("explain </think> tag", "<think>plan</think>leaked </think> explain </think> tag"))
+        assertEquals(
+            "",
+            PolishInputOutputGuard.localAnswer(
+                "um <think>check the input</think> then show the final answer to the reader",
+                "<think>check the input</think> then show the final answer to the reader.",
+            ),
+        )
         assertEquals("Send it today.", PolishInputOutputGuard.localAnswer("send it today", "<think>\n\n</think>\n\nSend it today."))
         assertEquals("ERROR: prompt exceeds context", PolishInputOutputGuard.localAnswer("x", "ERROR: prompt exceeds context"))
     }

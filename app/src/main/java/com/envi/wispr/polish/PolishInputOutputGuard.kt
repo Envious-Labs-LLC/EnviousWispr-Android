@@ -47,7 +47,7 @@ internal object PolishInputOutputGuard {
     fun stripLeadingThinking(reply: String, input: String = ""): String {
         val text = reply.trim()
         val dictated = input.trimStart()
-        val hasExtraClose = countTag(text, CLOSE_THINK) > countTag(input, CLOSE_THINK)
+        val hasExtraClose = countTag(restore(text), CLOSE_THINK) > countTag(input, CLOSE_THINK)
         return when {
             text.startsWith(OPEN_THINK, ignoreCase = true) -> {
                 if (dictated.startsWith(OPEN_THINK, ignoreCase = true) && !hasExtraClose) return text
@@ -62,24 +62,28 @@ internal object PolishInputOutputGuard {
         }
     }
 
-    /** True when [answer] carries more reasoning tags than [input]: reasoning leaked past the leading block. */
-    fun leaksReasoning(input: String, answer: String): Boolean =
-        countTag(answer, OPEN_THINK) > countTag(input, OPEN_THINK) ||
-            countTag(answer, CLOSE_THINK) > countTag(input, CLOSE_THINK)
+    /**
+     * True when [answer] gained or lost a reasoning tag relative to [input]: either reasoning leaked past the
+     * leading block, or a dictated literal tag was dropped (for instance after a leading filler was removed).
+     */
+    fun hasChangedThinkingTags(input: String, answer: String): Boolean =
+        countTag(answer, OPEN_THINK) != countTag(input, OPEN_THINK) ||
+            countTag(answer, CLOSE_THINK) != countTag(input, CLOSE_THINK)
 
     /**
      * One local part's answer from the engine's raw [generated] text for [part]: the leading reasoning block
-     * removed and the prompt-side marks restored, or "" when reasoning leaked (refused as blank). An `ERROR:`
-     * status passes through untouched.
+     * removed and the prompt-side marks restored, or "" when reasoning tags changed (refused as blank). An
+     * `ERROR:` status passes through untouched.
      *
-     * The reasoning tags the user dictated stay broken in the returned text, so no later cut at a `</think>`
-     * can delete the words before them; the caller passes the joined take through [restore] once.
+     * The reasoning tags the user dictated stay broken in the returned text so `PolishService`'s existing
+     * `substringAfterLast("</think>")` line (refactored in parallel PR #713 into `classifyLocalGenerationOutput`)
+     * cannot delete the words before them; the caller passes the joined take through [restore] once.
      */
     fun localAnswer(part: String, generated: String): String {
         val trimmed = generated.trim()
         if (trimmed.startsWith("ERROR:")) return trimmed
         val answer = restore(stripLeadingThinking(trimmed, part))
-        if (leaksReasoning(part, answer)) return ""
+        if (hasChangedThinkingTags(part, answer)) return ""
         return THINK_TAG.replace(answer, "<$MARK")
     }
 

@@ -837,6 +837,390 @@ class ReleaseBundleParityTests(unittest.TestCase):
                     expected_project_id='4512117176795136',
                 )
 
+    @staticmethod
+    def _make_elf64(p_align=16384, ei_class=2, e_machine=183, ei_data=1, extra_payload=b''):
+        import struct
+        header = bytearray(64)
+        header[0:4] = b'\x7fELF'
+        header[4] = ei_class
+        header[5] = ei_data
+        header[6] = 1
+        struct.pack_into('<H', header, 18, e_machine)
+        struct.pack_into('<Q', header, 32, 64)   # e_phoff
+        struct.pack_into('<H', header, 54, 56)   # e_phentsize
+        struct.pack_into('<H', header, 56, 1)    # e_phnum
+        phdr = bytearray(56)
+        struct.pack_into('<I', phdr, 0, 1)       # PT_LOAD
+        struct.pack_into('<Q', phdr, 48, p_align)
+        return bytes(header) + bytes(phdr) + extra_payload
+
+    @staticmethod
+    def _make_elf32_hexagon():
+        import struct
+        header = bytearray(52)
+        header[0:4] = b'\x7fELF'
+        header[4] = 1  # ELFCLASS32
+        header[5] = 1  # ELFDATA2LSB
+        struct.pack_into('<H', header, 18, 164)  # EM_QDSP6 (Hexagon DSP)
+        return bytes(header)
+
+    @staticmethod
+    def _make_manifest_xml(
+        package='com.envi.wispr',
+        version_code='408',
+        version_name='0.5.5',
+        debuggable='false',
+        dict_enabled='true',
+        include_edit_service=True,
+    ):
+        edit_service = (
+            f'<service android:name="com.envi.wispr.dictionary.DictionaryEditService" '
+            f'android:enabled="{dict_enabled}" />'
+            if include_edit_service else ''
+        )
+        return (
+            '<?xml version="1.0" encoding="utf-8"?>'
+            '<manifest xmlns:android="http://schemas.android.com/apk/res/android" '
+            f'package="{package}" android:versionCode="{version_code}" android:versionName="{version_name}">'
+            f'<application android:debuggable="{debuggable}">'
+            f'<service android:name="com.envi.wispr.dictionary.DictionaryEngineService" android:enabled="{dict_enabled}" />'
+            f'{edit_service}'
+            '</application></manifest>'
+        ).encode('utf-8')
+
+    def _valid_dict_so(self, p_align=16384):
+        publish = _load_publish_module()
+        exports = b''.join(name.encode('ascii') + b'\0' for name in publish.DICTIONARY_EXPORTS)
+        return self._make_elf64(p_align=p_align, extra_payload=exports)
+
+    def test_require_bundle_16kb_elf_hexagon_and_dictionary_gates(self):
+        import os
+        from unittest import mock
+        publish = _load_publish_module()
+
+        def run_require(entries, manifest_bytes, version=408, learning=True):
+            with tempfile.TemporaryDirectory() as tmp:
+                aab = Path(tmp) / 'release.aab'
+                self._write_aab(aab, entries)
+
+                def fake_command(args, **kwargs):
+                    if 'validate' in args:
+                        return b''
+                    if 'dump' in args and 'manifest' in args:
+                        return manifest_bytes
+                    raise AssertionError(f'Unexpected command: {args}')
+
+                with mock.patch.dict(os.environ, {'BUNDLETOOL_JAR': str(Path(tmp) / 'bundletool.jar')}), \
+                     mock.patch.object(publish, 'command', side_effect=fake_command):
+                    return publish.require_bundle(aab, version, learning)
+
+        base_entries = {
+            publish.DICTIONARY_LIBRARY: self._valid_dict_so(p_align=16384),
+            publish.RUST_NOTICES: b'tokenizers 0.21.0\n',
+            'base/lib/arm64-v8a/libqnn_skel_v75.so': self._make_elf32_hexagon(),
+        }
+        self.assertEqual(run_require(base_entries, self._make_manifest_xml(dict_enabled='true'), 408, True), '0.5.5')
+        self.assertEqual(run_require(base_entries, self._make_manifest_xml(dict_enabled='false'), 408, False), '0.5.5')
+
+        # 4 KB aligned arm64 library must be refused
+        bad_align = dict(base_entries)
+        bad_align['base/lib/arm64-v8a/libbad.so'] = self._make_elf64(p_align=4096)
+        with self.assertRaisesRegex(RuntimeError, '16 KB alignment'):
+            run_require(bad_align, self._make_manifest_xml())
+
+        # Non-arm64 host architecture (x86_64 e_machine=62) must be refused
+        bad_arch = dict(base_entries)
+        bad_arch['base/lib/arm64-v8a/libx86.so'] = self._make_elf64(p_align=16384, e_machine=62)
+        with self.assertRaisesRegex(RuntimeError, 'architecture'):
+            run_require(bad_arch, self._make_manifest_xml())
+
+        # Zero Android host ELF libraries must be refused
+        no_hosts = {
+            publish.DICTIONARY_LIBRARY: b'NOELF' + b''.join(n.encode('ascii') + b'\0' for n in publish.DICTIONARY_EXPORTS),
+            publish.RUST_NOTICES: b'tokenizers 0.21.0\n',
+            'base/lib/arm64-v8a/libqnn_skel_v75.so': self._make_elf32_hexagon(),
+        }
+        with self.assertRaisesRegex(RuntimeError, 'No Android native libraries'):
+            run_require(no_hosts, self._make_manifest_xml())
+
+        # Debuggable bundle, wrong identity, and dictionary service/library drift must be refused
+        with self.assertRaisesRegex(RuntimeError, 'debug bundle'):
+            run_require(base_entries, self._make_manifest_xml(debuggable='true'))
+        with self.assertRaisesRegex(RuntimeError, 'Bundle identity'):
+            run_require(base_entries, self._make_manifest_xml(version_code='409'))
+        with self.assertRaisesRegex(RuntimeError, 'Bundle identity'):
+            run_require(base_entries, self._make_manifest_xml(package='com.example.other'))
+        with self.assertRaisesRegex(RuntimeError, 'dictionary service'):
+            run_require(base_entries, self._make_manifest_xml(dict_enabled='false'), 408, True)
+        with self.assertRaisesRegex(RuntimeError, 'dictionary service'):
+            run_require(base_entries, self._make_manifest_xml(include_edit_service=False), 408, True)
+
+        missing_rust_notices = dict(base_entries)
+        del missing_rust_notices[publish.RUST_NOTICES]
+        with self.assertRaisesRegex(RuntimeError, 'Rust crate notices'):
+            run_require(missing_rust_notices, self._make_manifest_xml())
+
+        missing_export = dict(base_entries)
+        missing_export[publish.DICTIONARY_LIBRARY] = self._make_elf64(p_align=16384)
+        with self.assertRaisesRegex(RuntimeError, 'lacks'):
+            run_require(missing_export, self._make_manifest_xml())
+
+    def test_validate_unsigned_dist_enforces_dex_limit_and_receipt_integrity(self):
+        import json
+        from unittest import mock
+        publish = _load_publish_module()
+
+        notes = '• Faster startup.\n• Smaller download.'
+        commit = 'a' * 40
+        map_sha = hashlib.sha256(self.MAP_BYTES).hexdigest()
+
+        def setup_dist(tmp_dir, dex_entries, receipt_overrides=None, tamper_aab=False):
+            dist = Path(tmp_dir)
+            aab = dist / 'unsigned.aab'
+            entries = {
+                'base/assets/sentry-debug-meta.properties': f'io.sentry.ProguardUuids={self.UUID}\n'.encode('utf-8'),
+                'BUNDLE-METADATA/com.android.tools.build.obfuscation/proguard.map': self.MAP_BYTES,
+                **dex_entries,
+            }
+            with zipfile.ZipFile(aab, 'w', compression=zipfile.ZIP_DEFLATED) as zf:
+                for name, payload in entries.items():
+                    zf.writestr(name, payload)
+            aab_sha = hashlib.sha256(aab.read_bytes()).hexdigest()
+            if tamper_aab:
+                aab.write_bytes(aab.read_bytes() + b'tamper')
+            (dist / 'proguard-mapping.txt').write_bytes(self.MAP_BYTES)
+            (dist / 'release-notes.json').write_text(
+                json.dumps({'version_name': '0.5.5', 'release_notes': notes}),
+                encoding='utf-8',
+            )
+            receipt = {
+                'commit': commit,
+                'version_code': 408,
+                'version_name': '0.5.5',
+                'release_notes': notes,
+                'sha256': aab_sha,
+                'dictionary_learning': True,
+                'sentry_proguard_uuid': self.UUID,
+                'proguard_mapping_sha256': map_sha,
+            }
+            if receipt_overrides:
+                receipt.update(receipt_overrides)
+            (dist / 'build.json').write_text(json.dumps(receipt), encoding='utf-8')
+            return dist
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dist = setup_dist(tmp, {'base/dex/classes.dex': b'dex\n039\x00' + b'x' * 1024})
+            with mock.patch.object(publish, 'DIST', dist), \
+                 mock.patch.object(publish, 'require_bundle', return_value='0.5.5'):
+                result = publish.validate_unsigned_dist(commit, 408)
+                self.assertEqual(result[2], 408)
+                self.assertEqual(result[3], '0.5.5')
+
+        # Uncompressed DEX >= 10_000_000 B must be refused
+        with tempfile.TemporaryDirectory() as tmp:
+            dist = setup_dist(tmp, {'base/dex/classes.dex': b'\x00' * publish.PLAY_UNCOMPRESSED_DEX_LIMIT_BYTES})
+            with mock.patch.object(publish, 'DIST', dist), \
+                 mock.patch.object(publish, 'require_bundle', return_value='0.5.5'):
+                with self.assertRaisesRegex(RuntimeError, 'uncompressed DEX'):
+                    publish.validate_unsigned_dist(commit, 408)
+
+        # Zero DEX bytes must be refused
+        with tempfile.TemporaryDirectory() as tmp:
+            dist = setup_dist(tmp, {})
+            with mock.patch.object(publish, 'DIST', dist), \
+                 mock.patch.object(publish, 'require_bundle', return_value='0.5.5'):
+                with self.assertRaisesRegex(RuntimeError, 'uncompressed DEX'):
+                    publish.validate_unsigned_dist(commit, 408)
+
+        # Tampered AAB, wrong commit, and missing Sentry UUID must be refused
+        with tempfile.TemporaryDirectory() as tmp:
+            dist = setup_dist(tmp, {'base/dex/classes.dex': b'dex'}, tamper_aab=True)
+            with mock.patch.object(publish, 'DIST', dist):
+                with self.assertRaisesRegex(RuntimeError, 'changed'):
+                    publish.validate_unsigned_dist(commit, 408)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dist = setup_dist(tmp, {'base/dex/classes.dex': b'dex'}, receipt_overrides={'commit': 'f' * 40})
+            with mock.patch.object(publish, 'DIST', dist):
+                with self.assertRaisesRegex(RuntimeError, 'workflow run'):
+                    publish.validate_unsigned_dist(commit, 408)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dist = setup_dist(tmp, {'base/dex/classes.dex': b'dex'}, receipt_overrides={'sentry_proguard_uuid': ''})
+            with mock.patch.object(publish, 'DIST', dist):
+                with self.assertRaisesRegex(RuntimeError, 'Sentry ProGuard'):
+                    publish.validate_unsigned_dist(commit, 408)
+
+    def test_verify_release_test_results_fails_closed_on_missing_zero_failure_error_or_skip(self):
+        import io
+        import os
+        from contextlib import redirect_stdout
+
+        def run_with_xmls(xml_map):
+            prev = os.getcwd()
+            with tempfile.TemporaryDirectory() as tmp:
+                try:
+                    os.chdir(tmp)
+                    out_dir = Path('app/build/test-results/testReleaseUnitTest')
+                    if xml_map is not None:
+                        out_dir.mkdir(parents=True)
+                        for name, body in xml_map.items():
+                            (out_dir / name).write_text(body, encoding='utf-8')
+                    with redirect_stdout(io.StringIO()):
+                        verify_release_test_results()
+                finally:
+                    os.chdir(prev)
+
+        run_with_xmls({'TEST-Ok.xml': '<testsuite tests="5" failures="0" errors="0" skipped="0"/>'})
+        for bad in (
+            None,
+            {},
+            {'TEST-Zero.xml': '<testsuite tests="0" failures="0" errors="0" skipped="0"/>'},
+            {'TEST-Fail.xml': '<testsuite tests="5" failures="1" errors="0" skipped="0"/>'},
+            {'TEST-Err.xml': '<testsuite tests="5" failures="0" errors="1" skipped="0"/>'},
+            {'TEST-Skip.xml': '<testsuite tests="5" failures="0" errors="0" skipped="1"/>'},
+        ):
+            with self.subTest(bad=bad), self.assertRaises(SystemExit):
+                run_with_xmls(bad)
+
+    def test_publish_main_enforces_branch_stale_version_draft_and_upload_sha_guards(self):
+        import base64
+        import json
+        import os
+        from unittest import mock
+        publish = _load_publish_module()
+
+        # Non-internal-testing branch must be refused before any Google API call
+        with mock.patch.dict(os.environ, {
+            'GITHUB_REPOSITORY': 'Envious-Labs-LLC/EnviousWispr-Android',
+            'GITHUB_REF': 'refs/heads/main',
+        }, clear=True):
+            with self.assertRaisesRegex(RuntimeError, 'internal-testing'):
+                publish.main()
+
+        class Resp:
+            def __init__(self, payload=None, status=200):
+                self.status_code = status
+                self.ok = 200 <= status < 300
+                self._payload = payload
+                self.content = json.dumps(payload).encode('utf-8') if payload is not None else b''
+
+            def json(self):
+                return self._payload
+
+        def run_main_with_tracks(tracks_payload, upload_sha_override=None, releases_payload=None):
+            deleted_edits = []
+            with tempfile.TemporaryDirectory() as tmp:
+                dist = Path(tmp)
+                unsigned = dist / 'unsigned.aab'
+                unsigned.write_bytes(b'unsigned-aab')
+                receipt = {'commit': 'c' * 40, 'sha256': hashlib.sha256(b'unsigned-aab').hexdigest()}
+
+                def fake_sign(src, dst, _mat):
+                    dst.write_bytes(b'signed-aab')
+
+                signed_sha = hashlib.sha256(b'signed-aab').hexdigest()
+
+                class FakeSession:
+                    def __init__(self, _creds):
+                        pass
+
+                    def request(self, method, url, timeout=None, **kwargs):
+                        if method == 'POST' and url == publish.ROOT:
+                            return Resp({'id': 'edit-1'})
+                        if method == 'GET' and url == f'{publish.ROOT}/edit-1/tracks':
+                            return Resp({'tracks': tracks_payload})
+                        if method == 'GET' and '/tracks/' in url and url.endswith('/releases'):
+                            return Resp({'releases': releases_payload or []})
+                        if method == 'GET' and 'secretmanager.googleapis.com' in url:
+                            raw = base64.b64encode(json.dumps({'alias': 'k', 'password': 'p', 'keystore_base64': 'AA=='}).encode()).decode()
+                            return Resp({'payload': {'data': raw}})
+                        if method == 'POST' and '/edits/edit-1/bundles' in url:
+                            return Resp({'versionCode': '408', 'sha256': upload_sha_override or signed_sha})
+                        if method == 'DELETE' and url == f'{publish.ROOT}/edit-1':
+                            deleted_edits.append('edit-1')
+                            return Resp(None, 204)
+                        raise AssertionError(f'Unexpected call: {method} {url}')
+
+                fake_google = types.ModuleType('google')
+                fake_google_auth = types.ModuleType('google.auth')
+                fake_google_auth.default = lambda scopes=None: (object(), 'proj')
+                fake_transport = types.ModuleType('google.auth.transport')
+                fake_req = types.ModuleType('google.auth.transport.requests')
+                fake_req.AuthorizedSession = FakeSession
+                fake_transport.requests = fake_req
+                fake_google_auth.transport = fake_transport
+                fake_google.auth = fake_google_auth
+                env = {
+                    'GITHUB_REPOSITORY': 'Envious-Labs-LLC/EnviousWispr-Android',
+                    'GITHUB_REF': 'refs/heads/internal-testing',
+                    'GITHUB_SHA': 'c' * 40,
+                    'GITHUB_RUN_NUMBER': '308',
+                }
+                with mock.patch.dict(os.environ, env, clear=True), \
+                     mock.patch.dict(sys.modules, {
+                         'google': fake_google,
+                         'google.auth': fake_google_auth,
+                         'google.auth.transport': fake_transport,
+                         'google.auth.transport.requests': fake_req,
+                     }), \
+                     mock.patch.object(publish, 'DIST', dist), \
+                     mock.patch.object(publish, 'validate_unsigned_dist', return_value=(receipt, unsigned, 408, '0.5.5', '• Fix.', self.UUID, 'm' * 64)), \
+                     mock.patch.object(publish, 'sign', side_effect=fake_sign), \
+                     mock.patch.object(publish, 'read_aab_sentry_metadata', return_value=(self.UUID, 'm' * 64, b'')):
+                    try:
+                        publish.main()
+                    except RuntimeError:
+                        self.assertEqual(deleted_edits, ['edit-1'])
+                        raise
+            return deleted_edits
+
+        # Stale version code <= max existing track code must fail and delete edit
+        with self.assertRaisesRegex(RuntimeError, 'Stale version code'):
+            run_main_with_tracks([{'track': 'internal', 'releases': [{'versionCodes': ['408'], 'status': 'completed'}]}])
+
+        # Other-track draft release must fail
+        with self.assertRaisesRegex(RuntimeError, 'Draft release on production'):
+            run_main_with_tracks([{'track': 'production', 'releases': [{'versionCodes': ['400'], 'status': 'draft'}]}])
+
+        # Unsent release on production must fail
+        with self.assertRaisesRegex(RuntimeError, 'not sent for review'):
+            run_main_with_tracks(
+                [{'track': 'production', 'releases': [{'versionCodes': ['400'], 'status': 'completed'}]}],
+                releases_payload=[{'track': 'production', 'releaseLifecycleState': 'RELEASE_LIFECYCLE_STATE_NOT_SENT_FOR_REVIEW'}],
+            )
+
+        # Uploaded bundle SHA-256 mismatch must fail
+        with self.assertRaisesRegex(RuntimeError, 'Uploaded bundle differs'):
+            run_main_with_tracks(
+                [{'track': 'internal', 'releases': [{'versionCodes': ['407'], 'status': 'completed'}]}],
+                upload_sha_override='0' * 64,
+            )
+
+    def test_requirements_publish_is_hash_pinned_for_direct_and_transitive_deps(self):
+        req_path = Path(__file__).resolve().parent / 'requirements-publish.txt'
+        text = req_path.read_text(encoding='utf-8')
+        entries = {}
+        current = None
+        for raw_line in text.splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith('#'):
+                continue
+            if line.startswith('--hash=sha256:'):
+                self.assertIsNotNone(current, 'Orphan --hash line in requirements-publish.txt')
+                digest = line.split('sha256:', 1)[1].rstrip(' \\')
+                self.assertRegex(digest, r'^[0-9a-f]{64}$')
+                entries[current].append(digest)
+            else:
+                pkg = line.rstrip(' \\')
+                self.assertIn('==', pkg, f'Unpinned requirement: {pkg}')
+                name = pkg.split('==', 1)[0].lower()
+                current = name
+                entries[current] = []
+        for required_pkg in ('google-auth', 'requests', 'urllib3', 'certifi', 'charset-normalizer', 'idna', 'cachetools', 'rsa', 'pyasn1', 'pyasn1-modules'):
+            self.assertIn(required_pkg, entries)
+            self.assertGreaterEqual(len(entries[required_pkg]), 2, f'Expected wheel+sdist/platform hashes for {required_pkg}')
+
 
 if __name__ == '__main__':
     if '--unit-test' in sys.argv:

@@ -962,18 +962,37 @@ def test_agent():
     restore_adb(saved)
 
 
+class _FastTime:
+    """Virtual monotonic clock for fixture tests so wispr_eyes retry/settle sleeps never burn wall time."""
+
+    def __init__(self, base):
+        self._base = base
+        self._offset = 0.0
+
+    def sleep(self, seconds):
+        if seconds > 0:
+            self._offset += float(seconds)
+
+    def monotonic(self):
+        return self._base.monotonic() + self._offset
+
+    def __getattr__(self, name):
+        return getattr(self._base, name)
+
+
 def main():
     import tempfile as _main_tempfile
-    _orig_journal, _orig_run = eyes._JOURNAL, eyes._run
+    _orig_journal, _orig_run, _orig_time = eyes._JOURNAL, eyes._run, eyes.time
     with _main_tempfile.TemporaryDirectory() as _main_tmp:
         eyes._JOURNAL = Path(_main_tmp) / "restore.json"
         eyes._run = lambda args, timeout=60: (
             (0, "List of devices attached\n", "") if args[1:3] == ["devices", "-l"] else (1, "", "mocked-no-adb")
         )
+        eyes.time = _FastTime(_orig_time)
         try:
             return _run_all_tests()
         finally:
-            eyes._JOURNAL, eyes._run = _orig_journal, _orig_run
+            eyes._JOURNAL, eyes._run, eyes.time = _orig_journal, _orig_run, _orig_time
 
 
 def _run_all_tests():

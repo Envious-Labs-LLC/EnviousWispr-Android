@@ -31,7 +31,7 @@ class LocalTimeoutQualificationTest {
     private val gpu = ProcessingBackend.GPU
     private val cpu = ProcessingBackend.CPU
     private val geniex = S1RuntimeKind.GENIEX.backends
-    private val custom = ProcessingPreference.DEFAULT.custom(listOf(gpu, cpu))
+    private val custom = ProcessingPreference.DEFAULT.custom()
     private val prefs = MemoryPreferences()
 
     private fun repository() = ProviderConfigurationRepository(prefs, NoSecrets) { _, _ -> ProviderKeyCheck.Accepted }

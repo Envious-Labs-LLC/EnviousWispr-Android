@@ -150,7 +150,7 @@ class PolishSettingsViewModelTest {
         val runtime = com.envi.wispr.polish.S1RuntimeKind.runtimeKindFor(model)
         val ctx = com.envi.wispr.processing.ProcessingEnvironment.s1ContextId(model.descriptor(), runtime)
         val implemented = com.envi.wispr.processing.ProcessingEnvironment.implementedBackends(runtime, model)
-        val pref = com.envi.wispr.processing.ProcessingPreference.DEFAULT.custom(implemented.toList())
+        val pref = com.envi.wispr.processing.ProcessingPreference.DEFAULT.custom()
         settingsPrefs.values["s1_processing"] = pref.encode()
         awaitDone(build())
         fun show(id: String, reason: com.envi.wispr.polish.PolishReason): Map<com.envi.wispr.processing.ProcessingBackend, com.envi.wispr.processing.ProcessingCheckStatus?> {
@@ -176,7 +176,7 @@ class PolishSettingsViewModelTest {
         val runtime = com.envi.wispr.polish.S1RuntimeKind.runtimeKindFor(model)
         val ctx = com.envi.wispr.processing.ProcessingEnvironment.s1ContextId(model.descriptor(), runtime)
         val route = com.envi.wispr.processing.ProcessingEnvironment.implementedBackends(runtime, model).first()
-        val pref = com.envi.wispr.processing.ProcessingPreference.DEFAULT.custom(listOf(route))
+        val pref = com.envi.wispr.processing.ProcessingPreference.DEFAULT.custom()
         settingsPrefs.values["s1_processing"] = pref.encode()
         awaitDone(build())
         // No check client in this rig, so a check answers RUNTIME_FAILED at once.
@@ -196,9 +196,7 @@ class PolishSettingsViewModelTest {
     }
 
     @Test fun switchingLocalPolishModelPersistsSelectionPreservesS1PreferenceAndClearsChecks() {
-        val customOrder = com.envi.wispr.processing.ProcessingPreference.DEFAULT.custom(
-            listOf(com.envi.wispr.processing.ProcessingBackend.GPU, com.envi.wispr.processing.ProcessingBackend.CPU),
-        )
+        val customOrder = com.envi.wispr.processing.ProcessingPreference.DEFAULT.custom()
         val s1Ctx = com.envi.wispr.processing.ProcessingEnvironment.s1ContextId(
             com.envi.wispr.polish.LocalPolishModel.S1_MINI.descriptor(),
             com.envi.wispr.polish.S1RuntimeKind.PORTABLE_CPU,

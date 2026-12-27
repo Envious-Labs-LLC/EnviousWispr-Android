@@ -230,22 +230,28 @@ internal fun PolishScreen(
                             val selectedRuntime = com.envi.wispr.polish.S1RuntimeKind.runtimeKindFor(selectedLocalModel)
                             val selectedContextId = com.envi.wispr.processing.ProcessingEnvironment.s1ContextId(selectedLocalModel.descriptor(), selectedRuntime)
                             val selectedImplemented = com.envi.wispr.processing.ProcessingEnvironment.implementedBackends(selectedRuntime, selectedLocalModel)
+                            val selectedQualification = settings.s1Qualification.takeIf { it.contextId == selectedContextId }
                             ProcessingPreferenceCard(
                                 model = "S1-mini", preference = settings.s1Processing,
                                 modelReady = s1State.health == com.envi.wispr.models.ModelHealth.READY,
                                 implemented = selectedImplemented,
-                                qualified = settings.s1Qualification.takeIf { it.contextId == selectedContextId }?.backends ?: emptySet(),
+                                qualified = selectedQualification?.backends ?: emptySet(),
                                 checks = settings.processingChecks, enabled = !saving,
                                 error = settings.processingReadError ?: writeError?.takeIf { errorKind == WriteKind.S1_PROCESSING },
                                 onSave = { next -> start(WriteKind.S1_PROCESSING) { onSetProcessing(next) } },
                                 onCheck = onCheckProcessing, latestResult = latestPolishResult,
                                 onRetry = if (s1State.health == com.envi.wispr.models.ModelHealth.READY &&
-                                    (settings.s1Processing.automatic || settings.s1Qualification.contextId == selectedContextId &&
-                                        (settings.s1Qualification.backends + settings.s1Qualification.failedAtRevision.keys).any { it in selectedImplemented })) {
+                                    (settings.s1Processing.automatic || selectedQualification != null &&
+                                        (selectedQualification.backends + selectedQualification.failedAtRevision.keys).any { it in selectedImplemented })) {
                                     { next -> start(WriteKind.S1_PROCESSING) { onSetProcessing(next) } }
                                 } else null,
                                 onCloseChecks = onCancelProcessingChecks,
                                 inline = true,
+                                qualification = settings.s1Qualification,
+                                contextId = selectedContextId,
+                                latestObservation = settings.latestProcessingResult,
+                                runtimeNote = if (selectedRuntime == com.envi.wispr.polish.S1RuntimeKind.PORTABLE_CPU) com.envi.wispr.polish.S1RuntimeKind.reason else null,
+                                modelId = selectedLocalModel.wire,
                             )
                         }
                         LocalPolishModel.EG1_MICRO -> Eg1Strengths()

@@ -93,7 +93,7 @@ class ProviderConfigurationRepositoryTest {
         assertTrue(gpu in repository.loadS1Qualification().backends)
     }
     @Test fun processingCommitFailureRestoresThePreviousReadableAndConsumedChoice_memoryChangingFake() {
-        val before = com.envi.wispr.processing.ProcessingPreference.DEFAULT.custom(listOf(com.envi.wispr.processing.ProcessingBackend.CPU))
+        val before = com.envi.wispr.processing.ProcessingPreference.DEFAULT.custom()
         repository.setS1Processing(before)
         val real = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
         val fragile = ProviderConfigurationRepository(MemoryChangingCommit(real), secrets, checker)
@@ -121,7 +121,7 @@ class ProviderConfigurationRepositoryTest {
     }
     @Test fun ordinaryFailedGpuLoadRevokesItsEvidenceAndKeepsTheSavedOrder() {
         val contextId = "a".repeat(64)
-        val order = com.envi.wispr.processing.ProcessingPreference.DEFAULT.custom(listOf(com.envi.wispr.processing.ProcessingBackend.GPU, com.envi.wispr.processing.ProcessingBackend.CPU))
+        val order = com.envi.wispr.processing.ProcessingPreference.DEFAULT.custom()
         repository.setS1Processing(order)
         repository.setS1Qualification(com.envi.wispr.processing.ProcessingQualification.of(contextId, setOf(com.envi.wispr.processing.ProcessingBackend.GPU, com.envi.wispr.processing.ProcessingBackend.CPU)))
         val usage = com.envi.wispr.processing.ProcessingUsage(com.envi.wispr.processing.ProcessingBackend.CPU, contextId, order, true, "gpu", loadStamp = com.envi.wispr.processing.ProcessingEvidenceStamp(1, 100), generationStamp = com.envi.wispr.processing.ProcessingEvidenceStamp(1, 120))
@@ -432,7 +432,7 @@ class ProviderConfigurationRepositoryTest {
         val cpu = com.envi.wispr.processing.ProcessingBackend.CPU
         val s1Ctx = "1".repeat(64)
         val eg1Ctx = "2".repeat(64)
-        val s1Custom = com.envi.wispr.processing.ProcessingPreference.DEFAULT.custom(listOf(gpu))
+        val s1Custom = com.envi.wispr.processing.ProcessingPreference.DEFAULT.custom()
 
         repository.setS1Processing(s1Custom)
         repository.setS1Qualification(

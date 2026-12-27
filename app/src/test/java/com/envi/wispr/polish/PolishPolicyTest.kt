@@ -147,7 +147,7 @@ class PolishPolicyTest {
 
     @Test fun egOneMicroForcesAutomaticCpuProcessingWhilePreservingCustomS1PreferenceAndSeparateQualification() {
         val customS1 = com.envi.wispr.processing.ProcessingPreference.DEFAULT
-            .custom(listOf(com.envi.wispr.processing.ProcessingBackend.GPU))
+            .custom()
             .encode()
         val s1Qual = com.envi.wispr.processing.ProcessingQualification
             .of("1".repeat(64), setOf(com.envi.wispr.processing.ProcessingBackend.GPU))

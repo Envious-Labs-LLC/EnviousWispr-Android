@@ -195,6 +195,18 @@ internal object DebugLogger {
         if (throwable == null) return message
         val sb = StringBuilder(message)
         sb.append(" (").append(className(throwable)).append(" at ").append(location(throwable)).append(')')
+        appendCauseChain(sb, throwable)
+        return sb.toString()
+    }
+
+    /** Class names only (outer plus bounded cause chain), never text or stack frames. */
+    internal fun classChain(throwable: Throwable): String {
+        val sb = StringBuilder(className(throwable))
+        appendCauseChain(sb, throwable)
+        return sb.toString()
+    }
+
+    private fun appendCauseChain(sb: StringBuilder, throwable: Throwable) {
         val seen = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Throwable, Boolean>())
         seen.add(throwable)
         var cause = throwable.cause
@@ -210,7 +222,6 @@ internal object DebugLogger {
             rendered++
             cause = cause.cause
         }
-        return sb.toString()
     }
 
     private fun className(throwable: Throwable): String =

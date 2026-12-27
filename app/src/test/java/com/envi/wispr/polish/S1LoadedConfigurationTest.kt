@@ -23,14 +23,14 @@ class S1LoadedConfigurationTest {
         assertNull(resident.loaded)
     }
     @Test fun aNewerGpuCheckInvalidatesAnOlderFailedGpuDecisionInACpuFallback() {
-        val pref = ProcessingPreference.DEFAULT.custom(listOf(ProcessingBackend.GPU, ProcessingBackend.CPU))
+        val pref = ProcessingPreference.DEFAULT.custom()
         val resident = S1LoadedConfiguration()
         resident.ensure(config(pref), failures = { setOf(ProcessingBackend.GPU) }, failureStamp = { ProcessingEvidenceStamp(1, 100) }) { ProcessingBackend.CPU }
         val restored = qualification.observed(setOf(ProcessingBackend.GPU), emptySet(), false, 0, ProcessingEvidenceStamp(1, 200))
         assertFalse(resident.matches(S1LoadConfiguration(context, GENIEX_BACKENDS, pref, restored)))
     }
     @Test fun aPhoneWithNoSupportedRouteClosesTheOldInstanceWithoutConstructingAnother() {
-        val pref = ProcessingPreference.DEFAULT.custom(listOf(ProcessingBackend.GPU))
+        val pref = ProcessingPreference.DEFAULT.custom()
         val resident = S1LoadedConfiguration(); var instances = 0; var closes = 0; var loads = 0
         resident.ensure(config(pref)) { loads++; instances++; ProcessingBackend.GPU }
         val absent = S1LoadConfiguration(context, emptySet(), pref, qualification)
@@ -39,7 +39,7 @@ class S1LoadedConfigurationTest {
         assertFalse(resident.matches(absent))
     }
     @Test fun customRetryRevisitsAProvenFailedGpuButNotAnUnseenGpu() {
-        val pref = ProcessingPreference.DEFAULT.custom(listOf(ProcessingBackend.GPU, ProcessingBackend.CPU))
+        val pref = ProcessingPreference.DEFAULT.custom()
         val failed = qualification.observed(setOf(ProcessingBackend.CPU), setOf(ProcessingBackend.GPU), false, 0, ProcessingEvidenceStamp(1, 100))
         assertEquals(listOf(ProcessingBackend.CPU), S1LoadConfiguration(context, GENIEX_BACKENDS, pref, failed).candidates)
         assertEquals(listOf(ProcessingBackend.GPU, ProcessingBackend.CPU), S1LoadConfiguration(context, GENIEX_BACKENDS, pref.retry(), failed).candidates)
@@ -48,7 +48,7 @@ class S1LoadedConfigurationTest {
         assertEquals(failed, ProcessingQualification.decode(failed.encode()))
     }
     @Test fun recordingAProviderFailureDoesNotReloadItsHealthyFallbackUntilRetry() {
-        val pref = ProcessingPreference.DEFAULT.custom(listOf(ProcessingBackend.GPU, ProcessingBackend.CPU))
+        val pref = ProcessingPreference.DEFAULT.custom()
         val resident = S1LoadedConfiguration()
         resident.ensure(config(pref), failures = { setOf(ProcessingBackend.GPU) }) { ProcessingBackend.CPU }
         val failed = qualification.observed(setOf(ProcessingBackend.CPU), setOf(ProcessingBackend.GPU), false, 0, ProcessingEvidenceStamp(1, 100))
@@ -58,7 +58,7 @@ class S1LoadedConfigurationTest {
         assertFalse(resident.matches(next.copy(preference = pref.retry())))
     }
     @Test fun newlyProvenHigherPriorityBackendCannotHideBehindAnOldCpuInstance() {
-        val pref = ProcessingPreference.DEFAULT.custom(listOf(ProcessingBackend.GPU, ProcessingBackend.CPU))
+        val pref = ProcessingPreference.DEFAULT.custom()
         val resident = S1LoadedConfiguration()
         resident.ensure(S1LoadConfiguration(context, GENIEX_BACKENDS, pref, ProcessingQualification.of(context, setOf(ProcessingBackend.CPU)))) { ProcessingBackend.CPU }
         assertFalse(resident.matches(config(pref)))
@@ -70,7 +70,7 @@ class S1LoadedConfigurationTest {
         assertFalse(resident.matches(installed.copy(artifactStamp = "replacement")))
     }
     @Test fun bothQueuedWarmArrivalOrdersHonorTheFinalCapturedConfiguration() {
-        val cpu = config(ProcessingPreference.DEFAULT.custom(listOf(ProcessingBackend.CPU, ProcessingBackend.GPU)))
+        val cpu = config(ProcessingPreference(false, BackendOrder.of(listOf(ProcessingBackend.CPU, ProcessingBackend.GPU, ProcessingBackend.NPU)), 0))
         for (order in listOf(listOf(config(), cpu), listOf(cpu, config()))) {
             val resident = S1LoadedConfiguration()
             val worker = java.util.concurrent.Executors.newSingleThreadExecutor()
@@ -87,7 +87,7 @@ class S1LoadedConfigurationTest {
     @Test fun readyOldModelDoesNotSuppressNewPolicy() {
         val resident = S1LoadedConfiguration(); val loads = mutableListOf<List<ProcessingBackend>>()
         resident.ensure(config()) { loads += it; ProcessingBackend.GPU }
-        val cpu = ProcessingPreference.DEFAULT.custom(listOf(ProcessingBackend.CPU, ProcessingBackend.GPU))
+        val cpu = ProcessingPreference(false, BackendOrder.of(listOf(ProcessingBackend.CPU, ProcessingBackend.GPU, ProcessingBackend.NPU)), 0)
         resident.ensure(config(cpu)) { loads += it; it.first() }
         assertEquals(listOf(listOf(ProcessingBackend.GPU, ProcessingBackend.CPU), listOf(ProcessingBackend.CPU, ProcessingBackend.GPU)), loads)
         assertEquals(ProcessingBackend.CPU, resident.loaded!!.backend)
@@ -108,17 +108,21 @@ class S1LoadedConfigurationTest {
         assertNull(resident.loaded)
     }
     @Test fun platformChangeDropsTheEvidenceButNotPolish() {
-        val manual = ProcessingPreference.DEFAULT.custom(listOf(ProcessingBackend.CPU))
+        val manual = ProcessingPreference(false, BackendOrder.of(listOf(ProcessingBackend.CPU, ProcessingBackend.GPU, ProcessingBackend.NPU)), 0)
         assertEquals(listOf(ProcessingBackend.CPU, ProcessingBackend.GPU), config(manual, "b".repeat(64)).candidates)
     }
+    @Test fun firstCustomTappedWhenOnlyCpuWasQualifiedStillTriesGpuFirstAfterPlatformUpdate() {
+        val customFromCpuOnly = ProcessingPreference.DEFAULT.custom()
+        assertEquals(listOf(ProcessingBackend.GPU, ProcessingBackend.CPU), config(customFromCpuOnly, "b".repeat(64)).candidates)
+    }
     @Test fun retryWithNoProvenRouteStillOffersTheProcessor() {
-        val pref = ProcessingPreference.DEFAULT.custom(listOf(ProcessingBackend.GPU, ProcessingBackend.CPU))
+        val pref = ProcessingPreference.DEFAULT.custom()
         val onlyGpuThenFailed = ProcessingQualification.of(context, setOf(ProcessingBackend.GPU))
             .observed(emptySet(), setOf(ProcessingBackend.GPU), false, 0, ProcessingEvidenceStamp(1, 100))
         assertEquals(listOf(ProcessingBackend.GPU, ProcessingBackend.CPU), S1LoadConfiguration(context, GENIEX_BACKENDS, pref.retry(), onlyGpuThenFailed).candidates)
     }
     @Test fun theModelLoadedWithNoProvenRouteIsReusedOnceItsFirstPolishIsRecorded() {
-        val pref = ProcessingPreference.DEFAULT.custom(listOf(ProcessingBackend.GPU, ProcessingBackend.CPU))
+        val pref = ProcessingPreference.DEFAULT.custom()
         val none = ProcessingQualification.of(context, emptySet())
         val resident = S1LoadedConfiguration()
         val before = S1LoadConfiguration(context, GENIEX_BACKENDS, pref, none)

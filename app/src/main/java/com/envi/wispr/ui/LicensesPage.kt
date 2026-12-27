@@ -26,9 +26,19 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 /**
- * Reads both notices assets on [io] and splits them into paragraphs (audit P1-3). About 1 MB of text, so it is read
- * only while Licenses is shown and never on the main thread, and each paragraph becomes its own lazy item so the page
- * never lays out the whole text at once. A missing asset shows its own sentence and keeps the other half.
+ * GPLv3 Appropriate Legal Notice displayed prominently at the top of the Open Source Licenses UI (GPLv3 §0, §5(d)).
+ */
+internal const val ENVIOUS_WISPR_LEGAL_NOTICE =
+    "EnviousWispr for Android\n" +
+        "Copyright (C) 2026 Envious Labs LLC\n" +
+        "Licensed under GNU GPL v3 (NO WARRANTY). Licensees may convey under GPLv3; " +
+        "verbatim GPLv3 and dependency notices follow below. " +
+        "Source: https://github.com/Envious-Labs-LLC/EnviousWispr-Android"
+
+/**
+ * Reads all notices assets on [io] and splits them into paragraphs (audit P1-3, W2-05). About 1.9 MB of text, so it
+ * is read only while Licenses is shown and never on the main thread, and each paragraph becomes its own lazy item so
+ * the page never lays out the whole text at once. A missing asset shows its own sentence and keeps the remaining parts.
  */
 internal suspend fun loadLicenseNotices(
     open: (String) -> InputStream,
@@ -36,9 +46,14 @@ internal suspend fun loadLicenseNotices(
 ): List<String> = withContext(io) {
     val main = readNotice(open, "THIRD_PARTY_NOTICES.txt", "Third-party notices are unavailable in this build.")
     ensureActive()
+    val deps = readNotice(open, "THIRD_PARTY_NOTICES_DEPS.txt", "Dependency and embedded notices are unavailable in this build.")
+    ensureActive()
     // The Rust crates in the dictionary word reader, generated with the repository notices (#574).
     val rust = readNotice(open, "THIRD_PARTY_NOTICES_RUST.txt", "Notices for the dictionary word reader are unavailable in this build.")
-    "$main\n\n$rust".split("\n\n").map { it.trim('\n') }.filter(String::isNotBlank)
+    "$ENVIOUS_WISPR_LEGAL_NOTICE\n\n$main\n\n$deps\n\n$rust"
+        .split("\n\n")
+        .map { it.trim('\n') }
+        .filter(String::isNotBlank)
 }
 
 private fun readNotice(open: (String) -> InputStream, name: String, fallback: String): String =

@@ -49,35 +49,61 @@ fn encode(model: &Tokenizer, original: &str, corrected: &str, sentence: &str) ->
     Ok((ids, mask))
 }
 
-fn utf8(env: &mut JNIEnv, text: &JCharArray) -> Option<String> {
-    const MAX_UTF16_UNITS: usize = 65_536;
-    let len = usize::try_from(env.get_array_length(text).ok()?).ok()?;
+const MAX_UTF16_UNITS: usize = 65_536;
+
+fn jni_guard<T, F: FnOnce() -> T>(fallback: T, f: F) -> T {
+    catch_unwind(AssertUnwindSafe(f)).unwrap_or(fallback)
+}
+
+fn allocate_utf16_units(len: usize) -> Option<Vec<u16>> {
     if len > MAX_UTF16_UNITS {
         return None;
     }
     let mut units = Vec::new();
     units.try_reserve_exact(len).ok()?;
     units.resize(len, 0u16);
+    Some(units)
+}
+
+fn decode_bounded_utf16(units: &[u16]) -> Option<String> {
+    if units.len() > MAX_UTF16_UNITS {
+        return None;
+    }
+    Some(String::from_utf16_lossy(units))
+}
+
+fn utf8(env: &mut JNIEnv, text: &JCharArray) -> Option<String> {
+    let len = usize::try_from(env.get_array_length(text).ok()?).ok()?;
+    let mut units = allocate_utf16_units(len)?;
     env.get_char_array_region(text, 0, &mut units).ok()?;
-    Some(String::from_utf16_lossy(&units))
+    decode_bounded_utf16(&units)
+}
+
+fn open_tokenizer(path: &str) -> jlong {
+    Tokenizer::from_file(path).map_or(0, |tokenizer| Box::into_raw(Box::new(tokenizer)) as jlong)
+}
+
+fn close_tokenizer(handle: jlong) {
+    if handle != 0 {
+        unsafe { drop(Box::from_raw(handle as *mut Tokenizer)); }
+    }
 }
 
 #[no_mangle]
 extern "system" fn Java_com_envi_wispr_dictionary_DictionaryTokenizer_openNative(
     mut env: JNIEnv, _instance: JObject, path: JCharArray,
 ) -> jlong {
-    catch_unwind(AssertUnwindSafe(|| {
+    jni_guard(0, || {
         let Some(path) = utf8(&mut env, &path) else { return 0; };
-        Tokenizer::from_file(path).map_or(0, |tokenizer| Box::into_raw(Box::new(tokenizer)) as jlong)
-    }))
-    .unwrap_or(0)
+        open_tokenizer(&path)
+    })
 }
 
 #[no_mangle]
 extern "system" fn Java_com_envi_wispr_dictionary_DictionaryTokenizer_encodeNative(
     mut env: JNIEnv, _instance: JObject, handle: jlong, original: JCharArray, corrected: JCharArray, sentence: JCharArray,
 ) -> jintArray {
-    catch_unwind(AssertUnwindSafe(|| {
+    jni_guard(ptr::null_mut(), || {
         let Some(tokenizer) = (unsafe { (handle as *const Tokenizer).as_ref() }) else { return ptr::null_mut(); };
         let (Some(original), Some(corrected), Some(sentence)) =
             (utf8(&mut env, &original), utf8(&mut env, &corrected), utf8(&mut env, &sentence))
@@ -92,19 +118,14 @@ extern "system" fn Java_com_envi_wispr_dictionary_DictionaryTokenizer_encodeNati
             return ptr::null_mut();
         }
         array.into_raw()
-    }))
-    .unwrap_or_else(|_| ptr::null_mut())
+    })
 }
 
 #[no_mangle]
 extern "system" fn Java_com_envi_wispr_dictionary_DictionaryTokenizer_closeNative(
     _env: JNIEnv, _instance: JObject, handle: jlong,
 ) {
-    let _ = catch_unwind(AssertUnwindSafe(|| {
-        if handle != 0 {
-            unsafe { drop(Box::from_raw(handle as *mut Tokenizer)); }
-        }
-    }));
+    let _ = jni_guard((), || close_tokenizer(handle));
 }
 
 #[cfg(test)]
@@ -112,18 +133,46 @@ mod tests {
     use super::*;
 
     #[test]
-    fn catch_unwind_returns_fallback_on_panic() {
-        let open_fallback: jlong = catch_unwind(AssertUnwindSafe(|| -> jlong {
-            panic!("simulated jni open panic");
-        }))
-        .unwrap_or(0);
-        assert_eq!(open_fallback, 0);
-
-        let encode_fallback: jintArray = catch_unwind(AssertUnwindSafe(|| -> jintArray {
+    fn jni_guard_traps_panic_and_open_close_fail_closed() {
+        assert_eq!(jni_guard(0, || 42), 42);
+        assert_eq!(jni_guard(0, || -> jlong { panic!("simulated jni open panic"); }), 0);
+        let encode_fallback: jintArray = jni_guard(ptr::null_mut(), || -> jintArray {
             panic!("simulated jni encode panic");
-        }))
-        .unwrap_or_else(|_| ptr::null_mut());
+        });
         assert!(encode_fallback.is_null());
+        jni_guard((), || panic!("simulated jni close panic"));
+
+        assert_eq!(open_tokenizer("/nonexistent/tokenizer.json"), 0);
+        close_tokenizer(0);
+    }
+
+    #[test]
+    fn utf16_input_respects_max_utf16_units_and_boundary_surrogates() {
+        assert_eq!(MAX_UTF16_UNITS, 65_536);
+
+        let exact_units = vec![b'a' as u16; MAX_UTF16_UNITS];
+        assert_eq!(allocate_utf16_units(MAX_UTF16_UNITS).map(|v| v.len()), Some(MAX_UTF16_UNITS));
+        let exact_decoded = decode_bounded_utf16(&exact_units).expect("exact 65_536 units must decode");
+        assert_eq!(exact_decoded.len(), MAX_UTF16_UNITS);
+
+        assert!(allocate_utf16_units(MAX_UTF16_UNITS + 1).is_none());
+        assert!(allocate_utf16_units(70_000).is_none());
+        assert!(decode_bounded_utf16(&vec![b'a' as u16; MAX_UTF16_UNITS + 1]).is_none());
+
+        let mut boundary_pair = vec![b'a' as u16; MAX_UTF16_UNITS - 2];
+        boundary_pair.extend_from_slice(&[0xD83D, 0xDE00]);
+        let pair_decoded = decode_bounded_utf16(&boundary_pair).expect("surrogate pair inside 65_536 units must decode");
+        assert!(pair_decoded.ends_with('😀'));
+
+        let mut straddling_pair = vec![b'a' as u16; MAX_UTF16_UNITS - 1];
+        straddling_pair.extend_from_slice(&[0xD83D, 0xDE00]);
+        assert!(allocate_utf16_units(straddling_pair.len()).is_none());
+        assert!(decode_bounded_utf16(&straddling_pair).is_none());
+
+        let mut truncated_lone_high = vec![b'a' as u16; MAX_UTF16_UNITS - 1];
+        truncated_lone_high.push(0xD83D);
+        let lone_decoded = decode_bounded_utf16(&truncated_lone_high).expect("lone high surrogate at 65_535 must replace safely");
+        assert!(lone_decoded.ends_with('\u{FFFD}'));
     }
 
     #[test]

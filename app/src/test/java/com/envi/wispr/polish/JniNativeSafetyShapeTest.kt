@@ -78,6 +78,19 @@ class JniNativeSafetyShapeTest {
             ),
             brokenRust,
         )
+
+        val neighboringHelperDoesNotMaskUnguardedEntry = rustTokenizerViolations(
+            """
+            fn jni_guard<T, F: FnOnce() -> T>(fallback: T, f: F) -> T { catch_unwind(AssertUnwindSafe(f)).unwrap_or(fallback) }
+            fn utf8() { units.try_reserve_exact(len).ok()?; }
+            extern "system" fn Java_1() {}
+            fn helper_between() { jni_guard(0, || 0); }
+            extern "system" fn Java_2() { jni_guard(0, || 0) }
+            extern "system" fn Java_3() { jni_guard((), || {}) }
+            """.trimIndent(),
+            ALLOWED_CARGO,
+        )
+        assertEquals(listOf("insufficient-catch-unwind"), neighboringHelperDoesNotMaskUnguardedEntry)
     }
 
     private fun stripCComments(source: String): String = source
@@ -105,12 +118,33 @@ class JniNativeSafetyShapeTest {
         }
     }
 
+    private fun extractBracedBody(source: String, startAt: Int): String? {
+        val openBrace = source.indexOf('{', startAt)
+        if (openBrace < 0) return null
+        var depth = 0
+        for (i in openBrace until source.length) {
+            when (source[i]) {
+                '{' -> depth++
+                '}' -> {
+                    depth--
+                    if (depth == 0) return source.substring(openBrace, i + 1)
+                }
+            }
+        }
+        return null
+    }
+
     private fun rustTokenizerViolations(rawRs: String, cargoToml: String): List<String> = buildList {
         val rs = stripCComments(rawRs).substringBefore("#[cfg(test)]")
-        val jniEntries = Regex("""extern\s+"system"\s+fn\s+Java_""").findAll(rs).count()
-        val unwindWrappers = Regex("""catch_unwind\s*\(\s*AssertUnwindSafe\s*\(""").findAll(rs).count()
-        if (jniEntries < 3) add("missing-jni-entries")
-        if (unwindWrappers < jniEntries) add("insufficient-catch-unwind")
+        val entryMatches = Regex("""extern\s+"system"\s+fn\s+Java_\w+""").findAll(rs).toList()
+        val hasGuardedHelper = Regex("""fn\s+jni_guard\b[\s\S]*?catch_unwind\s*\(\s*AssertUnwindSafe\s*\(""").containsMatchIn(rs)
+        if (entryMatches.size < 3) add("missing-jni-entries")
+        val allEntriesGuarded = entryMatches.all { match ->
+            val body = extractBracedBody(rs, match.range.last) ?: return@all false
+            body.contains(Regex("""catch_unwind\s*\(\s*AssertUnwindSafe\s*\(""")) ||
+                (hasGuardedHelper && body.contains(Regex("""\bjni_guard\s*\(""")))
+        }
+        if (entryMatches.isNotEmpty() && !allEntriesGuarded) add("insufficient-catch-unwind")
         if (!rs.contains("try_reserve_exact(")) add("missing-try-reserve-exact")
         if (Regex("""(?m)^\s*panic\s*=\s*"abort"""").containsMatchIn(cargoToml)) {
             add("cargo-panic-abort-disables-catch-unwind")
@@ -132,10 +166,13 @@ class JniNativeSafetyShapeTest {
         """.trimIndent()
 
         val ALLOWED_RUST = """
+            fn jni_guard<T, F: FnOnce() -> T>(fallback: T, f: F) -> T {
+                catch_unwind(AssertUnwindSafe(f)).unwrap_or(fallback)
+            }
             fn utf8() { units.try_reserve_exact(len).ok()?; }
-            extern "system" fn Java_1() { catch_unwind(AssertUnwindSafe(|| 0)).unwrap_or(0); }
-            extern "system" fn Java_2() { catch_unwind(AssertUnwindSafe(|| 0)).unwrap_or(0); }
-            extern "system" fn Java_3() { let _ = catch_unwind(AssertUnwindSafe(|| {})); }
+            extern "system" fn Java_1() { jni_guard(0, || 0) }
+            extern "system" fn Java_2() { jni_guard(0, || 0) }
+            extern "system" fn Java_3() { jni_guard((), || {}) }
         """.trimIndent()
 
         val ALLOWED_CARGO = """

@@ -13,10 +13,12 @@ package com.envi.wispr.polish
  *    Every wire code point is BMP (`U+E100..U+E18F`, disjoint from `StructuredTermRestorer`'s
  *    `U+E000..U+E002`), and zero bare `U+E100..U+E18F` chars appear on the wire when masking is
  *    active.
- * 3. Decoding only the visible tail after `</think>` so sentinels echoed inside thinking blocks
- *    cannot satisfy preservation checks, stripping any malformed/hallucinated sentinel bytes, and
- *    verifying multiset preservation for every masked user cluster so a dropped cluster fails open
- *    for that part alone even when whole-transcript `EmojiRestorer` limits reject restoration.
+ * 3. Decoding past any single leading `<think>...</think>` (or bare leading `</think>`) reasoning
+ *    block so sentinels echoed inside thinking blocks cannot satisfy preservation checks while
+ *    literal dictated `</think>` in the user's words is never wiped, stripping any
+ *    malformed/hallucinated sentinel bytes, and verifying multiset preservation for every masked
+ *    user cluster so a dropped cluster fails open for that part alone even when whole-transcript
+ *    `EmojiRestorer` limits reject restoration.
  */
 internal object GenieXNonBmpSentinel {
     internal const val RESERVED_START: Char = '\uE100'
@@ -29,6 +31,8 @@ internal object GenieXNonBmpSentinel {
     internal const val MAX_TABLE_ENTRIES: Int = DIRECT_SLOTS + EXTENDED_SLOTS
 
     private const val EXTENDED_NIBBLE_END: Char = '\uE11F'
+    private const val OPEN_THINK = "<think>"
+    private const val CLOSE_THINK = "</think>"
     private val grapheme = Regex("\\X")
 
     internal enum class EntryKind(val wire: String) {
@@ -42,6 +46,9 @@ internal object GenieXNonBmpSentinel {
     internal class Table internal constructor(
         private val entries: List<Entry>,
         internal val expectedUserCounts: IntArray,
+        internal val userOpensWithThink: Boolean = false,
+        internal val userOpensWithCloseThink: Boolean = false,
+        internal val userCloseThinkCount: Int = 0,
     ) {
         val size: Int get() = entries.size
         fun isEmpty(): Boolean = entries.isEmpty()
@@ -104,9 +111,13 @@ internal object GenieXNonBmpSentinel {
 
         val maskedSystem = maskText(sanitizedSystem.text, trackUser = false) ?: return MaskResult.Overflow
         val maskedUser = maskText(sanitizedUser.text, trackUser = true) ?: return MaskResult.Overflow
+        val trimmedUser = sanitizedUser.text.trimStart()
         val table = Table(
             entries = entries,
             expectedUserCounts = expectedUserCounts.copyOf(entries.size),
+            userOpensWithThink = trimmedUser.startsWith(OPEN_THINK, ignoreCase = true),
+            userOpensWithCloseThink = trimmedUser.startsWith(CLOSE_THINK, ignoreCase = true),
+            userCloseThinkCount = countTag(sanitizedUser.text, CLOSE_THINK),
         )
         return MaskResult.Ready(maskedSystem, maskedUser, table)
     }
@@ -114,8 +125,8 @@ internal object GenieXNonBmpSentinel {
     fun unmaskAndValidate(rawOutput: String, table: Table): UnmaskResult {
         if (table.isEmpty()) return UnmaskResult.Accepted(rawOutput)
 
-        // Guard against <think> sentinel smuggling: only inspect and decode the visible tail.
-        val visible = rawOutput.substringAfterLast("</think>")
+        // Guard against <think> sentinel smuggling without wiping dictated text around literal `</think>`.
+        val visible = stripLeadingThinkingBlock(rawOutput, table)
         val actualCounts = IntArray(table.size)
         val out = StringBuilder(visible.length)
         var strippedMalformed = false
@@ -186,6 +197,34 @@ internal object GenieXNonBmpSentinel {
         }
 
         return UnmaskResult.Accepted(out.toString(), strippedMalformed = strippedMalformed)
+    }
+
+    private fun stripLeadingThinkingBlock(rawOutput: String, table: Table): String {
+        val trimmedStart = rawOutput.trimStart()
+        val closeCount = countTag(trimmedStart, CLOSE_THINK)
+        return when {
+            trimmedStart.startsWith(OPEN_THINK, ignoreCase = true) -> {
+                if (table.userOpensWithThink && closeCount == table.userCloseThinkCount) return rawOutput
+                val end = trimmedStart.indexOf(CLOSE_THINK, OPEN_THINK.length, ignoreCase = true)
+                if (end < 0) "" else trimmedStart.substring(end + CLOSE_THINK.length).trimStart()
+            }
+            trimmedStart.startsWith(CLOSE_THINK, ignoreCase = true) -> {
+                if (table.userOpensWithCloseThink && closeCount == table.userCloseThinkCount) return rawOutput
+                trimmedStart.substring(CLOSE_THINK.length).trimStart()
+            }
+            else -> rawOutput
+        }
+    }
+
+    private fun countTag(text: String, tag: String): Int {
+        var count = 0
+        var from = 0
+        while (true) {
+            val found = text.indexOf(tag, from, ignoreCase = true)
+            if (found < 0) return count
+            count++
+            from = found + tag.length
+        }
     }
 
     private fun sanitizeUtf16(text: String): Sanitized {

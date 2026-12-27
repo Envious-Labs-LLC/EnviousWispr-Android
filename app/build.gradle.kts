@@ -307,6 +307,9 @@ dependencies {
     // `isReturnDefaultValues` answers every JSON call with null and `ModelListCache` reads and writes JSON.
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
     testImplementation("org.json:json:20240303")
+    // Real SQLite on the JVM, so a DAO statement kept in a `const val` runs against the exported Room schema
+    // without a device (`TakeJournalPruneSqlTest`). Test-only, so it never reaches the APK.
+    testImplementation("org.xerial:sqlite-jdbc:3.41.2.2")
     // #275: a companion `const val` is a public static field whatever its Kotlin visibility; only the class metadata,
     // read through Kotlin reflection at the compiler's version, tells `internal` from public.
     testImplementation("org.jetbrains.kotlin:kotlin-reflect:2.0.21")

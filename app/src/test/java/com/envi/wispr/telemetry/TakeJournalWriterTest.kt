@@ -53,8 +53,7 @@ class TakeJournalWriterTest {
         override suspend fun openFromOtherRuns(currentRunId: String): List<TakeJournalEntry> { record("open:$currentRunId"); return open }
         override suspend fun find(takeId: String): TakeJournalEntry? = null
         override suspend fun takeIdForTranscript(transcriptId: Long): String? = if (transcriptId == 42L) "take-42" else null
-        override suspend fun insertionTakeIdsToKeep(cutoffMs: Long): List<String> = listOf("kept")
-        override suspend fun prune(cutoffMs: Long, keep: List<String>): Int { record("prune:" + keep.joinToString(",")); return 0 }
+        override suspend fun pruneExpired(cutoffMs: Long): Int { record("prune:$cutoffMs"); return 0 }
         override suspend fun closeInterrupted(takeId: String, reason: String, atMs: Long): Boolean {
             record("close:$takeId:$reason")
             return closeAnswers[takeId] ?: true
@@ -141,7 +140,7 @@ class TakeJournalWriterTest {
         writer.recoverAndPrune()
         drain(writer, dao, 6)
         assertEquals(
-            listOf("open:run-now", "close:a:INTERRUPTED_STARTING", "close:b:INTERRUPTED_RECORDING", "close:c:INTERRUPTED_PROCESSING", "close:d:INTERRUPTED_RECORDING", "prune:kept"),
+            listOf("open:run-now", "close:a:INTERRUPTED_STARTING", "close:b:INTERRUPTED_RECORDING", "close:c:INTERRUPTED_PROCESSING", "close:d:INTERRUPTED_RECORDING", "prune:${99L - TakeJournalWriter.RETENTION_MS}"),
             dao.calls,
         )
         assertEquals(

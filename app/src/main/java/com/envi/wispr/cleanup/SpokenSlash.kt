@@ -18,7 +18,7 @@ internal object SpokenSlash {
     ).joinToString("|")
     private const val COMPANY_ABBREVIATIONS = "inc|ltd|corp|co|llc|llp|plc"
     internal val sentenceBreak = cleaningRegex(
-        "(?:(?<![^\\p{L}\\p{M}][\\p{L}\\p{M}])(?<!^[\\p{L}\\p{M}])(?<!\\b(?i:$titleAbbreviations))(?!(?<=\\b(?i:$COMPANY_ABBREVIATIONS))\\.(?=[\"'”’»)\\]}]*\\s+(?:\\z|[^\\p{Lu}])))\\.|[!?…])[\"'”’»)\\]}]*\\s|\\R",
+        "(?:(?<![^\\p{L}\\p{M}][\\p{L}\\p{M}])(?<!^[\\p{L}\\p{M}])(?<!\\b(?i:$titleAbbreviations))(?!(?<=\\b(?i:$COMPANY_ABBREVIATIONS))\\.(?=[\"'”’»)\\]}]*+\\s++(?:\\z|[^\\p{Lu}])))\\.|[!?…])[\"'”’»)\\]}]*\\s|\\R",
     )
     private val ewsnipSentinel = cleaningRegex("EWSNIP[0-9a-f]{32}")
     // Verb objects and noun modifiers that keep ordinary prose "slash" as a word when not inside a path/command-verb frame.

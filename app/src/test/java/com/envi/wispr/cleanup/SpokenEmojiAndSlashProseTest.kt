@@ -118,5 +118,13 @@ class SpokenEmojiAndSlashProseTest {
             "Use /help at Acme Inc. And slash exit remains available",
             DeterministicCleanup.apply("Use slash help at Acme Inc. And slash exit remains available", defaultOpts).text,
         )
+        assertEquals(
+            "I moved to Acme Inc.  /help works here",
+            DeterministicCleanup.apply("I moved to Acme Inc.  Slash help works here", defaultOpts).text,
+        )
+        assertEquals(
+            "Use /help at Acme Inc.  And slash exit remains available",
+            DeterministicCleanup.apply("Use slash help at Acme Inc.  And slash exit remains available", defaultOpts).text,
+        )
     }
 }

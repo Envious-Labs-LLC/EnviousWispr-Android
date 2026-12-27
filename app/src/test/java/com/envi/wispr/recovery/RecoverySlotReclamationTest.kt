@@ -196,7 +196,106 @@ class RecoverySlotReclamationTest {
         assertEquals(recWriting.identity, backend.readLedger().slots[1]?.identity)
     }
 
-    @Test fun createMayHaveRunRemainsCapacityBearingAndRefusesReclamation() {
+    @Test fun createMayHaveRunSlotIsCleanedUpAndBoundedOrphanKeystoreAliasesSelfHeal() {
+        // (a) CREATE_MAY_HAVE_RUN slot cleans up cleanly once all 3 owner claims are free.
+        val storeId = UUID.randomUUID()
+        val ctx0 = fixture(createdAtMs = 100L)
+        val enc0 = RecoveryContextCodec.encode(ctx0)
+        val id0 = RecoveryRecordIdentity(ctx0.takeId, 1L, RecoveryContextCodec.digest(enc0))
+        val rec0 = RecoveryRecord(id0, ctx0.createdAtMs, RecoveryKeyStage.CREATE_MAY_HAVE_RUN, RecoveryRecordPhase.RESERVED, RecoveryDisposition.NONE, null)
+        val ref0 = RecoveryRecordRef(storeId, 0, id0)
+        val maybeKey = backend.generateAesKey()
+        backend.putKey(RecoveryKeyAliases.of(ref0), maybeKey)
+        val (_, recSealed) = settledSlotWithContext(storeId, slot = 1, generation = 2L, phase = RecoveryRecordPhase.SEALED, writeAudio = true)
+        seedStoreIdAndLedger(storeId, 3L, rec0, recSealed)
+
+        assertTrue(store.reclaimOrphanOnWorker(ref0) is RecoveryStoreResult.Ready)
+        assertFalse("CREATE_MAY_HAVE_RUN alias must be deleted", backend.hasKey(RecoveryKeyAliases.of(ref0)))
+        assertNull(backend.readLedger().slots[0])
+
+        // Also verify cleanupOnWorker accepts TERMINAL + CREATE_MAY_HAVE_RUN.
+        val ctxT = fixture(createdAtMs = 200L)
+        val encT = RecoveryContextCodec.encode(ctxT)
+        val idT = RecoveryRecordIdentity(ctxT.takeId, 3L, RecoveryContextCodec.digest(encT))
+        val recT = RecoveryRecord(idT, ctxT.createdAtMs, RecoveryKeyStage.CREATE_MAY_HAVE_RUN, RecoveryRecordPhase.TERMINAL, RecoveryDisposition.NO_REPLAY, null)
+        val refT = RecoveryRecordRef(storeId, 0, idT)
+        backend.putKey(RecoveryKeyAliases.of(refT), backend.generateAesKey())
+        seedStoreIdAndLedger(storeId, 4L, recT, recSealed)
+        assertTrue(store.cleanupOnWorker(refT) is RecoveryStoreResult.Ready)
+        assertFalse(backend.hasKey(RecoveryKeyAliases.of(refT)))
+        assertNull(backend.readLedger().slots[0])
+
+        // (b) 2 unreferenced recovery aliases self-heal without quarantining allocation.
+        val defects = mutableListOf<String>()
+        val healingStore = RecoveryStoreCore(backend, onQuarantined = { defects += it })
+        val orphanA = "enviouswispr.recovery.v1.$storeId.99.${UUID.randomUUID()}"
+        val orphanB = "enviouswispr.recovery.v1.$storeId.100.${UUID.randomUUID()}"
+        backend.putKey(orphanA, backend.generateAesKey())
+        backend.putKey(orphanB, backend.generateAesKey())
+        val healed = (healingStore.reserveOnWorker(fixture()) as RecoveryStoreResult.Ready).value
+        try {
+            assertTrue("prepareOnWorker should purge <= 8 orphan aliases", healed.prepareOnWorker() is RecoveryStoreResult.Ready)
+        } finally {
+            assertEquals(RecoveryReservationClose.RELEASED, healed.closeOnWorker())
+        }
+        assertFalse(backend.hasKey(orphanA))
+        assertFalse(backend.hasKey(orphanB))
+        assertFalse(backend.isQuarantined())
+        assertTrue(defects.isEmpty())
+
+        // (c) Oversized recovery alias quarantines and emits exactly one content-free defect.
+        val oversizeAlias = "enviouswispr.recovery." + "x".repeat(200)
+        backend.putKey(oversizeAlias, backend.generateAesKey())
+        val blockedStore = RecoveryStoreCore(backend, onQuarantined = { defects += it })
+        val blockedRes = (blockedStore.reserveOnWorker(fixture()) as RecoveryStoreResult.Ready).value
+        try {
+            val prep = blockedRes.prepareOnWorker() as RecoveryStoreResult.Unavailable
+            assertEquals(RecoveryStoreFailure.OWNERSHIP_UNCERTAIN, prep.reason)
+        } finally {
+            assertEquals(RecoveryReservationClose.RELEASED, blockedRes.closeOnWorker())
+        }
+        assertTrue(backend.isQuarantined())
+        assertEquals(listOf("oversized_alias"), defects)
+    }
+
+    @Test fun orphanAliasPurgeRefusesOverCapAndDoesNotPurgeWhenPeerSlotIsBusy() {
+        val storeId = UUID.randomUUID()
+        val (_, recSealed) = settledSlotWithContext(storeId, slot = 1, generation = 2L, phase = RecoveryRecordPhase.SEALED, writeAudio = true)
+        seedStoreIdAndLedger(storeId, 5L, null, recSealed)
+
+        // When peer slot 1 holds AUDIO_1, orphan purge defers with Busy and preserves the alias.
+        val orphan = "enviouswispr.recovery.v1.$storeId.50.${UUID.randomUUID()}"
+        backend.putKey(orphan, backend.generateAesKey())
+        val defects = mutableListOf<String>()
+        val busyStore = RecoveryStoreCore(backend, onQuarantined = { defects += it })
+        val res = (busyStore.reserveOnWorker(fixture()) as RecoveryStoreResult.Ready).value
+        try {
+            backend.peerHeldLocks = setOf(RecoveryLockName.AUDIO_1)
+            assertSame(RecoveryStoreResult.Busy, res.prepareOnWorker())
+            assertTrue("orphan alias must not be deleted while peer lock held", backend.hasKey(orphan))
+            assertFalse(backend.isQuarantined())
+            assertTrue(defects.isEmpty())
+        } finally {
+            backend.peerHeldLocks = emptySet()
+            assertEquals(RecoveryReservationClose.RELEASED, res.closeOnWorker())
+        }
+
+        // More than MAX_ORPHAN_ALIAS_PURGE orphans triggers quarantine + defect.
+        repeat(RecoveryStoreCore.MAX_ORPHAN_ALIAS_PURGE) { idx ->
+            backend.putKey("enviouswispr.recovery.v1.$storeId.${60 + idx}.${UUID.randomUUID()}", backend.generateAesKey())
+        }
+        val capRes = (busyStore.reserveOnWorker(fixture()) as RecoveryStoreResult.Ready).value
+        try {
+            val prep = capRes.prepareOnWorker() as RecoveryStoreResult.Unavailable
+            assertEquals(RecoveryStoreFailure.OWNERSHIP_UNCERTAIN, prep.reason)
+        } finally {
+            assertEquals(RecoveryReservationClose.RELEASED, capRes.closeOnWorker())
+        }
+        assertTrue(backend.isQuarantined())
+        assertEquals(listOf("orphan_cap_exceeded"), defects)
+    }
+
+    @Test fun createMayHaveRunWaitsWhenPeerLockIsHeld() {
         val storeId = UUID.randomUUID()
         val ctx0 = fixture(createdAtMs = 100L)
         val enc0 = RecoveryContextCodec.encode(ctx0)
@@ -206,11 +305,12 @@ class RecoverySlotReclamationTest {
         seedStoreIdAndLedger(storeId, 3L, rec0, recSealed)
 
         val ref0 = RecoveryRecordRef(storeId, 0, id0)
-        val reclaim = store.reclaimOrphanOnWorker(ref0) as RecoveryStoreResult.Unavailable
-        assertEquals(RecoveryStoreFailure.INELIGIBLE, reclaim.reason)
+        backend.peerHeldLocks = setOf(RecoveryLockName.MAIN_0)
+        assertSame(RecoveryStoreResult.Busy, store.reclaimOrphanOnWorker(ref0))
         val reserved = store.reserveOnWorker(fixture()) as RecoveryStoreResult.Unavailable
         assertEquals(RecoveryStoreFailure.CAPACITY, reserved.reason)
         assertEquals(id0, backend.readLedger().slots[0]?.identity)
+        backend.peerHeldLocks = emptySet()
     }
 
     @Test fun peerHeldLockPreventsReclamationUntilReleased() {

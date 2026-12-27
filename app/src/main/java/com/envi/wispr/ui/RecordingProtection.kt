@@ -59,7 +59,7 @@ internal class RecordingProtectionOwner(
         private var cancelled = false
         private var ending: Deferred<Boolean>? = null
         private val prepared = CompletableDeferred<Unit>()
-        private val durableWords = CompletableDeferred<Unit>()
+        private val wordsOutcome = CompletableDeferred<Boolean>()
         private val discarded = CompletableDeferred<Unit>()
         @Volatile internal var recordRef: RecoveryRecordRef? = null
             private set
@@ -71,7 +71,7 @@ internal class RecordingProtectionOwner(
         val cancelRequested: Boolean get() = synchronized(lock) { cancelled }
 
         fun observeWords(saved: SaveSlot, rescue: Deferred<RescueOutcome>?) =
-            observeDurableWords(saved, rescue, durableWords)
+            observeDurableWords(saved, rescue, wordsOutcome)
 
         /** Admission is immediate; a blocked provider gets no queued successor preparation. */
         fun arm(cleanup: CleanupOptions, effectiveTerms: List<CustomTerm>, recipeId: String, attach: (RecoveryRecordRef) -> Unit) {
@@ -166,11 +166,23 @@ internal class RecordingProtectionOwner(
                 var cleanedUp = false
                 try {
                     val held = reservation ?: return@async true.also { cleanedUp = true }
-                    // COMPLETED decides delivery, not persistence. Keep replay eligible until actual words survive.
-                    val authorized = if (requiresWords) select<RecoveryDisposition> {
-                        durableWords.onAwait { if (cancelRequested) RecoveryDisposition.DISCARDED else disposition }
+                    // COMPLETED decides delivery, not persistence. Keep replay eligible until actual words survive;
+                    // if BOTH History and Rescue fail, release the live main claim and keep the sealed slot replayable.
+                    val authorized = if (requiresWords) select<RecoveryDisposition?> {
+                        wordsOutcome.onAwait { kept ->
+                            when {
+                                cancelRequested -> RecoveryDisposition.DISCARDED
+                                kept -> disposition
+                                else -> null
+                            }
+                        }
                         discarded.onAwait { RecoveryDisposition.DISCARDED }
                     } else if (cancelRequested) RecoveryDisposition.DISCARDED else disposition
+                    if (authorized == null) {
+                        held.closeOnWorker()
+                        cleanedUp = true
+                        return@async true
+                    }
                     endingDisposition = authorized
                     val result = store.markTerminalOnWorker(held.ref, authorized)
                     val confirmed = result is RecoveryStoreResult.Ready || isStaleIdentity(result)
@@ -195,6 +207,30 @@ internal class RecordingProtectionOwner(
             }.also { ending = it }
         }
 
+        /**
+         * Releases the live main claim after a recoverable mid-take runtime crash without marking the slot
+         * terminal or deleting encrypted audio, so AudioHistoryRecovery can replay what :audio synced.
+         */
+        private fun releaseForReplay(): Deferred<Boolean> = synchronized(lock) {
+            closed = true
+            ending?.let { return@synchronized it }
+            if (!started) return@synchronized CompletableDeferred(true).also { ending = it }
+            scope.async(Dispatchers.IO) {
+                prepared.await()
+                try {
+                    val held = reservation ?: return@async true
+                    held.closeOnWorker()
+                    true
+                } catch (_: Exception) {
+                    runCatching { reservation?.closeOnWorker() }
+                    false
+                } finally {
+                    reservation = null
+                    pending.remove(takeId, this@RecordingProtection)
+                }
+            }.also { ending = it }
+        }
+
         /** The terminal vocabulary is closed; adding a reason requires choosing its disposition here. */
         fun ended(reason: TerminalReason) {
             when (reason) {
@@ -204,18 +240,20 @@ internal class RecordingProtectionOwner(
                 TerminalReason.COMPLETED -> finish(RecoveryDisposition.NO_REPLAY, requiresWords = true)
                 TerminalReason.NO_SPEECH, TerminalReason.ASR_EMPTY_DESPITE_AUDIO,
                 TerminalReason.ASR_EMPTY_UNMEASURED, TerminalReason.FINAL_TEXT_EMPTY,
-                TerminalReason.INTERRUPTED_STARTING, TerminalReason.INTERRUPTED_RECORDING,
-                TerminalReason.INTERRUPTED_PROCESSING, TerminalReason.AUDIO_PROCESS_DIED,
-                TerminalReason.AUDIO_PROCESS_UNRESPONSIVE, TerminalReason.ASR_PROCESS_DIED,
-                TerminalReason.ASR_PROCESS_UNRESPONSIVE, TerminalReason.AUDIO_BIND_FAILED,
-                TerminalReason.ASR_BIND_FAILED, TerminalReason.CAPTURE_START_NO_MICROPHONE,
-                TerminalReason.CAPTURE_START_EARBUDS_REFUSED, TerminalReason.CAPTURE_START_FAILED,
-                TerminalReason.START_EXCEPTION, TerminalReason.CAPTURE_ENDED_BEFORE_LIVE,
-                TerminalReason.LIVE_WAIT_DEADLINE, TerminalReason.CAPTURE_FAILED_MID_TAKE,
-                TerminalReason.CAPTURE_STILL_RUNNING_AFTER_STOP, TerminalReason.CAPTURE_CLOSE_UNSAFE,
-                TerminalReason.AUDIO_FILE_MISSING, TerminalReason.ASR_NOT_READY,
-                TerminalReason.ASR_FAILED, TerminalReason.ASR_CALLBACK_EXCEPTION ->
+                TerminalReason.AUDIO_BIND_FAILED, TerminalReason.ASR_BIND_FAILED,
+                TerminalReason.CAPTURE_START_NO_MICROPHONE, TerminalReason.CAPTURE_START_EARBUDS_REFUSED,
+                TerminalReason.CAPTURE_START_FAILED, TerminalReason.START_EXCEPTION,
+                TerminalReason.CAPTURE_ENDED_BEFORE_LIVE, TerminalReason.LIVE_WAIT_DEADLINE,
+                TerminalReason.INTERRUPTED_STARTING ->
                     finish(if (cancelRequested) RecoveryDisposition.DISCARDED else RecoveryDisposition.NO_REPLAY)
+                TerminalReason.INTERRUPTED_RECORDING, TerminalReason.INTERRUPTED_PROCESSING,
+                TerminalReason.AUDIO_PROCESS_DIED, TerminalReason.AUDIO_PROCESS_UNRESPONSIVE,
+                TerminalReason.ASR_PROCESS_DIED, TerminalReason.ASR_PROCESS_UNRESPONSIVE,
+                TerminalReason.CAPTURE_FAILED_MID_TAKE, TerminalReason.CAPTURE_STILL_RUNNING_AFTER_STOP,
+                TerminalReason.CAPTURE_CLOSE_UNSAFE, TerminalReason.AUDIO_FILE_MISSING,
+                TerminalReason.ASR_NOT_READY, TerminalReason.ASR_FAILED,
+                TerminalReason.ASR_CALLBACK_EXCEPTION ->
+                    if (cancelRequested) finish(RecoveryDisposition.DISCARDED) else releaseForReplay()
             }
         }
 

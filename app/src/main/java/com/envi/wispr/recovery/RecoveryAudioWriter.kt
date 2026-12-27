@@ -20,7 +20,7 @@ internal class RecoveryAudioWriter private constructor(private val lease: Recove
         val failed: Boolean,
     )
 
-    private val ring = BlockRing(64, PcmAudio.READ_CHUNK_BYTES)
+    private val ring = BlockRing(160, PcmAudio.READ_CHUNK_BYTES)
     private val block = ByteArray(PcmAudio.READ_CHUNK_BYTES)
     private val assembly = ByteArray(RecoveryFrameLimits.PAYLOAD_BYTES)
     private val ending = AtomicReference<Ending?>()
@@ -90,15 +90,24 @@ internal class RecoveryAudioWriter private constructor(private val lease: Recove
                 LockSupport.park(this)
             }
         } catch (_: Throwable) {
+            abandoned.set(true)
             failed = true
         } finally {
+            abandoned.set(true)
             block.fill(0)
             assembly.fill(0)
             ring.clear()
+            if (ending.get() != null) ring.scrubAfterProducerStopped()
             val released = runCatching { lease.closeOnWorker() }.getOrDefault(RecoveryClaimRelease.UNCERTAIN)
             completion.complete(Outcome(lease.firstSample, lease.sampleCount, completed, released, failed || abandoned.get()))
         }
     }
+
+    /** True once this writer abandoned further offers (error, overflow, gap, or worker exit). */
+    internal val isAbandoned: Boolean get() = abandoned.get()
+
+    /** True iff every ring slot buffer currently holds only zero bytes. */
+    internal fun allRingSlotsZeroed(): Boolean = ring.allSlotsZeroed()
 
     companion object {
         /** Factory worker transfers the lease only to a thread whose actual exit owns its close. */

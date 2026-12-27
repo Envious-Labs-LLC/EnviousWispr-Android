@@ -90,7 +90,10 @@ internal interface RecoveryStoreBackend {
  * Pure protocol/state machine for the two-slot recovery ledger, decoupled from OS/Keystore drivers
  * through [RecoveryStoreBackend]. Production constructs this exclusively inside [RecoveryAudioStore].
  */
-internal class RecoveryStoreCore(private val backend: RecoveryStoreBackend) : RecoveryStore {
+internal class RecoveryStoreCore(
+    private val backend: RecoveryStoreBackend,
+    private val onQuarantined: (reason: String) -> Unit = {},
+) : RecoveryStore {
 
     override fun reserveOnWorker(context: FrozenRecoveryContext): RecoveryStoreResult<ReservationCore> {
         var encoded: ByteArray? = null
@@ -167,7 +170,6 @@ internal class RecoveryStoreCore(private val backend: RecoveryStoreBackend) : Re
         if (snapshot.slots.any { it == null }) return emptyList()
         return snapshot.slots.mapIndexedNotNull { slot, record ->
             val rec = record ?: return@mapIndexedNotNull null
-            if (rec.keyStage == RecoveryKeyStage.CREATE_MAY_HAVE_RUN) return@mapIndexedNotNull null
             val priority = when (rec.phase) {
                 RecoveryRecordPhase.TERMINAL -> 0
                 RecoveryRecordPhase.RESERVED -> 1
@@ -478,7 +480,6 @@ internal class RecoveryStoreCore(private val backend: RecoveryStoreBackend) : Re
                 val current = record(ledger, ref)
                 if (current.phase != RecoveryRecordPhase.TERMINAL) fail(RecoveryStoreFailure.INELIGIBLE)
                 ownerNames(ref.slot).forEach { claims.add(acquire(it)) }
-                if (current.keyStage == RecoveryKeyStage.CREATE_MAY_HAVE_RUN) fail(RecoveryStoreFailure.KEY_UNAVAILABLE)
                 current.keyStage
             }
         }
@@ -491,8 +492,8 @@ internal class RecoveryStoreCore(private val backend: RecoveryStoreBackend) : Re
                     RecoveryRecordPhase.TERMINAL -> current.disposition
                     RecoveryRecordPhase.RESERVED -> when (current.keyStage) {
                         RecoveryKeyStage.NOT_ISSUED -> RecoveryDisposition.DISCARDED
-                        RecoveryKeyStage.SETTLED -> RecoveryDisposition.NO_REPLAY
                         RecoveryKeyStage.CREATE_MAY_HAVE_RUN,
+                        RecoveryKeyStage.SETTLED -> RecoveryDisposition.NO_REPLAY
                         RecoveryKeyStage.DELETE_ACKNOWLEDGED -> fail(RecoveryStoreFailure.INELIGIBLE)
                     }
                     RecoveryRecordPhase.ATTEMPT_RESERVED,
@@ -506,7 +507,6 @@ internal class RecoveryStoreCore(private val backend: RecoveryStoreBackend) : Re
                     RecoveryRecordPhase.SEALED -> fail(RecoveryStoreFailure.INELIGIBLE)
                 }
                 ownerNames(ref.slot).forEach { claims.add(acquire(it)) }
-                if (current.keyStage == RecoveryKeyStage.CREATE_MAY_HAVE_RUN) fail(RecoveryStoreFailure.KEY_UNAVAILABLE)
                 if (current.phase != RecoveryRecordPhase.TERMINAL) {
                     val chosen = if (current.disposition == RecoveryDisposition.DISCARDED) RecoveryDisposition.DISCARDED else targetDisposition
                     replace(ledger, ref, current.copy(phase = RecoveryRecordPhase.TERMINAL, disposition = chosen))
@@ -541,9 +541,8 @@ internal class RecoveryStoreCore(private val backend: RecoveryStoreBackend) : Re
             RecoveryStoreResult.Busy -> return RecoveryStoreResult.Busy
             is RecoveryStoreResult.Unavailable -> return checked
             is RecoveryStoreResult.Ready -> when (checked.value) {
-                RecoveryKeyStage.CREATE_MAY_HAVE_RUN -> return RecoveryStoreResult.Unavailable(RecoveryStoreFailure.KEY_UNAVAILABLE)
                 RecoveryKeyStage.NOT_ISSUED, RecoveryKeyStage.DELETE_ACKNOWLEDGED -> Unit
-                RecoveryKeyStage.SETTLED -> {
+                RecoveryKeyStage.CREATE_MAY_HAVE_RUN, RecoveryKeyStage.SETTLED -> {
                     try {
                         backend.deleteKey(RecoveryKeyAliases.of(ref))
                     } catch (_: Exception) {
@@ -635,7 +634,7 @@ internal class RecoveryStoreCore(private val backend: RecoveryStoreBackend) : Re
         try {
             if (!main.matches(ownerNames(ref.slot).first()) || closing()) fail(RecoveryStoreFailure.INELIGIBLE)
             if (RecoveryContextCodec.digest(context) != ref.identity.context) fail(RecoveryStoreFailure.MALFORMED)
-            when (val observed = inspectPositiveAliasesOnWorker()) {
+            when (val observed = inspectPositiveAliasesOnWorker(ref.slot, main)) {
                 is RecoveryStoreResult.Ready -> Unit
                 RecoveryStoreResult.Busy -> return RecoveryStoreResult.Busy
                 is RecoveryStoreResult.Unavailable -> return observed
@@ -681,24 +680,88 @@ internal class RecoveryStoreCore(private val backend: RecoveryStoreBackend) : Re
         }
     }
 
-    private fun inspectPositiveAliasesOnWorker(): RecoveryStoreResult<Unit> {
+    private fun inspectPositiveAliasesOnWorker(heldSlot: Int, heldMain: RecoveryClaimHandle): RecoveryStoreResult<Unit> {
         val before = when (val answer = withLedger { it }) {
             is RecoveryStoreResult.Ready -> answer.value
             RecoveryStoreResult.Busy -> return RecoveryStoreResult.Busy
             is RecoveryStoreResult.Unavailable -> return answer
         }
         val positive = backend.observeRecoveryAliases()
+        if (positive.oversizedRecoveryAlias) {
+            return quarantineFor("oversized_alias")
+        }
+        val orphans = orphansFor(before, positive.names)
+        if (orphans.isNotEmpty()) {
+            if (positive.scan != RecoveryKeyAliases.Scan.ENDED) {
+                return if (positive.scan == RecoveryKeyAliases.Scan.CAPPED) RecoveryStoreResult.Busy
+                else RecoveryStoreResult.Unavailable(RecoveryStoreFailure.KEY_UNAVAILABLE)
+            }
+            if (orphans.size > MAX_ORPHAN_ALIAS_PURGE) {
+                return quarantineFor("orphan_cap_exceeded")
+            }
+            // Acquire every unheld slot claim so no peer process can be mid-prepare before purging unreferenced aliases.
+            val peerClaims = ArrayList<RecoveryClaimHandle>()
+            try {
+                val rechecked = withLedger { current ->
+                    if (current.storeId != before.storeId || current.nextGeneration != before.nextGeneration || current.slots != before.slots) {
+                        throw StoreBusy()
+                    }
+                    if (!heldMain.matches(ownerNames(heldSlot).first())) fail(RecoveryStoreFailure.INELIGIBLE)
+                    repeat(RecoveryLedger.SLOT_COUNT) { slot ->
+                        val names = ownerNames(slot)
+                        val toAcquire = if (slot == heldSlot) names.drop(1) else names
+                        toAcquire.forEach { peerClaims.add(acquire(it)) }
+                    }
+                    orphansFor(current, positive.names)
+                }
+                val toPurge = when (rechecked) {
+                    RecoveryStoreResult.Busy -> return RecoveryStoreResult.Busy
+                    is RecoveryStoreResult.Unavailable -> return rechecked
+                    is RecoveryStoreResult.Ready -> rechecked.value
+                }
+                if (toPurge.size > MAX_ORPHAN_ALIAS_PURGE) {
+                    return quarantineFor("orphan_cap_exceeded")
+                }
+                for (alias in toPurge) {
+                    try {
+                        backend.deleteKey(alias)
+                    } catch (_: Exception) {
+                        return quarantineFor("orphan_delete_failed")
+                    }
+                }
+                val afterPurge = backend.observeRecoveryAliases()
+                if (afterPurge.oversizedRecoveryAlias) {
+                    return quarantineFor("oversized_alias")
+                }
+                val remaining = withLedger { current ->
+                    if (current.storeId != before.storeId || current.nextGeneration != before.nextGeneration || current.slots != before.slots) {
+                        throw StoreBusy()
+                    }
+                    orphansFor(current, afterPurge.names)
+                }
+                val remainingOrphans = when (remaining) {
+                    RecoveryStoreResult.Busy -> return RecoveryStoreResult.Busy
+                    is RecoveryStoreResult.Unavailable -> return remaining
+                    is RecoveryStoreResult.Ready -> remaining.value
+                }
+                if (remainingOrphans.isNotEmpty()) {
+                    return quarantineFor("orphan_delete_failed")
+                }
+                if (backend.isQuarantined()) {
+                    return quarantineFor("quarantined_marker")
+                }
+                return when (afterPurge.scan) {
+                    RecoveryKeyAliases.Scan.ENDED -> RecoveryStoreResult.Ready(Unit)
+                    RecoveryKeyAliases.Scan.CAPPED -> RecoveryStoreResult.Busy
+                    RecoveryKeyAliases.Scan.FAILED -> RecoveryStoreResult.Unavailable(RecoveryStoreFailure.KEY_UNAVAILABLE)
+                }
+            } finally {
+                peerClaims.asReversed().forEach { it.release() }
+            }
+        }
         val evidence = withLedger { current ->
             if (current.storeId != before.storeId || current.nextGeneration != before.nextGeneration || current.slots != before.slots) {
                 throw StoreBusy()
-            }
-            val allowed = current.slots.mapIndexedNotNull { slot, record ->
-                record?.takeIf { it.keyStage == RecoveryKeyStage.SETTLED || it.keyStage == RecoveryKeyStage.CREATE_MAY_HAVE_RUN }
-                    ?.let { RecoveryKeyAliases.of(RecoveryRecordRef(current.storeId, slot, it.identity)) }
-            }.toSet()
-            if (positive.oversizedRecoveryAlias || positive.names.any { it !in allowed }) {
-                backend.quarantineAllocation()
-                fail(RecoveryStoreFailure.OWNERSHIP_UNCERTAIN)
             }
             if (backend.isQuarantined()) fail(RecoveryStoreFailure.OWNERSHIP_UNCERTAIN)
         }
@@ -711,6 +774,25 @@ internal class RecoveryStoreCore(private val backend: RecoveryStoreBackend) : Re
                 RecoveryKeyAliases.Scan.FAILED -> RecoveryStoreResult.Unavailable(RecoveryStoreFailure.KEY_UNAVAILABLE)
             }
         }
+    }
+
+    private fun orphansFor(ledger: RecoveryLedger, observed: Set<String>): List<String> {
+        val allowed = ledger.slots.mapIndexedNotNull { slot, record ->
+            record?.takeIf { it.keyStage == RecoveryKeyStage.SETTLED || it.keyStage == RecoveryKeyStage.CREATE_MAY_HAVE_RUN }
+                ?.let { RecoveryKeyAliases.of(RecoveryRecordRef(ledger.storeId, slot, it.identity)) }
+        }.toSet()
+        return observed.filter { it !in allowed }.sorted()
+    }
+
+    private fun quarantineFor(reason: String): RecoveryStoreResult<Unit> {
+        val quarantined = runCatching {
+            withLedger {
+                backend.quarantineAllocation()
+            }
+        }.getOrNull()
+        runCatching { onQuarantined(reason) }
+        return if (quarantined is RecoveryStoreResult.Unavailable) quarantined
+        else RecoveryStoreResult.Unavailable(RecoveryStoreFailure.OWNERSHIP_UNCERTAIN)
     }
 
     private fun ensureInitialized() {
@@ -789,4 +871,8 @@ internal class RecoveryStoreCore(private val backend: RecoveryStoreBackend) : Re
 
     private fun fail(reason: RecoveryStoreFailure): Nothing = throw RecoveryStoreException(reason)
     private class StoreBusy : Exception()
+
+    companion object {
+        internal const val MAX_ORPHAN_ALIAS_PURGE = 8
+    }
 }

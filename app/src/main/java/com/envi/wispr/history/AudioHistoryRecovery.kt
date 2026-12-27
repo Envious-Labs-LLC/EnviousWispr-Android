@@ -31,7 +31,7 @@ internal class AudioHistoryRecovery(
     private val words: RescuedWords,
     private val scope: CoroutineScope,
     private val recordings: RecordingProtectionOwner,
-    /** The user's engine, read when a replay starts; recordings made by either engine play through it (#644). */
+    /** The user's engine, kept for existing callers; recovery matches the recording's own `frozen.recipeId` first. */
     private val chosenEngine: suspend () -> SpeechEngine,
     private val transform: suspend (String, FrozenRecoveryContext) -> com.envi.wispr.snippets.RecoveredSnippetText,
     private val gate: ModelSwapGate = ModelSwapGate.main,
@@ -40,8 +40,10 @@ internal class AudioHistoryRecovery(
     private val isMainThread: () -> Boolean = { Looper.myLooper() == Looper.getMainLooper() },
     private val postMain: ((() -> Unit) -> Unit)? = null,
     private val deviceSupported: () -> Boolean = { com.envi.wispr.device.DeviceTier.current != com.envi.wispr.device.DeviceTier.BLOCKED },
-    private val resolveEngine: suspend () -> SpeechEngine? = {
-        SpeechEngine.resolve(chosenEngine()) { ModelStorage.usable(context.applicationContext, it.descriptor) }?.engine
+    private val resolveEngineForRecipe: suspend (String) -> SpeechEngine? = { recipeId ->
+        SpeechEngine.entries.firstOrNull { it.recipeId == recipeId }?.takeIf {
+            ModelStorage.usable(context.applicationContext, it.descriptor) != null
+        }
     },
     private val showRecoveredToast: () -> Unit = {
         Toast.makeText(context.applicationContext, "Recovered a recording\nSaved to History", Toast.LENGTH_LONG).show()
@@ -67,10 +69,16 @@ internal class AudioHistoryRecovery(
         checkMain()
         val lease = Any()
         visible = lease
-        current?.close()
-        request(beforeWords)
+        // Only start a new pass if none is mid-attempt; do not kill an in-flight reserved replay on rotation.
+        if (current?.inFlightAttempt != true) {
+            current?.onForegroundStopped()
+            request(beforeWords)
+        }
         return AutoCloseable { onMain {
-            if (visible === lease) { visible = null; current?.close() }
+            if (visible === lease) {
+                visible = null
+                current?.onForegroundStopped()
+            }
         } }
     }
 
@@ -107,14 +115,30 @@ internal class AudioHistoryRecovery(
 
     private inner class Pass(private val visibility: Any) {
         val live = AtomicBoolean(true)
+        private val preempted = AtomicBoolean(false)
         lateinit var job: Job
         /** Whether this pass's job is still running; false once it ended, ran or not. */
         val running: Boolean get() = ::job.isInitialized && job.isActive
         var client: RecoverySpeechTransport? = null // Main thread only.
         var claimed = false // Main: accepted text may save quietly after foreground/preemption ends.
+        /** True after reserveAttemptOnWorker() until settlement finishes; survives onStop()/rotation. */
+        @Volatile var inFlightAttempt = false
         @Volatile var take: UUID? = null
         fun wanted(): Boolean = live.get() && visible === visibility && current === this
-        fun close() { live.set(false); client?.close(); if (!claimed) job.cancel() }
+        fun wantedForToast(): Boolean = visible != null && !preempted.get()
+        fun onForegroundStopped() {
+            live.set(false)
+            if (!inFlightAttempt && !claimed) {
+                client?.close()
+                if (::job.isInitialized) job.cancel()
+            }
+        }
+        fun close() {
+            preempted.set(true)
+            live.set(false)
+            client?.close()
+            if (!claimed && ::job.isInitialized) job.cancel()
+        }
 
         suspend fun run() {
             recordings.retryClosedOnWorker()
@@ -139,7 +163,6 @@ internal class AudioHistoryRecovery(
 
         private suspend fun replay(ref: RecoveryRecordRef) {
             if (ref.identity.takeId in recordings.pendingTakeIds() || words.hasPendingOrStoredWords(ref.identity.takeId)) return
-            val engine = resolveEngine() ?: return
             val lease = value(store.sealOrphanOnWorker(ref)) ?: return
             var disposition: RecoveryDisposition? = null
             take = ref.identity.takeId
@@ -162,7 +185,10 @@ internal class AudioHistoryRecovery(
                         RecoveryStoreFailure.STALE_IDENTITY -> return
                     }
                 }
-                if (SpeechEngine.entries.none { it.recipeId == frozen.recipeId } || frozen.formatProvenance != "android-pcm-s16le-16000-mono-v1") return
+                if (frozen.formatProvenance != "android-pcm-s16le-16000-mono-v1") return
+                // Never replay through a mismatched engine and spend/delete the backup; wait until its recipe is usable.
+                SpeechEngine.entries.firstOrNull { it.recipeId == frozen.recipeId } ?: return
+                val engine = resolveEngineForRecipe(frozen.recipeId) ?: return
                 authenticated[ref.identity.takeId] = ref
                 currentCoroutineContext().ensureActive()
                 val answer = CompletableDeferred<RecoveryResult?>()
@@ -183,9 +209,10 @@ internal class AudioHistoryRecovery(
                 }
                 if (!admitted || !live.get()) return
                 val authorization = value(lease.reserveAttemptOnWorker()) ?: return
+                inFlightAttempt = true
                 disposition = RecoveryDisposition.NO_REPLAY // Spent failure/preemption/empty closes quietly.
                 val bound = withContext(mainDispatcher) {
-                    if (!wanted() || !live.get()) false else checkNotNull(next).bind(authorization)
+                    if (preempted.get()) false else checkNotNull(next).bind(authorization)
                 }
                 if (!bound) return
                 val result = withTimeoutOrNull(AsrBounds.LOAD_BOUND_MS + AsrBounds.requestBoundMs(RecordingLimits.MAX_DURATION_MS) + AsrBounds.DECODE_GRACE_MS) {
@@ -194,7 +221,7 @@ internal class AudioHistoryRecovery(
                 if (result.rawText.isBlank()) return
                 val accepted = withContext(mainDispatcher) {
                     client?.close()
-                    if (wanted()) { claimed = true; true } else false
+                    if (!preempted.get()) { claimed = true; true } else false
                 }
                 if (!accepted) return
                 disposition = null // Produced text/input stays retained while either write may still settle.
@@ -215,7 +242,7 @@ internal class AudioHistoryRecovery(
                     is RecoverySaveOutcome.Saved -> {
                         disposition = RecoveryDisposition.TEXT_SAVED
                         withContext(mainDispatcher) {
-                            if (wanted()) showRecoveredToast()
+                            if (wantedForToast()) showRecoveredToast()
                         }
                     }
                     is RecoverySaveOutcome.PreservedExisting -> disposition = RecoveryDisposition.TEXT_SAVED
@@ -228,6 +255,7 @@ internal class AudioHistoryRecovery(
                 }
             } finally {
                 withContext(NonCancellable) {
+                    inFlightAttempt = false
                     withContext(mainDispatcher) { client?.close(); client = null; claimed = false }
                     withContext(Dispatchers.IO) {
                         val terminal = disposition?.let { store.markTerminalOnWorker(ref, it) is RecoveryStoreResult.Ready } == true
@@ -260,7 +288,6 @@ internal class AudioHistoryRecovery(
     }
 
     private suspend fun reclaimIfOrphaned(ref: RecoveryRecordRef, record: RecoveryRecord) {
-        if (record.keyStage == RecoveryKeyStage.CREATE_MAY_HAVE_RUN) return
         val takeId = ref.identity.takeId
         if (takeId in recordings.pendingTakeIds() || authenticated.containsKey(takeId)) return
         when (record.phase) {

@@ -29,11 +29,15 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnySibling
+import androidx.compose.ui.test.hasScrollToKeyAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDisplayed
@@ -43,7 +47,9 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.Insets
@@ -213,6 +219,96 @@ class SettingsSearchDeviceTest {
         compose.runOnUiThread { unlocked.value = true }
         compose.waitForIdle()
         compose.onNodeWithText("Detailed log").assertIsDisplayed()
+    }
+
+    @Test
+    fun searchResultsWrapDescriptionAndBreadcrumbWithoutEllipsisAt200PercentScale() {
+        val longWrapEntry = SettingsSearchEntry(
+            id = "test-long-wrap-entry",
+            target = SettingsSearchTarget.Tab(AppDestination.Polish),
+            kind = SettingsSearchEntryKind.SETTING,
+            title = "Long wrapping check",
+            description = "Choose Cloud, then select a connected provider to configure OpenAI, Gemini, or Claude with your own API key, refresh cached models, and verify multiline wrapping beyond two lines on wide displays.",
+            breadcrumb = "Settings · Transcription · Memory and processing · Advanced wrapping verification path",
+            keywords = listOf("longwrapprobe"),
+        )
+        val queryState = mutableStateOf("openai")
+        compose.setContent {
+            EnviousWisprTheme {
+                val baseDensity = LocalDensity.current
+                CompositionLocalProvider(LocalDensity provides Density(baseDensity.density, fontScale = 2.0f)) {
+                    val index = remember { SettingsSearchIndex(SettingsSearchCatalog.entries + longWrapEntry) }
+                    SettingsSearchDialog(
+                        index = index,
+                        query = queryState.value,
+                        developerUnlocked = false,
+                        onQueryChange = { queryState.value = it },
+                        onSelect = {},
+                        onDismiss = {},
+                    )
+                }
+            }
+        }
+
+        val headerNode = compose.onNode(
+            SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading) and hasText("Search settings"),
+        )
+        val closeNode = compose.onNodeWithText("Close")
+        headerNode.assertIsDisplayed()
+        closeNode.assertIsDisplayed()
+        val headerBounds = headerNode.getUnclippedBoundsInRoot()
+        val closeBounds = closeNode.getUnclippedBoundsInRoot()
+        assertTrue(
+            "Search header must not collide with Close button at 200% font scale (header=$headerBounds, close=$closeBounds)",
+            headerBounds.right <= closeBounds.left,
+        )
+
+        val cloudEntry = SettingsSearchCatalog.entries.first { it.id == "polish-cloud-providers" }
+        compose.onNode(hasScrollToKeyAction()).performScrollToKey(cloudEntry.id)
+        val cloudDescriptionLayout = assertWrappedTextIntact(
+            node = compose.onNodeWithText(cloudEntry.description, useUnmergedTree = true),
+            expectedText = cloudEntry.description,
+            label = "cloud result description",
+        )
+        assertTrue(
+            "Real catalog search result description should wrap across multiple lines at 200% font scale (lines=${cloudDescriptionLayout.lineCount})",
+            cloudDescriptionLayout.lineCount >= 2,
+        )
+
+        val memorySaverEntry = SettingsSearchCatalog.entries.first { it.id == "transcription-memory-saver" }
+        compose.runOnUiThread { queryState.value = "memory saver" }
+        compose.waitForIdle()
+        compose.onNode(hasScrollToKeyAction()).performScrollToKey(memorySaverEntry.id)
+        assertWrappedTextIntact(
+            node = compose.onNode(
+                hasText(memorySaverEntry.breadcrumb) and hasAnySibling(hasText(memorySaverEntry.title)),
+                useUnmergedTree = true,
+            ),
+            expectedText = memorySaverEntry.breadcrumb,
+            label = "memory saver breadcrumb",
+        )
+
+        compose.runOnUiThread { queryState.value = "longwrapprobe" }
+        compose.waitForIdle()
+        compose.onNode(hasScrollToKeyAction()).performScrollToKey(longWrapEntry.id)
+        val longDescriptionLayout = assertWrappedTextIntact(
+            node = compose.onNodeWithText(longWrapEntry.description, useUnmergedTree = true),
+            expectedText = longWrapEntry.description,
+            label = "long probe description",
+        )
+        assertTrue(
+            "Long search result description must wrap beyond 2 lines at 200% font scale (lines=${longDescriptionLayout.lineCount})",
+            longDescriptionLayout.lineCount > 2,
+        )
+        val longBreadcrumbLayout = assertWrappedTextIntact(
+            node = compose.onNodeWithText(longWrapEntry.breadcrumb, useUnmergedTree = true),
+            expectedText = longWrapEntry.breadcrumb,
+            label = "long probe breadcrumb",
+        )
+        assertTrue(
+            "Long search result breadcrumb must wrap beyond 1 line at 200% font scale (lines=${longBreadcrumbLayout.lineCount})",
+            longBreadcrumbLayout.lineCount > 1,
+        )
     }
 
     @Test
@@ -418,6 +514,44 @@ class SettingsSearchDeviceTest {
             "imePadding must lift bottom content up when IME opens (before=$bottomFieldBottomWithoutIme, after=$bottomFieldBottomWithIme, scaffoldBottom=$scaffoldBottomPx)",
             bottomFieldBottomWithIme < bottomFieldBottomWithoutIme - (100f * density),
         )
+    }
+
+    private fun assertWrappedTextIntact(
+        node: SemanticsNodeInteraction,
+        expectedText: String,
+        label: String,
+    ): TextLayoutResult {
+        node.assertIsDisplayed()
+        val layouts = mutableListOf<TextLayoutResult>()
+        val gotLayout = node
+            .fetchSemanticsNode()
+            .config[SemanticsActions.GetTextLayoutResult]
+            .action
+            ?.invoke(layouts)
+        assertTrue("Expected TextLayoutResult for $label", gotLayout == true && layouts.isNotEmpty())
+        val layout = layouts.first()
+        // Measure line bounds directly rather than `layout.hasVisualOverflow` (Compose 1.10.4 ParagraphLayoutCache false positive).
+        assertFalse("Expected zero vertical overflow for $label", layout.didOverflowHeight)
+        val lineRights = (0 until layout.lineCount).map { layout.getLineRight(it) }
+        assertTrue(
+            "Expected rendered lines within Text width (${layout.size.width}) for $label, lineRights=$lineRights",
+            lineRights.all { it <= layout.size.width + 1f },
+        )
+        assertFalse(
+            "Expected no ellipsized lines for $label",
+            (0 until layout.lineCount).any { layout.isLineEllipsized(it) },
+        )
+        assertEquals(
+            "Expected full text without truncation for $label",
+            expectedText.length,
+            layout.getLineEnd(layout.lineCount - 1),
+        )
+        assertEquals(
+            "Expected $label to preserve full text content",
+            expectedText,
+            layout.layoutInput.text.text,
+        )
+        return layout
     }
 
     private fun wcagContrastRatio(a: Color, b: Color): Float {

@@ -47,6 +47,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.envi.wispr.asr.SpeechEngine
 import com.envi.wispr.paste.AutoPasteAvailability
 import com.envi.wispr.paste.BubbleLook
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -431,16 +432,21 @@ class OnboardingBitmapHygieneDeviceTest {
     }
     // Readiness + auto-paste frame emitted through collectAsStateWithLifecycle() matching SettingsActivity.
     private data class ReadinessFrame(val readiness: AppReadiness, val autoPaste: AutoPasteAvailability)
+
+    private fun readyOnboardingModels(microphoneGranted: Boolean = false): AppReadiness = AppReadiness(
+        speechModelReady = true,
+        speechEnginesReady = setOf(SpeechEngine.PARAKEET),
+        polishModelReady = true,
+        onboardingPolishModelReady = true,
+        modelsChecked = true,
+        microphoneGranted = microphoneGranted,
+    )
+
     @Test
     fun demoIconsAreClearedAndGarbageCollectibleWhileActivityIsStoppedBeforeRestart() = withLauncherIconFixture {
         val stageStep = mutableStateOf(OnboardingStage.PERMISSIONS.ordinal)
         val showBaselineOnly = mutableStateOf(true)
-        val baseReadiness = AppReadiness(
-            speechModelReady = true,
-            polishModelReady = true,
-            onboardingPolishModelReady = true,
-            microphoneGranted = false,
-        )
+        val baseReadiness = readyOnboardingModels(microphoneGranted = false)
         val stateFlow = MutableStateFlow(ReadinessFrame(baseReadiness, AutoPasteAvailability.LIVE))
         var backgroundColor = Color.Unspecified
         compose.setContent {
@@ -585,12 +591,7 @@ class OnboardingBitmapHygieneDeviceTest {
 
     @Test
     fun coldStartPracticeRestoreDuringServiceConnectWindowIssuesZeroDemoIconLoads() = withLauncherIconFixture {
-        val readyModelsAndMic = AppReadiness(
-            speechModelReady = true,
-            polishModelReady = true,
-            onboardingPolishModelReady = true,
-            microphoneGranted = true,
-        )
+        val readyModelsAndMic = readyOnboardingModels(microphoneGranted = true)
         val stateFlow = MutableStateFlow(ReadinessFrame(readyModelsAndMic, AutoPasteAvailability.PERMITTED_NOT_RUNNING))
         compose.setContent {
             MaterialTheme {
@@ -1569,7 +1570,7 @@ class OnboardingBitmapHygieneDeviceTest {
         val fixtureBitmap = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply {
             eraseColor(0xFF00E57A.toInt())
         }.asImageBitmap()
-        val readiness = AppReadiness(speechModelReady = true, polishModelReady = true, onboardingPolishModelReady = true)
+        val readiness = readyOnboardingModels()
         compose.mainClock.autoAdvance = false
         try {
             compose.setContent {

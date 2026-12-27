@@ -224,7 +224,7 @@ class ProviderKeystoreRecoveryTest {
     @Test fun providerCapabilitiesDiscoveryAndTelemetryStayInvariantUnderTurkishLocale() {
         val previous = Locale.getDefault()
         try {
-            Locale.setDefault(Locale("tr", "TR"))
+            Locale.setDefault(Locale.forLanguageTag("tr-TR"))
             assertEquals("\"thinkingBudget\":0", ProviderModelCapabilities.geminiThinkingConfig("GEMINI-2.5-FLASH"))
             assertTrue(ProviderModelCapabilities.openAiFields("GPT-5.4-MINI").contains("\"none\""))
             assertTrue(ProviderModelCapabilities.claudeFields("CLAUDE-SONNET-5-5").contains("between_tools"))

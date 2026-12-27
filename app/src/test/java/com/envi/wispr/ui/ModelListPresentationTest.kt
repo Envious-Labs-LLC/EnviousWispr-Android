@@ -170,7 +170,7 @@ class ModelListPresentationTest {
         )
         val previous = Locale.getDefault()
         try {
-            Locale.setDefault(Locale("tr", "TR"))
+            Locale.setDefault(Locale.forLanguageTag("tr-TR"))
             assertEquals(
                 emptyList<ModelRow>(),
                 ModelListPresentation.present(Provider.GEMINI, list, "GEMINI-3.5-TRANSCRIBE", ""),

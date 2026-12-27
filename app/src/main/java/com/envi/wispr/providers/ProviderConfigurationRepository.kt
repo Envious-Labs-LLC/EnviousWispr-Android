@@ -154,7 +154,12 @@ internal class ProviderConfigurationRepository internal constructor(
     fun discoverModelsWithStoredKey(
         provider: Provider,
         discoverer: ProviderModelDiscoverer,
-        cancellation: ProviderCancellation = ProviderCancellation(),
+    ): ProviderDiscovery? = discoverModelsWithStoredKey(provider, discoverer, ProviderCancellation())
+
+    fun discoverModelsWithStoredKey(
+        provider: Provider,
+        discoverer: ProviderModelDiscoverer,
+        cancellation: ProviderCancellation,
     ): ProviderDiscovery? {
         val key = runCatching { secrets.get(provider) }.getOrNull()?.takeIf(String::isNotBlank) ?: return null
         return discoverer.discoverModels(provider, key, cancellation)

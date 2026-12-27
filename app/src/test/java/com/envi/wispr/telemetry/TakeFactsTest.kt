@@ -156,7 +156,7 @@ class TakeFactsTest {
     @Test
     fun theCaptureProcessIntegersMapToPinnedTokens() {
         assertEquals(listOf("off", "preparing", "ready", "unavailable_before_ready", "lost_after_ready", "unknown"), (0..5).map(TakeFacts::silenceStatusToken))
-        assertEquals(listOf("still_running", "max_duration", "manual", "failure", "silence", "failure"), (0..5).map(TakeFacts::captureEndingToken))
+        assertEquals(listOf("still_running", "max_duration", "manual", "failure", "silence", "manual", "failure"), (0..6).map(TakeFacts::captureEndingToken))
         assertEquals("auto", TakeFacts.inputDeviceToken("auto"))
         assertEquals("picked", TakeFacts.inputDeviceToken("7|Saurabh's AirPods Pro"))
     }

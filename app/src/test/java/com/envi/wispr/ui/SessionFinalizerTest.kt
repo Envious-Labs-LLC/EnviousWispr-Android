@@ -63,8 +63,7 @@ class SessionFinalizerTest {
         override suspend fun openFromOtherRuns(currentRunId: String): List<TakeJournalEntry> = emptyList()
         override suspend fun find(takeId: String): TakeJournalEntry? = null
         override suspend fun takeIdForTranscript(transcriptId: Long): String? = null
-        override suspend fun insertionTakeIdsToKeep(cutoffMs: Long): List<String> = emptyList()
-        override suspend fun prune(cutoffMs: Long, keep: List<String>): Int = 0
+        override suspend fun pruneExpired(cutoffMs: Long): Int = 0
     }
 
     @Test

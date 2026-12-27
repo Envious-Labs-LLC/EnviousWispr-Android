@@ -83,13 +83,18 @@ internal class RecognizerOwner<R : Any>(
      * worker on a model open; a skipped attempt is not counted, so it cannot use up a live request's retry.
      * A model that does not fit the demand is freed BEFORE the next one opens, so two are never in memory together (#644).
      */
-    private fun attempt(loader: Loader<R>, mayOpen: () -> Boolean = { true }) {
+    private fun attempt(
+        loader: Loader<R>,
+        requireMissingOnly: Boolean = false,
+        mayOpen: () -> Boolean = { true },
+    ) {
         val asked = completedAttempt.seq
         generation.enqueue {
             val current = recognizer
             val latest = completedAttempt
-            val coalesced = latest.seq != asked &&
-                (current == null || (loader.demandKey != null && loader.demandKey == latest.key))
+            val coalesced = (requireMissingOnly && current != null) ||
+                (latest.seq != asked &&
+                    (current == null || (loader.demandKey != null && loader.demandKey == latest.key)))
             if (life != Life.Open || coalesced) return@enqueue
             var opened = false
             try {
@@ -126,7 +131,10 @@ internal class RecognizerOwner<R : Any>(
     /** [demand] names the model this request wants; without one it uses whatever is open. [allowed] is the caller's own admission (a revoked recovery), read with the request's before any model open. */
     fun use(boundMs: Long, request: AsrRequest, allowed: () -> Boolean = { true }, demand: Loader<R>? = null, work: (R?) -> () -> Unit) {
         // Queued AHEAD of the work on the same FIFO worker, so the work reads the model this attempt opened.
-        (demand ?: loader.takeIf { !ready })?.let { attempt(it) { request.canStartModelLoad() && allowed() } }
+        val fallback = demand == null
+        (demand ?: loader.takeIf { !ready })?.let {
+            attempt(it, requireMissingOnly = fallback) { request.canStartModelLoad() && allowed() }
+        }
         val admitted = generation.enqueue {
             if (!request.claim(boundMs)) return@enqueue
             try {

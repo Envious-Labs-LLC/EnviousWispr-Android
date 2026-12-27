@@ -71,26 +71,46 @@ internal class CohereModel private constructor(
 
     override fun encode(features: CohereFeatures.Mel): CohereEncoded {
         val frames = features.frames.toLong()
-        OnnxTensor.createTensor(environment, direct(features.values), longArrayOf(1, frames, CohereFeatures.MELS.toLong())).useAsrNative { mel ->
-            val mask = ByteBuffer.allocateDirect(features.frames)
-            for (i in 0 until features.valid) mask.put(i, 1)
-            OnnxTensor.createTensor(environment, mask, longArrayOf(1, frames), OnnxJavaType.BOOL).useAsrNative { valid ->
-                run(AsrObserver.Stage.ENCODER, encoder, mapOf("input_features" to mel, "input.attention_mask" to valid)).useAsrNative { encoded ->
-                    val cross = run(AsrObserver.Stage.PREPROCESSOR, cacheSetup, mapOf(
-                        "encoder_outputs.last_hidden_state" to encoded.get("last_hidden_state").get() as OnnxTensor,
-                        "encoder_outputs.attention_mask" to encoded.get("output.attention_mask").get() as OnnxTensor,
-                    ))
-                    return Part(cross, (features.valid - 1) / ENCODER_STRIDE + 1)
+        var cross: OrtSession.Result? = null
+        try {
+            OnnxTensor.createTensor(environment, direct(features.values), longArrayOf(1, frames, CohereFeatures.MELS.toLong())).useAsrNative { mel ->
+                val mask = ByteBuffer.allocateDirect(features.frames)
+                for (i in 0 until features.valid) mask.put(i, 1)
+                OnnxTensor.createTensor(environment, mask, longArrayOf(1, frames), OnnxJavaType.BOOL).useAsrNative { valid ->
+                    run(AsrObserver.Stage.ENCODER, encoder, mapOf("input_features" to mel, "input.attention_mask" to valid)).useAsrNative { encoded ->
+                        cross = run(AsrObserver.Stage.PREPROCESSOR, cacheSetup, mapOf(
+                            "encoder_outputs.last_hidden_state" to encoded.get("last_hidden_state").get() as OnnxTensor,
+                            "encoder_outputs.attention_mask" to encoded.get("output.attention_mask").get() as OnnxTensor,
+                        ))
+                    }
                 }
             }
+        } catch (failure: Throwable) {
+            cross?.let { created ->
+                try { closeAsrNative(listOf(created)) } catch (cleanup: AsrCleanupFailure) {
+                    if (cleanup !== failure) cleanup.addSuppressed(failure)
+                    throw cleanup
+                }
+            }
+            throw failure
         }
+        return Part(checkNotNull(cross), (features.valid - 1) / ENCODER_STRIDE + 1)
     }
 
-    /** One part's decoder state: the cross-attention cache, and the last step's result, which owns the self-attention cache. */
+    /**
+     * One part's decoder state: the cross-attention cache, and the last step's result, which owns the self-attention cache.
+     * [inputs] keeps the single-token input tensors in place and updates `past_key_values.*` in place each step. One-token
+     * steps rewrite the native-order direct buffers behind [stepId] and [stepPosition], which ONNX Runtime reads without a
+     * copy, so they allocate no tensor, buffer or map.
+     */
     private inner class Part(private val cross: OrtSession.Result, validFrames: Int) : CohereEncoded {
         private val inputs = HashMap<String, OnnxTensor>()
         private val owned = ArrayList<AutoCloseable>()
         private var previous: OrtSession.Result? = null
+        private lateinit var stepId: LongBuffer
+        private lateinit var stepPosition: LongBuffer
+        /** `present.*` output name to the `past_key_values.*` input it feeds, built once per name. */
+        private val pastNames = HashMap<String, String>()
 
         init {
             owned += cross
@@ -103,31 +123,51 @@ internal class CohereModel private constructor(
                     inputs["past_key_values.$layer.decoder.$kind"] =
                         OnnxTensor.createTensor(environment, direct(FloatArray(0)), longArrayOf(1, HEADS, 0, HEAD_SIZE)).also { owned += it }
                 }
+                stepId = directLongs()
+                stepPosition = directLongs()
+                inputs["input_ids"] = OnnxTensor.createTensor(environment, stepId, longArrayOf(1, 1)).also { owned += it }
+                inputs["position_ids"] = OnnxTensor.createTensor(environment, stepPosition, longArrayOf(1, 1)).also { owned += it }
             } catch (failure: Throwable) {
                 useAsrNative { throw failure }
             }
         }
 
         override fun next(tokens: LongArray, position: Int): Int {
-            val shape = longArrayOf(1, tokens.size.toLong())
-            val result = OnnxTensor.createTensor(environment, LongBuffer.wrap(tokens), shape).useAsrNative { ids ->
-                OnnxTensor.createTensor(environment, LongBuffer.wrap(LongArray(tokens.size) { (position + it).toLong() }), shape).useAsrNative { positions ->
-                    run(AsrObserver.Stage.DECODER, decoder, inputs + mapOf("input_ids" to ids, "position_ids" to positions))
+            val result = if (tokens.size == 1) {
+                stepId.put(0, tokens[0])
+                stepPosition.put(0, position.toLong())
+                adopt(run(AsrObserver.Stage.DECODER, decoder, inputs))
+            } else {
+                val shape = longArrayOf(1, tokens.size.toLong())
+                OnnxTensor.createTensor(environment, LongBuffer.wrap(tokens), shape).useAsrNative { ids ->
+                    OnnxTensor.createTensor(environment, LongBuffer.wrap(LongArray(tokens.size) { (position + it).toLong() }), shape).useAsrNative { positions ->
+                        // One multi-token prompt per part: leave the reusable step map untouched and adopt before closing ids/positions.
+                        val promptInputs = HashMap(inputs).apply {
+                            put("input_ids", ids)
+                            put("position_ids", positions)
+                        }
+                        adopt(run(AsrObserver.Stage.DECODER, decoder, promptInputs))
+                    }
                 }
             }
-            // The new result is owned before the one whose cache it read is released.
+            // A fresh heap copy at position 0, scanned in place over the last position's scores only.
+            val activeCancellation = cancellation
+            activeCancellation.check()
+            val logits = (result.get("logits").get() as OnnxTensor).floatBuffer
+            return lastTokenArgmax(logits, VOCABULARY) { if (it % 256 == 0) activeCancellation.check() }
+        }
+
+        private fun adopt(result: OrtSession.Result): OrtSession.Result {
+            // The new result is owned before the one whose cache it read is released, and that release happens even when
+            // adopting the new cache fails, so the spent result can never be orphaned.
             val spent = previous
             previous = result
-            for (entry in result) if (entry.key.startsWith("present.")) {
-                inputs["past_key_values." + entry.key.removePrefix("present.")] = entry.value as OnnxTensor
+            retireAfter(spent) {
+                for (entry in result) if (entry.key.startsWith("present.")) {
+                    inputs[pastNames.getOrPut(entry.key) { "past_key_values." + entry.key.removePrefix("present.") }] = entry.value as OnnxTensor
+                }
             }
-            closeAsrNative(listOfNotNull(spent))
-            val logits = (result.get("logits").get() as OnnxTensor).floatBuffer
-            val scores = FloatArray(logits.remaining()).also { logits.get(it) }
-            val base = scores.size - VOCABULARY
-            var best = 0
-            for (i in 1 until VOCABULARY) if (scores[base + i] > scores[base + best]) best = i
-            return best
+            return result
         }
 
         override fun close() = closeAsrNative(listOfNotNull(previous) + owned.asReversed())
@@ -157,6 +197,7 @@ internal class CohereModel private constructor(
             fun session(name: String, arena: Boolean) = OrtSession.SessionOptions().useAsrNative { options ->
                 options.setIntraOpNumThreads(threads)
                 options.setInterOpNumThreads(1)
+                options.setExecutionMode(OrtSession.SessionOptions.ExecutionMode.SEQUENTIAL)
                 options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
                 options.setCPUArenaAllocator(arena)
                 environment.createSession(File(directory, name).path, options).also { opened += it }
@@ -172,7 +213,54 @@ internal class CohereModel private constructor(
             }
         }
 
+        /** Runs [adopt], always closing [spent] afterwards with [AsrCleanupFailure] suppression rules preserved. */
+        internal inline fun retireAfter(spent: AutoCloseable?, adopt: () -> Unit) {
+            if (spent != null) spent.useAsrNative { adopt() } else adopt()
+        }
+
+        /**
+         * Argmax over the last [vocabulary] scores in [logits] (relative to its current position), scanning in place
+         * without copying into a second array. [checkpoint] sees each compared vocabulary offset `1 until vocabulary`.
+         */
+        internal inline fun lastTokenArgmax(
+            logits: FloatBuffer,
+            vocabulary: Int = VOCABULARY,
+            checkpoint: (Int) -> Unit = {},
+        ): Int {
+            val remaining = logits.remaining()
+            check(remaining >= vocabulary) { "Decoder returned $remaining logits, fewer than the $vocabulary vocabulary" }
+            if (vocabulary <= 1) return 0
+            val base = logits.position() + remaining - vocabulary
+            var best = 0
+            if (logits.hasArray()) {
+                val array = logits.array()
+                val offset = logits.arrayOffset() + base
+                var bestScore = array[offset]
+                for (i in 1 until vocabulary) {
+                    checkpoint(i)
+                    val score = array[offset + i]
+                    if (score > bestScore) {
+                        bestScore = score
+                        best = i
+                    }
+                }
+            } else {
+                var bestScore = logits.get(base)
+                for (i in 1 until vocabulary) {
+                    checkpoint(i)
+                    val score = logits.get(base + i)
+                    if (score > bestScore) {
+                        bestScore = score
+                        best = i
+                    }
+                }
+            }
+            return best
+        }
+
         private fun direct(values: FloatArray): FloatBuffer =
             ByteBuffer.allocateDirect(values.size * Float.SIZE_BYTES).order(ByteOrder.nativeOrder()).asFloatBuffer().apply { put(values); rewind() }
+
+        private fun directLongs(): LongBuffer = ByteBuffer.allocateDirect(Long.SIZE_BYTES).order(ByteOrder.nativeOrder()).asLongBuffer()
     }
 }

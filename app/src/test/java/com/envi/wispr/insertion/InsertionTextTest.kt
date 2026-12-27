@@ -197,7 +197,8 @@ class InsertionTextTest {
         }
         assertEquals(", and then ", InsertionText.smartPayload("Done. ", ", and then", 6, 6))
         assertEquals("3 apples ", InsertionText.smartPayload("Done. ", "3 apples", 6, 6))
-        assertEquals("\"Bring it\" ", InsertionText.smartPayload("Done. ", "\"bring it\"", 6, 6))
+        assertEquals("\"Bring it\"", InsertionText.smartPayload("Done. ", "\"bring it\"", 6, 6))
+        assertEquals("\u201CBring it\u201D ", InsertionText.smartPayload("Done. ", "\u201Cbring it\u201D", 6, 6))
     }
 
     @Test

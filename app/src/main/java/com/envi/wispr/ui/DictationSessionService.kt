@@ -344,6 +344,7 @@ class DictationSessionService : Service() {
                 isProcessing = coordinator.isProcessing,
                 notification = ::sessionNotification,
                 fallbackNotification = { DictationNotificationController.minimal(this) },
+                timedOut = timedOutSessionServices.isTimedOut(this),
             )
             if (!admitted) {
                 coordinator.refuseForegroundStart()

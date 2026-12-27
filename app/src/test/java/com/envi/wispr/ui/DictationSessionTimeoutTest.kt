@@ -129,6 +129,48 @@ class DictationSessionTimeoutTest {
         assertEquals(ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC, platform.currentType)
     }
 
+    /** Boundary (#709 x #739): queued foreground commands on a timed-out Service never re-promote or repost. */
+    @Test
+    fun ensureForegroundForCommandSkipsStartAndUpdateWhenTimedOut() {
+        val notification = Notification()
+        for (currentType in listOf(0, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)) {
+            for (hasAdmittedTake in listOf(false, true)) {
+                val platform = FakePlatform(currentType)
+                var notificationCalls = 0
+                var fallbackCalls = 0
+                val admitted = ensureForegroundForCommand(
+                    platform = platform,
+                    hasAdmittedTake = hasAdmittedTake,
+                    isProcessing = hasAdmittedTake,
+                    notification = { notificationCalls++; notification },
+                    fallbackNotification = { fallbackCalls++; notification },
+                    timedOut = true,
+                )
+                assertEquals(
+                    "timed-out ensureForegroundForCommand must admit only an existing take (type=$currentType, admitted=$hasAdmittedTake)",
+                    hasAdmittedTake,
+                    admitted,
+                )
+                assertEquals(0, platform.starts)
+                assertEquals(0, platform.updates)
+                assertEquals(0, notificationCalls)
+                assertEquals(0, fallbackCalls)
+            }
+        }
+        val activePlatform = FakePlatform(0)
+        assertTrue(
+            ensureForegroundForCommand(
+                platform = activePlatform,
+                hasAdmittedTake = false,
+                isProcessing = false,
+                notification = { notification },
+                timedOut = false,
+            ),
+        )
+        assertEquals(1, activePlatform.starts)
+        assertEquals(ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE, activePlatform.currentType)
+    }
+
     /** Boundary: without an initialized coordinator, timeout marks, demotes, and stops the Service immediately. */
     @Test
     fun timeoutHandlerStopsImmediatelyWhenCoordinatorIsNotInitialized() {
@@ -311,6 +353,10 @@ class DictationSessionTimeoutTest {
         val update = service.substringAfter("private fun updateNotification(").substringBefore("\n    private fun sessionNotification(")
         assertTrue("updateNotification must return early when timedOutSessionServices.isTimedOut(this)",
             update.contains("if (timedOutSessionServices.isTimedOut(this)) return"))
+
+        val onStartCommand = service.substringAfter("override fun onStartCommand(").substringBefore("\n    override fun onBind(")
+        assertTrue("onStartCommand must pass timedOut = timedOutSessionServices.isTimedOut(this) to ensureForegroundForCommand",
+            onStartCommand.contains("ensureForegroundForCommand(") && onStartCommand.contains("timedOut = timedOutSessionServices.isTimedOut(this)"))
 
         assertTrue("DictationSessionService must override onTimeout(startId: Int, fgsType: Int)",
             service.contains("override fun onTimeout(startId: Int, fgsType: Int)"))

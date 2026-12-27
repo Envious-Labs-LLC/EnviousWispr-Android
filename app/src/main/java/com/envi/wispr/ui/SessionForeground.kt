@@ -46,7 +46,9 @@ internal fun ensureForegroundForCommand(
     isProcessing: Boolean,
     notification: (processing: Boolean) -> Notification,
     fallbackNotification: (() -> Notification)? = null,
+    timedOut: Boolean = false,
 ): Boolean {
+    if (timedOut) return hasAdmittedTake
     if (platform.currentType == ServiceInfo.FOREGROUND_SERVICE_TYPE_NONE) {
         val promotion = promoteSessionForeground(platform, processing = hasAdmittedTake) {
             buildWithFallback({ notification(hasAdmittedTake) }, fallbackNotification)

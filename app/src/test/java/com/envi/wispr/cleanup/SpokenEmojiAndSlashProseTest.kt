@@ -54,8 +54,17 @@ class SpokenEmojiAndSlashProseTest {
         val crossNewline = "I got a star.\nEmoji make chats fun"
         assertEquals(crossNewline, DeterministicCleanup.apply(crossNewline, defaultOpts).text)
         assertEquals("I saw a red.\n❤️", DeterministicCleanup.apply("I saw a red.\nHeart emoji", defaultOpts).text)
+        assertEquals(
+            "Turn it on. Arrow emoji are easier to read.",
+            DeterministicCleanup.apply("Turn it on. Arrow emoji are easier to read.", defaultOpts).text,
+        )
+        assertEquals(
+            "Scroll up. Button emoji look better here.",
+            DeterministicCleanup.apply("Scroll up. Button emoji look better here.", defaultOpts).text,
+        )
         assertEquals("🤶", SpokenEmojiFormatter.format("Mrs. Claus emoji"))
         assertEquals("🔛", SpokenEmojiFormatter.format("ON! arrow emoji"))
+        assertEquals("🆙", SpokenEmojiFormatter.format("UP! button emoji"))
     }
 
     @Test fun p1_8_ordinaryVerbAndNounSlashSurvivesWithSpokenPunctuationOff() {
@@ -80,6 +89,11 @@ class SpokenEmojiAndSlashProseTest {
         assertEquals("run /inventory", DeterministicCleanup.apply("run slash inventory", defaultOpts).text)
         assertEquals("the band/rocked", DeterministicCleanup.apply("the band forward slash rocked", defaultOpts).text)
         assertEquals("go back to /plan when done", DeterministicCleanup.apply("go back to slash plan when done", defaultOpts).text)
+        assertEquals("/inventory", DeterministicCleanup.apply("forward slash inventory", defaultOpts).text)
+        assertEquals("The /inventory command lists stock", DeterministicCleanup.apply("The slash inventory command lists stock", defaultOpts).text)
+        assertEquals("Switch to /inventory", DeterministicCleanup.apply("Switch to slash inventory", defaultOpts).text)
+        assertEquals("Fees/taxes", DeterministicCleanup.apply("Fees forward slash taxes", defaultOpts).text)
+        assertEquals("we need to forward slash costs", DeterministicCleanup.apply("we need to forward slash costs", defaultOpts).text)
     }
 
     @Test fun p1_9_ewsnipSentinelSurvivesSpokenSlashLowercasing() {
@@ -95,6 +109,14 @@ class SpokenEmojiAndSlashProseTest {
         assertEquals(
             "Use /help at Acme Inc. and /exit",
             DeterministicCleanup.apply("Use slash help at Acme Inc. and slash exit", defaultOpts).text,
+        )
+        assertEquals(
+            "I moved to Acme Inc. /help works here",
+            DeterministicCleanup.apply("I moved to Acme Inc. Slash help works here", defaultOpts).text,
+        )
+        assertEquals(
+            "Use /help at Acme Inc. And slash exit remains available",
+            DeterministicCleanup.apply("Use slash help at Acme Inc. And slash exit remains available", defaultOpts).text,
         )
     }
 }

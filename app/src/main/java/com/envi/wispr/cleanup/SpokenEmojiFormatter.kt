@@ -63,7 +63,7 @@ internal object SpokenEmojiFormatter {
                     }
                     val best = byGlyph.firstOrNull() ?: continue
                     val second = byGlyph.getOrNull(1)?.second ?: 0.0
-                    val distance = levenshteinDistance(phrase, best.first.text)
+                    val distance = Math.round((1.0 - best.second) * maxOf(phrase.length, best.first.text.length)).toInt()
                     val maxDistance = if (phrase.length <= 4) 1 else 2
                     if (best.second - second < 0.05 || distance > maxDistance) continue
                     chosen = best.first; chosenStart = lookStart + span.first().range.first; break
@@ -146,13 +146,17 @@ internal object SpokenEmojiFormatter {
         return if (lastBoundary < 0) tail else tail.filter { it.range.first > lastBoundary }
     }
 
+    private fun keepDotsAndBangs(text: String): String =
+        text.lowercase(Locale.ROOT).replace(cleaningRegex("\\s+"), " ").trim()
+
     private fun crossesSentenceOrLine(text: String, spanStart: Int, spanEnd: Int, triggerStart: Int, entry: CleanupResources.Emoji?): Boolean {
         if (text.substring(spanEnd, triggerStart).any { it in ".!?…\n\r" }) return true
         val interior = text.substring(spanStart, spanEnd)
         if (interior.any { it in "?…\n\r" }) return true
         if (interior.any { it in ".!" }) {
-            val hasPunct = entry != null && (listOf(entry.phrase) + entry.synonyms).any { s -> s.any { it in ".!" } }
-            if (!hasPunct) return true
+            val kept = keepDotsAndBangs(interior)
+            val exactPunctMatch = entry != null && (listOf(entry.phrase) + entry.synonyms).any { keepDotsAndBangs(it) == kept }
+            if (!exactPunctMatch) return true
         }
         return false
     }
@@ -184,26 +188,5 @@ internal object SpokenEmojiFormatter {
             "cool" -> prevToken in coolPrecedingProse
             else -> false
         }
-    }
-
-    private fun levenshteinDistance(left: String, right: String): Int {
-        if (left == right) return 0
-        if (left.isEmpty()) return right.length
-        if (right.isEmpty()) return left.length
-        var previous = IntArray(right.length + 1) { it }
-        for (i in left.indices) {
-            val current = IntArray(right.length + 1)
-            current[0] = i + 1
-            val leftChar = left[i]
-            for (j in right.indices) {
-                current[j + 1] = if (leftChar == right[j]) {
-                    previous[j]
-                } else {
-                    1 + minOf(previous[j], previous[j + 1], current[j])
-                }
-            }
-            previous = current
-        }
-        return previous[right.length]
     }
 }

@@ -8,16 +8,18 @@ internal object SpokenSlash {
     private data class Token(val raw: String, val core: String, val edge: Int)
     private val t = CleanupReferenceTables
     private val marker = cleaningRegex("[^\\S\\r\\n]*(?:(?<=\\S),)?[^\\S\\r\\n]*(?<![^\\s\"'(\\[{“‘«])(back[^\\S\\r\\n]*slash|(?:forward[^\\S\\r\\n]+)?slash)(?![^\\s.,;:!?])(?![.,;:!?]\\S)[^\\S\\r\\n]*", RegexOption.IGNORE_CASE)
-    private val sentenceAbbreviations = (
+    private val titleAbbreviations = (
         t.slashAbbreviations + setOf(
             "hr", "fr", "sra", "sig", "dott", "ii", "iii", "iv",
             "rev", "hon", "capt", "col", "lt", "sgt", "cmdr", "adm", "esq",
             "ave", "blvd", "rd", "ln", "hwy", "ste", "ft", "dept",
-            "inc", "ltd", "corp", "co", "llc", "llp", "plc",
             "approx", "est", "fig", "vol", "pp", "cf", "viz",
         )
+    ).joinToString("|")
+    private const val COMPANY_ABBREVIATIONS = "inc|ltd|corp|co|llc|llp|plc"
+    internal val sentenceBreak = cleaningRegex(
+        "(?:(?<![^\\p{L}\\p{M}][\\p{L}\\p{M}])(?<!^[\\p{L}\\p{M}])(?<!\\b(?i:$titleAbbreviations))(?!(?<=\\b(?i:$COMPANY_ABBREVIATIONS))\\.(?=[\"'”’»)\\]}]*\\s+(?:\\z|[^\\p{Lu}])))\\.|[!?…])[\"'”’»)\\]}]*\\s|\\R",
     )
-    internal val sentenceBreak = cleaningRegex("(?:(?<![^\\p{L}\\p{M}][\\p{L}\\p{M}])(?<!^[\\p{L}\\p{M}])(?<!\\b(?i:${sentenceAbbreviations.joinToString("|")}))\\.|[!?…])[\"'”’»)\\]}]*\\s|\\R")
     private val ewsnipSentinel = cleaningRegex("EWSNIP[0-9a-f]{32}")
     // Verb objects and noun modifiers that keep ordinary prose "slash" as a word when not inside a path/command-verb frame.
     private val slashProseObjects = setOf(
@@ -30,6 +32,7 @@ internal object SpokenSlash {
         "played", "cost", "costs", "cut", "cuts", "hurt", "hurts", "means", "makes", "takes",
         "went", "was", "were", "has", "had",
     )
+    private val switchWords = setOf("switch", "switched", "switching")
     private fun horizontal(c: Char) = c.isWhitespace() && c != '\r' && c != '\n'
     /** What a neighbour may carry and still be the same word. A written symbol such as "+" or "~" is a neighbour itself. */
     private const val AROUND_A_WORD = "\"'“”‘’([{<«)]}>».,;:!?-—–*•"
@@ -67,18 +70,10 @@ internal object SpokenSlash {
         }
         return false
     }
-    private fun startsSentence(text: String, position: Int): Boolean {
-        var i = position
-        while (i > 0 && text[i - 1].isWhitespace()) {
-            if (text[i - 1] == '\n' || text[i - 1] == '\r') return true
-            i--
-        }
-        if (i == 0) return true
-        val token = before(text, position)
-        return if (token.core.isEmpty()) token.raw.lastOrNull()?.let { it in ".!?…" } == true else sentenceBreak.containsMatchIn(token.raw + " ")
-    }
-    private fun reading(left: Token, right: Token, beforeLeft: Token, afterRight: String, previous: Reading?, capitalName: Boolean, leftScheme: Boolean, earlierScheme: Boolean): Reading {
-        val endSentence = left.core.isNotEmpty() && sentenceBreak.containsMatchIn(left.raw + " ")
+    private fun hasBoundaryAfter(text: String, from: Int, commandStart: Int): Boolean =
+        sentenceBreak.containsMatchIn(text.substring(from, minOf(text.length, commandStart + 1)))
+
+    private fun reading(left: Token, right: Token, beforeLeft: Token, afterRight: String, previous: Reading?, capitalName: Boolean, leftScheme: Boolean, earlierScheme: Boolean, endSentence: Boolean, forward: Boolean): Reading {
         val l = if (endSentence) "" else left.core; val r = right.core
         val leftMarker = l == "backslash" || (l == "slash" && beforeLeft.core == "back")
         val clause = left.raw.lastOrNull()?.let { it in ",;:.!?" } == true
@@ -98,10 +93,11 @@ internal object SpokenSlash {
         val proseAfter = afterRight in t.slashDeterminers || afterRight in pronouns
         if (r in t.slashPrepositions && (!adjacent || proseAfter)) return Reading.WORD
         if (r in t.slashParticles) return Reading.WORD
+        if (afterRight in t.slashCommandNouns) return Reading.PREFIX
+        if (l == "to" && beforeLeft.core in switchWords) return Reading.PREFIX
         val isProseObject = r in slashProseObjects || afterRight in slashProseCompounds[r].orEmpty() || (l.isEmpty() && r in slashSentenceVerbs)
         val hasUrlOrPathLeft = '.' in left.core || '/' in left.raw || ':' in left.raw
-        if (isProseObject && !adjacent && !chain && !hasUrlOrPathLeft && l !in t.slashCommandVerbs && !(l == "and" && beforeLeft.core == "ahead") && !(l.isEmpty() && r == "prices")) return Reading.WORD
-        if (afterRight in t.slashCommandNouns) return Reading.PREFIX
+        if (!forward && isProseObject && !adjacent && !chain && !hasUrlOrPathLeft && l !in t.slashCommandVerbs && !(l == "and" && beforeLeft.core == "ahead") && !(l.isEmpty() && r == "prices")) return Reading.WORD
         if (l in t.slashDeterminers) return Reading.WORD
         if (adjacent) return Reading.GLUE
         if (l == "to") return if (chain || beforeLeft.core in t.slashDestinationWords) Reading.PREFIX else Reading.UNRESOLVED
@@ -118,7 +114,7 @@ internal object SpokenSlash {
         var previous: Reading? = null; var previousEnd = 0; var wrote = false
         val result = marker.replace(text) { m ->
             val group = m.groups[1]!!
-            if (sentenceBreak.containsMatchIn(text.substring(previousEnd, group.range.first))) previous = null
+            if (hasBoundaryAfter(text, previousEnd, group.range.first)) previous = null
             previousEnd = group.range.last + 1
             val command = group.value
             if (command.lowercase(Locale.ROOT).startsWith("back")) {
@@ -132,8 +128,11 @@ internal object SpokenSlash {
                 if (left.core == "slash" && earlier.core == "forward") earlier = before(text, earlier.edge)
                 val next = after(text, right.edge)
                 val nextCore = if (next.core == "forward" && after(text, next.edge).core == "slash") "slash" else next.core
+                val crossedNewline = left.raw.isNotEmpty() && text.substring(left.edge + left.raw.length, group.range.first).any { it == '\n' || it == '\r' }
+                val endSentence = crossedNewline || (left.core.isNotEmpty() && hasBoundaryAfter(text, left.edge, group.range.first))
+                val sentenceStart = left.raw.isEmpty() || crossedNewline || if (left.core.isEmpty()) left.raw.lastOrNull()?.let { it in ".!?…" } == true else endSentence
                 val title = command.split(cleaningRegex("\\s+")).all { it.first().isUpperCase() && it.drop(1).none(Char::isUpperCase) }
-                val decision = reading(left, right, earlier, nextCore, previous, title && !startsSentence(text, group.range.first), spelledScheme(text, left.edge + left.raw.length), spelledScheme(text, earlier.edge + earlier.raw.length))
+                val decision = reading(left, right, earlier, nextCore, previous, title && !sentenceStart, spelledScheme(text, left.edge + left.raw.length), spelledScheme(text, earlier.edge + earlier.raw.length), endSentence, command.startsWith("forward", ignoreCase = true))
                 previous = decision
                 when (decision) {
                     Reading.WORD, Reading.UNRESOLVED -> m.value

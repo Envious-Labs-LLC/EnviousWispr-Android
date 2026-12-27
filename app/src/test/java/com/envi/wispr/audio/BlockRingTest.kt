@@ -172,10 +172,18 @@ class BlockRingTest {
         assertTrue("healthy writer ring must be scrubbed", healthyWriter.allRingSlotsZeroed())
 
         // Error exit BEFORE finishOnCaptureClosed still scrubs unread PCM once finishOnCaptureClosed arrives.
+        val appendEntered = CountDownLatch(1)
+        val allowAppendThrow = CountDownLatch(1)
+        val expectedIoFailure = java.util.concurrent.atomic.AtomicBoolean(false)
         val earlyFailHandle = object : com.envi.wispr.recovery.RecoveryAudioWriterHandle {
             override val firstSample: Long? = null
             override val sampleCount: Int = 0
             override fun appendOnWorker(startSample: Long, pcm: ByteArray) {
+                appendEntered.countDown()
+                if (!allowAppendThrow.await(30, TimeUnit.SECONDS)) {
+                    throw AssertionError("append throw gate timed out")
+                }
+                expectedIoFailure.set(true)
                 throw java.io.IOException("early disk full")
             }
             override fun completeOnWorker(endSample: Long): Boolean = false
@@ -185,11 +193,25 @@ class BlockRingTest {
         val earlyWriter = com.envi.wispr.recovery.RecoveryAudioWriter.startOnWorker(
             com.envi.wispr.recovery.RecoveryAudioStore.AudioWriterLease(earlyFailHandle),
         )!!
-        earlyWriter.offer(chunk, chunk.size, 0L)
-        earlyWriter.offer(chunk, chunk.size, chunk.size.toLong())
-        val earlyOutcome = earlyWriter.completion.get(5, TimeUnit.SECONDS)
+        val chunksPerFrame = com.envi.wispr.recovery.RecoveryFrameLimits.PAYLOAD_BYTES / com.envi.wispr.audio.PcmAudio.READ_CHUNK_BYTES
+        var pos = 0L
+        try {
+            repeat(chunksPerFrame) {
+                earlyWriter.offer(chunk, chunk.size, pos)
+                pos += chunk.size
+            }
+            assertTrue("worker must enter appendOnWorker on full 32 KiB frame", appendEntered.await(10, TimeUnit.SECONDS))
+            // Queue one more unread block while appendOnWorker is blocked, then let append throw.
+            earlyWriter.offer(chunk, chunk.size, pos)
+            pos += chunk.size
+        } finally {
+            allowAppendThrow.countDown()
+        }
+        val earlyOutcome = earlyWriter.completion.get(10, TimeUnit.SECONDS)
+        assertTrue("worker must throw the scripted IOException, not a gate timeout", expectedIoFailure.get())
         assertTrue(earlyOutcome.failed)
-        earlyWriter.finishOnCaptureClosed((chunk.size * 2).toLong(), complete = false)
+        assertFalse("unread PCM must still sit in the ring before finishOnCaptureClosed", earlyWriter.allRingSlotsZeroed())
+        earlyWriter.finishOnCaptureClosed(pos, complete = false)
         assertTrue("late finishOnCaptureClosed must scrub unread ring slots after early writer exit", earlyWriter.allRingSlotsZeroed())
     }
 

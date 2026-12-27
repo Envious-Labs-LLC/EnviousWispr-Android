@@ -289,11 +289,22 @@ class RecoveryLifecycleFixesTest {
     @Test fun foregroundStopAfterReserveAttemptLetsInFlightReplayFinishAndSavesRecoveredWords() = runBlocking {
         val storeId = UUID.randomUUID()
         val (refSealed, _) = seedRecord(storeId, slot = 0, generation = 1L, phase = RecoveryRecordPhase.SEALED)
-        val admittedLatch = CountDownLatch(1)
+        val reserveEntered = CountDownLatch(1)
+        val allowReserveCommit = CountDownLatch(1)
+        val reserveCommitReleased = java.util.concurrent.atomic.AtomicBoolean(false)
         val boundLatch = CountDownLatch(1)
         val resultGate = CompletableDeferred<RecoveryResult?>()
         var toastCount = 0
-        var leaseToClose: AutoCloseable? = null
+        backend.onWriteLedger = { ledger ->
+            if (ledger.slots[0]?.phase == RecoveryRecordPhase.ATTEMPT_RESERVED) {
+                backend.onWriteLedger = null
+                reserveEntered.countDown()
+                if (!allowReserveCommit.await(30, TimeUnit.SECONDS)) {
+                    throw AssertionError("reserve commit gate timed out")
+                }
+                reserveCommitReleased.set(true)
+            }
+        }
         val audio = newRecovery(
             showRecoveredToast = { toastCount++ },
             transportFactory = { _, result, drained ->
@@ -301,12 +312,7 @@ class RecoveryLifecycleFixesTest {
                 object : RecoverySpeechTransport {
                     override fun admit(wanted: () -> Boolean): Boolean {
                         val ok = gate.admitTake { gate.idle && wanted() } == ModelSwapGate.Admission.ADMITTED
-                        if (ok) {
-                            hasPermit = true
-                            admittedLatch.countDown()
-                        } else {
-                            drained()
-                        }
+                        if (ok) hasPermit = true else drained()
                         return ok
                     }
                     override fun bind(replay: RecoveryReplayRef): Boolean {
@@ -324,26 +330,33 @@ class RecoveryLifecycleFixesTest {
                 }
             },
         )
-        val lease = withContext(mainDispatcher) { audio.foregroundStarted { true }.also { leaseToClose = it } }
-        assertTrue("expected transport admit before foreground stop", admittedLatch.await(5, TimeUnit.SECONDS))
-
-        // Simulate SettingsActivity.onStop() / rotation immediately after admit (racing reserveAttemptOnWorker()).
-        withContext(mainDispatcher) { leaseToClose?.close() }
-        assertTrue("in-flight attempt must survive foreground stop and bind after reservation", boundLatch.await(5, TimeUnit.SECONDS))
-        assertEquals(RecoveryRecordPhase.ATTEMPT_RESERVED, backend.readLedger().slots[0]?.phase)
-        resultGate.complete(
-            RecoveryResult(
-                replay = RecoveryReplayRef(refSealed, backend.readLedger().slots[0]!!.attempt!!),
-                firstSample = 0L,
-                sampleCount = 2L,
-                completedCapture = true,
-                model = RecoveryModelIdentity.loaded(SpeechEngine.PARAKEET, SpeechEngine.PARAKEET.descriptor),
-                rawText = "recovered after rotation",
-            ),
-        )
-        drainScopeJobs()
-        awaitHistoryQueueIdle()
-        withContext(mainDispatcher) { lease.close() }
+        val lease = withContext(mainDispatcher) { audio.foregroundStarted { true } }
+        try {
+            assertTrue("expected worker to enter reserveAttemptOnWorker()", reserveEntered.await(10, TimeUnit.SECONDS))
+            // Simulate SettingsActivity.onStop() / rotation while reserveAttemptOnWorker() is mid-commit.
+            withContext(mainDispatcher) { lease.close() }
+            allowReserveCommit.countDown()
+            assertTrue("in-flight attempt must survive foreground stop and bind after reservation", boundLatch.await(10, TimeUnit.SECONDS))
+            assertTrue("worker must pass reserve commit gate without timing out", reserveCommitReleased.get())
+            assertEquals(RecoveryRecordPhase.ATTEMPT_RESERVED, backend.readLedger().slots[0]?.phase)
+            resultGate.complete(
+                RecoveryResult(
+                    replay = RecoveryReplayRef(refSealed, backend.readLedger().slots[0]!!.attempt!!),
+                    firstSample = 0L,
+                    sampleCount = 2L,
+                    completedCapture = true,
+                    model = RecoveryModelIdentity.loaded(SpeechEngine.PARAKEET, SpeechEngine.PARAKEET.descriptor),
+                    rawText = "recovered after rotation",
+                ),
+            )
+            drainScopeJobs()
+            awaitHistoryQueueIdle()
+        } finally {
+            backend.onWriteLedger = null
+            allowReserveCommit.countDown()
+            resultGate.complete(null)
+            withContext(mainDispatcher) { lease.close() }
+        }
 
         val savedRow = dao.findByTakeId(refSealed.identity.takeId.toString())
         assertNotNull("in-flight reserved replay must finish saving after onStop()", savedRow)

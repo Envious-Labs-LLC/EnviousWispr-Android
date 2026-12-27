@@ -243,23 +243,32 @@ class RecoverySlotReclamationTest {
         assertFalse(backend.isQuarantined())
         assertTrue(defects.isEmpty())
 
-        // (c) Busy STORE during quarantine defers with Busy and emits zero defects;
-        // once STORE is free, oversized recovery alias quarantines and emits exactly one defect.
+        // (c) Busy STORE right when quarantineFor() tries to mark allocation-blocked.v1 defers with Busy
+        // and emits zero defects; once STORE is free, a fresh reservation quarantines and emits exactly one defect.
         val oversizeAlias = "enviouswispr.recovery." + "x".repeat(200)
         backend.putKey(oversizeAlias, backend.generateAesKey())
         val blockedStore = RecoveryStoreCore(backend, onQuarantined = { defects += it })
-        val blockedRes = (blockedStore.reserveOnWorker(fixture()) as RecoveryStoreResult.Ready).value
+        val busyRes = (blockedStore.reserveOnWorker(fixture()) as RecoveryStoreResult.Ready).value
         try {
-            backend.peerHeldLocks = setOf(RecoveryLockName.STORE)
-            assertSame(RecoveryStoreResult.Busy, blockedRes.prepareOnWorker())
+            backend.onObserveAliases = {
+                backend.onObserveAliases = null
+                backend.peerHeldLocks = setOf(RecoveryLockName.STORE)
+            }
+            assertSame(RecoveryStoreResult.Busy, busyRes.prepareOnWorker())
             assertFalse("quarantine marker must not exist when STORE was Busy", backend.isQuarantined())
             assertTrue("defect must not emit when STORE was Busy", defects.isEmpty())
-
+        } finally {
+            backend.onObserveAliases = null
             backend.peerHeldLocks = emptySet()
+            assertEquals(RecoveryReservationClose.RELEASED, busyRes.closeOnWorker())
+        }
+
+        // Fresh reservation after STORE is released quarantines and emits exactly one content-free defect.
+        val blockedRes = (blockedStore.reserveOnWorker(fixture()) as RecoveryStoreResult.Ready).value
+        try {
             val prep = blockedRes.prepareOnWorker() as RecoveryStoreResult.Unavailable
             assertEquals(RecoveryStoreFailure.OWNERSHIP_UNCERTAIN, prep.reason)
         } finally {
-            backend.peerHeldLocks = emptySet()
             assertEquals(RecoveryReservationClose.RELEASED, blockedRes.closeOnWorker())
         }
         assertTrue(backend.isQuarantined())

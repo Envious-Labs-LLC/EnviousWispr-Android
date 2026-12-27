@@ -29,15 +29,22 @@ internal abstract class EnviousWisprDatabase : RoomDatabase() {
         @Volatile
         private var instance: EnviousWisprDatabase? = null
 
+        internal fun build(
+            context: Context,
+            name: String = "enviouswispr.db",
+        ): EnviousWisprDatabase {
+            return Room.databaseBuilder(
+                context.applicationContext,
+                EnviousWisprDatabase::class.java,
+                name,
+            ).addMigrations(*ALL_MIGRATIONS)
+                .addCallback(SECURE_DELETE_CALLBACK)
+                .build()
+        }
+
         fun get(context: Context): EnviousWisprDatabase {
             return instance ?: synchronized(this) {
-                instance ?: Room.databaseBuilder(
-                    context.applicationContext,
-                    EnviousWisprDatabase::class.java,
-                    "enviouswispr.db",
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13)
-                    .addCallback(SECURE_DELETE_CALLBACK)
-                    .build().also { database -> instance = database }
+                instance ?: build(context).also { database -> instance = database }
             }
         }
 
@@ -222,5 +229,20 @@ internal abstract class EnviousWisprDatabase : RoomDatabase() {
                 )
             }
         }
+
+        internal val ALL_MIGRATIONS = arrayOf(
+            MIGRATION_1_2,
+            MIGRATION_2_3,
+            MIGRATION_3_4,
+            MIGRATION_4_5,
+            MIGRATION_5_6,
+            MIGRATION_6_7,
+            MIGRATION_7_8,
+            MIGRATION_8_9,
+            MIGRATION_9_10,
+            MIGRATION_10_11,
+            MIGRATION_11_12,
+            MIGRATION_12_13,
+        )
     }
 }

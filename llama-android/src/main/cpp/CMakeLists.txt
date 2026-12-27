@@ -17,6 +17,10 @@ else()
     message(FATAL_ERROR "S1 polish supports arm64-v8a only")
 endif()
 
+# Explicit 16 KB ELF max-page-size for Android 15+ devices (#126), covering both SHARED libraries and ggml MODULE backends.
+set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -Wl,-z,max-page-size=16384")
+set(CMAKE_MODULE_LINKER_FLAGS "${CMAKE_MODULE_LINKER_FLAGS} -Wl,-z,max-page-size=16384")
+
 set(LLAMA_SRC "${CMAKE_CURRENT_LIST_DIR}/../../../../third_party/llama.cpp")
 add_subdirectory("${LLAMA_SRC}" build-llama)
 

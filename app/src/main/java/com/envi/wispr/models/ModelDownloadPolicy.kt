@@ -7,7 +7,6 @@ import android.net.NetworkRequest
 import androidx.work.Constraints
 import androidx.work.NetworkType
 import com.envi.wispr.settings.AppPreferences
-import kotlinx.coroutines.flow.first
 
 /**
  * Which network a model download may use (#108): ONE rule for every enqueue path, so no path can pick its own.
@@ -24,9 +23,12 @@ internal object ModelDownloadPolicy {
     fun anyNetwork(settingAllowsMobileData: Boolean, approvedRevisions: Set<String>, model: ModelDescriptor): Boolean =
         settingAllowsMobileData || revisionKey(model) in approvedRevisions
 
-    suspend fun anyNetwork(context: Context, model: ModelDescriptor): Boolean {
-        val state = AppPreferences(context).authoritativeState.first()
-        return anyNetwork(state.modelDownloadsOnMobileData, state.mobileDataApprovedRevisions, model)
+    suspend fun anyNetwork(context: Context, model: ModelDescriptor): Boolean =
+        anyNetwork(AppPreferences(context), model)
+
+    internal suspend fun anyNetwork(preferences: AppPreferences, model: ModelDescriptor): Boolean {
+        val (settingAllowsMobileData, approvedRevisions) = preferences.readModelDownloadPolicy()
+        return anyNetwork(settingAllowsMobileData, approvedRevisions, model)
     }
 
     /**

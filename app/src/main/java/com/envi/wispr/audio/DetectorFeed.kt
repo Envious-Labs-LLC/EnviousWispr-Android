@@ -122,7 +122,7 @@ internal class DetectorFeed(
             if (pendingBytes == READ_BLOCK_BYTES) {
                 pendingBytes = 0
                 if (!ring.offer(pending, READ_BLOCK_BYTES, pendingPosition)) {
-                    // Flag only: never invoke abandon()/onStatus on the capture thread (P2-3).
+                    // The feeder publishes overflow status off the capture thread.
                     overflowed.set(true)
                     detectorAbandoned.set(true)
                     LockSupport.unpark(feederThread)

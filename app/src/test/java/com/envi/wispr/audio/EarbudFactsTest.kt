@@ -85,6 +85,7 @@ class EarbudFactsTest {
             assertTrue(EarbudFamily.isWatch("Garmin Forerunner 265"))
             assertTrue(EarbudFamily.isWatch("Fitbit Versa 4"))
             assertTrue(EarbudFamily.isWatch("Amazfit GTR 4"))
+            assertTrue(EarbudFamily.isWatch("Suunto Race"))
             assertTrue(EarbudFamily.isWatch("Pixel Watch 3"))
             assertTrue(EarbudFamily.isWatch("Garmin Fenix 7"))
             assertTrue(EarbudFamily.isWatch("Mi Band 8"))
@@ -92,6 +93,25 @@ class EarbudFactsTest {
             assertTrue(EarbudFamily.isWatch("Wear OS Device"))
             assertEquals(EarbudFamily.UNNAMED, EarbudFamily.of("Pixel 8", "PIXEL 8"))
             assertFalse(EarbudFamily.isWatch("AirPods Pro"))
+            // Amazfit & Suunto headphones/earbuds must NOT be misclassified as watches and skipped by Auto.
+            val phone = InputDeviceCandidate(1, AudioDeviceInfo.TYPE_BUILTIN_MIC, "SM-S938B", isSource = true, isSink = false)
+            for (headsetName in listOf("Amazfit PowerBuds", "Amazfit PowerBuds Pro", "Amazfit Up", "Suunto Wing")) {
+                assertFalse("$headsetName must not classify as watch", EarbudFamily.isWatch(headsetName))
+                val headset = InputDeviceCandidate(2, AudioDeviceInfo.TYPE_BLUETOOTH_SCO, headsetName, isSource = true, isSink = false)
+                assertEquals(
+                    "Auto must select $headsetName instead of phone",
+                    headset,
+                    InputDeviceResolver.resolve(InputDevicePick.Auto, listOf(phone, headset)).target,
+                )
+            }
+            for (watchName in listOf("Amazfit GTR 4", "Suunto Race")) {
+                val watch = InputDeviceCandidate(3, AudioDeviceInfo.TYPE_BLUETOOTH_SCO, watchName, isSource = true, isSink = false)
+                assertEquals(
+                    "Auto must skip watch $watchName in favor of phone",
+                    phone,
+                    InputDeviceResolver.resolve(InputDevicePick.Auto, listOf(phone, watch)).target,
+                )
+            }
         } finally {
             Locale.setDefault(original)
         }

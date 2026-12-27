@@ -142,12 +142,13 @@ class AudioServiceShapeTest {
         assertTrue("the session carries the file's own token", start.contains("token = token,"))
         assertTrue("the exact-file stale check stays", start.contains("if (file.exists() && !file.delete())"))
         assertTrue(
-            "only a production take sweeps, off sessionLock",
-            start.contains("if (CaptureFiles.isProductionTake(takeId)) routeHandler.post { sweepEarlierTakeFiles(keep = file.name) }"),
+            "only a production take sweeps, off sessionLock with epoch fence",
+            start.contains("routeHandler.post { sweepEarlierTakeFiles(keep = file.name, expectedEpoch = sweepEpoch) }"),
         )
         assertFalse("no capture filename literal", Regex("\"[^\"\\n]*\\.pcm\"").containsMatchIn(service))
-        val sweep = member(service, "private fun sweepEarlierTakeFiles(keep: String)")
+        val sweep = service.substringAfter("internal fun sweepProductionFiles(").substringBefore("\n        /**")
         assertTrue(sweep.contains("!CaptureFiles.isSweptAtTakeStart(entry.name)"))
+        assertTrue(sweep.contains("if (currentEpoch() != expectedEpoch) return 0 to 0"))
         assertEquals("the sweep is the only other delete of a capture file", 2, Regex("\\.delete\\(\\)").findAll(service).count())
     }
 

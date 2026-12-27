@@ -214,4 +214,46 @@ class AudioCallInterruptionAndCaptureLoopTest {
             assertEquals("iteration $iteration: final state must match winner", expectedState, gate.state)
         }
     }
+
+    @Test
+    fun delayedSweepSkipsDeletionWhenNewerTakeAdvancedEpochAndDeletesOrphanWhenCurrent() {
+        val dir = File.createTempFile("capture-sweep-test", "").apply { delete(); mkdirs() }
+        try {
+            val orphan = File(dir, CaptureFiles.nameFor("take-0", 1L)).apply { writeBytes(byteArrayOf(1, 2)) }
+            val take1 = File(dir, CaptureFiles.nameFor("take-1", 2L)).apply { writeBytes(byteArrayOf(3, 4)) }
+            val take2 = File(dir, CaptureFiles.nameFor("take-2", 3L)).apply { writeBytes(byteArrayOf(5, 6)) }
+            val legacy = File(dir, CaptureFiles.nameFor("", 4L)).apply { writeBytes(byteArrayOf(7, 8)) }
+
+            // Take 1's sweep runs late after Take 2 already incremented epoch (1 -> 2) and opened take2:
+            // must NOT delete take2 (or anything else).
+            val (lateRemoved, lateFailed) = AudioCaptureService.sweepProductionFiles(
+                dir = dir,
+                keep = take1.name,
+                expectedEpoch = 1L,
+                currentEpoch = { 2L },
+            )
+            assertEquals(0, lateRemoved)
+            assertEquals(0, lateFailed)
+            assertTrue("Take 2's active PCM file survived Take 1's delayed sweep", take2.exists())
+            assertTrue(take1.exists())
+            assertTrue(orphan.exists())
+            assertTrue(legacy.exists())
+
+            // Take 2's own sweep runs while currentEpoch == 2: removes orphan and take1, keeps take2 and legacy.
+            val (removed, failed) = AudioCaptureService.sweepProductionFiles(
+                dir = dir,
+                keep = take2.name,
+                expectedEpoch = 2L,
+                currentEpoch = { 2L },
+            )
+            assertEquals(2, removed)
+            assertEquals(0, failed)
+            assertFalse(orphan.exists())
+            assertFalse(take1.exists())
+            assertTrue("Take 2's own file kept", take2.exists())
+            assertTrue("Legacy capture file untouched", legacy.exists())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

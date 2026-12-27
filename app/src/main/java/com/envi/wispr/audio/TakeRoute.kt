@@ -128,21 +128,25 @@ internal class TakeRoute(
             if (InputDeviceResolver.needsBluetoothRoute(target)) {
                 var available: List<AudioDeviceInfo> = emptyList()
                 var availableCandidates: List<InputDeviceCandidate> = emptyList()
-                var opened = runCatching {
-                    available = audioManager.availableCommunicationDevices
-                    availableCandidates = available.map(InputDeviceCandidate::from)
-                    val sink = InputDeviceResolver.communicationSinkFor(target, availableCandidates)
+                fun openBluetoothLink(candidate: InputDeviceCandidate): Boolean = runCatching {
+                    if (available.isEmpty()) {
+                        available = audioManager.availableCommunicationDevices
+                        availableCandidates = available.map(InputDeviceCandidate::from)
+                    }
+                    val sink = InputDeviceResolver.communicationSinkFor(candidate, availableCandidates)
                         ?: run { request = EarbudRequest.NO_SINK; return@runCatching false }
-                    sinkInfo = available.first { it.id == sink.id }
-                    val held = handedOver != null && handedOver.sinkType == sink.type && handedOver.sinkName == sink.name
+                    val matchedSink = available.first { it.id == sink.id }
+                    sinkInfo = matchedSink
+                    val held = handedOver != null && !handedOver.route.isReleased &&
+                        handedOver.sinkType == sink.type && handedOver.sinkName == sink.name
                     if (held) {
                         hold.adoptCommunicationFrom(handedOver!!.route)
-                        log.log("route adopt=${target.label} from the warm hold")
+                        log.log("route adopt=${candidate.label} from the warm hold")
                         request = EarbudRequest.ADOPTED
                         true
                     } else {
                         handedOver?.route?.release()
-                        audioManager.setCommunicationDevice(sinkInfo!!).also {
+                        audioManager.setCommunicationDevice(matchedSink).also {
                             if (it) hold.markCommunicationSet()
                             request = if (it) EarbudRequest.ACCEPTED else EarbudRequest.DECLINED
                         }
@@ -152,40 +156,20 @@ internal class TakeRoute(
                     request = EarbudRequest.THREW
                     false
                 }
-                if (!opened && target.type == AudioDeviceInfo.TYPE_BLE_HEADSET) {
-                    if (available.isEmpty()) {
-                        available = runCatching { audioManager.availableCommunicationDevices }.getOrDefault(emptyList())
-                        availableCandidates = available.map(InputDeviceCandidate::from)
-                    }
+
+                var opened = openBluetoothLink(target)
+                if (!opened && target.type == AudioDeviceInfo.TYPE_BLE_HEADSET && available.isNotEmpty()) {
                     val fallback = InputDeviceResolver.bluetoothScoFallbackFor(target, candidates, availableCandidates)
-                    if (fallback != null) {
-                        val (scoSource, scoSink) = fallback
-                        val scoSinkInfo = available.firstOrNull { it.id == scoSink.id }
-                        if (scoSinkInfo != null && infos.any { it.id == scoSource.id }) {
-                            val scoOpened = runCatching {
-                                val held = handedOver != null && !handedOver.route.isReleased &&
-                                    handedOver.sinkType == scoSink.type && handedOver.sinkName == scoSink.name
-                                if (held) {
-                                    hold.adoptCommunicationFrom(handedOver!!.route)
-                                    request = EarbudRequest.ADOPTED
-                                    true
-                                } else {
-                                    handedOver?.route?.release()
-                                    audioManager.setCommunicationDevice(scoSinkInfo).also {
-                                        if (it) hold.markCommunicationSet()
-                                        request = if (it) EarbudRequest.ACCEPTED else EarbudRequest.DECLINED
-                                    }
-                                }
-                            }.getOrElse {
-                                request = EarbudRequest.THREW
-                                false
-                            }
-                            if (scoOpened) {
-                                target = scoSource
-                                sinkInfo = scoSinkInfo
-                                opened = true
-                                log.log("route fallback LE->SCO for ${target.label}")
-                            }
+                    if (fallback != null && infos.any { it.id == fallback.first.id }) {
+                        val leSink = sinkInfo
+                        val leRequest = request
+                        if (openBluetoothLink(fallback.first)) {
+                            target = fallback.first
+                            opened = true
+                            log.log("route fallback LE->SCO for ${target.label}")
+                        } else {
+                            sinkInfo = leSink
+                            request = leRequest
                         }
                     }
                 }

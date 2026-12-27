@@ -101,6 +101,34 @@ class AudioCaptureService : Service() {
         /** Bounded flush wait in `onDestroy` after `finishOnCaptureClosed` was signalled (CR-P0-2). */
         internal const val RECOVERY_FLUSH_JOIN_MS = 500L
 
+        /**
+         * Monotonic epoch incremented BEFORE each production take creates its PCM file on disk so an
+         * earlier take's off-lock sweep aborts after `listFiles()` if a newer take opened a file.
+         */
+        private val productionTakeEpoch = AtomicLong(0L)
+
+        /**
+         * Sweeps stale production capture files in [dir] other than [keep], aborting immediately if
+         * [currentEpoch] advanced past [expectedEpoch] after `listFiles()` (prevents a delayed sweep
+         * from deleting a subsequent take's newly opened PCM file).
+         */
+        internal fun sweepProductionFiles(
+            dir: File,
+            keep: String,
+            expectedEpoch: Long,
+            currentEpoch: () -> Long,
+        ): Pair<Int, Int> {
+            val entries = dir.listFiles() ?: return 0 to 0
+            if (currentEpoch() != expectedEpoch) return 0 to 0
+            var removed = 0
+            var failed = 0
+            entries.forEach { entry ->
+                if (entry.name == keep || !CaptureFiles.isSweptAtTakeStart(entry.name)) return@forEach
+                if (entry.delete()) removed++ else failed++
+            }
+            return removed to failed
+        }
+
         /** Full-scale magnitude of signed 16-bit PCM (`abs(Short.MIN_VALUE)` = 32,768). */
         private const val PCM_FULL_SCALE = 32_768f
 
@@ -664,7 +692,9 @@ class AudioCaptureService : Service() {
                 // cacheDir is app-internal and shared by this package's processes. It is
                 // excluded from user backups and is less exposed than shared storage.
                 // One file per capture (#212, #221): a late answer for an ended take can only delete its
-                // own recording.
+                // own recording. Advance the epoch BEFORE opening the file on disk so any queued earlier
+                // sweep observes the newer epoch after `listFiles()` and never deletes this take's file.
+                val sweepEpoch = if (CaptureFiles.isProductionTake(takeId)) productionTakeEpoch.incrementAndGet() else 0L
                 val file = File(cacheDir, CaptureFiles.nameFor(takeId, token))
                 // There is no active session under sessionLock, so no writer can own this
                 // path. Remove a partial take left by process death before opening a new one.
@@ -817,7 +847,9 @@ class AudioCaptureService : Service() {
                 }
                 // After capture started and lastAudioFile names this take: never on the trigger-to-capture
                 // path, never under sessionLock, and never while the legacy getter still points at an old file (#212).
-                if (CaptureFiles.isProductionTake(takeId)) routeHandler.post { sweepEarlierTakeFiles(keep = file.name) }
+                if (CaptureFiles.isProductionTake(takeId)) {
+                    routeHandler.post { sweepEarlierTakeFiles(keep = file.name, expectedEpoch = sweepEpoch) }
+                }
                 return thread.isAlive && session === newSession && isRecording.get()
             } catch (e: SecurityException) {
                 takeLog.error("RECORD_AUDIO permission not granted", e)
@@ -929,13 +961,8 @@ class AudioCaptureService : Service() {
      * the owner (an answer discarded at close, a process death). Legacy captures are never swept: a
      * separately installed client may still hold that path across an unbind (#212).
      */
-    private fun sweepEarlierTakeFiles(keep: String) {
-        var removed = 0
-        var failed = 0
-        cacheDir.listFiles()?.forEach { entry ->
-            if (entry.name == keep || !CaptureFiles.isSweptAtTakeStart(entry.name)) return@forEach
-            if (entry.delete()) removed++ else failed++
-        }
+    private fun sweepEarlierTakeFiles(keep: String, expectedEpoch: Long) {
+        val (removed, failed) = sweepProductionFiles(cacheDir, keep, expectedEpoch) { productionTakeEpoch.get() }
         if (removed + failed > 0) DebugLogger.log(TAG, "Removed $removed earlier capture files; $failed could not be removed")
     }
 

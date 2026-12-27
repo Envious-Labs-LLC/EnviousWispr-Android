@@ -73,8 +73,9 @@ internal object EGOneNamedLanguagePromptBuilder {
 
     fun userPrompt(transcript: String): String = buildUserPrompt(transcript)
 
+    /** The transcript cannot mint a chat control token inside the envelope ([PolishInputOutputGuard.neutralizeTokens]). */
     fun buildUserPrompt(rawText: String): String {
-        val safe = ENVELOPE_TAG_PATTERN.replace(rawText.trim()) { match ->
+        val safe = ENVELOPE_TAG_PATTERN.replace(PolishInputOutputGuard.neutralizeTokens(rawText.trim())) { match ->
             "<$ZERO_WIDTH_NON_JOINER${match.groupValues[1]}"
         }
         return "<TRANSCRIPT>\n$safe\n</TRANSCRIPT>"

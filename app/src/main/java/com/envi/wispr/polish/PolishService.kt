@@ -1015,7 +1015,7 @@ class PolishService : Service() {
                 )
                 if (generated == null) ProcessingCheckStatus.EXPIRED else {
                     val complete = runtime.lastGeneration
-                    val cleaned = generated.substringAfterLast("</think>").trim()
+                    val cleaned = PolishInputOutputGuard.localAnswer(input, generated)
                     val valid = cleaned.isNotBlank() && !generated.startsWith("ERROR:") && TextSafety.refusal(input, cleaned) == null && complete != null && complete.stopReason == "eos" && !complete.cutOff &&
                         ProcessingBackend.fromWire(runtime.activeComputeUnit) == backend
                     if (valid) ProcessingCheckStatus.AVAILABLE else ProcessingCheckStatus.CANARY_FAILED
@@ -1071,7 +1071,7 @@ class PolishService : Service() {
             is PolishParts.Result.Text -> {
                 log.log("Local polish parts: ${result.accepted}/${parts.size}${if (result.timedOut) ", then out of time" else ""}")
                 if (result.timedOut) onTimedOutAfterParts()
-                result.text
+                PolishInputOutputGuard.restore(result.text)
             }
         }
     }
@@ -1109,7 +1109,7 @@ class PolishService : Service() {
             val generated = runtime.generate(systemPrompt, userPrompt, maxTokens, remainingMs)
                 ?: return PolishParts.Answer.Failed(PolishReason.LOCAL_TIMEOUT)
             runtime.lastGeneration?.let { log.log(it.logLine()) }
-            generated.trim()
+            PolishInputOutputGuard.localAnswer(part, generated)
         } catch (exception: Exception) {
             log.error("S1 generation threw", exception)
             return PolishParts.Answer.Failed(PolishReason.LOCAL_FAILED)

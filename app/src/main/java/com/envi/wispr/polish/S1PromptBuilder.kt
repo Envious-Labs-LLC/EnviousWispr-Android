@@ -13,9 +13,12 @@ internal object S1PromptBuilder {
      *
      * S1-mini was trained with a closed control-line vocabulary. Custom terms are restored after
      * generation, so adding them to Context makes the prompt unsupported and less stable.
+     *
+     * The transcript below line 1 can neither mint a chat control token nor repeat a control field
+     * ([PolishInputOutputGuard.neutralizeS1Transcript]); line 1 itself is unchanged.
      */
     fun buildUserPrompt(rawText: String, control: S1ControlSettings): String =
-        "${control.controlLine()}\n${rawText.trim()}"
+        "${control.controlLine()}\n${PolishInputOutputGuard.neutralizeS1Transcript(rawText.trim())}"
 
     /**
      * The cap is a runaway guard, not a length target: the cooperative deadline bounds time. It

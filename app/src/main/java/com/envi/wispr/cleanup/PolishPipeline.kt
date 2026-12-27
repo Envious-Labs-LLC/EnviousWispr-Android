@@ -85,7 +85,9 @@ internal object PolishPipeline {
                 languageCode = languageCode,
             )
         }
-        val candidate = runCatching { model.invoke(cleaned)?.substringAfterLast("</think>")?.trim() }.getOrNull()
+        // Each model path has already separated reasoning from the answer (PolishInputOutputGuard); a second
+        // cut here at the last `</think>` deleted the dictated words before a literal one.
+        val candidate = runCatching { model.invoke(cleaned)?.trim() }.getOrNull()
         if (candidate.isNullOrBlank()) {
             return PolishPipelineResult(
                 fallback,

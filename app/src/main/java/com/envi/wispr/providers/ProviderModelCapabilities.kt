@@ -1,5 +1,7 @@
 package com.envi.wispr.providers
 
+import java.util.Locale
+
 /**
  * Mac #3425's model-specific thinking policy, shared by polish and discovery requests.
  * Source: LLMModelCapabilities.swift at 8ccff73f7bd4caccd5934ab23ce098725982ff90.
@@ -9,7 +11,7 @@ package com.envi.wispr.providers
 internal object ProviderModelCapabilities {
     /** Complete optional field fragment for the Responses request, including its separating comma. */
     fun openAiFields(model: String): String {
-        val id = model.lowercase()
+        val id = model.lowercase(Locale.ROOT)
         val base = ModelId.withoutIsoSnapshot(id) ?: id
         val effort = when (base) {
             "gpt-6-luna", "gpt-6-sol", "gpt-5.6-luna", "gpt-5.6-terra", "gpt-5.6-sol",
@@ -30,7 +32,7 @@ internal object ProviderModelCapabilities {
     }
 
     /** Inner thinkingConfig fields, or null for an id without a verified control. */
-    fun geminiThinkingConfig(model: String): String? = when (model.lowercase()) {
+    fun geminiThinkingConfig(model: String): String? = when (model.lowercase(Locale.ROOT)) {
         "gemini-3.6-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite",
         "gemini-3.1-flash-lite", "gemini-3.1-flash-lite-preview", "gemini-3-flash-preview" ->
             "\"thinkingLevel\":\"minimal\""
@@ -43,7 +45,7 @@ internal object ProviderModelCapabilities {
 
     /** Complete optional fields for Messages; thinking and effort are different Claude controls. */
     fun claudeFields(model: String): String {
-        val id = model.lowercase()
+        val id = model.lowercase(Locale.ROOT)
         return when (ModelId.withoutSnapshot(id) ?: id) {
             "claude-sonnet-5-5" -> ",\"thinking\":{\"type\":\"between_tools\"}"
             "claude-opus-5-5", "claude-fable-5", "claude-fable-5-1" -> ",\"output_config\":{\"effort\":\"low\"}"

@@ -23,10 +23,11 @@ internal object SelfHostedAdapter : ProviderAdapter {
             SelfHostedProtocol.OLLAMA -> "/api/chat"
         }
         val url = resolveSelfHostedEndpoint(endpoint, path) ?: return null
+        val thinkField = if (request.selfHostedProtocol == SelfHostedProtocol.OLLAMA) ",\"think\":false" else ""
         return RequestPlan(
             url = url,
             headers = authHeaders(request.apiKey.orEmpty()),
-            body = "{\"model\":${jsonString(request.model)},\"messages\":[{\"role\":\"system\",\"content\":${jsonString(ProviderPolishPrompt.systemInstruction(request.prompt, request.customVocabulary))}},{\"role\":\"user\",\"content\":${jsonString(ProviderPolishPrompt.userMessage(request.prompt))}}],\"stream\":false}",
+            body = "{\"model\":${jsonString(request.model)},\"messages\":[{\"role\":\"system\",\"content\":${jsonString(ProviderPolishPrompt.systemInstruction(request.prompt, request.customVocabulary))}},{\"role\":\"user\",\"content\":${jsonString(ProviderPolishPrompt.userMessage(request.prompt))}}],\"stream\":false$thinkField}",
             responseFormat = when (request.selfHostedProtocol) {
                 SelfHostedProtocol.OPENAI_COMPATIBLE -> ProviderReplyFormat.OPENAI_CHAT
                 SelfHostedProtocol.OLLAMA -> ProviderReplyFormat.OLLAMA

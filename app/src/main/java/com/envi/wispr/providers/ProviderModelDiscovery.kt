@@ -1,5 +1,7 @@
 package com.envi.wispr.providers
 
+import java.util.Locale
+
 /**
  * The live model list (#84), ported from the macOS `LLMModelDiscovery`: the provider's own list for this
  * key, filtered to models that can polish text, each probed with a five-token request so the ones the key
@@ -40,6 +42,12 @@ internal sealed interface ProviderDiscovery {
 /** A separate operation from [ProviderKeyChecker.check], so Save never pays for the probes. */
 internal fun interface ProviderModelDiscoverer {
     fun discoverModels(provider: Provider, apiKey: String): ProviderDiscovery
+
+    fun discoverModels(
+        provider: Provider,
+        apiKey: String,
+        cancellation: ProviderCancellation,
+    ): ProviderDiscovery = discoverModels(provider, apiKey)
 }
 
 /** One raw row from a provider's list, before filtering. */
@@ -108,7 +116,7 @@ internal object ModelListRules {
             val id = row.id
             if (id.isBlank() || id.length > ProviderPolishClient.MAX_MODEL_CHARS || id.any(Char::isISOControl)) return@filter false
             if (!seen.add(id)) return@filter false
-            val lowered = id.lowercase()
+            val lowered = id.lowercase(Locale.ROOT)
             if (excludePatterns.any { lowered.contains(it) }) return@filter false
             if (versionedSuffixes.any { lowered.endsWith(it) }) return@filter false
             if (aliasPatterns.any { lowered.contains(it) }) return@filter false
@@ -118,7 +126,7 @@ internal object ModelListRules {
 
     /** macOS `AIPolishModelClassifier.isRecommendedForCleanup`: a positive token and no disqualifier. */
     fun isRecommended(id: String): Boolean {
-        val tokens = id.lowercase().split('-', '.', '_', '/').filter { it.isNotEmpty() }.toSet()
+        val tokens = id.lowercase(Locale.ROOT).split('-', '.', '_', '/').filter { it.isNotEmpty() }.toSet()
         return tokens.any { it in recommendedTokens } && tokens.none { it in disqualifierTokens }
     }
 
@@ -134,7 +142,7 @@ internal object ModelListRules {
         compareBy<DiscoveredModel>(
             { accessRank(it.access) },
             { if (it.recommended) 0 else 1 },
-            { it.displayName.lowercase() },
+            { it.displayName.lowercase(Locale.ROOT) },
         ),
     )
 

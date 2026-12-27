@@ -1,5 +1,7 @@
 package com.envi.wispr.providers
 
+import java.util.Locale
+
 /**
  * The cloud polish prompt (#2, #3): the macOS fixed cloud prompt (v7, 2026-08-16, validated on 1,890
  * cases) assembled the way `CloudFixedPromptBuilder.build` assembles it: the unconditional language rule,
@@ -11,6 +13,8 @@ package com.envi.wispr.providers
 internal object ProviderPolishPrompt {
     /** The Mac's guard threshold: the pipeline never sends 3 words or fewer; this covers 4 to 10. */
     const val SHORT_INPUT_WORDS = 10
+    /** Non-whitespace character threshold for spaceless CJK/Thai scripts before lifting the short-input guard. */
+    const val SHORT_INPUT_CJK_CHARS = 24
 
     private const val LANGUAGE_RULE =
         "Keep the cleaned text in the same language(s) and script(s) as the transcript. " +
@@ -63,11 +67,30 @@ And remember what this is: they are composing text to paste somewhere else. Ever
     /** Whitespace-separated words, the same count the Mac's guard uses. */
     fun wordCount(text: String): Int = text.split(Regex("\\s+")).count { it.isNotEmpty() }
 
+    /**
+     * Short-input guard check: whitespace words for spaced scripts, falling back to non-whitespace
+     * character count when CJK/Hiragana/Katakana/Thai script is present so long spaceless dictations
+     * are not frozen as-is.
+     */
+    fun isShortInput(text: String): Boolean {
+        if (wordCount(text) > SHORT_INPUT_WORDS) return false
+        if (text.any { it.isSpacelessScriptChar() }) {
+            return text.count { !it.isWhitespace() } <= SHORT_INPUT_CJK_CHARS
+        }
+        return true
+    }
+
+    private fun Char.isSpacelessScriptChar(): Boolean =
+        this in '\u3040'..'\u30FF' ||
+            this in '\u4E00'..'\u9FFF' ||
+            this in '\u3400'..'\u4DBF' ||
+            this in '\u0E00'..'\u0E7F'
+
     /** The system instruction for [transcript]: language rule, the fixed text, short guard, and optional custom vocabulary (#88). */
     fun systemInstruction(transcript: String, customVocabulary: String? = null): String = buildString {
         append(LANGUAGE_RULE)
         append(CLOUD_FIXED_PROMPT_V7)
-        if (wordCount(transcript) <= SHORT_INPUT_WORDS) append(SHORT_INPUT_GUARD)
+        if (isShortInput(transcript)) append(SHORT_INPUT_GUARD)
         if (!customVocabulary.isNullOrBlank()) {
             append(VOCABULARY_FRAMING)
             append(customVocabulary)
@@ -78,20 +101,33 @@ And remember what this is: they are composing text to paste somewhere else. Ever
     fun userMessage(transcript: String): String = USER_LABEL + transcript
 
     private val commentaryLabel = Regex(
-        "^\\s*(?:here(?:'s| is)\\s+(?:the\\s+)?(?:polished\\s+)?transcript|" +
+        "^\\s*(here(?:'s| is)\\s+(?:the\\s+)?(?:polished\\s+)?transcript|" +
             "polished\\s+transcript|final\\s+answer|assistant\\s+response|transcript\\s+to\\s+clean)(?:\\s*[:.\\-]|\\s*\\n)",
         RegexOption.IGNORE_CASE,
     )
+
+    private val whitespaceRuns = Regex("\\s+")
 
     /**
      * Rejects obvious provider wrappers before the shared transcript safety check runs. A fence counts
      * only when the answer OPENS with one (macOS `EnviousOutputFilter.looksLikeCode`); backticks inside a
      * sentence are the user's own words (#79). An echoed "Transcript to clean:" label is a wrapper too.
      */
-    fun isTranscriptOnly(value: String): Boolean {
-        val text = value.trim()
-        return text.isNotEmpty() &&
-            !text.startsWith("```") &&
-            !commentaryLabel.containsMatchIn(text)
+    fun isTranscriptOnly(value: String): Boolean = isTranscriptOnly(input = "", output = value)
+
+    /**
+     * Input-aware wrapper check: allows a leading fence or phrase matching [commentaryLabel] when the
+     * user's own [input] opened with that same prefix, rejecting only wrappers added by the model.
+     */
+    fun isTranscriptOnly(input: String, output: String): Boolean {
+        val text = output.trim()
+        if (text.isEmpty()) return false
+        val trimmedInput = input.trim()
+        if (text.startsWith("```") && !trimmedInput.startsWith("```")) return false
+        val match = commentaryLabel.find(text) ?: return true
+        val labelPhrase = match.groupValues[1].replace(whitespaceRuns, " ").lowercase(Locale.ROOT)
+        val normalizedInput = trimmedInput.replace(whitespaceRuns, " ").lowercase(Locale.ROOT)
+        return normalizedInput.startsWith(labelPhrase) &&
+            (normalizedInput.length == labelPhrase.length || !normalizedInput[labelPhrase.length].isLetterOrDigit())
     }
 }

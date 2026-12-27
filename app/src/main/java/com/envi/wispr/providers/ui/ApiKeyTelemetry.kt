@@ -3,6 +3,7 @@ package com.envi.wispr.providers.ui
 import com.envi.wispr.polish.PolishFailure
 import com.envi.wispr.providers.ProviderDiscovery
 import com.envi.wispr.providers.ProviderKeyCheck
+import java.util.Locale
 
 /**
  * The closed values the Polish page's `api_key.changed` and `api_key.validation_completed` rows carry (#307):
@@ -25,7 +26,7 @@ internal object ApiKeyTelemetry {
     const val CHECK_DENIED = "denied"
     private const val CHECK_UNVERIFIED_PREFIX = "unverified_"
 
-    fun unverified(failure: PolishFailure): String = CHECK_UNVERIFIED_PREFIX + failure.name.lowercase()
+    fun unverified(failure: PolishFailure): String = CHECK_UNVERIFIED_PREFIX + failure.name.lowercase(Locale.ROOT)
 
     /** Every token [keyCheckToken] can answer. */
     val CHECK_RESULTS: Set<String> =

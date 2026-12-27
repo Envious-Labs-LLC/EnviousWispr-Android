@@ -6,6 +6,7 @@ import com.envi.wispr.providers.ModelAccess
 import com.envi.wispr.providers.ModelListRules
 import com.envi.wispr.providers.Provider
 import com.envi.wispr.providers.ProviderPolishClient
+import java.util.Locale
 
 /** One row of the setup page's model list (#84). */
 internal data class ModelRow(
@@ -124,12 +125,12 @@ internal object ModelListPresentation {
 
     fun present(provider: Provider, models: List<DiscoveredModel>, query: String, savedModel: String): List<ModelRow> {
         val pick = recommendedPick(provider, models)
-        val normalized = query.trim().lowercase()
+        val normalized = query.trim().lowercase(Locale.ROOT)
         if (models.isEmpty()) {
             val typed = query.trim()
-            val valid = typed.isNotEmpty() && typed.length <= ProviderPolishClient.MAX_MODEL_CHARS && typed.none(Char::isISOControl)
+            val valid = typed.isNotEmpty() && typed.length <= ProviderPolishClient.MAX_MODEL_CHARS && typed.all { it.code in 0x21..0x7E }
             val rows = mutableListOf<ModelRow>()
-            if (savedModel.isNotBlank() && (normalized.isEmpty() || savedModel.lowercase().contains(normalized))) rows += pinned(savedModel)
+            if (savedModel.isNotBlank() && (normalized.isEmpty() || savedModel.lowercase(Locale.ROOT).contains(normalized))) rows += pinned(savedModel)
             if (valid && typed != savedModel) rows += ModelRow(typed, typed, "Use this model id", null, null, null, null, ModelAccess.UNVERIFIED, releasedAt = null, selectable = true, current = false, typed = true)
             return rows
         }
@@ -167,7 +168,7 @@ internal object ModelListPresentation {
         // see and change what they are currently running.
         val usable = decorated.filter { it.access != ModelAccess.UNAVAILABLE || it.id == savedModel }
         val filtered = usable.filter {
-            normalized.isEmpty() || it.id.lowercase().contains(normalized) || it.displayName.lowercase().contains(normalized)
+            normalized.isEmpty() || it.id.lowercase(Locale.ROOT).contains(normalized) || it.displayName.lowercase(Locale.ROOT).contains(normalized)
         }
         // NEWEST FIRST (#101, founder 2026-09-02, replacing four sort chips he found unhelpful).
         //
@@ -193,14 +194,16 @@ internal object ModelListPresentation {
             ),
         )
         val pinnedRow = if (savedModel.isNotBlank() && models.none { it.id == savedModel } &&
-            (normalized.isEmpty() || savedModel.lowercase().contains(normalized))
+            (normalized.isEmpty() || savedModel.lowercase(Locale.ROOT).contains(normalized))
         ) pinned(savedModel) else null
-        // A search that matches nothing offers the typed id, which used to happen only when the whole list
-        // was empty. Hiding rows without this makes a hidden model permanently unreachable, and the rows
-        // hidden above are the ones a power user is most likely to know by name.
+        // A search that matches nothing offers an unknown typed id, while never bypassing an explicit
+        // probe refusal (ModelAccess.UNAVAILABLE) for a model the user's key cannot access.
         val typed = query.trim()
-        val typedRow = if (sorted.isEmpty() && pinnedRow == null && typed.isNotEmpty() &&
-            typed.length <= ProviderPolishClient.MAX_MODEL_CHARS && typed.none(Char::isISOControl) && typed != savedModel
+        val explicitlyRefused = models.any {
+            it.access == ModelAccess.UNAVAILABLE && it.id.lowercase(Locale.ROOT) == normalized
+        }
+        val typedRow = if (sorted.isEmpty() && pinnedRow == null && !explicitlyRefused && typed.isNotEmpty() &&
+            typed.length <= ProviderPolishClient.MAX_MODEL_CHARS && typed.all { it.code in 0x21..0x7E } && typed != savedModel
         ) {
             ModelRow(typed, typed, "Use this model id", null, null, null, null, ModelAccess.UNVERIFIED, releasedAt = null, selectable = true, current = false, typed = true)
         } else null

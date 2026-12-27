@@ -174,7 +174,7 @@ class ProviderModelDiscoveryClientTest {
         }).use { server ->
             val result = discoverer(server, Provider.GEMINI).discoverModels(Provider.GEMINI, "AIza") as ProviderDiscovery.Listed
             assertEquals(listOf("gemini-3.6-flash", "gemini-2.5-pro"), result.models.map { it.id })
-            assertEquals(listOf(ModelAccess.AVAILABLE, ModelAccess.UNAVAILABLE), result.models.map { it.access })
+            assertEquals(listOf(ModelAccess.UNVERIFIED, ModelAccess.UNAVAILABLE), result.models.map { it.access })
             assertEquals("Gemini 3.6 Flash", result.models[0].displayName)
             val probe = server.requests.first { it.path.startsWith("/probe") }
             assertTrue(probe.body, probe.body.contains("\"maxOutputTokens\":5") && !probe.body.contains("systemInstruction"))
@@ -616,7 +616,7 @@ class ProviderModelDiscoveryClientTest {
             assertEquals(ModelAccess.UNAVAILABLE, models["gemini-empty"])
             assertEquals(ModelAccess.UNAVAILABLE, models["gemini-blank"])
             assertEquals(ModelAccess.AVAILABLE, models["gemini-later"])
-            assertEquals(ModelAccess.UNAVAILABLE, models["gemini-notjson"])
+            assertEquals(ModelAccess.UNVERIFIED, models["gemini-notjson"])
             // Neither refused nor confirmed: the probe could not tell, and an UNVERIFIED row stays on
             // screen, so the model is still offered.
             assertEquals(ModelAccess.UNVERIFIED, models["gemini-outofbudget"])

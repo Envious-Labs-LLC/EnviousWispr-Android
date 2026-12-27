@@ -10,15 +10,22 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 import java.io.IOException
+import java.nio.file.Files
 import java.security.InvalidKeyException
 import java.security.KeyStoreException
 import java.security.ProviderException
 import java.security.UnrecoverableKeyException
 import java.util.Base64
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.AEADBadTagException
 import javax.crypto.IllegalBlockSizeException
+import com.envi.wispr.polish.LocalPolishModel
+import com.envi.wispr.polish.PolishFailure
+import com.envi.wispr.providers.ui.ApiKeyTelemetry
 
 /**
  * Product Outcome (audit F3): when this fails, a user whose Android Keystore alias was dropped or
@@ -209,6 +216,125 @@ class ProviderKeystoreRecoveryTest {
         }
     }
 
+    /**
+     * Product Outcome (W2-01: multilang P1-10, NET-17): provider capability routing, telemetry tokens,
+     * discovery classifiers, endpoint validation, and JSON parsing stay invariant under Turkish locale
+     * and reject non-finite numeric overflows.
+     */
+    @Test fun providerCapabilitiesDiscoveryAndTelemetryStayInvariantUnderTurkishLocale() {
+        val previous = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale("tr", "TR"))
+            assertEquals("\"thinkingBudget\":0", ProviderModelCapabilities.geminiThinkingConfig("GEMINI-2.5-FLASH"))
+            assertTrue(ProviderModelCapabilities.openAiFields("GPT-5.4-MINI").contains("\"none\""))
+            assertTrue(ProviderModelCapabilities.claudeFields("CLAUDE-SONNET-5-5").contains("between_tools"))
+            assertEquals("unverified_timed_out", ApiKeyTelemetry.unverified(PolishFailure.TIMED_OUT))
+            assertTrue(ModelListRules.isRecommended("GPT-5.4-MINI"))
+            assertEquals(
+                ValidationResult.Valid,
+                ProviderConfigurationValidator.validate(
+                    ProviderConfiguration(Provider.SELF_HOSTED_POLISH, "HTTPS://example.test/polish"),
+                    null,
+                ),
+            )
+            assertNull(ProviderJson.parseOrNull("{\"n\":1e500}"))
+            assertNull(ProviderJson.parseOrNull("{\"n\":-1e500}"))
+        } finally {
+            Locale.setDefault(previous)
+        }
+    }
+
+    /**
+     * Product Outcome (W2-01: NET-03, room-datastore P1-4, P2-4):
+     * (1) post-rename .bak deletion failure never aborts an already committed secret file;
+     * (2) writeProcessing preserves the #574 pre-commit barrier while skipping the post-commit bump on
+     *     failed commit and throwing on failed restoration;
+     * (3) non-ASCII API keys are rejected before keyCheck or secret mutation.
+     */
+    @Test fun postRenameBackupDeleteFailureStillCommitsAndWriteProcessingPreservesPreCommitBarrier() {
+        // (1) AndroidKeystoreSecretStore.commitPreparedFile tolerates post-rename .bak deletion failure.
+        val tempDir = Files.createTempDirectory("keystore-bak-test").toFile()
+        try {
+            val temporary = File(tempDir, "provider-secrets.v1.tmp").apply { writeText("OPENAI=v1:new") }
+            val target = File(tempDir, "provider-secrets.v1")
+            val backup = File(tempDir, "provider-secrets.v1.bak").apply { writeText("OPENAI=v1:old") }
+            val warnings = mutableListOf<String>()
+
+            AndroidKeystoreSecretStore.commitPreparedFile(
+                temporary = temporary,
+                target = target,
+                backup = backup,
+                deleteBackup = { false },
+                logWarn = { warnings += it },
+            )
+            assertEquals("OPENAI=v1:new", target.readText())
+            assertFalse(temporary.exists())
+            assertTrue(backup.exists())
+            assertEquals(1, warnings.size)
+
+            // Failed rename restores backup to target and throws.
+            val missingTmp = File(tempDir, "missing.tmp")
+            val target2 = File(tempDir, "provider-secrets-2.v1")
+            val backup2 = File(tempDir, "provider-secrets-2.v1.bak").apply { writeText("OPENAI=v1:restored") }
+            assertThrows(IllegalStateException::class.java) {
+                AndroidKeystoreSecretStore.commitPreparedFile(missingTmp, target2, backup2)
+            }
+            assertEquals("OPENAI=v1:restored", target2.readText())
+            assertFalse(backup2.exists())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+
+        // (2) writeProcessing keeps pre-commit #574 barrier and fires post-commit bump only on accepted commit.
+        val successBumps = AtomicInteger()
+        val okRepo = ProviderConfigurationRepository(
+            InMemoryPreferences(),
+            ScriptedSecrets(),
+            RecordingKeyChecker(),
+            beforeSavedModelChange = { successBumps.incrementAndGet() },
+        )
+        okRepo.setLocalPolishModel(LocalPolishModel.EG1_MICRO)
+        assertEquals("accepted local-model commit must fire pre-commit and post-commit barriers", 2, successBumps.get())
+
+        val failedCommitBumps = AtomicInteger()
+        val failFirstOnlyPrefs = InMemoryPreferences(failCommitCount = 1)
+        val failCommitRepo = ProviderConfigurationRepository(
+            failFirstOnlyPrefs,
+            ScriptedSecrets(),
+            RecordingKeyChecker(),
+            beforeSavedModelChange = { failedCommitBumps.incrementAndGet() },
+        )
+        assertThrows(IllegalStateException::class.java) {
+            failCommitRepo.setLocalPolishModel(LocalPolishModel.EG1_MICRO)
+        }
+        assertEquals("failed local-model commit must keep pre-commit #574 barrier and skip post-commit bump", 1, failedCommitBumps.get())
+
+        // Failed restoration also throws cleanly without a second barrier bump.
+        val failedRestoreBumps = AtomicInteger()
+        val alwaysFailRepo = ProviderConfigurationRepository(
+            InMemoryPreferences(failCommit = true),
+            ScriptedSecrets(),
+            RecordingKeyChecker(),
+            beforeSavedModelChange = { failedRestoreBumps.incrementAndGet() },
+        )
+        assertThrows(IllegalStateException::class.java) {
+            alwaysFailRepo.setLocalPolishModel(LocalPolishModel.EG1_MICRO)
+        }
+        assertEquals(1, failedRestoreBumps.get())
+
+        // (3) Non-ASCII keys fail validation before keyCheck or secret writes.
+        val checker = RecordingKeyChecker()
+        val secrets = ScriptedSecrets()
+        val repo = ProviderConfigurationRepository(InMemoryPreferences(), secrets, checker)
+        listOf("sk-\u200Babc", "sk-\u00A0abc", "sk\u2014abc", "sk-\uD83D\uDE00", "sk-a b").forEach { badKey ->
+            assertThrows(IllegalArgumentException::class.java) {
+                repo.saveProvider(Provider.OPENAI, "gpt-test", null, badKey, SelfHostedProtocol.OPENAI_COMPATIBLE)
+            }
+        }
+        assertEquals(0, checker.calls.size)
+        assertEquals(0, secrets.puts)
+    }
+
     private class RecordingKeyChecker : ProviderKeyChecker {
         val calls = mutableListOf<Pair<Provider, String>>()
         override fun check(provider: Provider, apiKey: String): ProviderKeyCheck {
@@ -243,7 +369,11 @@ class ProviderKeystoreRecoveryTest {
         override fun storedProviders(): Set<Provider> = values.keys.filter { !getFailure.containsKey(it) }.toSet()
     }
 
-    private class InMemoryPreferences(private val failCommit: Boolean = false) : SharedPreferences {
+    private class InMemoryPreferences(
+        private val failCommit: Boolean = false,
+        failCommitCount: Int = 0,
+    ) : SharedPreferences {
+        private val remainingFailedCommits = AtomicInteger(failCommitCount)
         val values = ConcurrentHashMap<String, Any>()
 
         override fun getAll(): MutableMap<String, *> = HashMap(values)
@@ -272,7 +402,7 @@ class ProviderKeystoreRecoveryTest {
             override fun remove(key: String) = apply { removes.add(key) }
             override fun clear() = apply { clearAll = true }
             override fun commit(): Boolean {
-                if (failCommit) return false
+                if (failCommit || remainingFailedCommits.getAndUpdate { if (it > 0) it - 1 else 0 } > 0) return false
                 if (clearAll) values.clear()
                 removes.forEach { values.remove(it) }
                 values.putAll(puts)

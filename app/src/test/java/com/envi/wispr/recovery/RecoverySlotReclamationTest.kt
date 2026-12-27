@@ -243,6 +243,10 @@ class RecoverySlotReclamationTest {
         assertFalse(backend.isQuarantined())
         assertTrue(defects.isEmpty())
 
+        // Reclaim the ARMABLE slot from (b) so (c) has a free slot for fresh reservations (slots: 0=ARMABLE, 1=SEALED).
+        assertTrue(healingStore.markTerminalOnWorker(healed.ref, RecoveryDisposition.NO_REPLAY) is RecoveryStoreResult.Ready)
+        assertTrue(healingStore.cleanupOnWorker(healed.ref) is RecoveryStoreResult.Ready)
+
         // (c) Busy STORE right when quarantineFor() tries to mark allocation-blocked.v1 defers with Busy
         // and emits zero defects; once STORE is free, a fresh reservation quarantines and emits exactly one defect.
         val oversizeAlias = "enviouswispr.recovery." + "x".repeat(200)

@@ -490,6 +490,7 @@ class RecoveryLifecycleFixesTest {
         cancelledProtection.cancel()
         cancelledProtection.ended(TerminalReason.AUDIO_PROCESS_DIED)
         assertTrue(withTimeout(5_000L) { cancelledProtection.awaitConfirmedEnding() })
+        drainScopeJobs()
         assertNull("cancelled runtime death must remove slot", backend.readLedger().slots[0])
         assertFalse(backend.hasKey(RecoveryKeyAliases.of(cancelledRef)))
     }

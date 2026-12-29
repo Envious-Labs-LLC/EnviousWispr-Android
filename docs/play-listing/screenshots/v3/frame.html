@@ -23,7 +23,6 @@ h1 em{font-style:normal;padding:0 .06em .12em;margin:0 -.06em;background:var(--g
 .get{background:#fff;color:#17112a}
 .lab{display:flex;align-items:center;gap:16px;font:800 34px Jakarta;letter-spacing:.01em;margin-bottom:12px;color:#c9b6ff}.get .lab{color:#7c3aed}
 .card p{margin:0;font:600 45px/1.28 Jakarta;letter-spacing:-.015em}.card s{text-decoration-thickness:4px;text-decoration-color:#ff7ab8;color:#a79cc4}
-.tag{position:absolute;left:100px;z-index:5;padding:10px 26px 12px;border-radius:99px;background:#7c3aed;color:#fff;font:800 36px Jakarta}
 .pill{position:absolute;z-index:5;display:flex;align-items:center}
 </style></head><body><div id="shot"></div>
 <script type="module">
@@ -42,9 +41,8 @@ const learned = (word) => `<div style="zoom:2.35;display:flex;align-items:center
 <span style="font:600 15px/1.25 Jakarta">${word}<br><span style="font:500 12px Jakarta;color:rgba(255,255,255,.62)">Added to dictionary</span></span><b style="font:600 13px Jakarta;color:#c4a8ff;background:rgba(139,92,237,.3);padding:9px 14px;border-radius:12px;margin-left:16px">Undo</b><i style="padding:0 12px;color:rgba(255,255,255,.62);font:500 17px Jakarta">×</i></div>`;
 const mic = lips(58);
 const LAYOUT = {
-  talk(s) { cardAt('say', s.sayTop, 60, 60, `${mic}You say`, s.say); drawn(960, s.phoneTop, s.phone); add(`<div class="tag" style="top:${s.tagTop}px">You get</div>`); },
+  email(s) { const c = cardAt('say', s.sayTop, 60, 60, `${mic}You say`, s.say); if (s.sayBig) c.querySelector('p').style.fontSize = '54px'; drawn(960, s.phoneTop, s.phone); },
   phone(s) { drawn(s.width || 920, s.phoneTop, s.phone); if (s.halo) root.querySelector('.rec').style.boxShadow = '0 0 0 5px rgba(139,92,246,.35),0 0 38px 10px rgba(139,92,246,.55)'; },
-  polish(s) { capture(940, s.phoneTop, s.src, s.y0, false, s.y1); cardAt('say', s.sayTop, 40, 40, `${mic}You say`, s.say); cardAt('get', s.getTop, 40, 40, 'You get', s.get); },
   capture(s) { capture(s.width || 920, s.phoneTop, s.src, s.y0, s.bar !== false); },
   snippet(s) { cardAt('say', s.sayTop, 60, 60, `${mic}You say`, s.say); cardAt('get', s.getTop, 60, 60, 'You get', s.get); capture(900, s.phoneTop, s.src, s.y0, false); },
   learn(s) { capture(900, s.phoneTop, s.src, s.y0); add(`<div class="pill" style="left:0;right:0;justify-content:center;top:${s.pillTop}px">${learned(s.word)}</div>`); },

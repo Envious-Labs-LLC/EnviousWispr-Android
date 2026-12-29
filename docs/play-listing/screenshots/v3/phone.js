@@ -31,7 +31,7 @@ const APPS = {
 <div class="msgs">${(o.msgs || []).map((m) => `<div class="m ${m.out ? 'out' : 'inn'}">${m.t}</div>`).join('')}</div>
 <div class="field">${o.text ? words(o.text) : `<i class="caret"></i><span class="hint">Message</span>`}</div>`,
   mail: (o) => `<div class="bar mail"><span class="bk">‹</span><span style="margin-left:auto;display:flex;gap:22px;opacity:.75"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.500l-8.700 8.700a5.600 5.600 0 0 1-7.900-7.900l8.700-8.700a3.700 3.700 0 0 1 5.300 5.300l-8.700 8.700a1.900 1.900 0 0 1-2.700-2.700l8-8"/></svg><i>➤</i><i>⋮</i></span></div>
-<div class="row"><em>To</em><span class="chip">${o.to}</span></div><div class="row"><b>${o.subject}</b></div><div class="bodyt">${words(o.text)}</div>`,
+${o.to ? `<div class="row"><em>To</em><span class="chip">${o.to}</span></div><div class="row"><b>${o.subject}</b></div>` : ''}<div class="bodyt ${o.tight ? 'tight' : ''}">${words(o.html ? o.html.replace(/\n\n/g, '<i class="gap"></i>') : o.text)}</div>`,
   note: (o) => `<div class="bar mail"><span class="bk">‹</span><span style="margin-left:auto;opacity:.75">⋮</span></div><div class="nt">${o.title}</div><div class="bodyt">${words(o.text)}</div>`,
 };
 // o: {app, theme:'dark'|'light', air, h (dp between status bar and keyboard), rec:'bubble'|'pill'|'', ...app fields}
@@ -47,8 +47,8 @@ export const css = `
 .msgs{padding:12px 16px}.m{width:fit-content;max-width:78%;padding:10px 15px;border-radius:20px;margin:0 0 9px;font-size:18px}.m.inn{background:var(--in);border-bottom-left-radius:6px}.m.out{background:var(--out);margin-left:auto;border-bottom-right-radius:6px}
 .field{position:absolute;left:14px;right:14px;bottom:12px;min-height:50px;border-radius:25px;background:var(--fld);border:1.5px solid var(--line);box-sizing:border-box;padding:11px 78px 11px 20px;font-size:21px;line-height:1.32;font-weight:600}
 .hint{color:var(--mut);font-weight:500}.caret{display:inline-block;width:2px;height:1.1em;background:#8b5cf6;vertical-align:-.18em;margin-left:2px}
-.words{white-space:pre-wrap}.row{height:44px;display:flex;align-items:center;gap:12px;padding:0 22px;border-bottom:1px solid var(--line);font-size:17px}.row em{color:var(--mut)}.chip{padding:4px 13px;border-radius:99px;background:var(--in)}
-.bodyt{padding:16px 22px;font-size:20px;line-height:1.42}.nt{padding:2px 22px 0;font-weight:800;font-size:27px}
+.words{white-space:pre-wrap}.words .gap{display:block;height:.55em}.words mark{background:#ded0ff;color:inherit;border-radius:6px;padding:0 .14em;margin:0 -.14em}.row{height:44px;display:flex;align-items:center;gap:12px;padding:0 22px;border-bottom:1px solid var(--line);font-size:17px}.row em{color:var(--mut)}.chip{padding:4px 13px;border-radius:99px;background:var(--in)}
+.bodyt{padding:16px 22px;font-size:20px;line-height:1.42}.bodyt.tight{padding:2px 22px;font-size:19px;line-height:1.36}.nt{padding:2px 22px 0;font-weight:800;font-size:27px}
 .dock{position:absolute;right:12px;bottom:36px}.bubble{width:48px;height:48px;border-radius:14px;display:grid;place-items:center;background:rgba(19,16,25,.86);box-shadow:0 2px 8px rgba(19,16,25,.35)}
 .rec{width:232px;height:60px;border-radius:30px;box-sizing:border-box;padding:0 10px;display:flex;align-items:center;gap:6px;background:rgba(19,16,25,.94);box-shadow:0 4px 16px rgba(19,16,25,.45)}
 .clk{width:48px;text-align:center;color:#ece9f4;font:600 15px Jakarta}.act{width:40px;height:40px;border-radius:20px;display:grid;place-items:center;flex:none}.act.no{background:#2a2733}.act.ok{background:#7c3aed}.act svg{width:20px;height:20px;fill:none;stroke:#fff;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}

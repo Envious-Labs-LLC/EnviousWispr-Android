@@ -1,27 +1,21 @@
 [
  {
   "name": "01-talk",
-  "layout": "talk",
+  "layout": "email",
   "art": "art-casual-office.jpg",
   "head": "Just talk.<br><em>It types.</em>",
-  "sayTop": 850,
-  "say": "“So <s>um,</s> can we push dinner to <s>seven? No wait,</s> eight o’clock? I’m <s>uh</s> running a little late.”",
-  "phoneTop": 1190,
+  "sayTop": 806,
+  "say": "“…Third, let’s meet at <s>nine, actually, make that</s> nine thirty…”",
+  "phoneTop": 1056,
   "phone": {
-   "app": "chat",
+   "app": "mail",
    "theme": "light",
-   "h": 276,
+   "h": 345,
    "kb": false,
-   "name": "Maya",
-   "msgs": [
-    {
-     "t": "Still on for dinner?"
-    }
-   ],
-   "text": "So can we push dinner to eight? I'm running a little late.",
-   "off": true
-  },
-  "tagTop": 1590
+   "off": false,
+   "html": "Hi Priya,\n\nSorry for the late reply.\n\nThree things for tomorrow:\n- The slides are done\n- I'll bring the samples\n- Let's meet at <mark>9:30</mark>.\n\nSee you there.\n\nThanks,\nMaya.",
+   "tight": true
+  }
  },
  {
   "name": "02-keyboard",
@@ -44,18 +38,22 @@
  },
  {
   "name": "03-polish",
-  "layout": "polish",
+  "layout": "email",
   "light": true,
-  "head": "AI polish,<br><em>on your phone.</em>",
-  "sub": "Removes filler words. Fixes formatting.",
-  "src": "polish.png",
-  "y0": 455,
-  "phoneTop": 478,
-  "sayTop": 1050,
-  "say": "“Hi Priya, <s>um,</s> thanks for sending the deck, could we, <s>uh,</s> move our review to Thursday at 3 pm? Best, Sam.”",
-  "getTop": 1386,
-  "get": "Hi Priya, thanks for sending the deck, could we move our review to Thursday at 3:00&nbsp;PM?<br><br>Best,<br>Sam.",
-  "y1": 1330
+  "head": "Say a list.<br><em>Get a list.</em>",
+  "sub": "AI polish, right on your phone.",
+  "phoneTop": 934,
+  "sayTop": 506,
+  "say": "“Here’s what we need for Saturday. One, book the van. Two, pick up the cake. Three, charge the speaker.”",
+  "sayBig": true,
+  "phone": {
+   "app": "note",
+   "theme": "light",
+   "h": 262,
+   "rec": "bubble",
+   "title": "Saturday",
+   "text": "Here's what we need for Saturday.\n- Book the van.\n- Pick up the cake.\n- Charge the speaker."
+  }
  },
  {
   "name": "04-offline",

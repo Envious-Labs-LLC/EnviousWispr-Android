@@ -218,41 +218,110 @@
   "layout": "apps",
   "head": "Works in <em>any app</em>",
   "headSize": 118,
-  "sub": "Email, chat, notes and more.",
+  "sub": "Anywhere you can type, you can talk.",
   "subTop": 246,
+  "top": 372,
   "apps": [
-   {
-    "kind": "Email",
-    "top": 345,
-    "app": "mail",
-    "theme": "light",
-    "h": 165,
-    "tight": true,
-    "text": "You can book a time with me here, https://cal.example.com/john-doe."
-   },
-   {
-    "kind": "Chat",
-    "top": 765,
-    "app": "chat",
-    "theme": "dark",
-    "h": 240,
-    "name": "Sam",
-    "msgs": [
-     {
-      "t": "Where are you?"
-     }
-    ],
-    "text": "On the train now, no signal down here, see you in 10 minutes."
-   },
-   {
-    "kind": "Notes",
-    "top": 1360,
-    "app": "note",
-    "theme": "light",
-    "h": 242,
-    "title": "Today",
-    "text": "To do today:\n- call the dentist\n- pay the electric bill\n- book flights to Denver"
-   }
+   [
+    "Email",
+    "#f87171,#dc2626",
+    "<rect x=\"2.500\" y=\"4.500\" width=\"19\" height=\"15\" rx=\"2.500\"/><path d=\"M3 7l9 6.500L21 7\"/>"
+   ],
+   [
+    "Chat",
+    "#4ade80,#16a34a",
+    "<path d=\"M21 11.500a8.500 8.500 0 0 1-12.300 7.600L3 21l1.900-5.700A8.500 8.500 0 1 1 21 11.500z\"/><path d=\"M8.500 11.500h.01M12.500 11.500h.01M16.500 11.500h.01\"/>"
+   ],
+   [
+    "Notes",
+    "#fcd34d,#f59e0b",
+    "<path d=\"M14.500 2.500H6a2 2 0 0 0-2 2v15a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z\"/><path d=\"M14.500 2.500V8H20\"/><path d=\"M8 12.500h8M8 16.500h5\"/>"
+   ],
+   [
+    "Browser",
+    "#60a5fa,#2563eb",
+    "<circle cx=\"12\" cy=\"12\" r=\"9.500\"/><path d=\"M2.500 12h19\"/><path d=\"M12 2.500c5.500 6 5.500 13 0 19c-5.500-6-5.500-13 0-19z\"/>"
+   ],
+   [
+    "Documents",
+    "#818cf8,#4338ca",
+    "<path d=\"M4 6h16M4 10.500h16M4 15h16M4 19.500h9\"/>"
+   ],
+   [
+    "Work chat",
+    "#f472b6,#be185d",
+    "<path d=\"M9 3L7 21M17 3l-2 18M4 8.500h17M3 15.500h17\"/>"
+   ],
+   [
+    "Calendar",
+    "#38bdf8,#0369a1",
+    "<rect x=\"3\" y=\"4.500\" width=\"18\" height=\"17\" rx=\"2.500\"/><path d=\"M3 10h18M8 2.500v4M16 2.500v4\"/>"
+   ],
+   [
+    "To-do",
+    "#34d399,#047857",
+    "<rect x=\"3\" y=\"3\" width=\"18\" height=\"18\" rx=\"4\"/><path d=\"M8 12.200l3 3L16.500 9\"/>"
+   ],
+   [
+    "Social",
+    "#fb7185,#e11d48",
+    "<path d=\"M20.500 5.300a5.200 5.200 0 0 0-7.400 0L12 6.400l-1.100-1.100a5.200 5.200 0 0 0-7.400 7.400L12 21l8.500-8.300a5.200 5.200 0 0 0 0-7.400z\"/>"
+   ],
+   [
+    "Search",
+    "#94a3b8,#475569",
+    "<circle cx=\"10.800\" cy=\"10.800\" r=\"7.300\"/><path d=\"M16.200 16.200L21.500 21.500\"/>"
+   ],
+   [
+    "AI chat",
+    "#a78bfa,#6d28d9",
+    "<path d=\"M12 3l2.200 6.300L20.500 11.500l-6.300 2.200L12 20l-2.200-6.300L3.500 11.500l6.300-2.200z\"/><path d=\"M19.500 2.500v4M17.500 4.500h4\"/>"
+   ],
+   [
+    "Maps",
+    "#4ade80,#0f766e",
+    "<path d=\"M20 10c0 5.500-8 12-8 12s-8-6.500-8-12a8 8 0 0 1 16 0z\"/><circle cx=\"12\" cy=\"10\" r=\"3\"/>"
+   ],
+   [
+    "Reviews",
+    "#fbbf24,#d97706",
+    "<path d=\"M12 2.500l2.900 6 6.600.900-4.800 4.600 1.200 6.500L12 17.400l-5.900 3.100 1.200-6.500L2.500 9.400l6.600-.900z\"/>"
+   ],
+   [
+    "Shopping",
+    "#fb923c,#c2410c",
+    "<path d=\"M5.500 7.500h13l1.500 14H4z\"/><path d=\"M8.500 10V7a3.500 3.500 0 0 1 7 0v3\"/>"
+   ],
+   [
+    "Slides",
+    "#f87171,#9f1239",
+    "<rect x=\"2.500\" y=\"3.500\" width=\"19\" height=\"13\" rx=\"2\"/><path d=\"M12 16.500v4.500M8 21h8M8 12.500V10M12 12.500V7.500M16 12.500V9\"/>"
+   ],
+   [
+    "Journal",
+    "#c084fc,#7e22ce",
+    "<path d=\"M4 19.500V5a2.500 2.500 0 0 1 2.500-2.500H20v19H6.500a2.500 2.500 0 0 1 0-5H20\"/>"
+   ],
+   [
+    "Forum",
+    "#22d3ee,#0e7490",
+    "<path d=\"M14 9.500a2 2 0 0 1-2 2H6.500L2.500 15V4.500a2 2 0 0 1 2-2H12a2 2 0 0 1 2 2z\"/><path d=\"M17.500 9h2a2 2 0 0 1 2 2v10.500l-4-3.500H12a2 2 0 0 1-2-2v-1\"/>"
+   ],
+   [
+    "Travel",
+    "#38bdf8,#4f46e5",
+    "<path d=\"M21.500 2.500L10.500 13.500\"/><path d=\"M21.500 2.500l-7 19-4-8-8-4z\"/>"
+   ],
+   [
+    "Contacts",
+    "#2dd4bf,#0f766e",
+    "<circle cx=\"12\" cy=\"8\" r=\"4.500\"/><path d=\"M3.500 21.500a8.500 8.500 0 0 1 17 0\"/>"
+   ],
+   [
+    "Jobs",
+    "#a8a29e,#57534e",
+    "<rect x=\"2.500\" y=\"7\" width=\"19\" height=\"13.500\" rx=\"2.500\"/><path d=\"M8.500 7V5a2 2 0 0 1 2-2h3a2 2 0 0 1 2 2v2M2.500 13h19\"/>"
+   ]
   ]
  }
 ]

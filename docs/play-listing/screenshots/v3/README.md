@@ -22,8 +22,7 @@ repo. Never stretch or animate single bars: a paused frame then shows a crooked 
 ## What is real and what is drawn
 
 - Every "You say" and "You get" text is a real take: Parakeet Ultra plus EG-1 Micro on the emulator, 2026-12-29. "You say"
-  shows the words as spoken, 04 was dictated in airplane mode, and 08 reuses three takes. Quote the app exactly; never
-  tidy a result.
+  shows the words as spoken, and 04 was dictated in airplane mode. Quote the app exactly; never tidy a result.
 - The 11 rows in 03 are the exact output of the app's own `DeterministicCleanup` for the words shown, default settings,
   no AI polish. Run a changed row through it before it ships.
 - Dictionary, Languages and Snippets are captures of the app. Android leaves the bubble, the recorder and the learned-word
@@ -31,6 +30,8 @@ repo. Never stretch or animate single bars: a paused frame then shows a crooked 
   screens (no other company's app is shown). The "You correct a word" card in 05 and the two model cards in 04 are drawn too.
 - Capture Dictionary from a build made with `-PdictionaryLearning=true`, as `scripts/release/build.sh` does. Without it the
   settings gear customers see is missing.
+- 08 is a page of app types with drawn icons. Google's Intellectual Property policy asks for permission before another
+  company's logo goes in a store listing, so real app logos stay out unless the founder decides otherwise.
 - Illustrations are the stills from the app's own How it works films.
 
 ## Claims and where they come from
@@ -54,4 +55,4 @@ repo. Never stretch or animate single bars: a paused frame then shows a crooked 
 5. A corrected name, Saoirse, is added to the dictionary by itself, above the Dictionary screen with saved words.
 6. A man talks to his phone at a night market. Below, the app's list of 30 supported languages.
 7. Saying backslash my calendar inserts a full booking link. Below, a list of saved snippets.
-8. Dictated text in three apps: an email with a booking link, a chat reply and a to-do list in a note.
+8. The EnviousWispr logo in the middle of a page of 20 kinds of apps, such as email, chat, notes, browser and documents.

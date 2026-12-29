@@ -31,9 +31,12 @@ h1 em{font-style:normal;padding:0 .06em .12em;margin:0 -.06em;background:var(--g
 .way i{font:800 34px Jakarta;font-style:normal;color:#7c3aed;width:62px;flex:none}.way div{flex:1;min-width:0}.way b{display:block;font:700 37px/1.2 Jakarta;letter-spacing:-.015em}.way span{font:500 29px/1.25 Jakarta;color:#6f6781;white-space:nowrap}.way u{text-decoration:none;font:800 40px Jakarta;letter-spacing:-.025em;color:#5b21b6;white-space:nowrap}
 .model{position:absolute;z-index:4;width:466px;box-sizing:border-box;border-radius:40px;background:#fff;color:#17112a;padding:30px 34px;box-shadow:0 26px 70px rgba(10,5,30,.5)}
 .model em{font:700 33px Jakarta;font-style:normal;color:#7c3aed}.model b{display:block;font:800 49px/1.25 Jakarta;letter-spacing:-.03em;margin:2px 0 14px}.model p{margin:0;display:flex;align-items:center;gap:13px;font:700 33px Jakarta;color:#4b4066}.model .ok{background:#7c3aed}.model .ok svg{stroke:#fff}
-.panel{position:absolute;z-index:2;left:60px;width:960px;border-radius:52px;overflow:hidden;box-shadow:0 0 0 3px rgba(255,255,255,.2),0 34px 90px rgba(0,0,0,.5)}
-.panel .bar.mail span:last-child{display:none}.panel .dock{bottom:14px}.panel .chat .dock{bottom:36px}
-.kind{position:absolute;z-index:3;right:30px;top:26px;padding:10px 28px;border-radius:99px;background:#7c3aed;color:#fff;font:700 35px Jakarta}
+.apps{position:absolute;left:50px;right:50px;display:grid;grid-template-columns:repeat(4,1fr);row-gap:34px;z-index:2}
+.app{display:flex;flex-direction:column;align-items:center;gap:15px;font:600 33px Jakarta;letter-spacing:-.01em;color:#ece6fb;white-space:nowrap}
+.app b{width:164px;height:164px;border-radius:42px;display:grid;place-items:center;overflow:hidden;box-shadow:0 16px 36px rgba(0,0,0,.38),inset 0 2px 0 rgba(255,255,255,.24)}
+.app svg{width:88px;height:88px;fill:none;stroke:#fff;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}.app img{width:100%;height:100%;object-fit:cover;display:block}
+.us{grid-column:2/4;grid-row:3/5;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:22px;font:800 47px Jakarta;letter-spacing:-.035em}
+.us b{width:330px;height:330px;border-radius:84px;display:grid;place-items:center;background:#0d0b14;box-shadow:0 0 0 3px rgba(183,155,255,.5),0 0 110px 26px rgba(139,92,246,.6)}
 </style></head><body><div id="shot"></div>
 <script type="module">
 import { phone, css, lips, status } from './phone.js';
@@ -56,7 +59,8 @@ const LAYOUT = {
   email(s) { cardAt('say', s.sayTop, 60, 60, `${mic}You say`, s.say); drawn(960, s.phoneTop, s.phone); for (const [text, top, right] of s.tags) add(`<div class="tag" style="top:${top}px;right:${right}px">${ok}${text}</div>`); },
   ways(s) { add(`<div class="ways" style="top:${s.top}px">${s.ways.map(([name, say, get], i) => `<div class="way"><i>${i + 1}</i><div><b>${name}</b><span>“${say}”</span></div><u>${get}</u></div>`).join('')}</div>`); },
   offline(s) { s.models.forEach(([job, name], i) => add(`<div class="model" style="top:${s.modelTop}px;left:${60 + i * 494}px"><em>${job}</em><b>${name}</b><p>${ok}Downloaded</p></div>`)); drawn(960, s.phoneTop, s.phone); },
-  apps(s) { for (const a of s.apps) add(`<div class="panel" style="top:${a.top}px"><div style="zoom:${960 / 412}">${phone({ ...a, panel: true, kb: false })}</div><div class="kind">${a.kind}</div></div>`); },
+  // a page of apps around ours: app types with drawn icons, or `img` for a picture
+  apps(s) { add(`<div class="apps" style="top:${s.top}px">${s.apps.map(([name, colour, icon]) => `<div class="app"><b style="background:linear-gradient(160deg,${colour})">${icon.includes('.png') ? `<img src="${icon}" alt="">` : `<svg viewBox="0 0 24 24">${icon}</svg>`}</b>${name}</div>`).join('')}<div class="us"><b>${lips(270)}</b>EnviousWispr</div></div>`); },
   phone(s) { drawn(s.width || 920, s.phoneTop, s.phone); if (s.halo) root.querySelector('.rec').style.boxShadow = '0 0 0 5px rgba(139,92,246,.35),0 0 38px 10px rgba(139,92,246,.55)'; },
   capture(s) { capture(s.width || 920, s.phoneTop, s.src, s.y0, s.bar !== false); },
   snippet(s) { cardAt('say', s.sayTop, 60, 60, `${mic}You say`, s.say); cardAt('get', s.getTop, 60, 60, 'You get', s.get); capture(900, s.phoneTop, s.src, s.y0, false); },

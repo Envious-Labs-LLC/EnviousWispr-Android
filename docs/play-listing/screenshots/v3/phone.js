@@ -34,8 +34,8 @@ const APPS = {
 ${o.to ? `<div class="row"><em>To</em><span class="chip">${o.to}</span></div><div class="row"><b>${o.subject}</b></div>` : ''}<div class="bodyt ${o.tight ? 'tight' : ''}">${words(o.html ? o.html.replace(/\n\n/g, '<i class="gap"></i>') : o.text)}</div>`,
   note: (o) => `<div class="bar mail"><span class="bk">‹</span><span style="margin-left:auto;opacity:.75">⋮</span></div><div class="nt">${o.title}</div><div class="bodyt">${words(o.text)}</div>`,
 };
-// o: {app, theme:'dark'|'light', panel (the app alone, no status bar), air, h (dp between status bar and keyboard), rec:'bubble'|'pill'|'', ...app fields}
-export const phone = (o) => `<div class="ph ${o.theme || 'dark'} ${o.off ? 'off' : ''}">${o.panel ? '' : status(o.air)}<div class="area ${o.app}" style="height:${o.h}px">${APPS[o.app](o)}
+// o: {app, theme:'dark'|'light', air, h (dp between status bar and keyboard), rec:'bubble'|'pill'|'', ...app fields}
+export const phone = (o) => `<div class="ph ${o.theme || 'dark'} ${o.off ? 'off' : ''}">${status(o.air)}<div class="area ${o.app}" style="height:${o.h}px">${APPS[o.app](o)}
 <div class="dock">${o.rec === 'pill' ? recorder(o.clock) : o.rec === '' ? '' : bubble()}</div></div>${o.kb === false ? '' : keyboard()}</div>`;
 
 export const css = `

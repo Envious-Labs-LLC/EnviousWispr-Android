@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Store Screenshot Frame v3</title>
+<style>
+/* Play Store phone screenshot, 1080x1920. Copy and pictures per shot live in shots.json; render.mjs writes the PNGs. */
+@font-face{font-family:Jakarta;font-weight:400 500;src:url(../../../../app/src/main/res/font/plus_jakarta_sans_medium.ttf)}
+@font-face{font-family:Jakarta;font-weight:600;src:url(../../../../app/src/main/res/font/plus_jakarta_sans_semibold.ttf)}
+@font-face{font-family:Jakarta;font-weight:700 800;src:url(../../../../app/src/main/res/font/plus_jakarta_sans_bold.ttf)}
+:root{--grad:linear-gradient(95deg,#7cc4ff 0%,#b79bff 48%,#ff8fd8 100%)}
+html,body{margin:0}
+#shot{position:relative;width:1080px;height:1920px;overflow:hidden;font-family:Jakarta,sans-serif;color:#fff;background:radial-gradient(1000px 900px at 50% 38%,#4a2aa8 0%,rgba(74,42,168,0) 72%),#110c21}
+#shot.light{color:#17112a;--grad:linear-gradient(95deg,#2563eb 0%,#7c3aed 50%,#c026d3 100%);background:radial-gradient(1000px 800px at 50% 62%,#d9c8ff 0%,rgba(217,200,255,0) 74%),#f4eeff}
+.art{position:absolute;left:0;top:0;width:1080px;height:1920px;object-fit:cover}
+.shade{position:absolute;inset:0;background:linear-gradient(180deg,rgba(23,14,46,.55) 0%,rgba(23,14,46,0) 24%,rgba(17,12,33,0) 44%,rgba(17,12,33,.92) 66%,#110c21 100%)}
+h1{position:absolute;left:60px;right:60px;margin:0;text-align:center;font:800 138px/.98 Jakarta;letter-spacing:-.042em;word-spacing:.05em;z-index:3;text-wrap:balance}
+h1 em{font-style:normal;padding:0 .06em .12em;margin:0 -.06em;background:var(--grad);-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent}
+.sub{position:absolute;left:50px;right:50px;text-align:center;font:600 47px/1.25 Jakarta;color:#ddd3f7;z-index:3;text-wrap:balance}.light .sub{color:#4b4066}
+.device{position:absolute;border-radius:74px;padding:13px;background:#07050d;box-shadow:0 0 0 3px rgba(255,255,255,.22),0 50px 130px rgba(0,0,0,.55);z-index:2}
+.light .device{box-shadow:0 0 0 3px rgba(50,30,100,.18),0 50px 120px rgba(76,40,160,.34)}
+.glass{border-radius:62px;overflow:hidden;position:relative}
+.cap{background:#f9f5ff;color:#17112a}.cap img{display:block}
+.card{position:absolute;z-index:4;border-radius:44px;box-sizing:border-box;box-shadow:0 26px 70px rgba(10,5,30,.45)}
+.say{background:#1b1431;border:3px solid rgba(183,155,255,.6);color:#fff}
+.get{background:#fff;color:#17112a}
+.lab{display:flex;align-items:center;gap:16px;font:800 34px Jakarta;letter-spacing:.01em;margin-bottom:12px;color:#c9b6ff}.get .lab{color:#7c3aed}
+.card p{margin:0;font:600 45px/1.28 Jakarta;letter-spacing:-.015em}.card s{text-decoration-thickness:4px;text-decoration-color:#ff7ab8;color:#a79cc4}
+.tag{position:absolute;left:100px;z-index:5;padding:10px 26px 12px;border-radius:99px;background:#7c3aed;color:#fff;font:800 36px Jakarta}
+.pill{position:absolute;z-index:5;display:flex;align-items:center}
+</style></head><body><div id="shot"></div>
+<script type="module">
+import { phone, css, lips, status } from './phone.js';
+const st = document.createElement('style'); st.textContent = css; document.head.appendChild(st);
+const root = document.getElementById('shot');
+const add = (h) => { const t = document.createElement('template'); t.innerHTML = h.trim(); const n = t.content.firstElementChild; root.appendChild(n); return n; };
+const device = (w, top, left, inner) => add(`<div class="device" style="width:${w - 26}px;top:${top}px;left:${left ?? (1080 - w) / 2}px"><div class="glass">${inner}</div></div>`);
+// a drawn phone at w px wide
+const drawn = (w, top, o) => { const z = (w - 26) / 412; return device(w, top, null, `<div style="zoom:${z}">${phone(o)}</div>`); };
+// a real capture (1344 px wide), its status bar replaced by the drawn clock; rows y0 to y1 of the source are shown
+const capture = (w, top, src, y0 = 150, bar = true, y1 = 0) => { const z = (w - 26) / 1344; return device(w, top, null, `<div class="cap" style="${y1 ? '' : 'min-height:1500px'}">${bar ? `<div class="ph light" style="zoom:${(w - 26) / 412};background:none">${status()}</div>` : ''}<div style="overflow:hidden;height:${((y1 || 2992) - y0) * z}px"><img src="raw/${src}" style="width:${w - 26}px;margin-top:${-y0 * z}px"></div></div>`); };
+const cardAt = (cls, top, left, right, label, html) => add(`<div class="card ${cls}" style="top:${top}px;left:${left}px;right:${right}px;padding:34px 42px"><div class="lab">${label}</div><p>${html}</p></div>`);
+const learned = (word) => `<div style="zoom:2.35;display:flex;align-items:center;gap:12px;padding:11px 8px 11px 14px;border-radius:99px;background:#131019;border:1px solid rgba(255,255,255,.14);color:#ece9f4;box-shadow:0 10px 34px rgba(10,5,30,.4)">
+<i style="width:36px;height:36px;border-radius:50%;background:rgba(139,92,237,.3);display:grid;place-items:center"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#c4a8ff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.500A2.500 2.500 0 0 1 6.500 17H20V3H6.500A2.500 2.500 0 0 0 4 5.500zM4 19.500A2.500 2.500 0 0 0 6.500 22H20v-5"/></svg></i>
+<span style="font:600 15px/1.25 Jakarta">${word}<br><span style="font:500 12px Jakarta;color:rgba(255,255,255,.62)">Added to dictionary</span></span><b style="font:600 13px Jakarta;color:#c4a8ff;background:rgba(139,92,237,.3);padding:9px 14px;border-radius:12px;margin-left:16px">Undo</b><i style="padding:0 12px;color:rgba(255,255,255,.62);font:500 17px Jakarta">×</i></div>`;
+const mic = lips(58);
+const LAYOUT = {
+  talk(s) { cardAt('say', s.sayTop, 60, 60, `${mic}You say`, s.say); drawn(960, s.phoneTop, s.phone); add(`<div class="tag" style="top:${s.tagTop}px">You get</div>`); },
+  phone(s) { drawn(s.width || 920, s.phoneTop, s.phone); if (s.halo) root.querySelector('.rec').style.boxShadow = '0 0 0 5px rgba(139,92,246,.35),0 0 38px 10px rgba(139,92,246,.55)'; },
+  polish(s) { capture(940, s.phoneTop, s.src, s.y0, false, s.y1); cardAt('say', s.sayTop, 40, 40, `${mic}You say`, s.say); cardAt('get', s.getTop, 40, 40, 'You get', s.get); },
+  capture(s) { capture(s.width || 920, s.phoneTop, s.src, s.y0, s.bar !== false); },
+  snippet(s) { cardAt('say', s.sayTop, 60, 60, `${mic}You say`, s.say); cardAt('get', s.getTop, 60, 60, 'You get', s.get); capture(900, s.phoneTop, s.src, s.y0, false); },
+  learn(s) { capture(900, s.phoneTop, s.src, s.y0); add(`<div class="pill" style="left:0;right:0;justify-content:center;top:${s.pillTop}px">${learned(s.word)}</div>`); },
+};
+window.draw = async (s) => {
+  if (s.light) root.classList.add('light');
+  if (s.art) { add(`<img class="art" src="raw/${s.art}" style="object-position:${s.artPos || '50% 0'};transform:translateY(${s.artDown || 0}px)${s.artDown ? ';-webkit-mask-image:linear-gradient(transparent,#000 220px);mask-image:linear-gradient(transparent,#000 220px)' : ''}">`); root.style.background = s.artTop || ''; add('<div class="shade"></div>'); }
+  add(`<h1 style="top:${s.headTop || 92}px;${s.headSize ? `font-size:${s.headSize}px` : ''}">${s.head}</h1>`);
+  if (s.sub) add(`<div class="sub" style="top:${s.subTop || 392}px">${s.sub}</div>`);
+  LAYOUT[s.layout](s);
+  await Promise.all([...document.images].map((i) => i.decode()));
+  window.READY = true;
+};
+window.LOADED = true;
+</script></body></html>

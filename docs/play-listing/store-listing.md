@@ -54,8 +54,8 @@ EnviousWispr is a general dictation app. It uses Android's Accessibility access 
 | Privacy policy | https://enviouswispr.com/privacy-policy/ |
 | Default language | English (United States) |
 | Icon | app-icon-512.png, 512x512 |
-| Feature graphic | [Submitted graphic](graphics/feature-graphic-1024x500.png), 1024x500 |
-| Phone screenshots | Eight v2 shots ([screenshots/v2](screenshots/v2/README.md)), 1080x1920, live from October 2026 |
+| Feature graphic | [graphic](graphics/feature-graphic-1024x500.png), 1024x500, prepared 2026-12-29. The October graphic stays live until Google approves it |
+| Phone screenshots | Eight v3 shots ([screenshots/v3](screenshots/v3/README.md)), 1080x1920, with alt text. Prepared 2026-12-29; [v2](screenshots/v2/README.md) stays live until Google approves them |
 | Promotional video | https://www.youtube.com/watch?v=DdDj-2Bambw (EnviousLabs channel, public). AI asset declaration: not labeled (founder 2026-10-19: stylized cartoon and narration, not realistic synthetic content). Declaration video is separate |
 | Release notes | Bundled per release in `app/src/main/java/com/envi/wispr/about/ReleaseNotes.kt` |
 

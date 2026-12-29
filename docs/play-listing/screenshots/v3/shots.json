@@ -1,0 +1,139 @@
+[
+ {
+  "name": "01-talk",
+  "layout": "talk",
+  "art": "art-casual-office.jpg",
+  "head": "Just talk.<br><em>It types.</em>",
+  "sayTop": 850,
+  "say": "“So <s>um,</s> can we push dinner to <s>seven? No wait,</s> eight o’clock? I’m <s>uh</s> running a little late.”",
+  "phoneTop": 1190,
+  "phone": {
+   "app": "chat",
+   "theme": "light",
+   "h": 276,
+   "kb": false,
+   "name": "Maya",
+   "msgs": [
+    {
+     "t": "Still on for dinner?"
+    }
+   ],
+   "text": "So can we push dinner to eight? I'm running a little late.",
+   "off": true
+  },
+  "tagTop": 1590
+ },
+ {
+  "name": "02-keyboard",
+  "layout": "phone",
+  "head": "Keep your<br><em>keyboard.</em>",
+  "sub": "Tap to talk. Tap <span style=\"display:inline-grid;place-items:center;width:46px;height:46px;border-radius:50%;background:#7c3aed;vertical-align:-9px\"><svg width=\"26\" height=\"26\" viewBox=\"0 0 20 20\" fill=\"none\" stroke=\"#fff\" stroke-width=\"2.400\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M4 10L8 14L16 6\"/></svg></span> to finish.",
+  "phoneTop": 505,
+  "phone": {
+   "app": "mail",
+   "theme": "light",
+   "h": 330,
+   "rec": "pill",
+   "clock": "0:04",
+   "to": "Priya Shah",
+   "subject": "Our review this week",
+   "text": "",
+   "off": true
+  },
+  "halo": true
+ },
+ {
+  "name": "03-polish",
+  "layout": "polish",
+  "light": true,
+  "head": "AI polish,<br><em>on your phone.</em>",
+  "sub": "Removes filler words. Fixes formatting.",
+  "src": "polish.png",
+  "y0": 455,
+  "phoneTop": 478,
+  "sayTop": 1050,
+  "say": "“Hi Priya, <s>um,</s> thanks for sending the deck, could we, <s>uh,</s> move our review to Thursday at 3 pm? Best, Sam.”",
+  "getTop": 1386,
+  "get": "Hi Priya, thanks for sending the deck, could we move our review to Thursday at 3:00&nbsp;PM?<br><br>Best,<br>Sam.",
+  "y1": 1330
+ },
+ {
+  "name": "04-offline",
+  "layout": "phone",
+  "art": "art-train.jpg",
+  "head": "No signal?<br><em>Still types.</em>",
+  "width": 960,
+  "phoneTop": 1130,
+  "phone": {
+   "app": "chat",
+   "theme": "dark",
+   "air": true,
+   "h": 300,
+   "kb": false,
+   "name": "Sam",
+   "msgs": [
+    {
+     "t": "Where are you?"
+    }
+   ],
+   "text": "On the train now, no signal down here, see you in 10 minutes.",
+   "off": true
+  },
+  "sub": "Works in airplane mode.",
+  "artDown": 96,
+  "subTop": 378,
+  "artTop": "#302245"
+ },
+ {
+  "name": "05-dictionary",
+  "layout": "learn",
+  "light": true,
+  "head": "Fix it once.<br><em>It learns.</em>",
+  "sub": "Turn on Self-Learning, and it saves<br>the names you correct.",
+  "src": "dictionary.png",
+  "y0": 175,
+  "phoneTop": 794,
+  "pillTop": 590,
+  "word": "Saoirse"
+ },
+ {
+  "name": "06-languages",
+  "layout": "capture",
+  "art": "art-market.jpg",
+  "head": "30 languages.<br><em>Just speak.</em>",
+  "headSize": 128,
+  "src": "languages.png",
+  "y0": 1175,
+  "bar": false,
+  "phoneTop": 1010,
+  "width": 960,
+  "sub": "Across two offline speech models.",
+  "subTop": 372,
+  "artDown": 56,
+  "artTop": "#281e3d"
+ },
+ {
+  "name": "07-snippets",
+  "layout": "snippet",
+  "head": "Say it short.<br><em>Insert it all.</em>",
+  "headSize": 132,
+  "sub": "<span style=\"font-size:44px\">Snippets for links, addresses and sign-offs.</span>",
+  "sayTop": 520,
+  "say": "“You can book a time with me here, <b style='color:#c9b6ff'>backslash my calendar</b>.”",
+  "getTop": 806,
+  "get": "You can book a time with me here, <span style='color:#7c3aed'>https://cal.example.com/john-doe</span>.",
+  "src": "snippets.png",
+  "y0": 1040,
+  "phoneTop": 1118
+ },
+ {
+  "name": "08-history",
+  "layout": "capture",
+  "head": "Find what<br><em>you said.</em>",
+  "sub": "Search and copy past dictations,<br>saved on your phone.",
+  "src": "history.png",
+  "y0": 175,
+  "phoneTop": 540,
+  "width": 940
+ }
+]

@@ -41,4 +41,4 @@ submitted and live.
 5. A notice says Saoirse was added to the dictionary, above the Dictionary screen with saved names and terms.
 6. A man talks to his phone at a night market. Below, the app's list of 30 supported languages.
 7. Saying backslash my calendar inserts a full booking link. Below, a list of saved snippets.
-8. The History screen finds a past dictation by searching for the word deck, with the final and original text.
+8. The History screen finds a past dictation by searching for the word samples and opens the finished email, with its list of three items.

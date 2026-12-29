@@ -8,15 +8,27 @@ submitted and live.
 - Render: `node docs/play-listing/screenshots/v3/render.mjs [shot name ... | feature]`.
 - Look at the set at 150 px wide before shipping a change: that is its size in Play search.
 
+## The headlines are the founder's (2026-12-29)
+
+One plain line each, never a two-part phrase: Fast transcription with AI polishing, Keep your keyboard, 11 ways to
+automatically format, Works offline, Self-Learning Dictionary, Multilingual support, Snippets, Works in any app. The banner
+and the video's end card reuse the first one.
+
+## The logo never changes shape
+
+The lips mark is `lips()` in `phone.js`, bar for bar the official `design/atlas/logos/logo-mark.svg` in the EnviousWispr
+repo. Never stretch or animate single bars: a paused frame then shows a crooked logo.
+
 ## What is real and what is drawn
 
 - Every "You say" and "You get" text is a real take: Parakeet Ultra plus EG-1 Micro on the emulator, 2026-12-29. "You say"
-  is the app's own Original text (01 and 03 show the words as spoken; 01 only the correction), and 04 was dictated in airplane
-  mode. Quote the app exactly; never tidy a result.
-- Lead with emails, lists and self-corrections, never "um" and "uh" (founder, 2026-12-29).
-- Dictionary, Languages, Snippets and History are captures of the app. Android leaves the bubble, the recorder
-  and the learned-word notice out of screen captures, so those are drawn from the app's own sizes and colours, over
-  generic chat, mail and note screens (no other company's app is shown).
+  shows the words as spoken, 04 was dictated in airplane mode, and 08 reuses three takes. Quote the app exactly; never
+  tidy a result.
+- The 11 rows in 03 are the exact output of the app's own `DeterministicCleanup` for the words shown, default settings,
+  no AI polish. Run a changed row through it before it ships.
+- Dictionary, Languages and Snippets are captures of the app. Android leaves the bubble, the recorder and the learned-word
+  notice out of screen captures, so those are drawn from the app's own sizes and colours, over generic chat, mail and note
+  screens (no other company's app is shown). The "You correct a word" card in 05 and the two model cards in 04 are drawn too.
 - Capture Dictionary from a build made with `-PdictionaryLearning=true`, as `scripts/release/build.sh` does. Without it the
   settings gear customers see is missing.
 - Illustrations are the stills from the app's own How it works films.
@@ -25,20 +37,21 @@ submitted and live.
 
 | Shot | Claim | Source |
 |---|---|---|
-| 01 | Lays out an email, builds the list, keeps the corrected time | the take shown |
+| 01 | Filler words, a self-correction, a list and paragraphs handled in one take | the take shown |
 | 02 | Tap to talk, tap the check to finish | `docs/mockups/android-onboarding-demo-v1`, the bubble and recorder |
-| 03 | A spoken list comes out as a list, polished on the phone | the take shown, made with EG-1 Micro on the device |
-| 05 | Self-Learning is something you turn on | off by default, `ui/DictionaryScreen.kt` |
-| 06 | 30 languages across two speech models | the app's Languages sheet: 5 Cohere Small only, 9 both, 16 Parakeet Ultra only |
-| 08 | Search and copy past dictations | `ui/HistoryScreen.kt` |
+| 03 | 11 ways to format, with or without AI polish | `cleanup/DeterministicCleanup.kt`; the app's How it works page says 12+ types |
+| 04 | Dictation and AI polish run on the phone once both models are downloaded | the Transcription and AI Polish pages |
+| 05 | Self-Learning is turned on once, then learns from corrections | off by default, `ui/DictionaryScreen.kt` |
+| 06 | 30 languages across two offline models | the app's Languages sheet: 5 Cohere Small only, 9 both, 16 Parakeet Ultra only |
+| 08 | Works in any app | types into the focused text field, clipboard when a field cannot take it (`paste/`) |
 
 ## Alt text (Play Console, 140 characters at most)
 
-1. A woman talks to her phone. It types an email with a greeting, a bulleted list, the corrected time of 9:30 and a sign-off.
+1. A woman talks to her phone. Her email appears with paragraphs, a list, the corrected time of 9:30 and no filler words.
 2. The EnviousWispr recorder floats over an email while the usual keyboard stays in place below it.
-3. Three spoken to-dos for Saturday become a bulleted list in a note, above the usual keyboard.
-4. A woman on a train dictates in airplane mode, and her message appears in the chat.
-5. A notice says Saoirse was added to the dictionary, above the Dictionary screen with saved names and terms.
+3. A list of 11 formats with spoken words and results, such as eighteen dollars to $18 and fifteen percent to 15%.
+4. A woman on a train dictates a chat message in airplane mode. The dictation and AI polish models are both downloaded.
+5. A corrected name, Saoirse, is added to the dictionary by itself, above the Dictionary screen with saved words.
 6. A man talks to his phone at a night market. Below, the app's list of 30 supported languages.
 7. Saying backslash my calendar inserts a full booking link. Below, a list of saved snippets.
-8. The History screen finds a past dictation by searching for the word samples and opens the finished email, with its list of three items.
+8. Dictated text in three apps: an email with a booking link, a chat reply and a to-do list in a note.

@@ -1,7 +1,7 @@
 # Google Play Store Listing
 
-**STATUS: SUBMITTED FOR REVIEW (2026-12-27 with Production 411 / 0.6.0; NOT LIVE YET).**
-Founder-approved `0.6.0` store listing copy submitted together with Production `411 (0.6.0)` on 2026-12-27 (`In review`). Current live production release remains `405` (`0.5.5`, confirmed 2026-12-24) until Google Play confirms publication. Reconcile any future changes with `PrivacyDisclosure.kt`, `Provider.kt`, the privacy policy, and [Data Safety](../play-data-safety-answers.md) before editing Console.
+**STATUS: TEXT LIVE (2026-12-29 with Production 411 / 0.6.0). NEW IMAGES AND VIDEO SUBMITTED FOR REVIEW (2026-12-29; NOT LIVE YET).**
+Founder-approved `0.6.0` store listing copy went live with Production `411 (0.6.0)` on 2026-12-29. The founder approved the new phone screenshots, feature graphic and promo video on 2026-12-29; they were submitted alone the same day. Check Publishing overview before calling them live. Reconcile any future changes with `PrivacyDisclosure.kt`, `Provider.kt`, the privacy policy, and [Data Safety](../play-data-safety-answers.md) before editing Console.
 
 ## App name
 
@@ -54,9 +54,9 @@ EnviousWispr is a general dictation app. It uses Android's Accessibility access 
 | Privacy policy | https://enviouswispr.com/privacy-policy/ |
 | Default language | English (United States) |
 | Icon | app-icon-512.png, 512x512 |
-| Feature graphic | [Submitted graphic](graphics/feature-graphic-1024x500.png), 1024x500 |
-| Phone screenshots | Eight v2 shots ([screenshots/v2](screenshots/v2/README.md)), 1080x1920, live from October 2026 |
-| Promotional video | https://www.youtube.com/watch?v=DdDj-2Bambw (EnviousLabs channel, public). AI asset declaration: not labeled (founder 2026-10-19: stylized cartoon and narration, not realistic synthetic content). Declaration video is separate |
+| Feature graphic | [graphic](graphics/feature-graphic-1024x500.png), 1024x500, submitted for review 2026-12-29. The October graphic stays live until Google approves it |
+| Phone screenshots | Eight v3 shots ([screenshots/v3](screenshots/v3/README.md)), 1080x1920, with alt text. Submitted for review 2026-12-29; [v2](screenshots/v2/README.md) stays live until Google approves them |
+| Promotional video | https://www.youtube.com/watch?v=8WPbIW4tyx0 (EnviousLabs channel, public, 40 s), submitted for review 2026-12-29. The October video (`DdDj-2Bambw`) stays on the live listing until Google approves it: keep it public until then. AI asset declaration: not labeled (founder 2026-10-19: stylized cartoon and narration, not realistic synthetic content). Declaration video is separate |
 | Release notes | Bundled per release in `app/src/main/java/com/envi/wispr/about/ReleaseNotes.kt` |
 
 ## Claim owners

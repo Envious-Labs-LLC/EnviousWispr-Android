@@ -2,8 +2,8 @@
 
 Eight 1080x1920 Play phone screenshots: the real app in a phone frame, a headline, one line of
 explanation, and callout tags in a column beside the screen, never over it. Founder approved
-2026-10-19. Not yet on the listing until the Console change is saved and Google approves it;
-[store-listing.md](../../store-listing.md) records what is submitted.
+2026-10-19. Replaced by [v3](../v3/README.md), prepared 2026-12-29; [store-listing.md](../../store-listing.md) records
+which set is live.
 
 - Content, targets and copy: `shots.json`. Layout: `frame.html`. Render: `node docs/play-listing/screenshots/v2/render.mjs`.
 - Screens 03 to 08 are captures of the debug build on the `EnviousWispr_Android_16_Play` emulator with

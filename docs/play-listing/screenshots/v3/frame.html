@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Store Screenshot Frame v3</title>
+<style>
+/* Play Store phone screenshot, 1080x1920. Copy and pictures per shot live in shots.json; render.mjs writes the PNGs. */
+@font-face{font-family:Jakarta;font-weight:400 500;src:url(../../../../app/src/main/res/font/plus_jakarta_sans_medium.ttf)}
+@font-face{font-family:Jakarta;font-weight:600;src:url(../../../../app/src/main/res/font/plus_jakarta_sans_semibold.ttf)}
+@font-face{font-family:Jakarta;font-weight:700 800;src:url(../../../../app/src/main/res/font/plus_jakarta_sans_bold.ttf)}
+:root{--grad:linear-gradient(95deg,#7cc4ff 0%,#b79bff 48%,#ff8fd8 100%)}
+html,body{margin:0}
+#shot{position:relative;width:1080px;height:1920px;overflow:hidden;font-family:Jakarta,sans-serif;color:#fff;background:radial-gradient(1000px 900px at 50% 38%,#4a2aa8 0%,rgba(74,42,168,0) 72%),#110c21}
+#shot.light{color:#17112a;--grad:linear-gradient(95deg,#2563eb 0%,#7c3aed 50%,#c026d3 100%);background:radial-gradient(1000px 800px at 50% 62%,#d9c8ff 0%,rgba(217,200,255,0) 74%),#f4eeff}
+.art{position:absolute;left:0;top:0;width:1080px;height:1920px;object-fit:cover}
+.shade{position:absolute;inset:0;background:linear-gradient(180deg,rgba(23,14,46,.55) 0%,rgba(23,14,46,0) 24%,rgba(17,12,33,0) 44%,rgba(17,12,33,.92) 66%,#110c21 100%)}
+h1{position:absolute;left:60px;right:60px;margin:0;text-align:center;font:800 138px/.98 Jakarta;letter-spacing:-.042em;word-spacing:.05em;z-index:3;text-wrap:balance}
+h1 em{font-style:normal;padding:0 .06em .12em;margin:0 -.06em;background:var(--grad);-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent}
+.sub{position:absolute;left:50px;right:50px;text-align:center;font:600 47px/1.25 Jakarta;color:#ddd3f7;z-index:3;text-wrap:balance}.light .sub{color:#4b4066}
+.device{position:absolute;border-radius:74px;padding:13px;background:#07050d;box-shadow:0 0 0 3px rgba(255,255,255,.22),0 50px 130px rgba(0,0,0,.55);z-index:2}
+.light .device{box-shadow:0 0 0 3px rgba(50,30,100,.18),0 50px 120px rgba(76,40,160,.34)}
+.glass{border-radius:62px;overflow:hidden;position:relative}
+.cap{background:#f9f5ff;color:#17112a}.cap img{display:block}
+.card{position:absolute;z-index:4;border-radius:44px;box-sizing:border-box;box-shadow:0 26px 70px rgba(10,5,30,.45)}
+.say{background:#1b1431;border:3px solid rgba(183,155,255,.6);color:#fff}
+.get{background:#fff;color:#17112a}
+.lab{display:flex;align-items:center;gap:16px;font:800 34px Jakarta;letter-spacing:.01em;margin-bottom:12px;color:#c9b6ff}.get .lab{color:#7c3aed}
+.card p{margin:0;font:600 45px/1.28 Jakarta;letter-spacing:-.015em}.card s{text-decoration-thickness:4px;text-decoration-color:#ff7ab8;color:#a79cc4}
+.pill{position:absolute;z-index:5;display:flex;align-items:center}
+.tag{position:absolute;z-index:6;display:flex;align-items:center;gap:14px;padding:13px 28px 13px 16px;border-radius:99px;background:#7c3aed;color:#fff;font:700 37px Jakarta;letter-spacing:-.015em;box-shadow:0 12px 34px rgba(60,20,150,.45)}
+.ok{width:42px;height:42px;border-radius:50%;background:#fff;display:grid;place-items:center;flex:none}.ok svg{width:26px;height:26px;fill:none;stroke:#7c3aed;stroke-width:3;stroke-linecap:round;stroke-linejoin:round}
+.ways{position:absolute;left:54px;right:54px;border-radius:48px;background:#fff;box-shadow:0 30px 90px rgba(76,40,160,.22);z-index:2;padding:10px 0;color:#17112a}
+.way{display:flex;align-items:center;height:128px;margin:0 40px;border-bottom:2px solid #eee8fa}.way:last-child{border:0}
+.way i{font:800 34px Jakarta;font-style:normal;color:#7c3aed;width:62px;flex:none}.way div{flex:1;min-width:0}.way b{display:block;font:700 37px/1.2 Jakarta;letter-spacing:-.015em}.way span{font:500 29px/1.25 Jakarta;color:#6f6781;white-space:nowrap}.way u{text-decoration:none;font:800 40px Jakarta;letter-spacing:-.025em;color:#5b21b6;white-space:nowrap}
+.model{position:absolute;z-index:4;width:466px;box-sizing:border-box;border-radius:40px;background:#fff;color:#17112a;padding:30px 34px;box-shadow:0 26px 70px rgba(10,5,30,.5)}
+.model em{font:700 33px Jakarta;font-style:normal;color:#7c3aed}.model b{display:block;font:800 49px/1.25 Jakarta;letter-spacing:-.03em;margin:2px 0 14px}.model p{margin:0;display:flex;align-items:center;gap:13px;font:700 33px Jakarta;color:#4b4066}.model .ok{background:#7c3aed}.model .ok svg{stroke:#fff}
+.apps{position:absolute;left:50px;right:50px;display:grid;grid-template-columns:repeat(4,1fr);row-gap:34px;z-index:2}
+.app{display:flex;flex-direction:column;align-items:center;gap:15px;font:600 33px Jakarta;letter-spacing:-.01em;color:#ece6fb;white-space:nowrap}
+.app b{width:164px;height:164px;border-radius:42px;display:grid;place-items:center;overflow:hidden;box-shadow:0 16px 36px rgba(0,0,0,.38),inset 0 2px 0 rgba(255,255,255,.24)}
+.app svg{width:88px;height:88px;fill:none;stroke:#fff;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}.app img{width:100%;height:100%;object-fit:cover;display:block}
+.us{grid-column:2/4;grid-row:3/5;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:22px;font:800 47px Jakarta;letter-spacing:-.035em}
+.us b{width:330px;height:330px;border-radius:84px;display:grid;place-items:center;background:#0d0b14;box-shadow:0 0 0 3px rgba(183,155,255,.5),0 0 110px 26px rgba(139,92,246,.6)}
+</style></head><body><div id="shot"></div>
+<script type="module">
+import { phone, css, lips, status } from './phone.js';
+const st = document.createElement('style'); st.textContent = css; document.head.appendChild(st);
+const root = document.getElementById('shot');
+const add = (h) => { const t = document.createElement('template'); t.innerHTML = h.trim(); const n = t.content.firstElementChild; root.appendChild(n); return n; };
+const device = (w, top, left, inner) => add(`<div class="device" style="width:${w - 26}px;top:${top}px;left:${left ?? (1080 - w) / 2}px"><div class="glass">${inner}</div></div>`);
+// a drawn phone at w px wide
+const drawn = (w, top, o) => { const z = (w - 26) / 412; return device(w, top, null, `<div style="zoom:${z}">${phone(o)}</div>`); };
+// a real capture (1344 px wide), its status bar replaced by the drawn clock; rows y0 to y1 of the source are shown
+const capture = (w, top, src, y0 = 150, bar = true, y1 = 0) => { const z = (w - 26) / 1344; return device(w, top, null, `<div class="cap" style="${y1 ? '' : 'min-height:1500px'}">${bar ? `<div class="ph light" style="zoom:${(w - 26) / 412};background:none">${status()}</div>` : ''}<div style="overflow:hidden;height:${((y1 || 2992) - y0) * z}px"><img src="raw/${src}" style="width:${w - 26}px;margin-top:${-y0 * z}px"></div></div>`); };
+const cardAt = (cls, top, left, right, label, html) => add(`<div class="card ${cls}" style="top:${top}px;left:${left}px;right:${right}px;padding:34px 42px"><div class="lab">${label}</div><p>${html}</p></div>`);
+const learned = (word) => `<div style="zoom:2.35;display:flex;align-items:center;gap:12px;padding:11px 8px 11px 14px;border-radius:99px;background:#131019;border:1px solid rgba(255,255,255,.14);color:#ece9f4;box-shadow:0 10px 34px rgba(10,5,30,.4)">
+<i style="width:36px;height:36px;border-radius:50%;background:rgba(139,92,237,.3);display:grid;place-items:center"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#c4a8ff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.500A2.500 2.500 0 0 1 6.500 17H20V3H6.500A2.500 2.500 0 0 0 4 5.500zM4 19.500A2.500 2.500 0 0 0 6.500 22H20v-5"/></svg></i>
+<span style="font:600 15px/1.25 Jakarta">${word}<br><span style="font:500 12px Jakarta;color:rgba(255,255,255,.62)">Added to dictionary</span></span><b style="font:600 13px Jakarta;color:#c4a8ff;background:rgba(139,92,237,.3);padding:9px 14px;border-radius:12px;margin-left:16px">Undo</b><i style="padding:0 12px;color:rgba(255,255,255,.62);font:500 17px Jakarta">×</i></div>`;
+const mic = lips(58);
+const ok = '<span class="ok"><svg viewBox="0 0 20 20"><path d="M4 10L8 14L16 6"/></svg></span>';
+const LAYOUT = {
+  // what you say, the finished email, and a tag beside each thing the polish did
+  email(s) { cardAt('say', s.sayTop, 60, 60, `${mic}You say`, s.say); drawn(960, s.phoneTop, s.phone); for (const [text, top, right] of s.tags) add(`<div class="tag" style="top:${top}px;right:${right}px">${ok}${text}</div>`); },
+  ways(s) { add(`<div class="ways" style="top:${s.top}px">${s.ways.map(([name, say, get], i) => `<div class="way"><i>${i + 1}</i><div><b>${name}</b><span>“${say}”</span></div><u>${get}</u></div>`).join('')}</div>`); },
+  offline(s) { s.models.forEach(([job, name], i) => add(`<div class="model" style="top:${s.modelTop}px;left:${60 + i * 494}px"><em>${job}</em><b>${name}</b><p>${ok}Downloaded</p></div>`)); drawn(960, s.phoneTop, s.phone); },
+  // a page of apps around ours: app types with drawn icons, or `img` for a picture
+  apps(s) { add(`<div class="apps" style="top:${s.top}px">${s.apps.map(([name, colour, icon]) => `<div class="app"><b style="background:linear-gradient(160deg,${colour})">${icon.includes('.png') ? `<img src="${icon}" alt="">` : `<svg viewBox="0 0 24 24">${icon}</svg>`}</b>${name}</div>`).join('')}<div class="us"><b>${lips(270)}</b>EnviousWispr</div></div>`); },
+  phone(s) { drawn(s.width || 920, s.phoneTop, s.phone); if (s.halo) root.querySelector('.rec').style.boxShadow = '0 0 0 5px rgba(139,92,246,.35),0 0 38px 10px rgba(139,92,246,.55)'; },
+  capture(s) { capture(s.width || 920, s.phoneTop, s.src, s.y0, s.bar !== false); },
+  snippet(s) { cardAt('say', s.sayTop, 60, 60, `${mic}You say`, s.say); cardAt('get', s.getTop, 60, 60, 'You get', s.get); capture(900, s.phoneTop, s.src, s.y0, false); },
+  learn(s) { cardAt('get', s.fixTop, 120, 120, 'You correct a word', s.fix); capture(900, s.phoneTop, s.src, s.y0); add(`<div class="pill" style="left:0;right:0;justify-content:center;top:${s.pillTop}px">${learned(s.word)}</div>`); },
+};
+window.draw = async (s) => {
+  if (s.light) root.classList.add('light');
+  if (s.art) { add(`<img class="art" src="raw/${s.art}" style="object-position:${s.artPos || '50% 0'};transform:translateY(${s.artDown || 0}px)${s.artDown ? ';-webkit-mask-image:linear-gradient(transparent,#000 220px);mask-image:linear-gradient(transparent,#000 220px)' : ''}">`); root.style.background = s.artTop || ''; add(`<div class="shade" style="${s.shadeTop ? `background:linear-gradient(180deg,#1b1130 0,#1b1130 ${s.shadeTop}px,rgba(27,17,48,0) ${s.shadeTop + 190}px),linear-gradient(180deg,rgba(17,12,33,0) 44%,rgba(17,12,33,.92) 66%,#110c21 100%)` : ''}"></div>`); }
+  add(`<h1 style="top:${s.headTop || 92}px;${s.headSize ? `font-size:${s.headSize}px` : ''}">${s.head}</h1>`);
+  if (s.sub) add(`<div class="sub" style="top:${s.subTop || 392}px">${s.sub}</div>`);
+  LAYOUT[s.layout](s);
+  await Promise.all([...document.images].map((i) => i.decode()));
+  window.READY = true;
+};
+window.LOADED = true;
+</script></body></html>

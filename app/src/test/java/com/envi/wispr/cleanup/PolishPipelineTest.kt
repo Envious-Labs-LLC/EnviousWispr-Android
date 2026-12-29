@@ -48,4 +48,20 @@ class PolishPipelineTest {
         assertNull(accepted.refusal)
         assertTrue(accepted.usedModel)
     }
+
+    /** #771: when this fails, an email with a pause after the name is delivered as "Hi Priya." and "Maya.". */
+    @Test fun anAcceptedEmailIsDeliveredWithEmailMarks() {
+        val spoken = "Hi Priya. The report is ready. Thanks, Maya."
+        val laidOut = "Hi Priya.\n\nThe report is ready.\n\nThanks,\nMaya."
+        for (casual in listOf(false, true)) {
+            val result = PolishPipeline.run(spoken, CleanupOptions(casualMode = casual)) { laidOut }
+            assertEquals(PipelineOutcome.MODEL_ACCEPTED, result.outcome)
+            assertEquals("Hi Priya,\n\nThe report is ready.\n\nThanks,\nMaya", result.text)
+        }
+    }
+
+    /** #771: the rule follows a polish answer; the words of a take without one stay as cleanup left them. */
+    @Test fun aTakeWithoutPolishKeepsItsOwnMarks() {
+        assertEquals("Hi Priya. The report is ready. Thanks, Maya.", PolishPipeline.run("Hi Priya. The report is ready. Thanks, Maya.").text)
+    }
 }

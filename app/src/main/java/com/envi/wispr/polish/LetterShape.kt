@@ -12,13 +12,17 @@ import java.util.Locale
 internal object LetterShape {
     const val MIN_WORDS = 20
 
+    /** Regex alternatives, also read by `EmailMarks`. */
+    const val GREETINGS = "hi|hey|hello|dear|good morning|good afternoon|good evening|morning|afternoon|evening"
+
+    /** Regex alternatives, also read by `EmailMarks`. */
+    const val SIGN_OFFS =
+        "thanks so much|thanks again|many thanks|thanks|thank you|best regards|kind regards|warm regards|regards|" +
+            "best wishes|all the best|best|sincerely|cheers|yours truly|talk soon|love|respectfully|warmly|take care"
+
     private val word = Regex("[a-z']+")
-    private val greeting = Regex("^(?:hi|hey|hello|dear|good morning|good afternoon|good evening|morning|afternoon|evening)\\b")
-    private val signOff = Regex(
-        "\\b(?:thanks so much|thanks again|many thanks|thanks|thank you|best regards|kind regards|warm regards|regards|" +
-            "best wishes|all the best|best|sincerely|cheers|yours truly|talk soon|love|respectfully|warmly|take care)" +
-            "(?: [a-z']+){0,3}$",
-    )
+    private val greeting = Regex("^(?:$GREETINGS)\\b")
+    private val signOff = Regex("\\b(?:$SIGN_OFFS)(?: [a-z']+){0,3}$")
 
     fun isLetter(text: String): Boolean {
         val words = word.findAll(text.lowercase(Locale.ROOT).replace('\u2019', '\'')).map { it.value }.toList()

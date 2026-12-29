@@ -114,7 +114,8 @@ internal object PolishPipeline {
             BritishSpelling.convert(candidate, options.englishSpelling, language, options.spellingProtectedWords)
         } catch (_: Exception) { candidate }
         val restoredEmoji = if (restoreLocalEmoji) try { EmojiRestorer.restore(cleaned, spelled) } catch (_: Exception) { spelled } else spelled
-        val final = withCasualEnding(restoredEmoji)
+        val marked = try { EmailMarks.tidy(restoredEmoji, language, spokenFinal) } catch (_: Exception) { restoredEmoji }
+        val final = withCasualEnding(marked)
         return PolishPipelineResult(
             final,
             usedModel = true,

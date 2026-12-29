@@ -20,8 +20,8 @@ internal object EmailMarks {
     private const val JOIN = "[ \\t]+(?:(?:and|&)[ \\t]+)?"
 
     private val greeting = Regex("^(?i:${LetterShape.GREETINGS})(?:,[ \\t]*|[ \\t]+)")
-    private val greeted = Regex("(?:$ABBREVIATION|$WORD|$GROUP)(?:$JOIN(?:$ABBREVIATION|$WORD|$GROUP)){0,2}")
-    private val signature = Regex("(?:$ABBREVIATION|$WORD)(?:$JOIN(?:$ABBREVIATION|$WORD)){0,2}")
+    private val greeted = nameLine("$ABBREVIATION|$WORD|$GROUP")
+    private val signature = nameLine("$ABBREVIATION|$WORD")
     private val endsInAbbreviation = Regex("(?:^|[ \\t])$ABBREVIATION$")
 
     /** The whole line is a sign-off, lead-ins included: "Yours sincerely", "Thanks and best regards", "With love". */
@@ -29,6 +29,9 @@ internal object EmailMarks {
         "(?i:(?:yours |with (?:many |much |my )?|(?:many thanks|thanks|thank you) and )?" +
             "(?:${LetterShape.SIGN_OFFS}|see you soon|see you|speak soon|yours))[,.!]?",
     )
+
+    /** One to four parts, so a title or a second person fits: "Dr. Mary Jane Smith", "Priya Shah and Tom Lee". */
+    private fun nameLine(parts: String) = Regex("(?:$parts)(?:$JOIN(?:$parts)){0,3}")
 
     /** [spokenFinalFullStop]: the user said the last full stop, so it stays. */
     fun tidy(text: String, language: CleanupLanguage, spokenFinalFullStop: Boolean): String {

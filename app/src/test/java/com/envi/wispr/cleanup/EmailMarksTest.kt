@@ -38,6 +38,8 @@ class EmailMarksTest {
             "Hello everyone." to "Hello everyone,",
             "Hi team." to "Hi team,",
             "Dear Dr. Smith." to "Dear Dr. Smith,",
+            "Dear Dr. Mary Jane Smith." to "Dear Dr. Mary Jane Smith,",
+            "Hi Priya Shah and Tom Lee." to "Hi Priya Shah and Tom Lee,",
             "Dear \u00C9lodie." to "Dear \u00C9lodie,",
             // The full stop belongs to the name, so the comma follows it.
             "Dear John Smith Jr." to "Dear John Smith Jr.,",
@@ -58,6 +60,7 @@ class EmailMarksTest {
             "Best regards,\nElena Lopez." to "Best regards,\nElena Lopez",
             "Yours sincerely,\nDr. Peter O'Neil." to "Yours sincerely,\nDr. Peter O'Neil",
             "Thanks and best regards,\nMaya and Tom." to "Thanks and best regards,\nMaya and Tom",
+            "Talk soon.\nDr. Anna Marie Jones." to "Talk soon,\nDr. Anna Marie Jones",
             "See you soon,\nMaya." to "See you soon,\nMaya",
             "Thanks!\nMaya." to "Thanks!\nMaya",
             "Talk soon\nMaya." to "Talk soon\nMaya",

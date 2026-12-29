@@ -6,7 +6,7 @@
   "head": "Fast transcription<br>with <em>AI polishing</em>",
   "headSize": 110,
   "sayTop": 770,
-  "say": "“Hi, Priya. <s>Um,</s> sorry for the late reply… Third, let’s meet at <s>nine, actually, make that</s> nine thirty…”",
+  "say": "“Hi Priya, sorry for the late reply. <s>Um,</s> three things… Third, let’s meet at <s>nine, actually, make that</s> nine thirty…”",
   "phoneTop": 1080,
   "phone": {
    "app": "mail",
@@ -16,7 +16,7 @@
    "off": false,
    "tight": true,
    "rec": "",
-   "html": "Hi, Priya.\n\nSorry for the late reply.\n\nThree things for tomorrow.\n- The slides are done.\n- I'll bring the samples.\n- Let's meet at <mark>9:30</mark>.\n\nSee you there.\n\nThanks,\nMaya."
+   "html": "Hi Priya,\n\nSorry for the late reply.\n\nThree things for tomorrow:\n- The slides are done.\n- I'll bring the samples.\n- Let's meet at <mark>9:30.</mark>\n\nSee you there.\n\nThanks,\nMaya"
   },
   "tags": [
    [

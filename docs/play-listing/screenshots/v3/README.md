@@ -22,7 +22,8 @@ repo. Never stretch or animate single bars: a paused frame then shows a crooked 
 ## What is real and what is drawn
 
 - Every "You say" and "You get" text is a real take: Parakeet Ultra plus EG-1 Micro on the emulator, 2026-12-29. "You say"
-  shows the words as spoken, and 04 was dictated in airplane mode. Quote the app exactly; never tidy a result.
+  shows the words as spoken, 04 was dictated in airplane mode, and 01 with Casual mode on (no full stop after the
+  sign-off name). Run a greeting straight into the next words, or the app ends it with a full stop. Quote the app exactly; never tidy a result.
 - The 11 rows in 03 are the exact output of the app's own `DeterministicCleanup` for the words shown, default settings,
   no AI polish. Run a changed row through it before it ships.
 - Dictionary, Languages and Snippets are captures of the app. Android leaves the bubble, the recorder and the learned-word

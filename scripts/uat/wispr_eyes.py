@@ -2701,7 +2701,7 @@ def open_recorder(verify=True):
 
 
 def nav(page):
-    """Open a settings page from the drawer, by name."""
+    """Open a page by name, including Snippets inside Dictionary."""
     _reach(page)
     return look(only_ours=True)
 
@@ -5435,9 +5435,14 @@ def scan(toggle=False):
 
 
 def _reach(where):
-    """Open a tab or a drawer page by name, from wherever the phone or app is."""
+    """Open a tab, a Dictionary section or a drawer page by name."""
     if where in TABS:
         open_tab(where)
+    elif where == "Snippets":
+        open_tab("Dictionary")
+        if not reveal("Snippets"):
+            raise Blocked("the Snippets selector is not on screen")
+        tap("Snippets", exact=True)
     else:
         open_settings()
         tap("Open settings menu")

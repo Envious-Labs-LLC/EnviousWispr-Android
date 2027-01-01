@@ -160,6 +160,28 @@ class Eg1LocalPolishUiDeviceTest {
     }
 
     @Test
+    fun aWorkingPreviousRevisionKeepsUninstallAlongsideTheUpdate() {
+        val model = ModelManifest.eg1Micro
+        val pending = com.envi.wispr.models.modelUiState(false, "SUCCEEDED", staleInstalled = true)
+        val state = pending.withInstalledPolish(model, model.previous.single(), null)
+        assertTrue(state.health == ModelHealth.READY)
+        assertTrue(pending.withInstalledPolish(model, null, null).health != ModelHealth.READY)
+        compose.setContent {
+            EnviousWisprTheme {
+                androidx.compose.foundation.layout.Column {
+                    LocalPolishDeliveryActions(LocalPolishModel.EG1_MICRO, state, true, null) {}
+                }
+            }
+        }
+        compose.onNodeWithText("Update available").assertIsDisplayed()
+        compose.onNodeWithText("Update").assertIsDisplayed().assertIsEnabled()
+        compose.onNodeWithText("Uninstall").assertIsDisplayed().performClick()
+        compose.onNodeWithText("Uninstall EG-1 Micro?").assertIsDisplayed()
+        compose.onNodeWithText("Keep model").performClick()
+        compose.onNodeWithText("Update").assertIsDisplayed()
+    }
+
+    @Test
     fun installedEg1MicroShowsMeasuredHeadToHeadBenchmarkRows() {
         val readyState = ModelUiState("Ready", ModelHealth.READY, action = ModelUiAction.REMOVE)
         val settingsState = mutableStateOf(
@@ -194,10 +216,10 @@ class Eg1LocalPolishUiDeviceTest {
         compose.onNodeWithText(LocalPolishBenchmarkFacts.METHODOLOGY_BODY).assertDoesNotExist()
         compose.onNodeWithText("TBD").assertDoesNotExist()
 
-        val s1Header = compose.onNode(hasText("S1-mini") and hasAnySibling(hasText("EG-1 Micro")) and !isTab)
+        val s1Header = compose.onNode(hasText("S1-mini") and hasAnySibling(hasText("EG-1 Micro 1.0")) and !isTab)
             .performScrollTo()
             .assertIsDisplayed()
-        val eg1Header = compose.onNode(hasText("EG-1 Micro") and hasAnySibling(hasText("S1-mini")) and !isTab)
+        val eg1Header = compose.onNode(hasText("EG-1 Micro 1.0") and hasAnySibling(hasText("S1-mini")) and !isTab)
             .performScrollTo()
             .assertIsDisplayed()
         val s1HeaderCenterX = s1Header.fetchSemanticsNode().boundsInRoot.center.x

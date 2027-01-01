@@ -99,7 +99,7 @@ internal class S1GenieXRuntime(private val context: Context) : S1Runtime {
     override var lastGeneration: GenerationEnd? = null
         private set
 
-    override fun load(modelPath: String, computeUnits: List<String>): String {
+    override fun load(selection: S1ModelSelection, computeUnits: List<String>): String {
         failedComputeUnits = ""; initializationFailed = false
         close()
         try { initializeSdkAction() } catch (error: Throwable) {
@@ -114,7 +114,7 @@ internal class S1GenieXRuntime(private val context: Context) : S1Runtime {
                     DebugLogger.warn(TAG, "GenieX backend $unit failed: ${DebugLogger.classChain(failure)}")
                 },
             ) { computeUnit ->
-                createSession(modelPath, computeUnit)
+                createSession(selection.file.path, computeUnit)
             }
         } catch (error: S1BackendLoadException) { failedComputeUnits = error.failedCodes; throw error }
         llm = loaded.runtime; activeComputeUnit = loaded.backend; failedComputeUnits = loaded.failedCodes

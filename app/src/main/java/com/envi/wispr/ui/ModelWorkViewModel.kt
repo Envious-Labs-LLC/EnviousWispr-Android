@@ -12,6 +12,7 @@ import com.envi.wispr.models.ModelDescriptor
 import com.envi.wispr.models.ModelHealth
 import com.envi.wispr.models.ModelManifest
 import com.envi.wispr.models.ModelUiState
+import com.envi.wispr.models.ModelStorage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -210,9 +211,11 @@ internal class ModelWorkViewModel(
             return ModelWorkViewModel(
                 work = { name -> workManager.getWorkInfosForUniqueWorkFlow(name) },
                 readiness = readiness,
-                // The card shows the CURRENT revision (#108): readiness now means "can dictate", which a previous
-                // revision mid-update satisfies, so it only triggers the refresh and the card reads current on io.
-                project = { info, _, model -> workUiState(info, com.envi.wispr.models.ModelStorage.installed(appContext, model) == model, model, appContext) },
+                project = { info, _, model ->
+                    val installed = ModelStorage.installed(appContext, model)
+                    val delivery = workUiState(info, installed == model, model, appContext)
+                    delivery.withInstalledPolish(model, installed, info)
+                },
             ) as T
         }
     }
@@ -227,3 +230,9 @@ internal suspend fun collectModelRefresh(signal: Flow<Unit>, refresh: () -> Unit
         .catch { error -> if (error is CancellationException) throw error else refresh() }
         .collect { refresh() }
 }
+
+/** The health badge and model picker describe the usable installation. Actions still describe the update. */
+internal fun ModelUiState.withInstalledPolish(model: ModelDescriptor, installed: ModelDescriptor?, info: WorkInfo?): ModelUiState =
+    if (model in ModelManifest.LOCAL_POLISH && installed != null && installed in model.previous &&
+        (info == null || !ModelDeliveryWorker.isRemoving(info))
+    ) copy(health = ModelHealth.READY) else this

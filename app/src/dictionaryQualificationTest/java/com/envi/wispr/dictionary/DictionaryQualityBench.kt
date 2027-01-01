@@ -9,6 +9,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.envi.wispr.llama.S1Native
 import com.envi.wispr.models.FirebaseModelFixture
 import com.envi.wispr.models.ModelManifest
+import com.envi.wispr.models.ModelDeliveryStore
 import com.envi.wispr.models.ModelStorage
 import com.envi.wispr.mnn.MnnNative
 import java.io.File
@@ -67,6 +68,61 @@ class DictionaryQualityBench {
             }
         } finally {
             S1Native.unload()
+        }
+    }
+
+    /** Qualification only. Use the installed revision and the same split, token cap and cutoff as a take. */
+    @Test
+    fun judge2MicroPrimed() {
+        val (rows, out) = io("judge2MicroPrimed")
+        require(rows.isNotEmpty() && !out.exists()) { "Use new output for each model and row set" }
+        val model = ModelManifest.eg1Micro
+        val store = ModelDeliveryStore(ModelStorage.root(context))
+        val base = checkNotNull(store.usableDescriptor(model))
+        assertEquals("wrong installed Micro", args.getString("benchRevision"), base.pinnedRevision)
+        val checker = ModelManifest.dictionaryCheckMicro
+        check(store.isVerified(checker))
+        val cutoff = checkNotNull(DictionaryFiles.microCutoff(base))
+        val lease = checkNotNull(DictionaryModelLock.of(context).shared(2_000L))
+        try {
+            check(store.cacheIdentity(model)?.model == base && store.cacheIdentity(checker)?.model == checker)
+            val config = File(ModelStorage.directory(context, base), "config.json")
+            val cache = File(context.cacheDir, "primed-${base.pinnedRevision}-${com.envi.wispr.polish.MNN_VERSION}")
+            check(cache.isDirectory || cache.mkdirs())
+            val adapter = config.parentFile!!.toPath().relativize(DictionaryFiles.microAdapter(context).toPath())
+            check(MnnNative.loadModel(config.path, "cpu", 4, cache.path, "").isEmpty())
+            try {
+                check(MnnNative.checkerLoad(adapter.toString()).isEmpty())
+                val head = MicroCheckPrompt.HEAD.length
+                run(rows, out) { row ->
+                    check(MnnNative.checkerPrime(MicroCheckPrompt.full("x", "x", "y"), head))
+                    val prompt = MicroCheckPrompt.build(row.getString("word"), row.getString("a"), row.getString("b")) {
+                        MnnNative.checkerRestTokens(it, head).also { count -> check(count > 0) }
+                    }
+                    val result = JSONObject().put("revision", base.pinnedRevision).put("cutoff", cutoff)
+                    if (prompt == null) result.put("status", "abstained")
+                    else {
+                        val score = MnnNative.checkerScorePrimed(prompt, MicroCheckPrompt.MAX_REST_TOKENS)
+                        check(score.size == 3 && score[0] == 0.0 && score[1] in 0.0..1.0)
+                        result.put("status", "scored").put("score", score[1]).put("approved", score[1] >= cutoff)
+                    }
+                    File("/proc/self/status").forEachLine { line ->
+                        val field = line.substringBefore(':')
+                        if (field in setOf("VmHWM", "RssAnon", "RssFile")) {
+                            result.put(field, line.substringAfter(':').trim().substringBefore(' ').toLong())
+                        }
+                    }
+                    result
+                }
+            } finally {
+                MnnNative.unload()
+            }
+            val results = out.readLines().map(::JSONObject)
+            assertEquals(rows.size, results.size)
+            assertTrue(results.all { it.getString("status") in setOf("scored", "abstained") })
+            assertTrue(results.any { it.getString("status") == "scored" })
+        } finally {
+            lease.release()
         }
     }
 

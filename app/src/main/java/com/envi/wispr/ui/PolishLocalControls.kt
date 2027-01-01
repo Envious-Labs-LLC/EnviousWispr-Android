@@ -154,6 +154,10 @@ internal fun LocalPolishDeliveryActions(
     }
     val action = state.action
     val inProgress = action == ModelUiAction.PAUSE || action == ModelUiAction.RESUME
+    // The tile reports the usable version. Keep the replacement's status with its controls.
+    if (state.health == ModelHealth.READY && action != ModelUiAction.REMOVE) {
+        Text(state.label, style = MaterialTheme.typography.bodySmall)
+    }
     if (inProgress && state.total > 0) {
         LinearProgressIndicator(
             progress = { (state.bytes.toFloat() / state.total).coerceIn(0f, 1f) },
@@ -191,15 +195,18 @@ internal fun LocalPolishDeliveryActions(
                     })
                 }
             }
-            ModelUiAction.REMOVE -> OutlinedButton(
+            ModelUiAction.REMOVE, ModelUiAction.PAUSE, ModelUiAction.CANCEL, ModelUiAction.NONE -> Unit
+            ModelUiAction.RESUME -> TextButton(enabled = enabled, onClick = {
+                request("Could not resume the download.") { ModelDeliveryWorker.resume(context, descriptor, activateForPolish = true) }
+            }) { Text("Resume") }
+        }
+        // During a compatible update the download controls belong to the target, Uninstall to the working model.
+        if (state.health == ModelHealth.READY) {
+            OutlinedButton(
                 enabled = enabled,
                 onClick = { confirm = true },
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
             ) { Text("Uninstall") }
-            ModelUiAction.RESUME -> TextButton(enabled = enabled, onClick = {
-                request("Could not resume the download.") { ModelDeliveryWorker.resume(context, descriptor, activateForPolish = true) }
-            }) { Text("Resume") }
-            ModelUiAction.PAUSE, ModelUiAction.CANCEL, ModelUiAction.NONE -> Unit
         }
         if (inProgress || action == ModelUiAction.CANCEL) {
             TextButton(enabled = enabled, onClick = {
@@ -219,7 +226,7 @@ internal fun LocalPolishDeliveryActions(
             runCatching { ModelFootprint.bytesUnder(ModelStorage.directory(context, descriptor)) + EngineCache.bytes(context, descriptor) }.getOrNull()
         }
     }
-    if (confirm && action == ModelUiAction.REMOVE) {
+    if (confirm && state.health == ModelHealth.READY) {
         AlertDialog(
             onDismissRequest = { confirm = false },
             title = { Text("Uninstall ${model.displayName}?") },
@@ -273,7 +280,7 @@ internal object LocalPolishBenchmarkFacts {
     const val METHODOLOGY_TITLE = "How we tested"
     const val METHODOLOGY_BUTTON_DESCRIPTION = "How we tested"
     const val METHODOLOGY_BODY =
-        "Quality scores come from 4,352 benchmark dictations run on a Mac (1,462 English, 2,890 across 10 other languages).\n\nShort polish time is the per-phone median for 40 short dictations on Galaxy S24, Galaxy A26 5G, and Pixel 8. Longer dictations take longer."
+        "We compared EG-1 Micro 1.0 with S1-mini. Quality scores come from 4,352 benchmark dictations run on a Mac (1,462 English, 2,890 across 10 other languages).\n\nShort polish time is the per-phone median for 40 short dictations on Galaxy S24, Galaxy A26 5G, and Pixel 8. Longer dictations take longer."
 
     val rows: List<LocalPolishBenchmarkRow> = listOf(
         LocalPolishBenchmarkRow(measure = "English", s1Mini = "87%", eg1Micro = "91%", winner = LocalPolishWinner.EG1_MICRO),
@@ -393,7 +400,7 @@ internal fun Eg1Strengths() {
                     textAlign = TextAlign.Center,
                 )
                 Text(
-                    text = "EG-1 Micro",
+                    text = "EG-1 Micro 1.0",
                     modifier = Modifier.weight(1f),
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

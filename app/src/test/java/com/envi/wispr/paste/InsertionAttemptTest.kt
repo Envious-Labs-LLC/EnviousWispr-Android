@@ -1834,7 +1834,8 @@ class InsertionAttemptTest {
 
     @Test fun staleNodeEndingWithTheSameWordsCannotSupplyTheOldCaret() {
         val old = "Earlier. See you "
-        val base = FakeEditor(field = old, selection = EditorSelection(old.length, old.length),
+        // Gmail can report a fixed 0/0 even when the input connection shows the entire draft to the caret.
+        val base = FakeEditor(field = old, selection = EditorSelection(0, 0),
             commitEligible = true, nodeAfterWrite = old)
         val editor = object : EditorWrites by base {
             override fun readSurrounding(beforeChars: Int, afterChars: Int) =

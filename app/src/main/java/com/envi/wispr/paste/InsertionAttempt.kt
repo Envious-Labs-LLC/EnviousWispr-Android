@@ -585,8 +585,9 @@ internal class InsertionAttempt(
         }
         if (before == null || window.selected.isNotEmpty() || window.after.isNotEmpty()) return null
         val selection = record.selection
-        if (selection != null && selection.start != before.length) return null
         if (!AccessibilityInsertionRules.isCompleteDocumentEndCommitWindow(before, selection, record.beforeWindow)) return null
+        // Gmail can report 0/0 throughout a nonempty draft. The full connection read above proves its end.
+        if (selection != null && selection.start != 0 && selection.start != before.length) return null
         if (window.before.length != before.length + record.insertedText.length ||
             !AccessibilityInsertionRules.sameText(window.before, before + record.insertedText)) return null
         return window.copy(offset = 0)

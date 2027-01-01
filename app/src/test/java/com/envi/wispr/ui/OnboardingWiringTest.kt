@@ -20,9 +20,11 @@ class OnboardingWiringTest {
         // One screen back: practice to the demo, the demo to the permissions.
         assertTrue(back.contains("OnboardingStage.PRACTICE -> OnboardingStage.DEMO.ordinal"))
         assertTrue(back.contains("OnboardingStage.DEMO -> OnboardingStage.PERMISSIONS.ordinal"))
-        // "Set up later" remains the one dismissal.
+        // Only explicit "Set up later" actions dismiss, including a shared transfer that setup cannot control.
+        assertTrue(screen.contains("if (transfer?.sharedPause == true)"))
+        assertTrue(screen.contains("TextButton(onClick = onDismiss,"))
         assertTrue(screen.contains("TextButton(onClick = { leavePermissions(SetupExit.LATER); onDismiss() }"))
-        assertEquals("one dismissal", 1, Regex("""\bonDismiss\b""").findAll(screen.substringAfter(") {\n    val model")).count())
+        assertEquals("permission or shared pause dismissal", 2, Regex("""\bonDismiss\b""").findAll(screen.substringAfter(") {\n    val model")).count())
     }
 
     /** Every way off the permissions screen is reported (#642); turning the phone is not one. */
@@ -42,11 +44,11 @@ class OnboardingWiringTest {
         assertTrue(screenCode.contains("val permissionsReady = readiness.setupPermissionsReady(autoPaste)"))
         assertTrue(screenCode.contains("val warming = shouldWarmOnboardingEngines(stage, permissionsReady, DeviceTier.current)"))
         // Started and stopped with the app, not only with the screen: Home or the lock releases both.
-        assertTrue(screenCode.contains("LifecycleStartEffect(warming)"))
+        assertTrue(screenCode.contains("LifecycleStartEffect(warming, selected)"))
         assertTrue(screenCode.contains("if (warming) model.warmEngines()"))
         assertTrue(screenCode.contains("onStopOrDispose { if (warming) model.coolEngines() }"))
         // Both engines, by binding, in their own processes; the polish load follows the user's policy.
-        assertTrue(warmUpCode.contains("EngineBindings.bind(context, EngineBindings.Engine.SPEECH, speech, Context.BIND_AUTO_CREATE)"))
+        assertTrue(warmUpCode.contains("EngineBindings.bind(context, EngineBindings.Engine.SPEECH, speech, Context.BIND_AUTO_CREATE, speechEngine = engine)"))
         assertTrue(warmUpCode.contains("EngineBindings.bind(context, EngineBindings.Engine.POLISH, polish, Context.BIND_AUTO_CREATE)"))
         assertTrue(warmUpCode.contains("warmUpWithPolicy(policy)"))
         val stopBody = warmUpCode.substringAfter("fun stop()")

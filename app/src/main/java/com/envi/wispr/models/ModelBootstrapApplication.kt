@@ -125,10 +125,11 @@ class ModelBootstrapApplication : Application() {
             practice = com.envi.wispr.ui.PracticeTakeTracker(Telemetry::capture, deliveryScope),
             settlement = com.envi.wispr.ui.OnboardingSettlement(
                 preferences = com.envi.wispr.settings.AppPreferences(this),
-                // The guided flow's own two models, as readiness reads them (a revision mid-update still counts).
-                setupModelsReady = {
-                    ModelManifest.ONBOARDING.all { ModelStorage.usable(this, it) != null }
+                selectedModels = { speech ->
+                    val saved = com.envi.wispr.providers.ProviderConfigurationRepository(this).setupPolish()
+                    com.envi.wispr.ui.SetupModels.active(speech, saved.mode, saved.model)
                 },
+                setupModelsReady = { selected -> selected.files.all { ModelStorage.usable(this, it) != null } },
                 scope = deliveryScope,
             ),
             onDelivery = com.envi.wispr.about.ReviewRunLedger.RUN::delivered,

@@ -1,6 +1,15 @@
 package com.envi.wispr.providers
 
 import android.content.Context
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import com.envi.wispr.asr.SpeechEngine
+import com.envi.wispr.settings.AppPreferences
+import com.envi.wispr.ui.OnboardingStage
+import com.envi.wispr.ui.SetupModels
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.envi.wispr.polish.LocalPolishModel
@@ -31,6 +40,59 @@ class ProviderConfigurationRepositoryTest {
         secrets = MemorySecrets()
         checker = RecordingChecker()
         repository = ProviderConfigurationRepository(context, secrets, checker)
+    }
+
+    @Test fun interruptedSetupRestoresThePreviousModeAndNeedsExplicitConfirmation() = runBlocking {
+        val file = java.io.File(context.cacheDir, "${java.util.UUID.randomUUID()}.preferences_pb")
+        val job = kotlinx.coroutines.SupervisorJob()
+        val store = PreferenceDataStoreFactory.create(scope = kotlinx.coroutines.CoroutineScope(job + kotlinx.coroutines.Dispatchers.IO)) { file }
+        try {
+            val prefs = AppPreferences(store)
+            val newPair = SetupModels(SpeechEngine.COHERE_SMALL, LocalPolishModel.EG1_MICRO)
+            val original = repository.setupPolish()
+            val automatic = original.choosing(null).copy(owner = "first-setup")
+            assertTrue(repository.changeSetupPolish(original, automatic))
+            val attempt = AppPreferences.SetupAttempt("Japanese", newPair, repository.setupPolish())
+            // Persist exactly the state left by process death after the provider commit.
+            store.edit { it[stringPreferencesKey("setup_attempt")] = attempt.encode() }
+            assertTrue(repository.changeSetupPolish(attempt.before, attempt.after))
+            assertEquals(AppPreferences.SetupAttempt.draft(attempt.draft), prefs.recoverSetup(repository))
+            assertEquals(attempt.before, repository.setupPolish())
+            assertFalse(repository.setupPolish().explicitlyOff)
+            assertEquals(OnboardingStage.WELCOME.ordinal, prefs.state.first().onboardingStep)
+            assertFalse(prefs.completeOnboarding())
+            prefs.confirmSetup(attempt.language, newPair, false, repository)
+            val saved = prefs.authoritativeState.first()
+            assertEquals(newPair.speech, saved.speechEngine)
+            assertEquals(OnboardingStage.DOWNLOADS.ordinal, saved.onboardingStep)
+            assertEquals(attempt.after.model, repository.setupPolish().model)
+            assertEquals(attempt.after.mode, repository.setupPolish().mode)
+            assertNull(prefs.recoverSetup(repository))
+        } finally {
+            job.cancel()
+            job.join()
+            file.delete()
+        }
+        Unit
+    }
+
+    @Test fun setupCommitsOnePolishChoiceAndRecoveryLeavesLaterSettingsAlone() {
+        val mini = LocalPolishModel.S1_MINI
+        val micro = LocalPolishModel.EG1_MICRO
+        repository.requestLocalPolishDownload(mini)
+        val previous = repository.setupPolish()
+        val chosen = previous.choosing(micro).copy(owner = "setup")
+        assertTrue(repository.changeSetupPolish(previous, chosen))
+        assertFalse(repository.changeSetupPolish(chosen.copy(owner = "another-save"), previous))
+        assertFalse(repository.completeLocalPolishDownload(mini))
+        assertEquals(micro, repository.loadLocalPolishModel())
+        assertTrue(repository.changeSetupPolish(chosen, previous))
+        assertTrue(repository.completeLocalPolishDownload(mini))
+        val current = repository.setupPolish()
+        assertTrue(repository.changeSetupPolish(current, current.choosing(null)))
+        assertEquals(PolishPolicy.Off, repository.loadPolicy().freshPolicy)
+        assertFalse(repository.changeSetupPolish(chosen, previous))
+        assertEquals(PolishMode.OFF, repository.loadMode())
     }
 
     @Test fun verifiedDownloadHonorsTheLatestPolishChoiceEvenAfterSettingsReopens() {

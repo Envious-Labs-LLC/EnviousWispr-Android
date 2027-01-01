@@ -75,10 +75,33 @@ class SetupProvenByDictationTest {
 
     private fun newSettlement(prefs: AppPreferences, setupModelsReady: () -> Boolean = { true }) = OnboardingSettlement(
         preferences = prefs,
-        setupModelsReady = setupModelsReady,
+        setupModelsReady = { setupModelsReady() },
         scope = settlementScope,
         onError = { rig.uncaught += it },
     )
+
+    @Test fun changingSpeechWhileFilesAreCheckedDoesNotSettleTheOldChoice() = runBlocking {
+        val prefs = newPrefs("change")
+        val cohere = com.envi.wispr.asr.SpeechEngine.COHERE_SMALL
+        prefs.setSpeechEngine(cohere)
+        val checking = CompletableDeferred<SetupModels>()
+        val resume = CompletableDeferred<Unit>()
+        val settlement = OnboardingSettlement(prefs, setupModelsReady = {
+            checking.complete(it)
+            runBlocking { resume.await() }
+            true
+        }, scope = settlementScope)
+        settlement.registerCandidate("landed")
+        val job = settlement.onTerminal("landed", InsertionResults.COMMITTED)
+        try {
+            assertEquals(cohere, withTimeout(5000) { checking.await() }.speech)
+            prefs.setSpeechEngine(com.envi.wispr.asr.SpeechEngine.PARAKEET)
+        } finally {
+            resume.complete(Unit)
+        }
+        job?.join()
+        assertFalse(prefs.authoritativeState.first().onboardingComplete)
+    }
 
     private fun runCompletedTake(): String {
         val coordinator = rig.coordinator()

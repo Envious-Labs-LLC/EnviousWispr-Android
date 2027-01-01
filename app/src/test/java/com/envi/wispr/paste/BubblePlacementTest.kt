@@ -207,4 +207,13 @@ class BubblePlacementTest {
         assertEquals(Box(422, 1282, 478, 1338), BubblePlacement.bubbleBox(BubblePosition.DEFAULT, bounds, size, margin))
         assertNull(BubblePlacement.bubbleBox(BubblePosition.DEFAULT, BubbleBounds(Box(0, 0, 40, 160), null), size, margin))
     }
+
+    @Test fun theSplitBubbleClearsSendBesideTheEditorWithoutMovingThePhoneDock() {
+        val field = Box(30, 1780, 402, 1890)
+        val split = BubbleWindows(mapOf(1 to Box(0, 0, 490, 2000)))
+        val bounds = split.bounds(usable, 2000, 1, field)!!
+        assertEquals(Box(422, 1712, 478, 1768), BubblePlacement.bubbleBox(BubblePosition.DEFAULT, bounds, size, margin))
+        val phone = split.bounds(bounds.usable, 2000, 1, field)!!
+        assertEquals(Box(422, 1832, 478, 1888), BubblePlacement.bubbleBox(BubblePosition.DEFAULT, phone, size, margin))
+    }
 }

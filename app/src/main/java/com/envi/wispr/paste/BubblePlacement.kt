@@ -73,7 +73,10 @@ internal data class BubbleWindows(
             ime.left == area.left && ime.right == area.right
         val split = area != screen
         val avoid = dividers.mapNotNull { it.intersect(area) } + listOfNotNull(ime?.takeUnless { docked })
-        return BubbleBounds(area, if (docked) ime?.top else null, avoid, editor?.takeIf { split }, split)
+        // In split screen the field often ends just before the Send button. Reserve the
+        // entire composer row when possible, even if the bubble misses the text by a pixel.
+        val row = editor?.takeIf { split }?.intersect(area)?.copy(left = area.left, right = area.right)
+        return BubbleBounds(area, if (docked) ime?.top else null, avoid, row, split)
     }
 }
 

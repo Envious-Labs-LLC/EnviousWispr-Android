@@ -18,6 +18,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 
+internal val FormContentWidth = 560.dp
+
 /** Decide from space left after the rail and insets. Keep the primary slot at the same composition site. */
 @Composable
 internal fun AdaptivePanes(
@@ -124,7 +126,10 @@ internal fun LibraryEditor(
             properties = PopupProperties(focusable = true, dismissOnClickOutside = false),
         ) {
             Surface(pane, shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerLowest) {
-                Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(
+                    Modifier.wrapContentWidth().padding(20.dp).widthIn(max = FormContentWidth).fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
                     androidx.compose.material3.ProvideTextStyle(MaterialTheme.typography.headlineSmall, title)
                     Box(Modifier.weight(1f, fill = false)) { text() }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End)) {

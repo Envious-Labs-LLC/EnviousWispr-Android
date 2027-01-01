@@ -98,9 +98,9 @@ internal fun EnviousWisprApp(
     val destination = AppRoutes.destination(destinationName)
     var settingsPageName by rememberSaveable { mutableStateOf<String?>(null) }
     var microphoneRefusalCauseName by rememberSaveable { mutableStateOf<String?>(null) }
-    // This QA-only branch is for internal build 424. Do not expose the replay on later builds.
+    // This QA-only branch is for internal build 425. Do not expose the replay on later builds.
     val replayAvailable = preferences.onboardingComplete &&
-        (com.envi.wispr.BuildConfig.DEBUG || com.envi.wispr.BuildConfig.VERSION_CODE == 424)
+        (com.envi.wispr.BuildConfig.DEBUG || com.envi.wispr.BuildConfig.VERSION_CODE == 425)
     val replay = if (replayAvailable) viewModel<OnboardingReplaySession>() else null
     if (replay?.step != null) {
         OnboardingReplay(

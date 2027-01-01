@@ -31,6 +31,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasText
@@ -289,6 +290,39 @@ class OnboardingLayoutDeviceTest {
 
     // Rig: a docked software keyboard. On an AVD use show_ime_with_hard_keyboard=1 and
     // stylus_handwriting_enabled=0; the floating handwriting toolbar has no bottom IME inset.
+    @Test fun earnedFinishButtonFitsAboveTheKeyboardWithoutManualScrolling() {
+        val controller = AtomicReference<SoftwareKeyboardController?>()
+        val app = compose.activity.application
+        compose.setContent {
+            androidx.lifecycle.viewmodel.compose.viewModel<OnboardingViewModel> {
+                OnboardingViewModel(app, androidx.lifecycle.SavedStateHandle(mapOf(
+                    "practice_complete" to true, "practice_draft" to "This is sentence one ",
+                )))
+            }
+            val keyboard = LocalSoftwareKeyboardController.current
+            SideEffect { controller.set(keyboard) }
+            MaterialTheme {
+                OnboardingScreen(step = OnboardingStage.PRACTICE.ordinal,
+                    readiness = modelsReady.copy(microphoneGranted = true), autoPaste = AutoPasteAvailability.LIVE,
+                    onStepChange = {}, onAdvance = { _, _ -> }, onDismiss = {}, onRequestMicrophone = {},
+                    onRequestNotifications = {}, onOpenAccessibility = {}, onComplete = {})
+            }
+        }
+        compose.runOnIdle { controller.get()!!.show() }
+        val page = hasScrollAction() and hasAnyDescendant(hasText("Finish setup"))
+        compose.waitUntil(10_000) {
+            val keyboard = ViewCompat.getRootWindowInsets(compose.activity.window.decorView)
+                ?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0
+            keyboard > 0 && compose.onAllNodes(page).fetchSemanticsNodes().size == 1
+        }
+        val finish = compose.onNodeWithText("Finish setup").assertIsEnabled().assertIsDisplayed()
+        val button = finish.getUnclippedBoundsInRoot()
+        val viewport = compose.onNode(page).getUnclippedBoundsInRoot()
+        assertTrue("Finish is fully visible: $button within $viewport",
+            button.top >= viewport.top && button.bottom <= viewport.bottom)
+        compose.onNodeWithTag(OnboardingViewModel.PRACTICE_FIELD_ID).assertTextEquals("This is sentence one ")
+    }
+
     @Test fun realKeyboardInsetsSwitchThePageToShortLayoutAndKeepTheDraft() {
         fun imeBottom(): Int = ViewCompat.getRootWindowInsets(compose.activity.window.decorView)
             ?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: -1

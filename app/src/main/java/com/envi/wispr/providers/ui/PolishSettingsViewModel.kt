@@ -211,7 +211,7 @@ internal class PolishSettingsViewModel(
                                 }
                             }
                         }
-                        providerSettings.value = providerSettings.value.copy(localPolishModel = activeModel, s1Qualification = qualification, latestProcessingResult = observation, processingChecks = checks,
+                        providerSettings.value = providerSettings.value.copy(mode = details.mode, localPolishModel = activeModel, s1Qualification = qualification, latestProcessingResult = observation, processingChecks = checks,
                             s1Processing = details.preference.getOrElse { providerSettings.value.s1Processing },
                             processingReadError = if (details.preference.isFailure || details.qualification.isFailure || details.observation.isFailure) "Processing details could not be read. Previous details retained." else null)
                     }.onFailure { providerSettings.value = providerSettings.value.copy(processingReadError = "Processing details could not be read. Previous details retained.") }

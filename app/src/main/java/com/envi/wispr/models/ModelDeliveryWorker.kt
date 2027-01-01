@@ -552,11 +552,12 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
         internal const val KIND_TAG_PREFIX = "model-kind:"
         internal const val KIND_DOWNLOAD = "download"
         internal const val KIND_SETUP = "setup"
+        private const val KIND_GUIDED = "guided"
         internal const val KIND_UPDATE = "update"
         internal const val KIND_REPAIR = "repair"
         // Tagged so network reapply never rebuilds a queued Remove as a download (#574 Play route H1).
         internal const val KIND_REMOVE = "remove"
-        internal val KINDS = setOf(KIND_DOWNLOAD, KIND_SETUP, KIND_UPDATE, KIND_REPAIR)
+        internal val KINDS = setOf(KIND_DOWNLOAD, KIND_SETUP, KIND_GUIDED, KIND_UPDATE, KIND_REPAIR)
         internal const val KEY_ADOPT_ONLY = "adopt_only"
         internal const val KEY_STATE = "state"
         internal const val KEY_BYTES = "bytes"
@@ -598,6 +599,41 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
         internal suspend fun enqueueSetup(context: Context, model: ModelDescriptor, restart: Boolean = false) {
             if (restart) ModelDeliveryControlStore(ModelStorage.root(context)).clear(model)
             submit(context, model, KIND_SETUP, if (restart) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP)
+        }
+
+        /** Older SETUP work is shared with speech upgrades and dictionary prerequisites. */
+        internal fun guided(info: androidx.work.WorkInfo) = KIND_TAG_PREFIX + KIND_GUIDED in info.tags
+
+        internal suspend fun enqueueGuided(context: Context, model: ModelDescriptor) {
+            val anyNetwork = ModelDownloadPolicy.anyNetwork(context, model)
+            withContext(Dispatchers.IO) {
+                synchronized(dictionarySubmissions) {
+                    val manager = WorkManager.getInstance(context)
+                    val name = downloadWorkName(model)
+                    val work = manager.getWorkInfosForUniqueWork(name).get()
+                    if (work.any { !it.state.isFinished }) return@synchronized
+                    val controls = ModelDeliveryControlStore(ModelStorage.root(context))
+                    if (controls.read(model) == ModelDeliveryControlState.PAUSED && work.isNotEmpty()) return@synchronized
+                    controls.clear(model)
+                    ModelDeliveryNotification.clearStatus(context, model)
+                    manager.enqueueUniqueWork(name, ExistingWorkPolicy.KEEP, request(model, KIND_GUIDED, anyNetwork)).result.get()
+                }
+            }
+        }
+
+        /** A different choice retires only guided work. Keep staged files for a later resume. */
+        internal suspend fun retireGuided(context: Context, model: ModelDescriptor) = withContext(Dispatchers.IO) {
+            synchronized(dictionarySubmissions) {
+                val manager = WorkManager.getInstance(context)
+                val work = manager.getWorkInfosForUniqueWork(downloadWorkName(model)).get()
+                val current = work.firstOrNull { !it.state.isFinished } ?: work.lastOrNull()
+                if (current == null || !guided(current)) return@synchronized
+                if (!current.state.isFinished) manager.cancelWorkById(current.id).result.get()
+                else if (isPausedTransfer(context, model, current.id)) {
+                    ModelDeliveryControlStore(ModelStorage.root(context)).write(model, ModelDeliveryControlState.CANCELLED)
+                }
+                ModelDeliveryNotification.clearStatus(context, model)
+            }
         }
 
         internal suspend fun enqueueUpdate(context: Context, model: ModelDescriptor, activateForPolish: Boolean = false) {
@@ -797,7 +833,7 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
                 val manager = WorkManager.getInstance(context)
                 // A stale notification never cancels a queued Remove or a newer transfer (Play route H3); the paused card's
                 // Cancel acts on its own paused transfer (review r8 #3).
-                if (model in ModelManifest.DICTIONARY &&
+                if ((workId != null || model in ModelManifest.DICTIONARY) &&
                     !ownsActiveTransfer(manager, model, workId) && !isPausedTransfer(context, model, workId)
                 ) return@withContext
                 val activeId = if (model in ModelManifest.DICTIONARY) {
@@ -820,15 +856,19 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
             }
         }
 
-        internal suspend fun pause(context: Context, model: ModelDescriptor, workId: java.util.UUID? = null) = withContext(Dispatchers.IO) {
+        internal suspend fun pause(context: Context, model: ModelDescriptor, workId: java.util.UUID? = null, guidedOnly: Boolean = false) = withContext(Dispatchers.IO) {
             synchronized(dictionarySubmissions) {
                 val manager = WorkManager.getInstance(context)
-                if (model in ModelManifest.DICTIONARY && !ownsActiveTransfer(manager, model, workId)) return@withContext
+                if ((workId != null || model in ModelManifest.DICTIONARY) && !ownsActiveTransfer(manager, model, workId)) return@withContext
+                if (guidedOnly && (workId == null || manager.getWorkInfoById(workId).get()?.let(::guided) != true)) return@withContext
                 val activeWorkId = workId ?: activeTransferId(manager, model)
                 val root = ModelStorage.root(context)
                 ModelDeliveryControlStore(root).write(model, ModelDeliveryControlState.PAUSED)
-                manager.cancelUniqueWork(downloadWorkName(model)).result.get()
-                manager.cancelUniqueWork(adoptionWorkName(model)).result.get()
+                if (workId != null) manager.cancelWorkById(workId).result.get()
+                else {
+                    manager.cancelUniqueWork(downloadWorkName(model)).result.get()
+                    manager.cancelUniqueWork(adoptionWorkName(model)).result.get()
+                }
                 // Post the paused card on statusId after WorkManager accepts cancellation so waiting or IO-blocked
                 // transfers keep Resume + Cancel immediately and isPausedTransfer is already true (r7 #4, r9 #3, F-06).
                 if (activeWorkId != null || model in ModelManifest.DICTIONARY) {
@@ -839,14 +879,29 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
             }
         }
 
-        internal suspend fun resume(context: Context, model: ModelDescriptor, activateForPolish: Boolean = false, workId: java.util.UUID? = null) {
+        internal suspend fun resume(context: Context, model: ModelDescriptor, activateForPolish: Boolean = false, workId: java.util.UUID? = null, guidedOnly: Boolean = false) {
             // A notification Resume never restarts a self-learning transfer after Off, nor one that is not its own paused
             // transfer, nor a checker for a route the user has not confirmed (review r2 #6, r4 #3).
             if (model in ModelManifest.DICTIONARY) {
                 com.envi.wispr.dictionary.DictionaryConsent.resumeTransfer(context, model, workId)
                 return
             }
-            enqueue(context, model, activateForPolish)
+            if (workId == null) return enqueue(context, model, activateForPolish)
+            // Only guided work needs its origin on a new request. Repeating repair would discard staged files.
+            val anyNetwork = ModelDownloadPolicy.anyNetwork(context, model)
+            withContext(Dispatchers.IO) {
+                synchronized(dictionarySubmissions) {
+                    val manager = WorkManager.getInstance(context)
+                    val name = downloadWorkName(model)
+                    val infos = manager.getWorkInfosForUniqueWork(name).get()
+                    if (infos.any { !it.state.isFinished } || !isPausedTransfer(context, model, workId)) return@synchronized
+                    if (guidedOnly && !guided(infos.last())) return@synchronized
+                    val kind = if (guided(infos.last())) KIND_GUIDED else KIND_DOWNLOAD
+                    ModelDeliveryControlStore(ModelStorage.root(context)).clear(model)
+                    ModelDeliveryNotification.clearStatus(context, model)
+                    manager.enqueueUniqueWork(name, ExistingWorkPolicy.KEEP, request(model, kind, anyNetwork)).result.get()
+                }
+            }
         }
 
         internal fun hasStaleInstallation(context: Context, model: ModelDescriptor): Boolean =

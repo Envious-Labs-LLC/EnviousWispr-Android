@@ -154,6 +154,10 @@ internal fun LocalPolishDeliveryActions(
     }
     val action = state.action
     val inProgress = action == ModelUiAction.PAUSE || action == ModelUiAction.RESUME
+    // The tile reports the usable version. Keep the replacement's status with its controls.
+    if (state.health == ModelHealth.READY && action != ModelUiAction.REMOVE) {
+        Text(state.label, style = MaterialTheme.typography.bodySmall)
+    }
     if (inProgress && state.total > 0) {
         LinearProgressIndicator(
             progress = { (state.bytes.toFloat() / state.total).coerceIn(0f, 1f) },

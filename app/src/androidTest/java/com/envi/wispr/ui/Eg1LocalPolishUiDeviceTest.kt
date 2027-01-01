@@ -168,9 +168,12 @@ class Eg1LocalPolishUiDeviceTest {
         assertTrue(pending.withInstalledPolish(model, null, null).health != ModelHealth.READY)
         compose.setContent {
             EnviousWisprTheme {
-                LocalPolishDeliveryActions(LocalPolishModel.EG1_MICRO, state, true, null) {}
+                androidx.compose.foundation.layout.Column {
+                    LocalPolishDeliveryActions(LocalPolishModel.EG1_MICRO, state, true, null) {}
+                }
             }
         }
+        compose.onNodeWithText("Update available").assertIsDisplayed()
         compose.onNodeWithText("Update").assertIsDisplayed().assertIsEnabled()
         compose.onNodeWithText("Uninstall").assertIsDisplayed().performClick()
         compose.onNodeWithText("Uninstall EG-1 Micro?").assertIsDisplayed()

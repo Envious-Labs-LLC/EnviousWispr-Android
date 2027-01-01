@@ -501,7 +501,6 @@ internal fun PermissionsPage(
     modelWorkRefreshTick: Int = 0,
     onboardingComplete: Boolean,
     onContinueSetup: () -> Unit,
-    onReplay: (() -> Unit)? = null,
     onOpenTab: (AppDestination) -> Unit,
     onOpenStorage: () -> Unit = {},
     onRequestMicrophone: () -> Unit,
@@ -689,14 +688,6 @@ internal fun PermissionsPage(
                     subtitle = "Resume from your saved step",
                     ready = null,
                     onClick = onContinueSetup,
-                )
-            } else if (onReplay != null) {
-                HorizontalDivider()
-                SettingsActionRow(
-                    title = "Replay onboarding",
-                    subtitle = "Preview recommendations and practice with your current models.",
-                    ready = null,
-                    onClick = onReplay,
                 )
             }
         }

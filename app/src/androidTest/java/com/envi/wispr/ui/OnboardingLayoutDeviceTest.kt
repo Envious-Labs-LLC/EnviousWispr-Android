@@ -22,7 +22,6 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.activity.ComponentActivity
 import androidx.activity.enableEdgeToEdge
-import kotlinx.coroutines.flow.first
 import org.junit.Before
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -60,50 +59,6 @@ class OnboardingLayoutDeviceTest {
         onboardingPolishModelReady = true,
         modelsChecked = true,
     )
-
-    @Test fun replayStartsFreshAndReturnsToPermissionsWithoutSavingTheRecommendation() {
-        val restoration = androidx.compose.ui.test.junit4.StateRestorationTester(compose)
-        val ready = modelsReady.copy(microphoneGranted = true, notificationsGranted = true)
-        val access = AutoPasteAvailability.LIVE
-        val prefs = com.envi.wispr.settings.AppPreferences(compose.activity)
-        val provider = com.envi.wispr.providers.ProviderConfigurationRepository(compose.activity)
-        fun snapshot() = kotlinx.coroutines.runBlocking { prefs.authoritativeState.first() to provider.setupPolish() }
-        val before = snapshot()
-        restoration.setContent {
-            val replay = androidx.lifecycle.viewmodel.compose.viewModel<OnboardingReplaySession>()
-            com.envi.wispr.ui.theme.EnviousWisprTheme {
-                if (replay.step != null) {
-                    // Pause the demo so the test clock cannot advance to Practice before the Skip tap.
-                    CompositionLocalProvider(LocalReducedMotionOverride provides true) {
-                        OnboardingReplay(replay, SetupModels(), ready, access, com.envi.wispr.paste.BubbleLook.DEFAULT,
-                            PermissionActions({}, {}, {}, {}))
-                    }
-                } else {
-                    PermissionsPage(readiness = ready, autoPaste = access, onboardingComplete = true,
-                        onContinueSetup = { error("Replay must never resume initial setup") },
-                        onReplay = replay::open, onOpenTab = {},
-                        onRequestMicrophone = {}, onRequestNotifications = {}, onOpenAccessibility = {}, onOpenAppInfo = {})
-                }
-            }
-        }
-        val start = compose.onNodeWithText("Replay onboarding")
-        start.performScrollTo().performClick()
-        compose.onNodeWithText("Get Started!").performClick()
-        val selector = hasText("Main language") or hasText("Choose language")
-        compose.waitUntil(15_000) { compose.onAllNodes(selector).fetchSemanticsNodes().isNotEmpty() }
-        compose.onNode(selector).performScrollTo().performClick()
-        compose.onNodeWithText("Japanese").performScrollTo().performClick()
-        compose.onNodeWithText("Cohere Small ·", substring = true).performScrollTo().assertIsDisplayed()
-        restoration.emulateSavedInstanceStateRestore()
-        compose.onNodeWithText("Japanese ▾").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("Continue with current models").performClick()
-        compose.onNodeWithText("See how it works").performClick()
-        compose.onNodeWithText("Skip to practice").performClick()
-        compose.onNodeWithText("Skip practice").assertIsDisplayed().performClick()
-        assertEquals(before, snapshot())
-        start.performScrollTo().assertIsDisplayed().performClick()
-        compose.onNodeWithText("Get Started!").assertIsDisplayed()
-    }
 
     @Test fun getStartedLetsMeChangeLanguageBeforeDownloading() {
         compose.setContent {

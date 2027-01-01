@@ -91,7 +91,6 @@ import java.util.concurrent.atomic.AtomicReference
 internal class OnboardingViewModel(application: Application, private val saved: SavedStateHandle) : AndroidViewModel(application) {
     private val context = application.applicationContext
     private val preferences = AppPreferences(context)
-    private var replay = false
     private val provider by lazy { ProviderConfigurationRepository(context) }
     private val candidates = SpeechEngine.entries.map { it.descriptor } + ModelManifest.LOCAL_POLISH
     private val refreshes = candidates.associate { it.id to MutableStateFlow(0) }
@@ -140,13 +139,13 @@ internal class OnboardingViewModel(application: Application, private val saved: 
     /** Application-owned tracker for identified practice takes so leaving mid-take never drops telemetry (#560). */
     private val practiceTracker by lazy { ModelBootstrapApplication.takeDelivery(context).practice }
     /** The visible practice take for UI rendering; durable reporting lives in [practiceTracker] (#176, #560). */
-    private val practiceLazy = lazy { PracticeTakeFollower(practiceTracker, report = !replay) }
+    private val practiceLazy = lazy { PracticeTakeFollower(practiceTracker) }
     private val practice by practiceLazy
     private var rows: List<TranscriptEntity> = emptyList()
     private var trackerState: PracticeTrackerState = PracticeTrackerState()
     private var watching: Job? = null
     /** Outlives a rotation, so the last permission asked for is not forgotten (#642). */
-    val permissionReport = SetupPermissionReport { if (!replay) Telemetry.capture(it) }
+    val permissionReport = SetupPermissionReport(Telemetry::capture)
     private val engines = EngineWarmUp(context, viewModelScope)
     /** Clearable launcher-icon holder read at draw time without retaining [ImageBitmap]s in Compose snapshot state. */
     internal val iconWall = ClearableIconWall()
@@ -237,12 +236,6 @@ internal class OnboardingViewModel(application: Application, private val saved: 
         inspection = viewModelScope.launch {
             downloadMessage = ""
             try {
-                if (replay) {
-                    val snapshot = inspectPhone().copy(cloud = false, polishOff = false)
-                    phone = snapshot
-                    if (choice == null) choose(SetupDraft(snapshot.language))
-                    return@launch
-                }
                 val (attempt, settings) = withContext(Dispatchers.IO) {
                     preferences.recoverSetup(provider) to preferences.authoritativeState.first()
                 }
@@ -286,7 +279,6 @@ internal class OnboardingViewModel(application: Application, private val saved: 
     }
 
     fun confirmChoice() {
-        if (replay) return
         val draft = choice ?: return
         val language = draft.language ?: return
         val shown = phone?.recommend(draft) ?: return
@@ -551,8 +543,6 @@ internal class OnboardingViewModel(application: Application, private val saved: 
     }
 
     companion object {
-        fun forReplay(app: Application) = OnboardingViewModel(app, SavedStateHandle()).apply { replay = true }
-
         /** The practice box's accessibility view id: its Compose test tag, exported as a resource id. */
         const val PRACTICE_FIELD_ID = "envious_practice_field"
         const val DEMO_ICON_LIMIT = 29 // Prime cap so 29 distinct icons stagger diagonally across 7 columns (#631).

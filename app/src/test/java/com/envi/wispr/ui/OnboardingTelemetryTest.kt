@@ -189,16 +189,6 @@ class OnboardingTelemetryTest {
     private fun PracticeTakeFollower.ownerHides() =
         follow(ours = false, transcriptId = null, held = null, lesson = PracticeLesson.TAP, takeId = null)
 
-    @Test fun replayJudgesAPracticeTakeWithoutReportingANewUser() {
-        val (tracker, reports) = newTracker()
-        val replay = PracticeTakeFollower(tracker, report = false)
-        replay.startTake()
-        replay.ownerHides()
-        tracker.onTerminal("take-6", InsertionResults.COMMITTED)
-        assertEquals(PracticeScreenJudgement(PracticeOutcome.LANDED, landedTap = true), replay.judge(emptyList()))
-        assertTrue(reports.isEmpty())
-    }
-
     @Test fun theOwnerGoingIdleBeforeTerminalResultCommitsReportsLandedOnce() {
         val (tracker, reports) = newTracker()
         val practice = PracticeTakeFollower(tracker)

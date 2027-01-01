@@ -8,6 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -63,6 +64,7 @@ internal fun SnippetsPage(onOpenWords: (() -> Unit)? = null) {
     var confirmBulkDelete by rememberSaveable { mutableStateOf(false) }
     val current = library
     val selecting = selectedIds.isNotEmpty()
+    val listState = rememberLazyListState()
     BackHandler(enabled = selecting) { selectedIds = emptySet() }
     fun write(action: (SnippetLibrary) -> SnippetLibrary, complete: () -> Unit) {
         scope.launch {
@@ -91,6 +93,7 @@ internal fun SnippetsPage(onOpenWords: (() -> Unit)? = null) {
             )
         }
         LazyColumn(
+            state = listState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -143,6 +146,8 @@ internal fun SnippetsPage(onOpenWords: (() -> Unit)? = null) {
                             checked = row.id in selectedIds,
                             onEdit = { editId = row.id },
                             onSelect = {
+                                // Selection removes the headers. Anchor the tapped snippet in the new list.
+                                if (!selecting) listState.requestScrollToItem(index)
                                 selectedIds = if (row.id in selectedIds) selectedIds - row.id else selectedIds + row.id
                             },
                             onDelete = { deleteId = row.id },
@@ -287,8 +292,10 @@ private fun SnippetSelectionBar(count: Int, onCancel: () -> Unit, onDelete: () -
         Text("$count selected", style = MaterialTheme.typography.labelLarge,
             modifier = Modifier.align(Alignment.CenterVertically))
         Spacer(Modifier.weight(1f))
-        TextButton(onClick = onCancel) { Text("Cancel") }
-        OutlinedButton(onClick = onDelete) { Text("Delete") }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+            TextButton(onClick = onCancel) { Text("Cancel") }
+            OutlinedButton(onClick = onDelete) { Text("Delete") }
+        }
     }
 }
 

@@ -569,6 +569,29 @@ internal class InsertionAttempt(
         endKnown && expected.isNotEmpty() && foldSpaces(it.before).trimEnd().endsWith(expected)
     }
 
+    /**
+     * The connection has already verified this commit. Compose can return a fresh window with
+     * no offset while the accessibility node still shows the old draft. Derive a position only
+     * for an exact whole-field append. The next take must independently recognise that ending.
+     */
+    private fun verifiedLanding(record: Verification, window: SurroundingWindow): SurroundingWindow? {
+        if (window.offset >= 0) return window
+        val read = readNode()
+        val before = record.beforeText
+        val node = read?.let(AccessibilityInsertionRules::baseline)
+        // A stale draft might itself end in the same words. Never remember its pre-write caret.
+        if (node != null && (before == null || !AccessibilityInsertionRules.sameText(node, before))) {
+            return landedAtEnd(record, read)
+        }
+        if (before == null || window.selected.isNotEmpty() || window.after.isNotEmpty()) return null
+        val selection = record.selection
+        if (selection != null && selection.start != before.length) return null
+        if (!AccessibilityInsertionRules.isCompleteDocumentEndCommitWindow(before, selection, record.beforeWindow)) return null
+        if (window.before.length != before.length + record.insertedText.length ||
+            !AccessibilityInsertionRules.sameText(window.before, before + record.insertedText)) return null
+        return window.copy(offset = 0)
+    }
+
     private fun judge(record: Verification): Tick {
         record.join?.let { return judgeJoin(record, it) }
         // The commit route's first evidence is a second read off the same connection; the node judge
@@ -584,7 +607,7 @@ internal class InsertionAttempt(
             if (byWindow == Judgement.MISS) sawMiss = true
             evidence = Evidence.SURROUNDING
             if (byWindow == Judgement.VERIFIED) {
-                landedWindow = window.takeIf { it.offset >= 0 } ?: landedAtEnd(record, readNode())
+                landedWindow = verifiedLanding(record, window)
             }
             if (captureObservation && byWindow == Judgement.VERIFIED) {
                 observation = AccessibilityInsertionRules.windowObservation(record, window) { observationRejection = it }

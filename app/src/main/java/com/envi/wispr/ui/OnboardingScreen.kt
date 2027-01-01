@@ -6,6 +6,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -392,12 +394,23 @@ internal fun OnboardingScreen(
                                     }
                                     OnboardingStage.PRACTICE -> {
                                         val settled = !model.practicing
-                                        if (model.practiceComplete && model.lesson == PracticeLesson.TAP && settled) {
-                                            OutlinedButton(onClick = model::startHoldLesson, modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp), shape = RoundedCornerShape(14.dp), contentPadding = PaddingValues(vertical = 14.dp)) {
-                                                Text("Try press and hold", color = accent, fontWeight = FontWeight.Bold)
+                                        val finishReady = model.practiceComplete && settled
+                                        val actions = remember { BringIntoViewRequester() }
+                                        if (wholePageScroll && finishReady) {
+                                            // Let the keyboard resize the viewport before revealing the buttons, not the spacer.
+                                            LaunchedEffect(this@BoxWithConstraints.maxHeight, model.lesson) {
+                                                withFrameNanos { }
+                                                actions.bringIntoView()
                                             }
                                         }
-                                        SetupButton("Finish setup", fill, model.practiceComplete && settled, onComplete)
+                                        Column(Modifier.fillMaxWidth().bringIntoViewRequester(actions)) {
+                                            if (finishReady && model.lesson == PracticeLesson.TAP) {
+                                                OutlinedButton(onClick = model::startHoldLesson, modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp), shape = RoundedCornerShape(14.dp), contentPadding = PaddingValues(vertical = 14.dp)) {
+                                                    Text("Try press and hold", color = accent, fontWeight = FontWeight.Bold)
+                                                }
+                                            }
+                                            SetupButton("Finish setup", fill, finishReady, onComplete)
+                                        }
                                         if (!model.practiceComplete) {
                                             TextButton(onClick = onComplete, enabled = settled, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("Skip practice", color = accent, fontSize = 12.sp) }
                                         }

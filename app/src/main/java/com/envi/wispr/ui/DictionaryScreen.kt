@@ -262,7 +262,6 @@ private fun DictionaryTermRow(
     onEdit: () -> Unit,
     onDelete: () -> Unit,
 ) {
-    var menuExpanded by remember { mutableStateOf(false) }
     // The gesture block outlives recompositions with the same key, so it reads the newest entry's callback.
     val latestLongPress by rememberUpdatedState(onLongPress)
     // Outside selection mode a tap does nothing, so it must not claim clickable semantics: a
@@ -308,17 +307,23 @@ private fun DictionaryTermRow(
             }
         }
         if (!selectionMode) {
-            Box {
-                IconButton(
-                    onClick = { menuExpanded = true },
-                    modifier = Modifier.semantics { contentDescription = "More options for ${entry.spelling}" },
-                ) { KebabGlyph() }
-                DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
-                    DropdownMenuItem(text = { Text("Edit") }, onClick = { menuExpanded = false; onEdit() })
-                    DropdownMenuItem(text = { Text("Select") }, onClick = { menuExpanded = false; onLongPress() })
-                    DropdownMenuItem(text = { Text("Delete") }, onClick = { menuExpanded = false; onDelete() })
-                }
-            }
+            LibraryRowMenu(entry.spelling, onEdit, onLongPress, onDelete)
+        }
+    }
+}
+
+@Composable
+internal fun LibraryRowMenu(label: String, onEdit: () -> Unit, onSelect: () -> Unit, onDelete: () -> Unit) {
+    var menuExpanded by remember { mutableStateOf(false) }
+    Box {
+        IconButton(
+            onClick = { menuExpanded = true },
+            modifier = Modifier.semantics { contentDescription = "More options for $label" },
+        ) { KebabGlyph() }
+        DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+            DropdownMenuItem(text = { Text("Edit") }, onClick = { menuExpanded = false; onEdit() })
+            DropdownMenuItem(text = { Text("Select") }, onClick = { menuExpanded = false; onSelect() })
+            DropdownMenuItem(text = { Text("Delete") }, onClick = { menuExpanded = false; onDelete() })
         }
     }
 }

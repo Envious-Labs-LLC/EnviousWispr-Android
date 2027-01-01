@@ -15,6 +15,8 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
@@ -389,6 +391,62 @@ class AppShellNavigationTest {
                 store.updateData { library ->
                     library.copy(snippets = library.snippets.filterNot { it.id == fixture.id })
                 }
+            }
+        }
+    }
+
+    /** Product outcome. The menu acts on its own row and only confirmed selections are removed. */
+    @Test
+    fun snippetMenusEditSelectAndDeleteOnlyTheChosenEntries() {
+        val store = composeRule.activity.applicationContext.snippetStore
+        val first = newSnippet("menu greeting", "Hello from the team")
+        val second = newSnippet("menu sign off", "Best wishes")
+        val keep = newSnippet("menu address", "Studio 2")
+        val staged = runBlocking { store.updateData { it.save(null, keep).save(null, second).save(null, first) } }
+        fun openMenu(name: String) {
+            val menu = hasContentDescription("More options for $name")
+            composeRule.waitUntil("menu for $name", 5_000) { present(menu) }
+            composeRule.onNode(menu).performScrollTo().assertIsDisplayed().performClick()
+        }
+        fun dialog(label: String) = composeRule.onNode(hasText(label) and hasAnyAncestor(isDialog()))
+        try {
+            composeRule.onNode(tab("Dictionary")).performClick()
+            composeRule.onNode(tab("Snippets")).performClick()
+            openMenu(second.trigger)
+            composeRule.onNode(hasText("Edit") and !hasText("Command word")).performClick()
+            composeRule.onNode(hasSetTextAction() and hasText("Text to insert")).assertTextContains("Best wishes")
+            composeRule.onNodeWithText("Cancel").performClick()
+
+            openMenu(second.trigger)
+            composeRule.onNodeWithText("Delete").performClick()
+            dialog("Delete snippet?").assertIsDisplayed()
+            dialog(second.trigger).assertIsDisplayed()
+            dialog("Cancel").performClick()
+            assertEquals(staged, runBlocking { store.data.first() })
+
+            openMenu(first.trigger)
+            composeRule.onNodeWithText("Select").performClick()
+            composeRule.onNodeWithText(first.trigger).assertIsOn()
+            composeRule.onNodeWithText(second.trigger).assertIsOff().performClick()
+            composeRule.onNodeWithText("2 selected").assertIsDisplayed()
+            composeRule.activityRule.scenario.recreate()
+            composeRule.waitUntil("selected snippets after rotation", 5_000) { present(hasText(second.trigger)) }
+            composeRule.onNodeWithText(first.trigger).assertIsOn()
+            composeRule.onNodeWithText(second.trigger).assertIsOn()
+            composeRule.onNodeWithText("Delete").performClick()
+            dialog("Delete 2 snippets?").assertIsDisplayed()
+            dialog("Cancel").performClick()
+            composeRule.onNodeWithText("2 selected").assertIsDisplayed()
+            composeRule.onNodeWithText("Delete").performClick()
+            dialog("Delete").performClick()
+            composeRule.waitUntil("unselected snippet available again", 5_000) {
+                present(hasContentDescription("More options for menu address"))
+            }
+            assertEquals(staged.copy(snippets = staged.snippets.drop(2)), runBlocking { store.data.first() })
+        } finally {
+            val ids = setOf(first.id, second.id, keep.id)
+            runBlocking {
+                store.updateData { library -> library.copy(snippets = library.snippets.filterNot { it.id in ids }) }
             }
         }
     }

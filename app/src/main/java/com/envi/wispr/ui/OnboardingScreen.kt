@@ -397,10 +397,15 @@ internal fun OnboardingScreen(
                                         val finishReady = model.practiceComplete && settled
                                         val actions = remember { BringIntoViewRequester() }
                                         if (wholePageScroll && finishReady) {
-                                            // Let the keyboard resize the viewport before revealing the buttons, not the spacer.
-                                            LaunchedEffect(this@BoxWithConstraints.maxHeight, model.lesson) {
+                                            // Reveal the actions after success. Starting Hold replaces the instructions
+                                            // above the field, so return to them instead of keeping the old scroll.
+                                            LaunchedEffect(this@BoxWithConstraints.maxHeight, model.lesson, practiceLanded) {
                                                 withFrameNanos { }
-                                                actions.bringIntoView()
+                                                if (model.lesson == PracticeLesson.HOLD && !practiceLanded) {
+                                                    pageScroll.scrollTo(0)
+                                                } else {
+                                                    actions.bringIntoView()
+                                                }
                                             }
                                         }
                                         Column(Modifier.fillMaxWidth().bringIntoViewRequester(actions)) {

@@ -249,6 +249,10 @@ class OnboardingLayoutDeviceTest {
         assertTrue("Finish is fully visible: $button within $viewport",
             button.top >= viewport.top && button.bottom <= viewport.bottom)
         compose.onNodeWithTag(OnboardingViewModel.PRACTICE_FIELD_ID).assertTextEquals("This is sentence one ")
+        compose.onNodeWithText("Try press and hold").performClick()
+        val instructions = compose.onNodeWithText("Try holding the bubble.").assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertTrue("Hold instructions start inside the viewport", instructions.top >= viewport.top)
+        compose.onNodeWithTag(OnboardingViewModel.PRACTICE_FIELD_ID).assertTextEquals("This is sentence one ")
     }
 
     @Test fun realKeyboardInsetsSwitchThePageToShortLayoutAndKeepTheDraft() {

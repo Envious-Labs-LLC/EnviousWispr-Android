@@ -57,6 +57,27 @@ class OnboardingLayoutDeviceTest {
         modelsChecked = true,
     )
 
+    @Test fun getStartedLetsMeChangeLanguageBeforeDownloading() {
+        compose.setContent {
+            MaterialTheme {
+                OnboardingScreen(step = OnboardingStage.WELCOME.ordinal, readiness = AppReadiness(),
+                    autoPaste = AutoPasteAvailability.NOT_PERMITTED, onStepChange = {}, onAdvance = { _, _ -> },
+                    onDismiss = {}, onRequestMicrophone = {}, onRequestNotifications = {},
+                    onOpenAccessibility = {}, onComplete = {})
+            }
+        }
+        compose.onNodeWithText("Get Started!").performClick()
+        val selector = hasText("Main language") or hasText("Choose language")
+        compose.waitUntil(15_000) { compose.onAllNodes(selector).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNode(selector).performScrollTo().performClick()
+        compose.onNodeWithText("Japanese").performScrollTo().performClick()
+        compose.onNodeWithText("Cohere Small ·", substring = true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Main language").performScrollTo().performClick()
+        compose.onNodeWithText("Bulgarian").performScrollTo().performClick()
+        compose.onNodeWithText("Parakeet Ultra ·", substring = true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Speech detection stays automatic.").performScrollTo().assertIsDisplayed()
+    }
+
     @Test fun pausedWelcomeKeepsItsSlideWhenTheTwoColumnsCollapse() {
         val wide = mutableStateOf(true)
         val restoration = androidx.compose.ui.test.junit4.StateRestorationTester(compose)

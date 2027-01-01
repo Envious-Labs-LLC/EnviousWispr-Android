@@ -24,6 +24,7 @@ import com.envi.wispr.insertion.ClipboardInsertionPolicy
 import com.envi.wispr.paste.BubbleLook
 import com.envi.wispr.ui.OnboardingStage
 import com.envi.wispr.ui.SetupModels
+import com.envi.wispr.ui.SetupDraft
 import com.envi.wispr.polish.LocalPolishModel
 import com.envi.wispr.providers.PolishMode
 import com.envi.wispr.providers.ProviderConfigurationRepository
@@ -260,10 +261,14 @@ internal class AppPreferences internal constructor(
         fun encode() = listOf(draft, id, before.mode.name, before.model.wire, before.pending).joinToString("|")
 
         companion object {
-            fun decode(value: String, current: SetupPolish? = null): SetupAttempt {
+            fun draft(value: String): SetupDraft {
+                val fields = value.split('|', limit = 4)
+                return SetupDraft(fields[0], SpeechEngine.of(fields[1]), LocalPolishModel.fromWireOrNull(fields[2]))
+            }
+
+            fun decode(value: String): SetupAttempt {
                 val fields = value.split('|', limit = 7)
                 val models = SetupModels(SpeechEngine.of(fields[1]), LocalPolishModel.fromWireOrNull(fields[2]))
-                if (current != null) return SetupAttempt(fields[0], models, current)
                 return SetupAttempt(fields[0], models, SetupPolish(PolishMode.valueOf(fields[4]),
                     LocalPolishModel.fromWire(fields[5]), fields[6]), fields[3])
             }
@@ -281,9 +286,10 @@ internal class AppPreferences internal constructor(
         return attempt
     }
 
-    suspend fun recoverSetup(provider: ProviderConfigurationRepository): SetupAttempt? =
+    suspend fun recoverSetup(provider: ProviderConfigurationRepository): SetupDraft? =
         setupLock.withLock {
-            recoverLocked(provider) ?: dataStore.data.first()[Keys.SETUP_RETRY]?.let { SetupAttempt.decode(it, provider.setupPolish()) }
+            recoverLocked(provider)
+            dataStore.data.first()[Keys.SETUP_RETRY]?.let(SetupAttempt::draft)
         }
 
     // Normal takes skip DataStore after the first check. A pending write re-arms recovery.
@@ -295,8 +301,11 @@ internal class AppPreferences internal constructor(
         provider.loadPolicy()
     }
 
-    suspend fun confirmSetup(attempt: SetupAttempt, provider: ProviderConfigurationRepository) = setupLock.withLock {
+    suspend fun confirmSetup(language: String, models: SetupModels, cloud: Boolean, provider: ProviderConfigurationRepository) = setupLock.withLock {
         recoverLocked(provider)
+        val before = provider.setupPolish()
+        check((before.mode == PolishMode.PROVIDER) == cloud)
+        val attempt = SetupAttempt(language, models, before)
         val encoded = attempt.encode()
         dataStore.edit { values ->
             check(storedOnboardingStep(values) == OnboardingStage.WELCOME.ordinal)

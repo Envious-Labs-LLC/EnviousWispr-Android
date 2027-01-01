@@ -42,11 +42,11 @@ class OnboardingWiringTest {
         assertTrue(screenCode.contains("val permissionsReady = readiness.setupPermissionsReady(autoPaste)"))
         assertTrue(screenCode.contains("val warming = shouldWarmOnboardingEngines(stage, permissionsReady, DeviceTier.current)"))
         // Started and stopped with the app, not only with the screen: Home or the lock releases both.
-        assertTrue(screenCode.contains("LifecycleStartEffect(warming)"))
+        assertTrue(screenCode.contains("LifecycleStartEffect(warming, selected)"))
         assertTrue(screenCode.contains("if (warming) model.warmEngines()"))
         assertTrue(screenCode.contains("onStopOrDispose { if (warming) model.coolEngines() }"))
         // Both engines, by binding, in their own processes; the polish load follows the user's policy.
-        assertTrue(warmUpCode.contains("EngineBindings.bind(context, EngineBindings.Engine.SPEECH, speech, Context.BIND_AUTO_CREATE)"))
+        assertTrue(warmUpCode.contains("EngineBindings.bind(context, EngineBindings.Engine.SPEECH, speech, Context.BIND_AUTO_CREATE, speechEngine = engine)"))
         assertTrue(warmUpCode.contains("EngineBindings.bind(context, EngineBindings.Engine.POLISH, polish, Context.BIND_AUTO_CREATE)"))
         assertTrue(warmUpCode.contains("warmUpWithPolicy(policy)"))
         val stopBody = warmUpCode.substringAfter("fun stop()")

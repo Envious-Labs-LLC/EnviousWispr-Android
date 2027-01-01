@@ -53,11 +53,11 @@ class ProviderConfigurationRepositoryTest {
             // Persist exactly the state left by process death after the provider commit.
             store.edit { it[stringPreferencesKey("setup_attempt")] = attempt.encode() }
             assertTrue(repository.changeSetupPolish(attempt.before, attempt.after, attemptId = attempt.id))
-            assertEquals(attempt, prefs.recoverSetup(repository))
+            assertEquals(AppPreferences.SetupAttempt.draft(attempt.draft), prefs.recoverSetup(repository))
             assertEquals(attempt.before, repository.setupPolish())
             assertEquals(OnboardingStage.WELCOME.ordinal, prefs.state.first().onboardingStep)
             assertFalse(prefs.completeOnboarding())
-            prefs.confirmSetup(attempt, repository)
+            prefs.confirmSetup(attempt.language, newPair, false, repository)
             val saved = prefs.authoritativeState.first()
             assertEquals(newPair.speech, saved.speechEngine)
             assertEquals(OnboardingStage.DOWNLOADS.ordinal, saved.onboardingStep)

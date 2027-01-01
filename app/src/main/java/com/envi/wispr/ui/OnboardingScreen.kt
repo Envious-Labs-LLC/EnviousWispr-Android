@@ -10,6 +10,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -31,7 +32,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.envi.wispr.device.DeviceTier
 import com.envi.wispr.models.ModelHealth
-import com.envi.wispr.models.ModelManifest
 import com.envi.wispr.models.ModelUiAction
 import com.envi.wispr.paste.AutoPasteAvailability
 import com.envi.wispr.paste.BubbleLook
@@ -57,10 +57,24 @@ internal fun OnboardingScreen(
     onOpenAccessibility: () -> Unit,
     onComplete: () -> Unit,
     look: BubbleLook = BubbleLook.DEFAULT,
+    selected: SetupModels = SetupModels(),
+    pending: Boolean = false,
 ) {
     val model: OnboardingViewModel = viewModel()
-    val downloads by model.downloads.collectAsStateWithLifecycle()
-    val stage = onboardingStage(step, readiness, autoPaste)
+    val stage = onboardingStage(step, readiness, autoPaste, selected)
+    var choosing by rememberSaveable { mutableStateOf(pending) }
+    var languageOpen by remember { mutableStateOf(false) }
+    val showChoice = stage == OnboardingStage.WELCOME && choosing
+    val downloads by remember(selected, stage) {
+        if (stage == OnboardingStage.DOWNLOADS) model.downloads(selected) else kotlinx.coroutines.flow.flowOf(emptyMap())
+    }.collectAsStateWithLifecycle(initialValue = emptyMap())
+    if (showChoice) {
+        LifecycleStartEffect(Unit) {
+            model.inspectChoice()
+            onStopOrDispose { }
+        }
+    }
+    val offer = if (showChoice) model.choice?.let { model.phone?.recommend(it) } else null
     val permissionsReady = readiness.setupPermissionsReady(autoPaste)
     // The downloads finishing moves setup on without a tap; store that step like every tapped one, so it is
     // restored and reported once (#563). `onboardingStepToRecord` never stores a stage behind the saved step.
@@ -101,18 +115,26 @@ internal fun OnboardingScreen(
     // it is Android's own back so saved progress is preserved and setup is never skipped (founder, phone pass
     // of build 121). "Set up later" is the one way to dismiss setup.
     BackHandler(enabled = onboardingAllowsStepBack(step, stage)) {
+        if (model.busy) return@BackHandler
         leavePermissions(SetupExit.BACK)
+        if (stage == OnboardingStage.DOWNLOADS || stage == OnboardingStage.PERMISSIONS) choosing = true
         onStepChange(when (stage) {
             OnboardingStage.PRACTICE -> OnboardingStage.DEMO.ordinal
             OnboardingStage.DEMO -> OnboardingStage.PERMISSIONS.ordinal
             OnboardingStage.WELCOME, OnboardingStage.DOWNLOADS, OnboardingStage.PERMISSIONS -> OnboardingStage.WELCOME.ordinal
         })
     }
+    BackHandler(enabled = showChoice) {
+        if (!model.busy) {
+            choosing = false
+            languageOpen = false
+        }
+    }
     // Load the speech and polish engines once required setup permissions are live across Permissions, Demo,
     // and Practice on supported phone tiers (#631), so the first practice take does not pay their cold start
     // (founder, phone pass of build 121). Held only while the app is started: Home or the lock screen releases them.
     val warming = shouldWarmOnboardingEngines(stage, permissionsReady, DeviceTier.current)
-    LifecycleStartEffect(warming) {
+    LifecycleStartEffect(warming, selected) {
         if (warming) model.warmEngines()
         onStopOrDispose { if (warming) model.coolEngines() }
     }
@@ -148,37 +170,43 @@ internal fun OnboardingScreen(
             // Use the actual room left after insets/keyboard, including short portrait and split windows.
             val shortWindow = maxHeight < 560.dp
             val wide = paired && maxWidth >= 720.dp && maxHeight >= 360.dp
-            key(stage) {
+            key(stage, showChoice) {
                 val pageScroll = rememberScrollState()
                 val bodyScroll = rememberScrollState()
                 val wholePageScroll = shortWindow && stage != OnboardingStage.DEMO && (!wide || stage == OnboardingStage.PRACTICE)
-                // Current-only card health (#108): a previous speech revision mid-update must not hide its card.
-                val activeDownloadIndex = if (downloads.firstOrNull()?.health == ModelHealth.READY) 1 else 0
-                val activeDownload = downloads.getOrNull(activeDownloadIndex)
+                val speechReady = selected.speech in readiness.speechEnginesReady ||
+                    downloads[selected.speech.descriptor.id]?.health == ModelHealth.READY
+                val activeDownloadIndex = if (speechReady && selected.polish != null) 1 else 0
+                val activeDescriptor = selected.files[activeDownloadIndex]
+                val activeDownload = downloads[activeDescriptor.id]
                 val practiceLanded = model.practiceOutcome == PracticeOutcome.LANDED || model.practiceOutcome == PracticeOutcome.LANDED_BY_TAP
                 val story: @Composable () -> Unit = {
                     OnboardingWelcomeStory(surface, foreground, muted, accent, storyState)
                 }
                 val notice: @Composable () -> Unit = {
-                    if (com.envi.wispr.device.DeviceTier.current == com.envi.wispr.device.DeviceTier.MID) {
-                        Text(UnsupportedPhoneCopy.MID_TIER_NOTICE, Modifier.padding(top = 12.dp), color = muted, textAlign = TextAlign.Center)
-                    }
-                    if (model.downloadMessage.isNotBlank()) Text(model.downloadMessage, Modifier.padding(top = 12.dp), color = muted, textAlign = TextAlign.Center)
+                    if (showChoice && model.downloadMessage.isNotBlank()) Text(model.downloadMessage, Modifier.padding(top = 12.dp), color = muted, textAlign = TextAlign.Center)
                 }
                 val heading: @Composable () -> Unit = {
                     when (stage) {
                         OnboardingStage.WELCOME -> {
-                            SetupHeading("Speak naturally.\nGet polished text.", "Turn messy speech into clear, ready-to-send writing.", muted)
+                            val phone = model.phone
+                            when {
+                                !showChoice -> SetupHeading("Speak naturally.\nGet polished text.", "Turn messy speech into clear, ready-to-send writing.", muted)
+                                phone == null -> SetupHeading("Your offline setup.", "Checking your phone…", muted)
+                                offer == null -> SetupHeading("What do you speak?", "Your phone language isn’t supported yet. Choose a language you speak so we can suggest the right models for your phone.", muted)
+                                else -> SetupHeading("Your offline setup.", offer.subtitle(phone), muted)
+                            }
                         }
                         OnboardingStage.DOWNLOADS -> {
                             val index = activeDownloadIndex
-                            val descriptor = if (index == 0) ModelManifest.parakeet else ModelManifest.s1
+                            val descriptor = activeDescriptor
                             SetupHeading(if (index == 0) "First, get your\nwords right." else "Less cleanup.\nMore ready to send.",
-                                if (index == 0) "${descriptor.displayName} recognizes your speech in 25 languages, even offline. The foundation for polished text."
-                                else "S1-mini turns your spoken thoughts into polished text, with punctuation, paragraphs and less filler.", muted)
+                                if (index == 0) "${descriptor.displayName} recognizes your speech in ${SpeechEngineCopy.languages(selected.speech).size} languages, even offline."
+                                else "${descriptor.displayName} turns your spoken thoughts into polished text, with punctuation, paragraphs and less filler.", muted)
                         }
                         OnboardingStage.PERMISSIONS -> {
-                            SetupHeading("Your models are ready.\nLet’s try them.", "Allow EnviousWispr to hear your words and put the polished text where you need it.", muted)
+                            SetupHeading(if (selected.polish == null) "You’re ready to dictate." else "Your models are ready.\nLet’s try them.",
+                                "Allow EnviousWispr to hear your words and put the text where you need it.", muted)
                         }
                         OnboardingStage.PRACTICE -> {
                             val hold = model.lesson == PracticeLesson.HOLD
@@ -213,7 +241,7 @@ internal fun OnboardingScreen(
                         OnboardingStage.DEMO -> SetupHeading("See how it works", "Tap to dictate or hold to talk.", muted)
                     }
                 }
-                val welcome = stage == OnboardingStage.WELCOME
+                val welcome = stage == OnboardingStage.WELCOME && !showChoice
                 Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(40.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically) {
                     val panel = Modifier.weight(1f, fill = false).widthIn(max = 480.dp).fillMaxWidth()
@@ -228,7 +256,7 @@ internal fun OnboardingScreen(
                             }
                             if (welcome) {
                                 Spacer(Modifier.height(18.dp))
-                                SetupButton("Get Started!", fill, action = model::startSetup)
+                                SetupButton("Get Started!", fill) { choosing = true }
                             }
                         }
                     }
@@ -251,13 +279,13 @@ internal fun OnboardingScreen(
                                 when (stage) {
                                     OnboardingStage.DEMO -> Unit
                                     OnboardingStage.WELCOME -> {
-                                        if (!wide) {
-                                            story()
+                                        if (showChoice) {
+                                            OnboardingChoice(model, offer, demoPalette, languageOpen) { languageOpen = false }
                                             notice()
-                                        }
+                                        } else if (!wide) story()
                                     }
                                     OnboardingStage.DOWNLOADS -> {
-                                        val descriptor = if (activeDownloadIndex == 0) ModelManifest.parakeet else ModelManifest.s1
+                                        val descriptor = activeDescriptor
                                         val index = activeDownloadIndex
                                         val state = activeDownload
                                         Surface(color = surface, shape = RoundedCornerShape(16.dp)) {
@@ -274,7 +302,7 @@ internal fun OnboardingScreen(
                                                 state?.reason?.let { Text(it, fontSize = 12.sp, color = muted) }
                                             }
                                         }
-                                        Text(if (index == 0) "Both models will be ready before we continue." else "Speech recognition is ready. Finishing AI polish.", Modifier.padding(top = 16.dp), color = muted, fontSize = 12.sp, textAlign = TextAlign.Center)
+                                        Text(if (selected.polish == null) "We’ll continue when speech recognition is ready." else if (index == 0) "Both models will be ready before we continue." else "Speech recognition is ready. Finishing AI polish.", Modifier.padding(top = 16.dp), color = muted, fontSize = 12.sp, textAlign = TextAlign.Center)
                                         // The download is a foreground job once running, so it carries on behind other apps (#642).
                                         // Queued work (including waiting for Wi-Fi or low storage) has not started a foreground transfer yet.
                                         val transferRunning = state?.transferRunning == true
@@ -337,11 +365,13 @@ internal fun OnboardingScreen(
                             Column(Modifier.widthIn(max = 480.dp).fillMaxWidth().padding(top = 12.dp)) {
                                 when (stage) {
                                     OnboardingStage.DEMO -> Unit
-                                    OnboardingStage.WELCOME -> SetupButton("Get Started!", fill, action = model::startSetup)
+                                    OnboardingStage.WELCOME -> if (showChoice) {
+                                        SetupChoiceButton(model, offer, fill) { languageOpen = true }
+                                    } else SetupButton("Get Started!", fill) { choosing = true }
                                     OnboardingStage.DOWNLOADS -> {
                                         val action = activeDownload?.action
-                                        SetupButton(when (action) { ModelUiAction.PAUSE -> "Pause download"; ModelUiAction.RESUME -> "Resume download"; ModelUiAction.DOWNLOAD, ModelUiAction.RETRY, ModelUiAction.REPAIR, ModelUiAction.REMOVE, ModelUiAction.UPDATE, ModelUiAction.CANCEL, ModelUiAction.NONE, null -> "Retry download" }, fill, activeDownload != null) {
-                                            if (action == ModelUiAction.PAUSE) model.pauseDownloads() else model.resumeDownloads()
+                                        if (action != ModelUiAction.NONE && action != ModelUiAction.REMOVE) SetupButton(when (action) { ModelUiAction.PAUSE -> "Pause download"; ModelUiAction.RESUME -> "Resume download"; ModelUiAction.DOWNLOAD, ModelUiAction.RETRY, ModelUiAction.REPAIR, ModelUiAction.REMOVE, ModelUiAction.UPDATE, ModelUiAction.CANCEL, ModelUiAction.NONE, null -> "Retry download" }, fill, activeDownload != null && !model.busy) {
+                                            if (action == ModelUiAction.PAUSE) model.pauseDownloads(selected) else model.resumeDownloads(selected)
                                         }
                                         if (activeDownload?.offersMobileData == true) {
                                             TextButton(onClick = model::useMobileData, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("Use mobile data", color = accent, fontSize = 12.sp) }
@@ -386,7 +416,7 @@ private fun SetupHeading(title: String, subtitle: String, muted: Color) {
 }
 
 @Composable
-private fun SetupButton(text: String, fill: Color, enabled: Boolean = true, action: () -> Unit) {
+internal fun SetupButton(text: String, fill: Color, enabled: Boolean = true, action: () -> Unit) {
     Button(onClick = action, enabled = enabled, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), contentPadding = PaddingValues(vertical = 16.dp), colors = ButtonDefaults.buttonColors(containerColor = fill, contentColor = Color.White)) { Text(text, fontWeight = FontWeight.Bold) }
 }
 

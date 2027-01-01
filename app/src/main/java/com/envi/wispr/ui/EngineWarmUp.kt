@@ -109,10 +109,10 @@ internal class EngineWarmUp(private val context: Context, private val scope: Cor
     }
 
     /** Idempotent: binds only the engine(s) not already bound. */
-    fun start() {
+    fun start(engine: com.envi.wispr.asr.SpeechEngine? = null) {
         // Refused while a model swap holds the gate (#108); a swap that starts later revokes both.
         if (!speechBound) {
-            speechBound = EngineBindings.bind(context, EngineBindings.Engine.SPEECH, speech, Context.BIND_AUTO_CREATE) { speechBound = false }
+            speechBound = EngineBindings.bind(context, EngineBindings.Engine.SPEECH, speech, Context.BIND_AUTO_CREATE, speechEngine = engine) { speechBound = false }
         }
         if (!polishBound) {
             polishBound = EngineBindings.bind(context, EngineBindings.Engine.POLISH, polish, Context.BIND_AUTO_CREATE) {

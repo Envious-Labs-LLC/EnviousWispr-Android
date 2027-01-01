@@ -16,6 +16,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.activity.compose.BackHandler
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalNavigationDrawer
@@ -68,7 +69,13 @@ internal fun EnviousWisprApp(
     val providerSettings = state.polish
 
     if (state.shouldShowOnboarding) {
+        if (providerSettings.loading && preferences.onboardingStep != OnboardingStage.WELCOME.ordinal) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+            return
+        }
         OnboardingScreen(
+            selected = SetupModels.active(preferences.speechEngine, providerSettings.mode, providerSettings.localPolishModel),
+            pending = preferences.setupPending,
             step = preferences.onboardingStep,
             readiness = readiness,
             autoPaste = autoPaste,

@@ -1,6 +1,20 @@
 package com.envi.wispr.ui
 
 import android.app.Application
+import android.app.LocaleManager
+import android.os.Build
+import android.os.StatFs
+import com.envi.wispr.asr.SpeechEngine
+import com.envi.wispr.device.DeviceTier
+import com.envi.wispr.models.EngineCache
+import com.envi.wispr.models.ModelDeliveryStore
+import com.envi.wispr.polish.EgOneMnnRuntime
+import com.envi.wispr.polish.LocalPolishModel
+import com.envi.wispr.polish.MNN_VERSION
+import com.envi.wispr.providers.PolishMode
+import com.envi.wispr.providers.ProviderConfigurationRepository
+import com.envi.wispr.settings.MemorySaver
+import com.envi.wispr.settings.memorySaverOn
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -28,7 +42,6 @@ import com.envi.wispr.models.ModelDeliveryControlStore
 import com.envi.wispr.models.ModelDeliveryWorker
 import com.envi.wispr.models.ModelDescriptor
 import com.envi.wispr.models.ModelDownloadPolicy
-import com.envi.wispr.models.ModelHealth
 import com.envi.wispr.models.ModelManifest
 import com.envi.wispr.models.ModelStorage
 import com.envi.wispr.models.ModelUiState
@@ -78,7 +91,9 @@ import java.util.concurrent.atomic.AtomicReference
 internal class OnboardingViewModel(application: Application, private val saved: SavedStateHandle) : AndroidViewModel(application) {
     private val context = application.applicationContext
     private val preferences = AppPreferences(context)
-    private val refreshes = ModelManifest.ONBOARDING.associate { it.id to MutableStateFlow(0) }
+    private val provider by lazy { ProviderConfigurationRepository(context) }
+    private val candidates = SpeechEngine.entries.map { it.descriptor } + ModelManifest.LOCAL_POLISH
+    private val refreshes = candidates.associate { it.id to MutableStateFlow(0) }
     private val work = WorkManager.getInstance(context)
     private val networkChanges: Flow<Int> = callbackFlow {
         fun emitWifi() { trySend(ModelDownloadPolicy.onWifi(context)) }
@@ -155,10 +170,12 @@ internal class OnboardingViewModel(application: Application, private val saved: 
             work.getWorkInfosForUniqueWorkFlow(ModelDeliveryWorker.adoptionWorkName(model)),
         ) { download, adoption -> preferredModelWork(download, adoption) }
         return observeSetupModelProgress(observations, refreshes.getValue(model.id), viewModelScope,
-            verify = { ModelStorage.isReady(context, model) },
+            verify = { ModelStorage.installed(context, model) != null },
             project = { info, ready ->
                 val state = workUiState(info, ready, model, context)
-                if (state.action == com.envi.wispr.models.ModelUiAction.RESUME) state.copy(
+                if (info != null && !info.state.isFinished && !ModelDeliveryWorker.guided(info)) {
+                    state.copy(action = com.envi.wispr.models.ModelUiAction.NONE)
+                } else if (state.action == com.envi.wispr.models.ModelUiAction.RESUME) state.copy(
                     bytes = com.envi.wispr.models.ModelDeliveryStore(ModelStorage.root(context)).stagedBytes(model),
                     total = model.files.sumOf { it.expectedBytes },
                 ) else state
@@ -166,70 +183,163 @@ internal class OnboardingViewModel(application: Application, private val saved: 
             reproject = networkChanges)
     }
 
-    val downloads = combine(modelFlow(ModelManifest.parakeet), modelFlow(ModelManifest.s1)) { speech, polish -> listOf(speech, polish) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    // Reuse each observer across choices. Never pair an old progress value with a new descriptor.
+    private val progress = candidates.associate { descriptor -> descriptor.id to modelFlow(descriptor) }
 
-    private fun isSetupModelReady(index: Int, model: ModelDescriptor): Boolean =
-        downloads.value.getOrNull(index)?.health == ModelHealth.READY ||
-            runCatching { ModelStorage.installed(context, model) }.getOrNull() == model
+    fun downloads(models: SetupModels) = combine(models.files.map { progress.getValue(it.id) }) { states ->
+        models.files.mapIndexed { i, descriptor -> descriptor.id to states[i] }.toMap()
+    }
 
-    fun startSetup() {
-        viewModelScope.launch {
-            // Navigation is committed before worker admission. No late write can undo Back.
-            preferences.setOnboardingStep(OnboardingStage.DOWNLOADS.ordinal)?.let { stage ->
-                Telemetry.capture(AnalyticsEvent.OnboardingStageReached(stage.name.lowercase(), Telemetry.secondsSinceProcessStart()))
-            }
-            downloadAction {
-                ModelManifest.ONBOARDING.mapIndexedNotNull { index, model ->
-                    if (isSetupModelReady(index, model)) null
-                    else model.also { ModelDeliveryWorker.enqueueSetup(context, it) }
+    var phone by mutableStateOf<SetupPhone?>(null)
+        private set
+    var choice by mutableStateOf<SetupDraft?>(null)
+        private set
+    var busy by mutableStateOf(false)
+        private set
+    private var inspection: Job? = null
+
+    private suspend fun inspectPhone(): SetupPhone = withContext(Dispatchers.IO) {
+        val settings = preferences.authoritativeState.first()
+        val system = context.getSystemService(LocaleManager::class.java)?.systemLocales?.get(0)
+        val memory = MemorySaver.totalMemoryBytes(context)
+        val store = ModelDeliveryStore(ModelStorage.root(context))
+        val sizes = candidates.associate { descriptor ->
+            val installed = ModelStorage.installed(context, descriptor)
+            val actual = installed ?: descriptor
+            val total = descriptor.files.sumOf { it.expectedBytes }
+            // Progress is an estimate. Delivery independently verifies partial files under its lock.
+            val remaining = if (installed != null) 0L else (total - store.stagedBytes(descriptor)).coerceAtLeast(0L)
+            val cache = if (actual.id == ModelManifest.eg1Micro.id) {
+                EgOneMnnRuntime.requiredEngineCacheBytes(EngineCache.folder(context, actual, MNN_VERSION))
+            } else EngineCache.remainingBytes(context, actual, MNN_VERSION)
+            descriptor.id to SetupFile(remaining, cache, installed != null || descriptor.isAvailable, installed != null)
+        }
+        SetupPhone(system?.let(SetupLanguages::supported), DeviceTier.current,
+            Build.SOC_MODEL.takeUnless { it.isBlank() || it.equals(Build.UNKNOWN, true) },
+            memory != null && settings.memorySaverOn(memory),
+            runCatching { StatFs(context.filesDir.path).availableBytes }.getOrNull()?.takeIf { it >= 0 },
+            sizes, provider.loadMode() == PolishMode.PROVIDER)
+    }
+
+    fun inspectChoice() {
+        if (busy) return
+        inspection?.cancel()
+        inspection = viewModelScope.launch {
+            downloadMessage = ""
+            try {
+                val (attempt, settings) = withContext(Dispatchers.IO) {
+                    preferences.recoverSetup(provider) to preferences.authoritativeState.first()
                 }
+                val snapshot = inspectPhone()
+                phone = snapshot
+                if (choice == null) {
+                    val existing = settings.setupLanguage
+                    val previous = withContext(Dispatchers.IO) { provider.setupPolish() }
+                    val initial = when {
+                        attempt != null -> attempt
+                        saved.contains("setup_lang") -> SetupDraft(saved.get<String>("setup_lang"),
+                            saved.get<String>("setup_speech")?.let(SpeechEngine::of),
+                            LocalPolishModel.fromWireOrNull(saved["setup_polish"]))
+                        existing != null -> SetupDraft(existing, settings.speechEngine, previous.model)
+                        else -> SetupDraft(snapshot.language)
+                    }
+                    choose(initial)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                phone = null
+                downloadMessage = "Couldn’t check your setup. Please try again."
             }
         }
     }
 
-    fun resumeDownloads() = downloadAction {
-        val controls = ModelDeliveryControlStore(ModelStorage.root(context))
-        ModelManifest.ONBOARDING.mapIndexedNotNull { index, model ->
-            val alreadyReady = isSetupModelReady(index, model)
-            val infos = work.getWorkInfosForUniqueWork(ModelDeliveryWorker.downloadWorkName(model)).get()
-            if (infos.any(ModelDeliveryWorker::isRemoving)) return@mapIndexedNotNull null
-            val activeWorkState = infos.firstOrNull { !it.state.isFinished }?.state
-            val controlState = controls.read(model)
-            if (!shouldRestartOnboardingModel(alreadyReady, activeWorkState, controlState)) {
-                return@mapIndexedNotNull null
+    fun choose(next: SetupDraft) {
+        if (busy) return
+        val eligible = phone?.recommend(next)
+        val selected = next.copy(
+            speech = next.speech?.takeIf { eligible?.speechOptions?.contains(it) == true },
+            polish = next.polish?.takeIf { eligible?.polishOptions?.contains(it) == true },
+        )
+        saved["setup_lang"] = selected.language
+        saved["setup_speech"] = selected.speech?.id
+        saved["setup_polish"] = selected.polish?.wire
+        choice = selected
+        downloadMessage = ""
+    }
+
+    fun confirmChoice() {
+        val draft = choice ?: return
+        val language = draft.language ?: return
+        val shown = phone?.recommend(draft) ?: return
+        if (!shown.canStart || busy) return
+        val cloud = phone?.cloud
+        inspection?.cancel()
+        downloadAction {
+            val snapshot = inspectPhone()
+            val current = snapshot.recommend(draft)
+            if (current?.canStart != true || current.models != shown.models || snapshot.cloud != cloud) {
+                withContext(Dispatchers.Main) {
+                    phone = snapshot
+                    downloadMessage = "Your options changed. Check them before continuing."
+                }
+                return@downloadAction emptyList()
             }
-            ModelDeliveryWorker.enqueueSetup(context, model, restart = true)
+            preferences.confirmSetup(language, current.models, snapshot.cloud, provider)
+            Telemetry.capture(AnalyticsEvent.OnboardingStageReached("downloads", Telemetry.secondsSinceProcessStart()))
+            val selected = current.models.files
+            candidates.filterNot { it in selected }.forEach { ModelDeliveryWorker.retireGuided(context, it) }
+            selected.filter { ModelStorage.installed(context, it) == null }.onEach { model ->
+                ModelDeliveryWorker.enqueueGuided(context, model)
+            }
+        }
+    }
+
+    fun resumeDownloads(selected: SetupModels) = downloadAction {
+        val controls = ModelDeliveryControlStore(ModelStorage.root(context))
+        selected.files.mapNotNull { model ->
+            val infos = work.getWorkInfosForUniqueWork(ModelDeliveryWorker.downloadWorkName(model)).get()
+            val active = infos.firstOrNull { !it.state.isFinished }
+            if (!shouldRestartOnboardingModel(ModelStorage.installed(context, model) != null,
+                    active?.state, controls.read(model)) || active != null) return@mapNotNull null
+            val paused = infos.lastOrNull()?.takeIf { ModelDeliveryWorker.isPausedTransfer(context, model, it.id) }
+            if (paused != null) {
+                // An explicit resume preserves the origin, including a transfer from an earlier version.
+                ModelDeliveryWorker.resume(context, model, workId = paused.id)
+            } else ModelDeliveryWorker.enqueueGuided(context, model)
             model
         }
     }
 
     fun useMobileData() = downloadAction {
-        // "Use mobile data" is the "Download models" setting itself (#108), so later updates follow the same choice.
         preferences.setModelDownloadsOnMobileData(true)
         ModelDeliveryWorker.reapplyNetwork(context)
-        ModelManifest.ONBOARDING.filterIndexed { index, model -> !isSetupModelReady(index, model) }
+        candidates
     }
 
-    fun pauseDownloads() = downloadAction {
-        ModelManifest.ONBOARDING.mapIndexedNotNull { index, model ->
-            if (isSetupModelReady(index, model)) null
-            else model.also { ModelDeliveryWorker.pause(context, it) }
+    fun pauseDownloads(selected: SetupModels) = downloadAction {
+        selected.files.mapNotNull { model ->
+            val infos = work.getWorkInfosForUniqueWork(ModelDeliveryWorker.downloadWorkName(model)).get()
+            val active = infos.firstOrNull { !it.state.isFinished && ModelDeliveryWorker.guided(it) } ?: return@mapNotNull null
+            ModelDeliveryWorker.pause(context, model, active.id)
+            model
         }
     }
 
     private fun downloadAction(block: suspend () -> Collection<ModelDescriptor>) {
+        if (busy) return
+        busy = true
         viewModelScope.launch {
             downloadMessage = ""
-            val touched = try {
-                withContext(Dispatchers.IO) { block() }
+            try {
+                withContext(Dispatchers.IO) { block() }.forEach { model -> refreshes[model.id]?.update { it + 1 } }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
                 downloadMessage = "Couldn’t update the download. Please try again."
-                emptyList()
+            } finally {
+                busy = false
             }
-            touched.forEach { model -> refreshes[model.id]?.update { it + 1 } }
         }
     }
 
@@ -281,8 +391,12 @@ internal class OnboardingViewModel(application: Application, private val saved: 
      * Settings trip for Accessibility stops the app and discards them.
      */
     fun warmEngines() {
-        engines.start()
-        EngineWarmUp.registerActive(engines)
+        warming?.cancel()
+        warming = viewModelScope.launch {
+            val selected = preferences.state.first().speechEngine
+            engines.start(selected)
+            EngineWarmUp.registerActive(engines)
+        }
     }
 
     /**
@@ -308,7 +422,11 @@ internal class OnboardingViewModel(application: Application, private val saved: 
         )
     }
 
+    private var warming: Job? = null
+
     fun coolEngines() {
+        warming?.cancel()
+        warming = null
         EngineWarmUp.unregisterActive(engines)
         engines.stop()
     }

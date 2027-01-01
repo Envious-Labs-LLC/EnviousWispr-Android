@@ -592,7 +592,7 @@ private fun DictionarySettingsDialog(
 
 /** A six-toothed gear, for the Dictionary settings button. */
 @Composable
-private fun GearGlyph() {
+internal fun GearGlyph() {
     val color = MaterialTheme.colorScheme.primary
     Canvas(Modifier.size(18.dp)) {
         val stroke = 1.8.dp.toPx()

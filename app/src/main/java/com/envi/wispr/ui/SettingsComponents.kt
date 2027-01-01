@@ -75,16 +75,16 @@ internal fun ScreenContainer(
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .widthIn(max = 900.dp),
+                        .widthIn(max = 900.dp)
+                        .fillMaxWidth(),
                 )
             }
         }
         item {
             Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 900.dp),
+                    .widthIn(max = 900.dp)
+                    .fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
                 content = content,
             )

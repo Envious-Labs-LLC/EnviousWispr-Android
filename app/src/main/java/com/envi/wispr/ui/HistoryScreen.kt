@@ -1,5 +1,16 @@
 package com.envi.wispr.ui
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Button
+import androidx.compose.runtime.key
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -102,85 +113,165 @@ internal fun HistoryScreen(
             confirmDeleteId = null
         }
     }
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        item {
-            Text(
-                "Your past dictations, searchable and ready to reuse.",
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.fillMaxWidth().widthIn(max = 900.dp),
-            )
+    val selectedRow = expandedId?.let { id -> transcripts.firstOrNull { it.id == id } }
+    val context = LocalContext.current
+    var confirmDuplicateInsert by rememberSaveable { mutableStateOf<Long?>(null) }
+    fun executeRetryInsert(transcript: TranscriptEntity) {
+        if (!HistoryInsertionRecovery.canRetry(transcript)) {
+            Toast.makeText(context, "Already inserted", Toast.LENGTH_SHORT).show()
+            return
         }
-        item {
-            OutlinedTextField(
-                value = search,
-                onValueChange = onSearchChange,
-                modifier = Modifier.fillMaxWidth().widthIn(max = 900.dp),
-                label = { Text("Search history") },
-                singleLine = true,
-            )
+        val activity = context.findActivity()
+        val requiresManualSwitch = activity == null || activity.isInMultiWindowMode
+        val appContext = context.applicationContext
+        onRetryInsert(transcript, requiresManualSwitch) { handoff ->
+            val feedback = HistoryInsertionRecovery.feedbackMessage(handoff)
+            if (feedback != null) {
+                Toast.makeText(appContext, feedback, Toast.LENGTH_LONG).show()
+            } else {
+                val currentActivity = context.findActivity()
+                val moved = currentActivity != null &&
+                    !currentActivity.isFinishing &&
+                    !currentActivity.isDestroyed &&
+                    !currentActivity.isInMultiWindowMode &&
+                    currentActivity.moveTaskToBack(true)
+                if (!requiresManualSwitch && !moved) {
+                    onFallbackToManualSwitch(transcript.id)
+                }
+                Toast.makeText(
+                    appContext,
+                    if (moved) {
+                        "Returning to your editor to insert"
+                    } else {
+                        "Switch to your editor to finish inserting"
+                    },
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
         }
-        if (error != null) {
+    }
+
+    if (selectedRow != null && confirmDuplicateInsert == selectedRow.id) {
+        AlertDialog(
+            onDismissRequest = { confirmDuplicateInsert = null },
+            title = { Text("Insert again?") },
+            text = {
+                Text("These words may already be in the editor. Check your editor first so you don't paste them twice.")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDuplicateInsert = null
+                    executeRetryInsert(selectedRow)
+                }) { Text("Insert anyway") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDuplicateInsert = null }) { Text("Cancel") }
+            },
+        )
+    }
+
+    val card: @Composable (TranscriptEntity, Boolean, Boolean) -> Unit = { transcript, expanded, paired ->
+        HistoryCard(
+            transcript = transcript,
+            expanded = expanded,
+            paired = paired,
+            active = transcript.id == expandedId,
+            onToggle = {
+                onExpandedChange(if (transcript.id == expandedId) null else transcript.id)
+            },
+            onKeep = { onKeep(transcript) },
+            onDelete = { confirmDeleteId = transcript.id },
+            onInsert = {
+                HistoryInsertionRecovery.hydratePersistedUncertain(context)
+                if (HistoryInsertionRecovery.needsDuplicateCheck(transcript)) {
+                    confirmDuplicateInsert = transcript.id
+                } else {
+                    executeRetryInsert(transcript)
+                }
+            },
+            showTimings = showTimings,
+        )
+    }
+    AdaptivePanes(primary = { paired ->
+        BackHandler(enabled = paired && selectedRow != null) { onExpandedChange(null) }
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = if (paired) 0.dp else 20.dp, end = if (paired) 0.dp else 20.dp, top = 8.dp, bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
             item {
                 Text(
-                    error,
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .widthIn(max = 900.dp)
-                        .semantics { liveRegion = LiveRegionMode.Polite },
+                    "Your past dictations, searchable and ready to reuse.",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.widthIn(max = 900.dp).fillMaxWidth(),
                 )
             }
-        }
-        if (transcripts.isEmpty()) {
             item {
-                Card(
-                    modifier = Modifier.fillMaxWidth().widthIn(max = 900.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-                    border = brandCardBorder(),
-                ) {
-                    Column(
-                        Modifier.fillMaxWidth().padding(32.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
+                OutlinedTextField(
+                    value = search,
+                    onValueChange = onSearchChange,
+                    modifier = Modifier.widthIn(max = 900.dp).fillMaxWidth(),
+                    label = { Text("Search history") },
+                    singleLine = true,
+                )
+            }
+            if (error != null) {
+                item {
+                    Text(
+                        error,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier
+                            .widthIn(max = 900.dp)
+                            .fillMaxWidth()
+                            .semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                }
+            }
+            if (transcripts.isEmpty()) {
+                item {
+                    Card(
+                        modifier = Modifier.widthIn(max = 900.dp).fillMaxWidth(),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                        border = brandCardBorder(),
                     ) {
-                        Text(
-                            if (search.isBlank()) "No dictations yet" else "No matching dictations",
-                            style = MaterialTheme.typography.titleLarge,
-                        )
-                        Text(
-                            "Completed dictations stay on this phone.",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        Column(
+                            Modifier.fillMaxWidth().padding(32.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text(
+                                if (search.isBlank()) "No dictations yet" else "No matching dictations",
+                                style = MaterialTheme.typography.titleLarge,
+                            )
+                            Text(
+                                "Completed dictations stay on this phone.",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
-            }
-        } else {
-            item {
-                Row(
-                    Modifier.fillMaxWidth().widthIn(max = 900.dp),
-                    horizontalArrangement = Arrangement.End,
-                ) {
-                    TextButton(onClick = { confirmDeleteAll = true }) { Text("Delete all") }
+            } else {
+                item {
+                    Row(
+                        Modifier.widthIn(max = 900.dp).fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        if (paired) HistoryMenu("Delete all") { confirmDeleteAll = true }
+                        else TextButton(onClick = { confirmDeleteAll = true }) { Text("Delete all") }
+                    }
+                }
+                items(transcripts, key = { it.id }) { transcript ->
+                    card(transcript, !paired && transcript.id == expandedId, paired)
                 }
             }
-            items(transcripts, key = { it.id }) { transcript ->
-                HistoryCard(
-                    transcript = transcript,
-                    expanded = transcript.id == expandedId,
-                    onToggle = {
-                        onExpandedChange(if (transcript.id == expandedId) null else transcript.id)
-                    },
-                    onKeep = { onKeep(transcript) },
-                    onDelete = { confirmDeleteId = transcript.id },
-                    onRetryInsert = { manualSwitch, onResult -> onRetryInsert(transcript, manualSwitch, onResult) },
-                    onFallbackToManualSwitch = { onFallbackToManualSwitch(transcript.id) },
-                    showTimings = showTimings,
-                )
+        }
+    }) {
+        if (selectedRow == null) {
+            PanePrompt("Select a dictation", "Choose a result to read, copy or keep it.")
+        } else key(selectedRow.id) {
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                card(selectedRow, true, true)
             }
         }
     }
@@ -223,11 +314,12 @@ internal fun HistoryScreen(
 private fun HistoryCard(
     transcript: TranscriptEntity,
     expanded: Boolean,
+    paired: Boolean,
+    active: Boolean,
     onToggle: () -> Unit,
     onKeep: () -> Unit,
     onDelete: () -> Unit,
-    onRetryInsert: (Boolean, (InsertionHandoff) -> Unit) -> Unit,
-    onFallbackToManualSwitch: () -> Unit,
+    onInsert: () -> Unit,
     showTimings: Boolean,
 ) {
     val context = LocalContext.current
@@ -265,18 +357,19 @@ private fun HistoryCard(
     }
 
     Card(
-        modifier = Modifier.fillMaxWidth().widthIn(max = 900.dp),
+        modifier = Modifier.widthIn(max = 900.dp).fillMaxWidth(),
         colors = CardDefaults.cardColors(
             containerColor = if (expanded) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surfaceVariant,
         ),
-        border = brandCardBorder(selected = expanded),
+        border = brandCardBorder(selected = active && (!paired || !expanded)),
     ) {
         Column(Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .then(if (paired && !expanded) Modifier.semantics { selected = active } else Modifier)
                     .clickable(
-                        onClickLabel = if (expanded) "Collapse this dictation" else "Show the whole dictation",
+                        onClickLabel = if (active) "Collapse this dictation" else "Show the whole dictation",
                         onClick = onToggle,
                     )
                     .padding(16.dp),
@@ -300,7 +393,7 @@ private fun HistoryCard(
                     if (expanded && hasOriginal) Eyebrow("Final")
                     Text(
                         transcript.finalText.ifBlank { "No finalized text yet" },
-                        style = MaterialTheme.typography.bodyLarge,
+                        style = if (paired && expanded) MaterialTheme.typography.titleLarge else MaterialTheme.typography.bodyLarge,
                         maxLines = if (expanded) Int.MAX_VALUE else 2,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -348,80 +441,17 @@ private fun HistoryCard(
             if (expanded) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 val recoveredIds by HistoryInsertionRecovery.sessionRecoveredIds.collectAsStateWithLifecycle()
-                var confirmDuplicateInsert by rememberSaveable { mutableStateOf(false) }
-
-                fun executeRetryInsert() {
-                    if (!HistoryInsertionRecovery.canRetry(transcript)) {
-                        Toast.makeText(context, "Already inserted", Toast.LENGTH_SHORT).show()
-                        return
-                    }
-                    val activity = context.findActivity()
-                    val requiresManualSwitch = activity == null || activity.isInMultiWindowMode
-                    val appContext = context.applicationContext
-                    onRetryInsert(requiresManualSwitch) { handoff ->
-                        val feedback = HistoryInsertionRecovery.feedbackMessage(handoff)
-                        if (feedback != null) {
-                            Toast.makeText(appContext, feedback, Toast.LENGTH_LONG).show()
-                        } else {
-                            val currentActivity = context.findActivity()
-                            val moved = currentActivity != null &&
-                                !currentActivity.isFinishing &&
-                                !currentActivity.isDestroyed &&
-                                !currentActivity.isInMultiWindowMode &&
-                                currentActivity.moveTaskToBack(true)
-                            if (!requiresManualSwitch && !moved) {
-                                onFallbackToManualSwitch()
-                            }
-                            Toast.makeText(
-                                appContext,
-                                if (moved) {
-                                    "Returning to your editor to insert"
-                                } else {
-                                    "Switch to your editor to finish inserting"
-                                },
-                                Toast.LENGTH_SHORT,
-                            ).show()
-                        }
-                    }
-                }
-
-                if (confirmDuplicateInsert) {
-                    AlertDialog(
-                        onDismissRequest = { confirmDuplicateInsert = false },
-                        title = { Text("Insert again?") },
-                        text = {
-                            Text("These words may already be in the editor. Check your editor first so you don't paste them twice.")
-                        },
-                        confirmButton = {
-                            TextButton(onClick = {
-                                confirmDuplicateInsert = false
-                                executeRetryInsert()
-                            }) { Text("Insert anyway") }
-                        },
-                        dismissButton = {
-                            TextButton(onClick = { confirmDuplicateInsert = false }) { Text("Cancel") }
-                        },
-                    )
-                }
-
                 FlowRow(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 8.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    horizontalArrangement = if (paired) Arrangement.spacedBy(8.dp) else Arrangement.SpaceEvenly,
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     if (HistoryInsertionRecovery.canRetry(transcript, recoveredIds)) {
-                        CardAction("Insert") {
-                            HistoryInsertionRecovery.hydratePersistedUncertain(context)
-                            if (HistoryInsertionRecovery.needsDuplicateCheck(transcript)) {
-                                confirmDuplicateInsert = true
-                            } else {
-                                executeRetryInsert()
-                            }
-                        }
+                        CardAction("Insert", onInsert)
                     }
-                    CardAction("Copy") {
+                    val copyText = {
                         val copied = runCatching {
                             context.getSystemService(ClipboardManager::class.java)
                                 ?.setPrimaryClip(ClipData.newPlainText("EnviousWispr", transcript.finalText))
@@ -433,8 +463,9 @@ private fun HistoryCard(
                             Toast.LENGTH_SHORT,
                         ).show()
                     }
+                    if (paired) Button(onClick = copyText) { Text("Copy") } else CardAction("Copy", copyText)
                     CardAction(if (transcript.kept) "Unkeep" else "Keep", onKeep)
-                    CardAction("Delete", onDelete)
+                    if (paired) HistoryMenu("Delete", onDelete) else CardAction("Delete", onDelete)
                 }
             }
         }
@@ -507,4 +538,18 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null
+}
+
+
+@Composable
+private fun HistoryMenu(action: String, perform: () -> Unit) {
+    var open by rememberSaveable { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { open = true }, modifier = Modifier.semantics {
+            contentDescription = if (action == "Delete all") "History options" else "Dictation options"
+        }) { KebabGlyph() }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            DropdownMenuItem(text = { Text(action) }, onClick = { open = false; perform() })
+        }
+    }
 }

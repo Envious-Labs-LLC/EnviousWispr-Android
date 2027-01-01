@@ -10,6 +10,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -188,147 +193,160 @@ internal fun AppScaffold(
     topBarBadge: (@Composable () -> Unit)? = null,
     hasUnreadWhatsNew: Boolean = false,
     onOpenSearch: (() -> Unit)? = null,
+    inlineIndex: (@Composable () -> Unit)? = null,
+    railSelection: AppDestination? = destination,
     content: @Composable (Modifier) -> Unit,
 ) {
-    Scaffold(
-        modifier = Modifier.fillMaxSize(),
-        snackbarHost = { SnackbarHost(snackbarHostState) },
-        topBar = {
-            BoxWithConstraints(Modifier.fillMaxWidth()) {
-                val stackBadgeBelowBar = page == null &&
-                    topBarBadge != null &&
-                    (maxWidth < 380.dp || LocalDensity.current.fontScale >= 1.3f)
-                Column {
-                    TopAppBar(
-                        title = {
-                            Text(
-                                page?.title ?: destination.label,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        },
-                        navigationIcon = {
-                            if (page == null) {
-                                IconButton(
-                                    onClick = onOpenDrawer,
-                                    modifier = Modifier.semantics {
-                                        contentDescription = "Open settings menu"
-                                        if (hasUnreadWhatsNew) stateDescription = "New release notes"
-                                    },
-                                ) {
-                                    BadgedBox(
-                                        badge = {
-                                            if (hasUnreadWhatsNew) {
-                                                Badge(containerColor = MaterialTheme.colorScheme.primary)
-                                            }
+    val layout = currentWindowLayout()
+    Row(Modifier.fillMaxSize()) {
+        if (layout != WindowLayout.Compact) {
+            DestinationRail(layout, railSelection, hasUnreadWhatsNew, onSelectDestination, onOpenDrawer)
+        }
+        if (inlineIndex != null) {
+            Box(Modifier.width(if (layout == WindowLayout.Expanded) 388.dp else 332.dp).safeDrawingPadding()) {
+                inlineIndex()
+            }
+        }
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            topBar = {
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val stackBadgeBelowBar = page == null &&
+                        topBarBadge != null &&
+                        (maxWidth < 380.dp || LocalDensity.current.fontScale >= 1.3f)
+                    Column {
+                        TopAppBar(
+                            title = {
+                                Text(
+                                    page?.title ?: destination.label,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                            navigationIcon = {
+                                if (page == null && layout == WindowLayout.Compact) {
+                                    IconButton(
+                                        onClick = onOpenDrawer,
+                                        modifier = Modifier.semantics {
+                                            contentDescription = "Open settings menu"
+                                            if (hasUnreadWhatsNew) stateDescription = "New release notes"
                                         },
-                                    ) { MenuGlyph() }
+                                    ) {
+                                        BadgedBox(
+                                            badge = {
+                                                if (hasUnreadWhatsNew) {
+                                                    Badge(containerColor = MaterialTheme.colorScheme.primary)
+                                                }
+                                            },
+                                        ) { MenuGlyph() }
+                                    }
+                                } else if (page != null && inlineIndex == null) {
+                                    IconButton(
+                                        onClick = onBack,
+                                        modifier = Modifier.semantics { contentDescription = "Back" },
+                                    ) { BackGlyph() }
                                 }
-                            } else {
-                                IconButton(
-                                    onClick = onBack,
-                                    modifier = Modifier.semantics { contentDescription = "Back" },
-                                ) { BackGlyph() }
-                            }
-                        },
-                        actions = {
-                            if (page != null && onOpenSearch != null) {
-                                IconButton(
-                                    onClick = onOpenSearch,
-                                    modifier = Modifier.semantics { contentDescription = "Search settings"; role = Role.Button },
-                                ) {
-                                    SettingsSearchGlyph()
+                            },
+                            actions = {
+                                if (page != null && inlineIndex == null && onOpenSearch != null) {
+                                    IconButton(
+                                        onClick = onOpenSearch,
+                                        modifier = Modifier.semantics { contentDescription = "Search settings"; role = Role.Button },
+                                    ) {
+                                        SettingsSearchGlyph()
+                                    }
                                 }
-                            }
-                            IconButton(onClick = onFeedback,
-                                modifier = Modifier.semantics { contentDescription = "Send feedback"; role = Role.Button }) {
-                                FeedbackBugGlyph()
-                            }
-                            if (page == null) {
-                                if (!stackBadgeBelowBar) {
-                                    topBarBadge?.invoke()
+                                IconButton(onClick = onFeedback,
+                                    modifier = Modifier.semantics { contentDescription = "Send feedback"; role = Role.Button }) {
+                                    FeedbackBugGlyph()
                                 }
-                                IconButton(
-                                    onClick = onStartDictation,
-                                    modifier = Modifier.semantics {
-                                        contentDescription = "Start dictation"
-                                        role = Role.Button
-                                    },
-                                ) {
-                                    MicrophoneGlyph(
-                                        Modifier.size(24.dp),
-                                        color = MaterialTheme.colorScheme.primary,
-                                        decorative = true,
-                                    )
+                                if (page == null) {
+                                    if (!stackBadgeBelowBar) {
+                                        topBarBadge?.invoke()
+                                    }
+                                    IconButton(
+                                        onClick = onStartDictation,
+                                        modifier = Modifier.semantics {
+                                            contentDescription = "Start dictation"
+                                            role = Role.Button
+                                        },
+                                    ) {
+                                        MicrophoneGlyph(
+                                            Modifier.size(24.dp),
+                                            color = MaterialTheme.colorScheme.primary,
+                                            decorative = true,
+                                        )
+                                    }
                                 }
+                            },
+                        )
+                        if (stackBadgeBelowBar) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(TopAppBarDefaults.topAppBarColors().containerColor)
+                                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.End,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                topBarBadge?.invoke()
                             }
-                        },
-                    )
-                    if (stackBadgeBelowBar) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(TopAppBarDefaults.topAppBarColors().containerColor)
-                                .padding(horizontal = 16.dp, vertical = 4.dp),
-                            horizontalArrangement = Arrangement.End,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            topBarBadge?.invoke()
                         }
                     }
                 }
-            }
-        },
-        bottomBar = {
-            if (page == null) {
-                BoxWithConstraints(Modifier.fillMaxWidth()) {
-                    val twoByTwoTabs = maxWidth < 360.dp || LocalDensity.current.fontScale >= 1.35f
-                    if (twoByTwoTabs) {
-                        Surface(
-                            color = NavigationBarDefaults.containerColor,
-                            contentColor = contentColorFor(NavigationBarDefaults.containerColor),
-                            tonalElevation = NavigationBarDefaults.Elevation,
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .windowInsetsPadding(NavigationBarDefaults.windowInsets)
-                                    .selectableGroup(),
+            },
+            bottomBar = {
+                if (page == null && layout == WindowLayout.Compact) {
+                    BoxWithConstraints(Modifier.fillMaxWidth()) {
+                        val twoByTwoTabs = maxWidth < 360.dp || LocalDensity.current.fontScale >= 1.35f
+                        if (twoByTwoTabs) {
+                            Surface(
+                                color = NavigationBarDefaults.containerColor,
+                                contentColor = contentColorFor(NavigationBarDefaults.containerColor),
+                                tonalElevation = NavigationBarDefaults.Elevation,
                             ) {
-                                AppDestination.entries.chunked(2).forEach { rowItems ->
-                                    Row(Modifier.fillMaxWidth()) {
-                                        rowItems.forEach { item ->
-                                            AppNavigationItem(
-                                                item = item,
-                                                selected = item == destination,
-                                                onClick = { onSelectDestination(item) },
-                                            )
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .windowInsetsPadding(NavigationBarDefaults.windowInsets)
+                                        .selectableGroup(),
+                                ) {
+                                    AppDestination.entries.chunked(2).forEach { rowItems ->
+                                        Row(Modifier.fillMaxWidth()) {
+                                            rowItems.forEach { item ->
+                                                AppNavigationItem(
+                                                    item = item,
+                                                    selected = item == destination,
+                                                    onClick = { onSelectDestination(item) },
+                                                )
+                                            }
                                         }
                                     }
                                 }
                             }
-                        }
-                    } else {
-                        NavigationBar {
-                            AppDestination.entries.forEach { item ->
-                                AppNavigationItem(
-                                    item = item,
-                                    selected = item == destination,
-                                    onClick = { onSelectDestination(item) },
-                                )
+                        } else {
+                            NavigationBar {
+                                AppDestination.entries.forEach { item ->
+                                    AppNavigationItem(
+                                        item = item,
+                                        selected = item == destination,
+                                        onClick = { onSelectDestination(item) },
+                                    )
+                                }
                             }
                         }
                     }
                 }
-            }
-        },
-    ) { padding ->
-        content(
-            Modifier
-                .padding(padding)
-                .consumeWindowInsets(padding)
-                .imePadding(),
-        )
+            },
+        ) { padding ->
+            content(
+                Modifier
+                    .padding(padding)
+                    .consumeWindowInsets(padding)
+                    .imePadding(),
+            )
+        }
     }
 }
 
@@ -382,8 +400,9 @@ internal fun SettingsDrawerSheet(
     preferences: AppPreferencesState = AppPreferencesState(),
     autoPaste: AutoPasteAvailability = AutoPasteAvailability.NOT_PERMITTED,
     onClose: (() -> Unit)? = null,
+    inline: Boolean = false,
 ) {
-    ModalDrawerSheet(drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
+    val contents: @Composable () -> Unit = {
         Column(
             modifier = Modifier
                 .fillMaxHeight()
@@ -459,6 +478,66 @@ internal fun SettingsDrawerSheet(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+        }
+    }
+    if (inline) {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surfaceContainerLow) { contents() }
+    } else {
+        ModalDrawerSheet(drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow) { contents() }
+    }
+}
+
+@Composable
+private fun DestinationRail(
+    layout: WindowLayout,
+    destination: AppDestination?,
+    unread: Boolean,
+    onSelect: (AppDestination) -> Unit,
+    onSettings: () -> Unit,
+) {
+    val expanded = layout == WindowLayout.Expanded
+    val colors = MaterialTheme.colorScheme
+    Surface(Modifier.width(layout.railWidth.dp).fillMaxHeight(), color = colors.surfaceContainerLow) {
+        Column(Modifier.safeDrawingPadding().verticalScroll(rememberScrollState()).padding(10.dp, 16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Row(Modifier.padding(vertical = 16.dp), horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Canvas(Modifier.size(34.dp)) { drawLips(center.x, center.y, size.width, 0f) }
+                if (expanded) Text("EnviousWispr", style = MaterialTheme.typography.titleMedium)
+            }
+            Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                AppDestination.entries.forEach { item ->
+                    val active = item == destination
+                    Surface(shape = RoundedCornerShape(32.dp),
+                        color = if (active) colors.secondaryContainer else colors.surfaceContainerLow) {
+                        Row(
+                            Modifier.fillMaxWidth().heightIn(min = 56.dp)
+                                .selectable(active, role = Role.Tab) { onSelect(item) }
+                                .semantics { if (!expanded) contentDescription = item.label }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = if (expanded) Arrangement.spacedBy(10.dp) else Arrangement.Center,
+                        ) {
+                            DestinationIcon(item, active)
+                            if (expanded) Text(item.label, style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.heightIn(min = 16.dp))
+            Surface(onClick = onSettings, shape = RoundedCornerShape(32.dp),
+                color = if (destination == null) colors.secondaryContainer else colors.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth().semantics {
+                    contentDescription = "Open settings menu"
+                    if (unread) stateDescription = "New release notes"
+                }) {
+                Row(Modifier.heightIn(min = 56.dp).padding(12.dp),
+                    horizontalArrangement = if (expanded) Arrangement.spacedBy(10.dp) else Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically) {
+                    BadgedBox(badge = { if (unread) Badge() }) { GearGlyph() }
+                    if (expanded) Text("Settings", style = MaterialTheme.typography.labelLarge)
+                }
             }
         }
     }

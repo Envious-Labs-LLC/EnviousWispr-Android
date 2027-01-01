@@ -28,7 +28,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.runtime.mutableStateOf
 import com.envi.wispr.paste.AutoPasteAvailability
 import com.envi.wispr.paste.BubbleLook
@@ -101,15 +101,15 @@ internal fun EnviousWisprApp(
     // This QA-only branch is for internal build 424. Do not expose the replay on later builds.
     val replayAvailable = preferences.onboardingComplete &&
         (com.envi.wispr.BuildConfig.DEBUG || com.envi.wispr.BuildConfig.VERSION_CODE == 424)
-    var replaying by rememberSaveable { mutableStateOf(false) }
-    if (replayAvailable && replaying) {
+    val replay = if (replayAvailable) viewModel<OnboardingReplaySession>() else null
+    if (replay?.step != null) {
         OnboardingReplay(
+            session = replay,
             selected = SetupModels.active(preferences.speechEngine, providerSettings.mode, providerSettings.localPolishModel),
             readiness = readiness,
             autoPaste = autoPaste,
             look = preferences.bubbleLook,
             permissions = actions.permissions,
-            close = { replaying = false },
         )
         return
     }
@@ -412,7 +412,7 @@ internal fun EnviousWisprApp(
                             modelWorkRefreshTick = state.storageRefreshTick,
                             onboardingComplete = preferences.onboardingComplete,
                             onContinueSetup = actions.onboarding.onResume,
-                            onReplay = if (replayAvailable) ({ replaying = true }) else null,
+                            onReplay = replay?.let { it::open },
                             onOpenTab = selectDestination,
                             onOpenStorage = { openSettingsPage(SettingsPage.Storage, null) },
                             onRequestMicrophone = actions.permissions.onRequestMicrophone,
@@ -474,28 +474,28 @@ internal fun EnviousWisprApp(
 /** A replay never writes first-run progress or confirms a model change. */
 @Composable
 internal fun OnboardingReplay(
+    session: OnboardingReplaySession,
     selected: SetupModels,
     readiness: AppReadiness,
     autoPaste: AutoPasteAvailability,
     look: BubbleLook,
     permissions: PermissionActions,
-    close: () -> Unit,
 ) {
-    var step by rememberSaveable { mutableIntStateOf(OnboardingStage.WELCOME.ordinal) }
-    BackHandler(onBack = close)
+    val step = session.step ?: return
+    BackHandler(onBack = session::close)
     OnboardingScreen(
         step = step,
         readiness = readiness,
         autoPaste = autoPaste,
-        onStepChange = { step = it },
+        onStepChange = session::move,
         onAdvance = { _, _ -> },
-        onDismiss = close,
+        onDismiss = session::close,
         onRequestMicrophone = permissions.onRequestMicrophone,
         onRequestNotifications = permissions.onRequestNotifications,
         onOpenAccessibility = permissions.onOpenOnboardingAccessibility,
-        onComplete = close,
+        onComplete = session::close,
         selected = selected,
         look = look,
-        replay = true,
+        replay = session,
     )
 }

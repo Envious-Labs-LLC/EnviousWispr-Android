@@ -22,6 +22,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.activity.ComponentActivity
 import androidx.activity.enableEdgeToEdge
+import kotlinx.coroutines.flow.first
 import org.junit.Before
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -60,18 +61,23 @@ class OnboardingLayoutDeviceTest {
     )
 
     @Test fun replayStartsFreshAndReturnsToPermissionsWithoutSavingTheRecommendation() {
-        val replay = mutableStateOf(false)
+        val restoration = androidx.compose.ui.test.junit4.StateRestorationTester(compose)
         val ready = modelsReady.copy(microphoneGranted = true, notificationsGranted = true)
         val access = AutoPasteAvailability.LIVE
-        compose.setContent {
+        val prefs = com.envi.wispr.settings.AppPreferences(compose.activity)
+        val provider = com.envi.wispr.providers.ProviderConfigurationRepository(compose.activity)
+        fun snapshot() = kotlinx.coroutines.runBlocking { prefs.authoritativeState.first() to provider.setupPolish() }
+        val before = snapshot()
+        restoration.setContent {
+            val replay = androidx.lifecycle.viewmodel.compose.viewModel<OnboardingReplaySession>()
             MaterialTheme {
-                if (replay.value) {
-                    OnboardingReplay(SetupModels(), ready, access, com.envi.wispr.paste.BubbleLook.DEFAULT,
-                        PermissionActions({}, {}, {}, {})) { replay.value = false }
+                if (replay.step != null) {
+                    OnboardingReplay(replay, SetupModels(), ready, access, com.envi.wispr.paste.BubbleLook.DEFAULT,
+                        PermissionActions({}, {}, {}, {}))
                 } else {
                     PermissionsPage(readiness = ready, autoPaste = access, onboardingComplete = true,
                         onContinueSetup = { error("Replay must never resume initial setup") },
-                        onReplay = { replay.value = true }, onOpenTab = {},
+                        onReplay = replay::open, onOpenTab = {},
                         onRequestMicrophone = {}, onRequestNotifications = {}, onOpenAccessibility = {}, onOpenAppInfo = {})
                 }
             }
@@ -84,10 +90,13 @@ class OnboardingLayoutDeviceTest {
         compose.onNode(selector).performScrollTo().performClick()
         compose.onNodeWithText("Japanese").performScrollTo().performClick()
         compose.onNodeWithText("Cohere Small ·", substring = true).performScrollTo().assertIsDisplayed()
+        restoration.emulateSavedInstanceStateRestore()
+        compose.onNodeWithText("Japanese ▾").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Continue with current models").performClick()
         compose.onNodeWithText("See how it works").performClick()
         compose.onNodeWithText("Skip to practice").performClick()
         compose.onNodeWithText("Skip practice").performScrollTo().performClick()
+        assertEquals(before, snapshot())
         start.performScrollTo().assertIsDisplayed().performClick()
         compose.onNodeWithText("Get Started!").assertIsDisplayed()
     }

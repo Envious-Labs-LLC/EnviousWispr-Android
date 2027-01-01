@@ -63,7 +63,10 @@ internal data class SetupPolish(
     val mode: PolishMode,
     val model: LocalPolishModel,
     val pending: String,
+    val owner: String = "",
 ) {
+    val explicitlyOff get() = mode == PolishMode.OFF && owner.isEmpty()
+
     fun choosing(selected: LocalPolishModel?): SetupPolish = when {
         mode == PolishMode.PROVIDER -> this
         selected == null -> copy(mode = PolishMode.OFF, pending = "")
@@ -192,28 +195,22 @@ internal class ProviderConfigurationRepository internal constructor(
         decodeLocalPolishModel(preferences.all)
     }
 
-    fun offFromSetup(): Boolean = synchronized(PROCESSING_LOCK) {
-        decodeMode(preferences.all) == PolishMode.OFF && !preferences.getString(KEY_SETUP_OWNER, "").isNullOrEmpty()
-    }
-
     fun setupPolish(): SetupPolish = synchronized(PROCESSING_LOCK) {
         val values = preferences.all
-        SetupPolish(decodeMode(values), decodeLocalPolishModel(values), (values[KEY_LOCAL_POLISH_DOWNLOAD] as? String).orEmpty())
+        SetupPolish(decodeMode(values), decodeLocalPolishModel(values), (values[KEY_LOCAL_POLISH_DOWNLOAD] as? String).orEmpty(),
+            (values[KEY_SETUP_OWNER] as? String).orEmpty())
     }
 
     /** Compare and commit under the worker activation lock. A later Settings edit wins over recovery. */
     fun changeSetupPolish(
         expected: SetupPolish,
         next: SetupPolish,
-        attemptId: String = "",
-        restoreId: String? = null,
     ): Boolean = synchronized(PROCESSING_LOCK) {
-        if (restoreId != null && preferences.all[KEY_SETUP_OWNER] != restoreId) return@synchronized false
         if (setupPolish() != expected) return@synchronized false
         if (expected == next) return@synchronized true
         check(expected.mode != PolishMode.PROVIDER && next.mode != PolishMode.PROVIDER)
         writeProcessing(mapOf(KEY_MODE to next.mode.name, KEY_LOCAL_POLISH_MODEL to next.model.wire,
-            KEY_LOCAL_POLISH_DOWNLOAD to next.pending, KEY_SETUP_OWNER to attemptId))
+            KEY_LOCAL_POLISH_DOWNLOAD to next.pending, KEY_SETUP_OWNER to next.owner))
     }
 
     fun setLocalPolishModel(model: LocalPolishModel) = synchronized(PROCESSING_LOCK) {

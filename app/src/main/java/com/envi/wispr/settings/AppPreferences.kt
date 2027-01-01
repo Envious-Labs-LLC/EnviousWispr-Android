@@ -256,9 +256,11 @@ internal class AppPreferences internal constructor(
     data class SetupAttempt(val language: String, val models: SetupModels, val before: SetupPolish,
         val id: String = java.util.UUID.randomUUID().toString(),
     ) {
-        val after = before.choosing(models.polish)
+        val after = before.choosing(models.polish).let {
+            if (it == before || before.mode == PolishMode.PROVIDER || before.explicitlyOff) before else it.copy(owner = id)
+        }
         val draft get() = listOf(language, models.speech.id, models.polish?.wire.orEmpty()).joinToString("|")
-        fun encode() = listOf(draft, id, before.mode.name, before.model.wire, before.pending).joinToString("|")
+        fun encode() = listOf(draft, id, before.mode.name, before.model.wire, before.owner, before.pending).joinToString("|")
 
         companion object {
             fun draft(value: String): SetupDraft {
@@ -267,23 +269,22 @@ internal class AppPreferences internal constructor(
             }
 
             fun decode(value: String): SetupAttempt {
-                val fields = value.split('|', limit = 7)
+                val fields = value.split('|', limit = 8)
                 val models = SetupModels(SpeechEngine.of(fields[1]), LocalPolishModel.fromWireOrNull(fields[2]))
                 return SetupAttempt(fields[0], models, SetupPolish(PolishMode.valueOf(fields[4]),
-                    LocalPolishModel.fromWire(fields[5]), fields[6]), fields[3])
+                    LocalPolishModel.fromWire(fields[5]), fields[7], fields[6]), fields[3])
             }
         }
     }
 
-    private suspend fun recoverLocked(provider: ProviderConfigurationRepository): SetupAttempt? {
-        val raw = dataStore.data.first()[Keys.SETUP_ATTEMPT] ?: return null
+    private suspend fun recoverLocked(provider: ProviderConfigurationRepository) {
+        val raw = dataStore.data.first()[Keys.SETUP_ATTEMPT] ?: return
         val attempt = SetupAttempt.decode(raw)
-        provider.changeSetupPolish(attempt.after, attempt.before, restoreId = attempt.id)
+        provider.changeSetupPolish(attempt.after, attempt.before)
         dataStore.edit {
             it[Keys.SETUP_RETRY] = attempt.draft
             it.remove(Keys.SETUP_ATTEMPT)
         }
-        return attempt
     }
 
     suspend fun recoverSetup(provider: ProviderConfigurationRepository): SetupDraft? =
@@ -305,6 +306,7 @@ internal class AppPreferences internal constructor(
         recoverLocked(provider)
         val before = provider.setupPolish()
         check((before.mode == PolishMode.PROVIDER) == cloud)
+        check(models.polish == null || !before.explicitlyOff && !cloud)
         val attempt = SetupAttempt(language, models, before)
         val encoded = attempt.encode()
         dataStore.edit { values ->
@@ -314,7 +316,7 @@ internal class AppPreferences internal constructor(
         }
         setupChecked = false
         try {
-            check(provider.changeSetupPolish(attempt.before, attempt.after, attemptId = attempt.id))
+            check(provider.changeSetupPolish(attempt.before, attempt.after))
             dataStore.edit { values ->
                 check(values[Keys.SETUP_ATTEMPT] == encoded)
                 check(values[Keys.ONBOARDING_COMPLETE] != true && values[Keys.ONBOARDING_DISMISSED] != true)

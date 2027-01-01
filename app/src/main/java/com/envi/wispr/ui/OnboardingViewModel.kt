@@ -222,12 +222,12 @@ internal class OnboardingViewModel(application: Application, private val saved: 
             } else EngineCache.remainingBytes(context, actual, MNN_VERSION)
             descriptor.id to SetupFile(remaining, cache, installed != null || descriptor.isAvailable, installed != null)
         }
-        val mode = provider.loadMode()
+        val polish = provider.setupPolish()
         SetupPhone(system?.let(SetupLanguages::supported), DeviceTier.current,
             Build.SOC_MODEL.takeUnless { it.isBlank() || it.equals(Build.UNKNOWN, true) },
             memory != null && settings.memorySaverOn(memory),
             runCatching { StatFs(context.filesDir.path).availableBytes }.getOrNull()?.takeIf { it >= 0 },
-            sizes, mode == PolishMode.PROVIDER, mode == PolishMode.OFF && !provider.offFromSetup())
+            sizes, polish.mode == PolishMode.PROVIDER, polish.explicitlyOff)
     }
 
     fun inspectChoice() {

@@ -15,6 +15,8 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
@@ -33,6 +35,11 @@ import androidx.compose.ui.test.assertIsFocused
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import com.envi.wispr.feedback.FeedbackController
+import com.envi.wispr.snippets.newSnippet
+import com.envi.wispr.snippets.save
+import com.envi.wispr.snippets.snippetStore
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Rule
@@ -258,7 +265,7 @@ class AppShellNavigationTest {
 
         composeRule.onNodeWithContentDescription("Open settings menu").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Storage").performClick()
+        composeRule.onNodeWithText("Storage").performScrollTo().performClick()
         composeRule.waitForIdle()
 
         // On a settings page: a way out, and no tab bar behind it.
@@ -288,7 +295,7 @@ class AppShellNavigationTest {
     fun anOpenSettingsPageSurvivesActivityRecreation() {
         composeRule.onNodeWithContentDescription("Open settings menu").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Storage").performClick()
+        composeRule.onNodeWithText("Storage").performScrollTo().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Space used by files in the models folder.").assertIsDisplayed()
 
@@ -303,7 +310,7 @@ class AppShellNavigationTest {
     fun theBackArrowAlsoLeavesASettingsPage() {
         composeRule.onNodeWithContentDescription("Open settings menu").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Storage").performClick()
+        composeRule.onNodeWithText("Storage").performScrollTo().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithContentDescription("Back").performClick()
         composeRule.waitForIdle()
@@ -329,7 +336,7 @@ class AppShellNavigationTest {
 
         composeRule.onNodeWithContentDescription("Open settings menu").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Storage").performClick()
+        composeRule.onNodeWithText("Storage").performScrollTo().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithContentDescription("Back").performClick()
         composeRule.waitForIdle()
@@ -355,6 +362,164 @@ class AppShellNavigationTest {
         composeRule.onNodeWithText("Look for Theme").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Back").performClick()
         composeRule.waitForIdle()
+    }
+
+    @Test
+    fun snippetsKeepsItsSavedEntryAndSelectionAcrossRecreationThenReturnsToWords() {
+        val store = composeRule.activity.applicationContext.snippetStore
+        val fixture = newSnippet("review navigation sample", "Saved navigation example")
+        runBlocking { store.updateData { it.save(null, fixture) } }
+        try {
+            composeRule.onNode(tab("Dictionary")).performClick()
+            composeRule.onNode(tab("Words")).assertIsSelected()
+            composeRule.onNode(tab("Snippets")).performClick()
+            fun assertLibrary() {
+                composeRule.waitUntil("saved snippet should appear in the library", 5_000) {
+                    present(hasText("Saved navigation example"))
+                }
+                composeRule.onNode(tab("Snippets")).assertIsSelected()
+                composeRule.onNodeWithText("Saved navigation example").performScrollTo().assertIsDisplayed()
+            }
+            assertLibrary()
+            composeRule.activityRule.scenario.recreate()
+            assertLibrary()
+            composeRule.runOnUiThread { composeRule.activity.onBackPressedDispatcher.onBackPressed() }
+            composeRule.onNode(tab("Dictionary")).assertIsSelected()
+            composeRule.onNode(tab("Words")).assertIsSelected()
+        } finally {
+            runBlocking {
+                store.updateData { library ->
+                    library.copy(snippets = library.snippets.filterNot { it.id == fixture.id })
+                }
+            }
+        }
+    }
+
+    /** Product outcome. The menu acts on its own row and only confirmed selections are removed. */
+    @Test
+    fun snippetMenusEditSelectAndDeleteOnlyTheChosenEntries() {
+        val store = composeRule.activity.applicationContext.snippetStore
+        val first = newSnippet("menu greeting", "Hello from the team")
+        val second = newSnippet("menu sign off", "Best wishes")
+        val keep = newSnippet("menu address", "Studio 2")
+        val staged = runBlocking { store.updateData { it.save(null, keep).save(null, second).save(null, first) } }
+        fun openMenu(name: String) {
+            val menu = hasContentDescription("More options for $name")
+            composeRule.waitUntil("menu for $name", 5_000) { present(menu) }
+            composeRule.onNode(menu).performScrollTo().assertIsDisplayed().performClick()
+        }
+        fun dialog(label: String) = composeRule.onNode(hasText(label) and hasAnyAncestor(isDialog()))
+        try {
+            composeRule.onNode(tab("Dictionary")).performClick()
+            composeRule.onNode(tab("Snippets")).performClick()
+            openMenu(second.trigger)
+            composeRule.onNode(hasText("Edit") and !hasText("Command word")).performClick()
+            composeRule.onNode(hasSetTextAction() and hasText("Text to insert")).assertTextContains("Best wishes")
+            composeRule.onNodeWithText("Cancel").performClick()
+
+            openMenu(second.trigger)
+            composeRule.onNodeWithText("Delete").performClick()
+            dialog("Delete snippet?").assertIsDisplayed()
+            dialog(second.trigger).assertIsDisplayed()
+            dialog("Cancel").performClick()
+            assertEquals(staged, runBlocking { store.data.first() })
+
+            openMenu(first.trigger)
+            composeRule.onNodeWithText("Select").performClick()
+            composeRule.onNodeWithText(first.trigger).assertIsOn()
+            composeRule.onNodeWithText(second.trigger).assertIsOff().performClick()
+            composeRule.onNodeWithText("2 selected").assertIsDisplayed()
+            composeRule.activityRule.scenario.recreate()
+            composeRule.waitUntil("selected snippets after rotation", 5_000) { present(hasText(second.trigger)) }
+            composeRule.onNodeWithText(first.trigger).assertIsOn()
+            composeRule.onNodeWithText(second.trigger).assertIsOn()
+            composeRule.onNodeWithText("Delete").performClick()
+            dialog("Delete 2 snippets?").assertIsDisplayed()
+            dialog("Cancel").performClick()
+            composeRule.onNodeWithText("2 selected").assertIsDisplayed()
+            composeRule.onNodeWithText("Delete").performClick()
+            dialog("Delete").performClick()
+            composeRule.waitUntil("unselected snippet available again", 5_000) {
+                present(hasContentDescription("More options for menu address"))
+            }
+            assertEquals(staged.copy(snippets = staged.snippets.drop(2)), runBlocking { store.data.first() })
+        } finally {
+            val ids = setOf(first.id, second.id, keep.id)
+            runBlocking {
+                store.updateData { library -> library.copy(snippets = library.snippets.filterNot { it.id in ids }) }
+            }
+        }
+    }
+
+    /** Product outcome. The visible Edit action must change only the command and update the example. */
+    @Test
+    fun editCommandWordShowsOneLiveExampleAndPreservesSnippets() {
+        val store = composeRule.activity.applicationContext.snippetStore
+        val original = runBlocking { store.data.first() }
+        val fixture = newSnippet("project signature test", "A sample sign-off")
+        val nextWord = if (original.keyword == "insert") "paste" else "insert"
+        val staged = runBlocking { store.updateData { it.save(null, fixture) } }
+        val action = hasText("Command word") and hasText("Edit") and hasClickAction()
+        val editor = hasText("One spoken word") and hasSetTextAction()
+        try {
+            composeRule.onNode(tab("Dictionary")).performClick()
+            composeRule.onNode(tab("Snippets")).performClick()
+            composeRule.waitUntil("editable command row", 5_000) { present(action) }
+            composeRule.onNode(action).assertIsDisplayed().performClick()
+            composeRule.onNode(editor).assertTextContains(original.keyword).performTextReplacement("two words")
+            composeRule.onNodeWithText("Save").assertIsNotEnabled()
+            composeRule.onNodeWithText("Cancel").performClick()
+            composeRule.onNode(action).performClick()
+            composeRule.onNode(editor).assertTextContains(original.keyword).performTextReplacement(nextWord)
+            composeRule.onNodeWithText("Save").performClick()
+            val example = hasText("Say “$nextWord project signature test”")
+            composeRule.waitUntil("updated spoken example", 5_000) { present(action and example) }
+            composeRule.onNodeWithText("Say your command word, then a trigger to insert the saved text.").assertDoesNotExist()
+            composeRule.onNodeWithText("Command word: $nextWord").assertDoesNotExist()
+            val saved = runBlocking { store.data.first() }
+            assertEquals(nextWord, saved.keyword)
+            assertEquals(staged.snippets, saved.snippets)
+        } finally {
+            runBlocking {
+                store.updateData { library ->
+                    library.copy(
+                        keyword = if (library.keyword == nextWord) original.keyword else library.keyword,
+                        snippets = library.snippets.filterNot { it.id == fixture.id },
+                    )
+                }
+            }
+        }
+    }
+
+    @Test
+    fun searchOpensSnippetsOverHistoryAndWordsCanBeSelectedExplicitly() {
+        fun openLibrary() {
+            composeRule.onNode(tab("History")).assertIsSelected()
+            composeRule.onNodeWithContentDescription("Open settings menu").performClick()
+            composeRule.onNodeWithText("Search settings").performClick()
+            composeRule.onNode(hasSetTextAction() and hasText("Search settings")).performTextReplacement("snippets")
+            composeRule.onNodeWithText("Snippets").performClick()
+            composeRule.onNode(tab("Snippets")).assertIsSelected()
+        }
+        openLibrary()
+        composeRule.onNodeWithContentDescription("Back").performClick()
+        openLibrary()
+        composeRule.onNode(tab("Words")).performClick()
+        composeRule.onNode(tab("Dictionary")).assertIsSelected()
+        composeRule.onNode(tab("Words")).assertIsSelected()
+    }
+
+    @Test
+    fun drawerOpensFloatingButtonVisibilityAndExistingPermissionHelp() {
+        composeRule.onNodeWithContentDescription("Open settings menu").performClick()
+        composeRule.onNodeWithText("Snippets").assertDoesNotExist()
+        composeRule.onNodeWithText("Floating button").performClick()
+        composeRule.onNodeWithText("Hide in an app").assertIsDisplayed()
+        composeRule.onNodeWithText("Show on password boxes").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Back").performClick()
+        composeRule.onNodeWithContentDescription("Open settings menu").performClick()
+        composeRule.onNodeWithText("Permissions").performScrollTo().performClick()
+        composeRule.onNodeWithText("Auto-paste access").performScrollTo().assertIsDisplayed()
     }
 
     /** A bottom-bar item by its label: the node with role Tab, which `NavigationBarItem` merges its label into. */

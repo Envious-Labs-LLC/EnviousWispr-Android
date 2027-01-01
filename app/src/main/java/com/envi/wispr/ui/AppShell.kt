@@ -164,6 +164,9 @@ internal fun EnviousWisprApp(
         drawerContent = {
             SettingsDrawerSheet(
                 current = settingsPage,
+                preferences = preferences,
+                autoPaste = autoPaste,
+                onClose = { scope.launch { drawerState.close() } },
                 developerUnlocked = developerState.unlocked,
                 hasUnreadWhatsNew = preferences.hasUnreadWhatsNew,
                 onVersionTap = {
@@ -250,6 +253,7 @@ internal fun EnviousWisprApp(
                             showTimings = developerState.unlocked,
                         )
                         AppDestination.Dictionary -> DictionaryScreen(
+                            onOpenSnippets = { openSettingsPage(SettingsPage.Snippets, null) },
                             entries = state.dictionary.entries,
                             allTerms = state.dictionary.allTerms,
                             search = state.dictionary.search,
@@ -322,7 +326,8 @@ internal fun EnviousWisprApp(
                     }
                     is Screen.Page -> when (current.page) {
                         SettingsPage.WhatsNew -> WhatsNewPage(onSeen = actions.shell.onMarkWhatsNewSeen, onRatedOnPlay = actions.shell.onRatedOnPlay)
-                        SettingsPage.Appearance -> AppearancePage(
+                        SettingsPage.Appearance -> AppearancePage(preferences, actions.appearance)
+                        SettingsPage.FloatingButton -> FloatingButtonPage(
                             preferences = preferences,
                             bubbleVisibility = state.bubbleVisibility,
                             actions = actions.appearance,
@@ -343,7 +348,10 @@ internal fun EnviousWisprApp(
                             onMemorySaverChanged = actions.transcription.onMemorySaverChanged,
                             onSpeechModelUnloadChanged = actions.transcription.onSpeechModelUnloadChanged,
                         )
-                        SettingsPage.Snippets -> SnippetsPage()
+                        SettingsPage.Snippets -> SnippetsPage(onOpenWords = {
+                            destinationName = AppDestination.Dictionary.name
+                            closePages()
+                        })
                         SettingsPage.Clipboard -> ClipboardPage(
                             preferences = preferences,
                             onAutoCopyChanged = actions.clipboard.onAutoCopyChanged,

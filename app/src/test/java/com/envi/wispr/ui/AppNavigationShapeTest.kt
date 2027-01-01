@@ -25,8 +25,8 @@ class AppNavigationShapeTest {
             "the drawer no longer takes every visible page of a group, so a page can vanish from the menu",
             source.contains("SettingsPage.entries.filter { it.group == group && it.visible(developerUnlocked) && it.inDrawer }"),
         )
-        // #644: the one page its own tab opens; the Transcription screen carries its link.
-        assertEquals(listOf(SettingsPage.MemoryAndProcessing), SettingsPage.entries.filterNot { it.inDrawer })
+        // These two destinations live inside their parent tabs and remain searchable.
+        assertEquals(listOf(SettingsPage.MemoryAndProcessing, SettingsPage.Snippets), SettingsPage.entries.filterNot { it.inDrawer })
         assertTrue(File("src/main/java/com/envi/wispr/ui/TranscriptionScreen.kt").readText().contains("onClick = onOpenMemoryAndProcessing"))
     }
 }

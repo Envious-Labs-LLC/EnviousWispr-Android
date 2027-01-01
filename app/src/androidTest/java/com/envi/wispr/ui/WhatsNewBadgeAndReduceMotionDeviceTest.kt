@@ -35,6 +35,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.envi.wispr.paste.AutoPasteAvailability
 import com.envi.wispr.paste.BubbleLook
 import com.envi.wispr.ui.theme.EnviousWisprTheme
 import kotlinx.coroutines.launch
@@ -47,6 +48,32 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class WhatsNewBadgeAndReduceMotionDeviceTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    /** Product outcome. A normal reconnect must never ask someone to fix a disabled service. */
+    @Test fun permissionsRowAnnouncesUnexpectedLossAndClearsItOnReconnect() {
+        val availability = mutableStateOf(AutoPasteAvailability.SWITCHED_OFF_UNEXPECTEDLY)
+        var opened: SettingsPage? = null
+        compose.setContent {
+            MaterialTheme {
+                SettingsDrawerSheet(
+                    current = null,
+                    developerUnlocked = false,
+                    autoPaste = availability.value,
+                    onVersionTap = {},
+                    onPick = { opened = it },
+                )
+            }
+        }
+        val warning = hasText("Permissions") and hasText("Auto-paste off") and hasClickAction()
+        compose.onNode(warning).performScrollTo().assertIsDisplayed().performClick()
+        compose.runOnIdle { assertEquals(SettingsPage.Permissions, opened) }
+        for (next in listOf(AutoPasteAvailability.PERMITTED_NOT_RUNNING, AutoPasteAvailability.LIVE,
+            AutoPasteAvailability.NOT_PERMITTED)) {
+            availability.value = next
+            compose.onNodeWithText("Permissions").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("Auto-paste off").assertDoesNotExist()
+        }
+    }
 
     @Test fun unreadWhatsNewBadgeShowsInTopBarAndDrawerThenClearsWhenOpened() {
         val unread = mutableStateOf(true)
@@ -99,7 +126,7 @@ class WhatsNewBadgeAndReduceMotionDeviceTest {
         val noUnreadState = SemanticsMatcher.keyNotDefined(SemanticsProperties.StateDescription)
 
         compose.onNodeWithContentDescription("Open settings menu").assert(hasUnreadState).performClick()
-        compose.onNodeWithText("What's New").assert(hasUnreadState).performClick()
+        compose.onNodeWithText("What's New").performScrollTo().assert(hasUnreadState).performClick()
         compose.onNodeWithText("Check for updates on Google Play").assertIsDisplayed()
         compose.waitForIdle()
         assertEquals(1, markedSeen)
@@ -501,7 +528,7 @@ class WhatsNewBadgeAndReduceMotionDeviceTest {
         compose.waitForIdle()
         compose.onNode(
             hasText(SettingsPageGroup.APP.heading) and SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading),
-        ).assertIsDisplayed()
+        ).performScrollTo().assertIsDisplayed()
         val versionClickable = compose.onNode(hasClickAction() and hasText("Version ", substring = true))
         versionClickable.performScrollTo()
         val versionBounds = versionClickable.getUnclippedBoundsInRoot()

@@ -23,7 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
 /**
- * The Appearance page's "Where it appears" section (#523): the password-box switch, and the apps the floating
+ * The Floating button page's "Where it appears" section (#523): the password-box switch, and the apps the floating
  * button is kept out of, each with its own way back on this same page
  * (`code-design-rules.md` RULE: an-affordance-that-sets-a-state-must-clear-it-from-the-same-surface).
  */
@@ -42,29 +42,28 @@ internal fun BubbleWhereItAppears(
     }
 
     SettingsGroup("Where it appears") {
-        SettingsToggleRow(
-            title = "Show on password boxes",
-            subtitle = "Off keeps the floating button away from passwords and PINs.",
-            checked = state.showOnPasswords,
-            onCheckedChange = onShowOnPasswordsChanged,
-        )
-        state.hiddenApps.forEach { app ->
-            HiddenAppRow(app = app, onShowAgain = { onShowIn(app.packageName) })
-        }
         SettingsActionRow(
             title = "Hide in an app",
             subtitle = if (state.hiddenApps.isEmpty()) {
-                "The floating button shows in every app. Pick one you never dictate in."
+                "Choose where the floating button stays hidden."
             } else {
                 "Pick another app to keep the floating button out of."
             },
             ready = null,
             onClick = { picking = true },
         )
+        state.hiddenApps.forEach { app ->
+            HiddenAppRow(app = app, onShowAgain = { onShowIn(app.packageName) })
+        }
+        SettingsToggleRow(
+            title = "Show on password boxes",
+            subtitle = "Off keeps the floating button away from passwords and PINs.",
+            checked = state.showOnPasswords,
+            onCheckedChange = onShowOnPasswordsChanged,
+        )
     }
     Text(
-        "The floating button never shows on the lock screen. Hiding it only hides the button; " +
-            "the side button and the Quick Settings tile still start a dictation.",
+        "Hiding the button still lets you dictate with the side button or Quick Settings.",
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )

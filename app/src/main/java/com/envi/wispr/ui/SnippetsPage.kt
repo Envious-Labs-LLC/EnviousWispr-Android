@@ -1,9 +1,14 @@
 package com.envi.wispr.ui
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -11,17 +16,32 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.envi.wispr.snippets.*
+import com.envi.wispr.ui.theme.brandButtonColors
+import com.envi.wispr.ui.theme.brandCardBorder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun SnippetsPage() {
+internal fun SnippetsPage(onOpenWords: (() -> Unit)? = null) {
     val store = LocalContext.current.applicationContext.snippetStore
     val scope = rememberCoroutineScope()
     var library by remember { mutableStateOf<SnippetLibrary?>(null) }
@@ -39,7 +59,13 @@ internal fun SnippetsPage() {
     var query by rememberSaveable { mutableStateOf("") }
     var editId by rememberSaveable { mutableStateOf<String?>(null) }
     var keywordOpen by rememberSaveable { mutableStateOf(false) }
+    var selectedIds by rememberSaveable(stateSaver = StringSetSaver) { mutableStateOf(emptySet<String>()) }
+    var deleteId by rememberSaveable { mutableStateOf<String?>(null) }
+    var confirmBulkDelete by rememberSaveable { mutableStateOf(false) }
     val current = library
+    val selecting = selectedIds.isNotEmpty()
+    val listState = rememberLazyListState()
+    BackHandler(enabled = selecting) { selectedIds = emptySet() }
     fun write(action: (SnippetLibrary) -> SnippetLibrary, complete: () -> Unit) {
         scope.launch {
             try {
@@ -55,100 +81,96 @@ internal fun SnippetsPage() {
         }
     }
 
-    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        item {
-            Text("Say your command, then a trigger, to insert its saved text.", style = MaterialTheme.typography.bodyMedium)
+    val cardShape = MaterialTheme.shapes.medium
+    val cardColor = MaterialTheme.colorScheme.surfaceContainerLow
+    val border = brandCardBorder()
+    Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+        if (selecting) {
+            SnippetSelectionBar(
+                count = selectedIds.size,
+                onCancel = { selectedIds = emptySet() },
+                onDelete = { confirmBulkDelete = true },
+            )
         }
-        if (current != null) {
-            item {
-                OutlinedButton(
-                    onClick = { keywordOpen = true },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) { Text("Command word: " + current.keyword) }
-            }
-            item {
-                BoxWithConstraints(Modifier.fillMaxWidth()) {
-                    val density = LocalDensity.current
-                    val estimatedAddWidth = 80.dp * density.fontScale
-                    val stackSearch = density.fontScale >= 1.35f || maxWidth - estimatedAddWidth - 8.dp < 160.dp
-                    if (stackSearch) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            SnippetSearchField(query, { query = it }, Modifier.fillMaxWidth())
-                            SnippetAddButton { editId = "" }
-                        }
-                    } else {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            SnippetSearchField(query, { query = it }, Modifier.weight(1f))
-                            SnippetAddButton { editId = "" }
-                        }
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            if (!selecting && onOpenWords != null) {
+                item {
+                    Box(Modifier.widthIn(max = 900.dp).padding(bottom = 12.dp)) {
+                        DictionarySections(snippets = true, onSwitch = onOpenWords)
                     }
                 }
             }
-            item { SnippetTransferActions(current, showError = { error = it }) }
-            val search = query.trim()
-            val visible = current.snippets.filter {
-                it.trigger.contains(search, ignoreCase = true) || it.expansion.contains(search, ignoreCase = true)
-            }
-            if (visible.isEmpty()) item { Text(if (search.isEmpty()) "No snippets yet." else "No matching snippets.") }
-            items(visible, key = { it.id }) { row ->
-                OutlinedCard(modifier = Modifier.fillMaxWidth().clickable { editId = row.id }) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                row.trigger,
-                                style = MaterialTheme.typography.titleMedium,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                            if (row.isUneditedExample()) Text("Example", style = MaterialTheme.typography.labelSmall)
+            if (current != null) {
+                if (!selecting) item {
+                    Column(Modifier.widthIn(max = 900.dp).fillMaxWidth().padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        CommandWordRow(current) { keywordOpen = true }
+                        BoxWithConstraints(Modifier.fillMaxWidth()) {
+                            val stack = LocalDensity.current.fontScale >= 1.35f || maxWidth < 280.dp
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (stack) DictionarySearch(query, { query = it }, "Search snippets", Modifier.fillMaxWidth())
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        onClick = { editId = "" }, colors = brandButtonColors(),
+                                        contentPadding = PaddingValues(horizontal = 12.dp),
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                    ) {
+                                        PlusGlyph(LocalContentColor.current)
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Add")
+                                    }
+                                    SnippetTransferActions(current, showError = { error = it })
+                                }
+                                if (!stack) DictionarySearch(query, { query = it }, "Search snippets", Modifier.fillMaxWidth())
+                            }
                         }
-                        Text(row.expansion, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                val search = query.trim()
+                val visible = current.snippets.filter {
+                    it.trigger.contains(search, ignoreCase = true) || it.expansion.contains(search, ignoreCase = true)
+                }
+                if (visible.isEmpty()) item { Text(if (search.isEmpty()) "No snippets yet." else "No matching snippets.") }
+                itemsIndexed(visible, key = { _, row -> row.id }) { index, row ->
+                    Column(
+                        Modifier.widthIn(max = 900.dp).fillMaxWidth()
+                            .libraryCardSlice(index == 0, index == visible.lastIndex, cardShape, cardColor, border)
+                    ) {
+                        SnippetRow(
+                            row = row,
+                            selecting = selecting,
+                            checked = row.id in selectedIds,
+                            onEdit = { editId = row.id },
+                            onSelect = {
+                                // Selection removes the headers. Anchor the tapped snippet in the new list.
+                                if (!selecting) listState.requestScrollToItem(index)
+                                selectedIds = if (row.id in selectedIds) selectedIds - row.id else selectedIds + row.id
+                            },
+                            onDelete = { deleteId = row.id },
+                        )
+                        if (index < visible.lastIndex) HorizontalDivider()
                     }
                 }
             }
         }
     }
     if (keywordOpen && current != null) {
-        var word by rememberSaveable { mutableStateOf(current.keyword) }
-        AlertDialog(onDismissRequest = { keywordOpen = false }, title = { Text("Command word") },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    OutlinedTextField(
-                        word,
-                        { word = it },
-                        label = { Text("One spoken word") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            },
-            confirmButton = { TextButton(onClick = { write({ it.withKeyword(word) }) { keywordOpen = false } }) { Text("Save") } },
-            dismissButton = { TextButton(onClick = { keywordOpen = false }) { Text("Cancel") } })
+        CommandWordEditor(
+            initial = current.keyword,
+            onDismiss = { keywordOpen = false },
+            onSave = { word -> write({ it.withKeyword(word) }) { keywordOpen = false } },
+        )
     }
     val selected = editId
     if (selected != null && current != null) key(selected) {
         val initial = remember { current.snippets.find { it.id == selected } }
         var trigger by rememberSaveable { mutableStateOf(initial?.trigger.orEmpty()) }
         var expansion by rememberSaveable { mutableStateOf(initial?.expansion.orEmpty()) }
-        var deleting by rememberSaveable { mutableStateOf(false) }
-        if (deleting && initial != null) {
-            AlertDialog(onDismissRequest = { deleting = false }, title = { Text("Delete snippet?") },
-                text = { Text(initial.trigger) },
-                dismissButton = { TextButton(onClick = { deleting = false }) { Text("Cancel") } },
-                confirmButton = { TextButton(onClick = {
-                    write({ latest -> latest.copy(snippets = latest.snippets.filterNot { it == initial }) }) { editId = null }
-                }) { Text("Delete") } })
-        } else {
+        if (deleteId == null) {
             AlertDialog(onDismissRequest = { editId = null }, title = { Text(if (initial == null) "Add snippet" else "Edit snippet") },
                 text = {
                     Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -184,7 +206,7 @@ internal fun SnippetsPage() {
                         if (SnippetFillIns.needsClipboard(expansion)) {
                             Text("This snippet needs the previous clipboard. Android can't read it while you're dictating in another app.")
                         }
-                        if (initial != null) TextButton(onClick = { deleting = true }) { Text("Delete snippet") }
+                        if (initial != null) TextButton(onClick = { deleteId = initial.id }) { Text("Delete snippet") }
                     }
                 },
                 dismissButton = { TextButton(onClick = { editId = null }) { Text("Cancel") } },
@@ -192,6 +214,29 @@ internal fun SnippetsPage() {
                     val next = initial?.copy(trigger = trigger.trim(), expansion = expansion) ?: newSnippet(trigger, expansion)
                     write({ it.save(initial, next) }) { editId = null }
                 }) { Text("Save") } })
+        }
+    }
+    if (current != null && (deleteId != null || confirmBulkDelete)) {
+        val targets = current.snippets.filter { if (confirmBulkDelete) it.id in selectedIds else it.id == deleteId }
+        fun dismissDelete() {
+            deleteId = null
+            confirmBulkDelete = false
+        }
+        if (targets.isEmpty()) {
+            LaunchedEffect(Unit) { dismissDelete() }
+        } else {
+            SnippetDeleteDialog(targets, onCancel = ::dismissDelete) {
+                write({ latest ->
+                    val removing = targets.toSet()
+                    val kept = latest.snippets.filterNot { it in removing }
+                    require(kept.size + removing.size == latest.snippets.size) { "Your snippets changed. Try again." }
+                    latest.copy(snippets = kept)
+                }) {
+                    dismissDelete()
+                    selectedIds = emptySet()
+                    editId = null
+                }
+            }
         }
     }
     error?.let { message ->
@@ -202,24 +247,182 @@ internal fun SnippetsPage() {
 }
 
 @Composable
-private fun SnippetSearchField(
-    query: String,
-    onQueryChange: (String) -> Unit,
-    modifier: Modifier = Modifier,
+private fun SnippetRow(
+    row: Snippet,
+    selecting: Boolean,
+    checked: Boolean,
+    onEdit: () -> Unit,
+    onSelect: () -> Unit,
+    onDelete: () -> Unit,
 ) {
-    OutlinedTextField(
-        value = query,
-        onValueChange = onQueryChange,
-        label = { Text("Search snippets") },
-        singleLine = true,
-        modifier = modifier,
-    )
+    val gestures = if (selecting) {
+        Modifier.toggleable(value = checked, role = Role.Checkbox, onValueChange = { onSelect() })
+    } else {
+        Modifier.combinedClickable(
+            onClickLabel = "Edit snippet", onClick = onEdit,
+            onLongClickLabel = "Select snippet", onLongClick = onSelect,
+        )
+    }
+    Row(
+        Modifier.fillMaxWidth().then(gestures).padding(start = 16.dp, end = 8.dp, top = 14.dp, bottom = 14.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(row.trigger, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleMedium)
+            Text(row.expansion, style = MaterialTheme.typography.bodyMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
+        }
+        if (selecting) {
+            Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                Checkbox(checked = checked, onCheckedChange = null)
+            }
+        } else {
+            LibraryRowMenu(row.trigger, onEdit, onSelect, onDelete)
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SnippetSelectionBar(count: Int, onCancel: () -> Unit, onDelete: () -> Unit) {
+    FlowRow(
+        modifier = Modifier.padding(horizontal = 20.dp).widthIn(max = 900.dp).fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+    ) {
+        Text("$count selected", style = MaterialTheme.typography.labelLarge,
+            modifier = Modifier.align(Alignment.CenterVertically))
+        Spacer(Modifier.weight(1f))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+            TextButton(onClick = onCancel) { Text("Cancel") }
+            OutlinedButton(onClick = onDelete) { Text("Delete") }
+        }
+    }
 }
 
 @Composable
-private fun SnippetAddButton(onClick: () -> Unit) {
-    Button(
-        onClick = onClick,
-        modifier = Modifier.heightIn(min = 48.dp),
-    ) { Text("Add") }
+private fun SnippetDeleteDialog(targets: List<Snippet>, onCancel: () -> Unit, onConfirm: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onCancel,
+        title = { Text(if (targets.size == 1) "Delete snippet?" else "Delete ${targets.size} snippets?") },
+        text = {
+            LazyColumn(Modifier.heightIn(max = 320.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(targets.size) { Text(targets[it].trigger) }
+            }
+        },
+        dismissButton = { TextButton(onClick = onCancel) { Text("Cancel") } },
+        confirmButton = {
+            TextButton(onClick = onConfirm) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+        },
+    )
+}
+
+/** One button in the accessibility tree. The example and the visible Edit action share a hit target. */
+@Composable
+private fun CommandWordRow(library: SnippetLibrary, onEdit: () -> Unit) {
+    val example = library.snippets.firstOrNull { it.trigger.isNotBlank() }
+    val colors = MaterialTheme.colorScheme
+    val phrase = buildAnnotatedString {
+        if (example != null) append("Say “")
+        withStyle(SpanStyle(color = colors.primary, fontWeight = FontWeight.Bold)) {
+            append(library.keyword)
+        }
+        if (example != null) append(" ${example.trigger}”")
+    }
+    BoxWithConstraints(
+        Modifier.fillMaxWidth()
+            .clickable(role = Role.Button, onClickLabel = "Edit command word", onClick = onEdit)
+            .padding(vertical = 6.dp),
+    ) {
+        val stack = maxWidth.value < 264 * LocalDensity.current.fontScale
+        @Composable
+        fun Label(modifier: Modifier) {
+            Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Command word", style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant)
+                Text(phrase, style = MaterialTheme.typography.bodyLarge, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        if (stack) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Label(Modifier.fillMaxWidth())
+                EditCommandLabel()
+            }
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Label(Modifier.weight(1f))
+                EditCommandLabel()
+            }
+        }
+    }
+}
+
+@Composable
+private fun EditCommandLabel() {
+    val color = MaterialTheme.colorScheme.primary
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        contentColor = color,
+        shape = MaterialTheme.shapes.small,
+        border = brandCardBorder(),
+    ) {
+        Row(
+            modifier = Modifier.heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Canvas(Modifier.size(18.dp)) {
+                scale(size.width / 24f, pivot = Offset.Zero) {
+                    val pencil = Path().apply {
+                        moveTo(3f, 21f)
+                        lineTo(4f, 16f)
+                        lineTo(17f, 3f)
+                        lineTo(21f, 7f)
+                        lineTo(8f, 20f)
+                        close()
+                        moveTo(14f, 6f)
+                        lineTo(18f, 10f)
+                    }
+                    drawPath(pencil, color, style = Stroke(2f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                }
+            }
+            Text("Edit", style = MaterialTheme.typography.labelLarge)
+        }
+    }
+}
+
+@Composable
+private fun CommandWordEditor(initial: String, onDismiss: () -> Unit, onSave: (String) -> Unit) {
+    var word by rememberSaveable(stateSaver = TextFieldValue.Saver) {
+        mutableStateOf(TextFieldValue(initial, selection = TextRange(0, initial.length)))
+    }
+    val normalized = normalize(word.text)
+    val invalid = normalized.any { it.isWhitespace() }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Edit command word") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                OutlinedTextField(
+                    value = word,
+                    onValueChange = { word = it },
+                    label = { Text("One spoken word") },
+                    isError = invalid,
+                    supportingText = {
+                        Text(when {
+                            invalid -> "Use one word without spaces."
+                            normalized.isEmpty() -> "Save to reset to “backslash”."
+                            else -> "Use this word before any snippet name."
+                        })
+                    },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            Button(enabled = !invalid, onClick = { onSave(word.text) }, colors = brandButtonColors()) {
+                Text("Save")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }

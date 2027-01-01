@@ -82,7 +82,7 @@ class OnboardingDemoScriptTest {
         }
         assertTrue(captions.any { it.contains("whenever a text box is active") })
         assertTrue(captions.any { it.contains("Drag it to the side you like") })
-        assertTrue(captions.any { it.contains("Settings, Appearance") })
+        assertTrue(captions.any { it.contains("Settings, Floating button") })
         // Switching Reduce Motion on mid-beat stays on the caption currently on screen instead of skipping ahead.
         assertEquals(1, DemoScript.staticStepIndex(6.0f))
         assertEquals(2, DemoScript.staticStepIndex(7.0f))

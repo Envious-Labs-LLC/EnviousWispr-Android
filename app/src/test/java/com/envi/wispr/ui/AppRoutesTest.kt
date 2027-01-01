@@ -32,6 +32,8 @@ class AppRoutesTest {
             assertNull(AppRoutes.settingsPage("", unlocked))
             assertEquals(SettingsPage.WhatsNew, AppRoutes.settingsPage("WhatsNew", unlocked))
             assertEquals(SettingsPage.Appearance, AppRoutes.settingsPage("Appearance", unlocked))
+            assertEquals(SettingsPage.Snippets, AppRoutes.settingsPage("Snippets", unlocked))
+            assertEquals("Floating button", AppRoutes.settingsPage("FloatingButton", unlocked)?.title)
             assertEquals(SettingsPage.Microphone, AppRoutes.settingsPage("Microphone", unlocked))
             assertEquals(SettingsPage.Sounds, AppRoutes.settingsPage("Sounds", unlocked))
             assertEquals(SettingsPage.Clipboard, AppRoutes.settingsPage("Clipboard", unlocked))

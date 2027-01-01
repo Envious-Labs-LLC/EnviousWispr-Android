@@ -192,6 +192,10 @@ internal class ProviderConfigurationRepository internal constructor(
         decodeLocalPolishModel(preferences.all)
     }
 
+    fun offFromSetup(): Boolean = synchronized(PROCESSING_LOCK) {
+        decodeMode(preferences.all) == PolishMode.OFF && !preferences.getString(KEY_SETUP_OWNER, "").isNullOrEmpty()
+    }
+
     fun setupPolish(): SetupPolish = synchronized(PROCESSING_LOCK) {
         val values = preferences.all
         SetupPolish(decodeMode(values), decodeLocalPolishModel(values), (values[KEY_LOCAL_POLISH_DOWNLOAD] as? String).orEmpty())

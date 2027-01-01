@@ -49,6 +49,7 @@ internal data class SetupPhone(
     val freeBytes: Long?,
     val files: Map<String, SetupFile>,
     val cloud: Boolean = false,
+    val polishOff: Boolean = false,
 ) {
     // The paired English runs in #418. Similar chips are a speed estimate, not a support gate.
     val slower = tier == DeviceTier.MID || soc?.trim()?.lowercase(Locale.ROOT) in
@@ -94,7 +95,7 @@ internal fun SetupPhone.recommend(draft: SetupDraft): SetupOffer? {
     val mini = LocalPolishModel.S1_MINI
     val preferMini = slower || (limitedMemory && headroom(micro) < reserve)
     val options = (if (preferMini) listOf(mini, micro) else listOf(micro, mini)).filter {
-        !cloud && (it != mini || draft.language == "English") && file(it.descriptor()).available && headroom(it) >= 0L
+        !cloud && !polishOff && (it != mini || draft.language == "English") && file(it.descriptor()).available && headroom(it) >= 0L
     }
     val polish = draft.polish?.takeIf(options::contains) ?: options.firstOrNull()
     val models = SetupModels(speech, polish)

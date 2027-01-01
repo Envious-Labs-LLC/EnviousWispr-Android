@@ -20,9 +20,11 @@ class OnboardingWiringTest {
         // One screen back: practice to the demo, the demo to the permissions.
         assertTrue(back.contains("OnboardingStage.PRACTICE -> OnboardingStage.DEMO.ordinal"))
         assertTrue(back.contains("OnboardingStage.DEMO -> OnboardingStage.PERMISSIONS.ordinal"))
-        // "Set up later" remains the one dismissal.
+        // Only explicit "Set up later" actions dismiss, including a shared transfer that setup cannot control.
+        assertTrue(screen.contains("if (transfer?.sharedPause == true)"))
+        assertTrue(screen.contains("TextButton(onClick = onDismiss,"))
         assertTrue(screen.contains("TextButton(onClick = { leavePermissions(SetupExit.LATER); onDismiss() }"))
-        assertEquals("one dismissal", 1, Regex("""\bonDismiss\b""").findAll(screen.substringAfter(") {\n    val model")).count())
+        assertEquals("permission or shared pause dismissal", 2, Regex("""\bonDismiss\b""").findAll(screen.substringAfter(") {\n    val model")).count())
     }
 
     /** Every way off the permissions screen is reported (#642); turning the phone is not one. */

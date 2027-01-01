@@ -856,10 +856,11 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
             }
         }
 
-        internal suspend fun pause(context: Context, model: ModelDescriptor, workId: java.util.UUID? = null) = withContext(Dispatchers.IO) {
+        internal suspend fun pause(context: Context, model: ModelDescriptor, workId: java.util.UUID? = null, guidedOnly: Boolean = false) = withContext(Dispatchers.IO) {
             synchronized(dictionarySubmissions) {
                 val manager = WorkManager.getInstance(context)
                 if ((workId != null || model in ModelManifest.DICTIONARY) && !ownsActiveTransfer(manager, model, workId)) return@withContext
+                if (guidedOnly && (workId == null || manager.getWorkInfoById(workId).get()?.let(::guided) != true)) return@withContext
                 val activeWorkId = workId ?: activeTransferId(manager, model)
                 val root = ModelStorage.root(context)
                 ModelDeliveryControlStore(root).write(model, ModelDeliveryControlState.PAUSED)
@@ -878,7 +879,7 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
             }
         }
 
-        internal suspend fun resume(context: Context, model: ModelDescriptor, activateForPolish: Boolean = false, workId: java.util.UUID? = null) {
+        internal suspend fun resume(context: Context, model: ModelDescriptor, activateForPolish: Boolean = false, workId: java.util.UUID? = null, guidedOnly: Boolean = false) {
             // A notification Resume never restarts a self-learning transfer after Off, nor one that is not its own paused
             // transfer, nor a checker for a route the user has not confirmed (review r2 #6, r4 #3).
             if (model in ModelManifest.DICTIONARY) {
@@ -894,6 +895,7 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
                     val name = downloadWorkName(model)
                     val infos = manager.getWorkInfosForUniqueWork(name).get()
                     if (infos.any { !it.state.isFinished } || !isPausedTransfer(context, model, workId)) return@synchronized
+                    if (guidedOnly && !guided(infos.last())) return@synchronized
                     val kind = infos.last().tags.firstOrNull { it.startsWith(KIND_TAG_PREFIX) }
                         ?.removePrefix(KIND_TAG_PREFIX)?.takeIf { it in KINDS } ?: KIND_DOWNLOAD
                     ModelDeliveryControlStore(ModelStorage.root(context)).clear(model)

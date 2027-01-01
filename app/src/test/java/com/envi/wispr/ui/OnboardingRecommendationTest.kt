@@ -70,6 +70,7 @@ class OnboardingRecommendationTest {
         assertTrue(phone.copy(freeBytes = speech + reserve).recommend(english)!!.canStart)
         assertEquals(mini, phone.copy(files = files + (micro.descriptorId to eg.copy(available = false))).recommend(english)!!.models.polish)
         assertNull(phone.copy(cloud = true).recommend(english)!!.models.polish)
+        assertNull(phone.copy(polishOff = true).recommend(english.copy(polish = mini))!!.models.polish)
         val ready = phone.copy(files = files.mapValues { it.value.copy(transfer = 0, cache = 0, installed = true) })
         assertEquals(0L, ready.recommend(english)!!.transfer)
         assertTrue(ready.recommend(english)!!.installed)

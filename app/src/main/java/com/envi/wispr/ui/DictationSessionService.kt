@@ -261,9 +261,8 @@ class DictationSessionService : Service() {
         languageDetector = MlKitLanguageDetector(applicationContext)
         val customTermRepository = CustomTermRepository(applicationContext)
         val providerConfiguration = ProviderConfigurationRepository(applicationContext)
-        val appPreferences = AppPreferences(applicationContext)
         preferences = SessionPreferencesSource(
-            preferenceStates = appPreferences.authoritativeState,
+            preferenceStates = AppPreferences(applicationContext).authoritativeState,
             terms = customTermRepository.observeTerms(),
             migrateLegacyTerms = { customTermRepository.migrateLegacySharedPreferences(applicationContext) },
             log = DebugSessionLog,
@@ -314,7 +313,7 @@ class DictationSessionService : Service() {
             historyRecovery = ModelBootstrapApplication.historyRecovery(applicationContext),
             recordingProtection = ModelBootstrapApplication.recordingProtection(applicationContext),
             languageDetector = languageDetector,
-            loadPolicy = { appPreferences.policyForTake(providerConfiguration) },
+            loadPolicy = { AppPreferences(applicationContext).policyForTake(providerConfiguration) },
             lastReadPolicy = { ProviderConfigurationRepository.lastProcessRead() },
             recordProcessing = { observation ->
                 ModelBootstrapApplication.historyWrites(applicationContext).enqueue("processing_result") {

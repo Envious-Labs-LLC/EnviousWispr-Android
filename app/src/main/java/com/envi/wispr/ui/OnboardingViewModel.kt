@@ -164,23 +164,31 @@ internal class OnboardingViewModel(application: Application, private val saved: 
     ) { loadLauncherIcons(context) }
     val practicing: Boolean get() = practicePhase != RecordingOverlayState.Phase.IDLE || practiceOutcome == PracticeOutcome.WORKING
 
-    private fun modelFlow(model: ModelDescriptor): Flow<ModelUiState> {
+    data class Transfer(val state: ModelUiState, val requestId: java.util.UUID?, val sharedPause: Boolean)
+
+    private fun modelFlow(model: ModelDescriptor): Flow<Transfer> {
         val observations = combine(
             work.getWorkInfosForUniqueWorkFlow(ModelDeliveryWorker.downloadWorkName(model)),
             work.getWorkInfosForUniqueWorkFlow(ModelDeliveryWorker.adoptionWorkName(model)),
         ) { download, adoption -> preferredModelWork(download, adoption) }
-        return observeSetupModelProgress(observations, refreshes.getValue(model.id), viewModelScope,
+        val status = observeSetupModelProgress(observations, refreshes.getValue(model.id), viewModelScope,
             verify = { ModelStorage.installed(context, model) != null },
             project = { info, ready ->
                 val state = workUiState(info, ready, model, context)
-                if (info != null && !info.state.isFinished && !ModelDeliveryWorker.guided(info)) {
-                    state.copy(action = com.envi.wispr.models.ModelUiAction.NONE)
-                } else if (state.action == com.envi.wispr.models.ModelUiAction.RESUME) state.copy(
+                if (state.action == com.envi.wispr.models.ModelUiAction.RESUME) state.copy(
                     bytes = com.envi.wispr.models.ModelDeliveryStore(ModelStorage.root(context)).stagedBytes(model),
                     total = model.files.sumOf { it.expectedBytes },
                 ) else state
             },
             reproject = networkChanges)
+        return combine(status, observations) { state, info ->
+            val shared = info != null && !ModelDeliveryWorker.guided(info)
+            val sharedPause = shared && state.action == com.envi.wispr.models.ModelUiAction.RESUME
+            val visible = if (sharedPause || shared && info?.state?.isFinished == false) {
+                state.copy(action = com.envi.wispr.models.ModelUiAction.NONE)
+            } else state
+            Transfer(visible, info?.id, sharedPause)
+        }
     }
 
     // Reuse each observer across choices. Never pair an old progress value with a new descriptor.
@@ -214,11 +222,12 @@ internal class OnboardingViewModel(application: Application, private val saved: 
             } else EngineCache.remainingBytes(context, actual, MNN_VERSION)
             descriptor.id to SetupFile(remaining, cache, installed != null || descriptor.isAvailable, installed != null)
         }
+        val mode = provider.loadMode()
         SetupPhone(system?.let(SetupLanguages::supported), DeviceTier.current,
             Build.SOC_MODEL.takeUnless { it.isBlank() || it.equals(Build.UNKNOWN, true) },
             memory != null && settings.memorySaverOn(memory),
             runCatching { StatFs(context.filesDir.path).availableBytes }.getOrNull()?.takeIf { it >= 0 },
-            sizes, provider.loadMode() == PolishMode.PROVIDER)
+            sizes, mode == PolishMode.PROVIDER, mode == PolishMode.OFF && !provider.offFromSetup())
     }
 
     fun inspectChoice() {
@@ -240,7 +249,8 @@ internal class OnboardingViewModel(application: Application, private val saved: 
                         saved.contains("setup_lang") -> SetupDraft(saved.get<String>("setup_lang"),
                             saved.get<String>("setup_speech")?.let(SpeechEngine::of),
                             LocalPolishModel.fromWireOrNull(saved["setup_polish"]))
-                        existing != null -> SetupDraft(existing, settings.speechEngine, previous.model)
+                        existing != null -> SetupDraft(existing, settings.speechEngine,
+                            previous.model.takeIf { previous.mode == PolishMode.OFFLINE_S1 })
                         else -> SetupDraft(snapshot.language)
                     }
                     choose(initial)
@@ -273,12 +283,12 @@ internal class OnboardingViewModel(application: Application, private val saved: 
         val language = draft.language ?: return
         val shown = phone?.recommend(draft) ?: return
         if (!shown.canStart || busy) return
-        val cloud = phone?.cloud
+        val previous = phone ?: return
         inspection?.cancel()
         downloadAction {
             val snapshot = inspectPhone()
             val current = snapshot.recommend(draft)
-            if (current?.canStart != true || current.models != shown.models || snapshot.cloud != cloud) {
+            if (current?.canStart != true || current.models != shown.models || snapshot.cloud != previous.cloud || snapshot.polishOff != previous.polishOff) {
                 withContext(Dispatchers.Main) {
                     phone = snapshot
                     downloadMessage = "Your options changed. Check them before continuing."
@@ -286,6 +296,12 @@ internal class OnboardingViewModel(application: Application, private val saved: 
                 return@downloadAction emptyList()
             }
             preferences.confirmSetup(language, current.models, snapshot.cloud, provider)
+            withContext(Dispatchers.Main) {
+                choice = null
+                saved.remove<String>("setup_lang")
+                saved.remove<String>("setup_speech")
+                saved.remove<String>("setup_polish")
+            }
             Telemetry.capture(AnalyticsEvent.OnboardingStageReached("downloads", Telemetry.secondsSinceProcessStart()))
             val selected = current.models.files
             candidates.filterNot { it in selected }.forEach { ModelDeliveryWorker.retireGuided(context, it) }
@@ -295,20 +311,16 @@ internal class OnboardingViewModel(application: Application, private val saved: 
         }
     }
 
-    fun resumeDownloads(selected: SetupModels) = downloadAction {
+    fun resumeDownload(model: ModelDescriptor, requestId: java.util.UUID?) = downloadAction {
         val controls = ModelDeliveryControlStore(ModelStorage.root(context))
-        selected.files.mapNotNull { model ->
-            val infos = work.getWorkInfosForUniqueWork(ModelDeliveryWorker.downloadWorkName(model)).get()
-            val active = infos.firstOrNull { !it.state.isFinished }
-            if (!shouldRestartOnboardingModel(ModelStorage.installed(context, model) != null,
-                    active?.state, controls.read(model)) || active != null) return@mapNotNull null
-            val paused = infos.lastOrNull()?.takeIf { ModelDeliveryWorker.isPausedTransfer(context, model, it.id) }
-            if (paused != null) {
-                // An explicit resume preserves the origin, including a transfer from an earlier version.
-                ModelDeliveryWorker.resume(context, model, workId = paused.id)
-            } else ModelDeliveryWorker.enqueueGuided(context, model)
-            model
-        }
+        val infos = work.getWorkInfosForUniqueWork(ModelDeliveryWorker.downloadWorkName(model)).get()
+        val active = infos.firstOrNull { !it.state.isFinished }
+        if (!shouldRestartOnboardingModel(ModelStorage.installed(context, model) != null,
+                active?.state, controls.read(model)) || active != null) return@downloadAction emptyList()
+        if (requestId != null && ModelDeliveryWorker.isPausedTransfer(context, model, requestId)) {
+            ModelDeliveryWorker.resume(context, model, workId = requestId, guidedOnly = true)
+        } else ModelDeliveryWorker.enqueueGuided(context, model)
+        listOf(model)
     }
 
     fun useMobileData() = downloadAction {
@@ -317,13 +329,9 @@ internal class OnboardingViewModel(application: Application, private val saved: 
         candidates
     }
 
-    fun pauseDownloads(selected: SetupModels) = downloadAction {
-        selected.files.mapNotNull { model ->
-            val infos = work.getWorkInfosForUniqueWork(ModelDeliveryWorker.downloadWorkName(model)).get()
-            val active = infos.firstOrNull { !it.state.isFinished && ModelDeliveryWorker.guided(it) } ?: return@mapNotNull null
-            ModelDeliveryWorker.pause(context, model, active.id)
-            model
-        }
+    fun pauseDownload(model: ModelDescriptor, requestId: java.util.UUID?) = downloadAction {
+        if (requestId != null) ModelDeliveryWorker.pause(context, model, requestId, guidedOnly = true)
+        listOf(model)
     }
 
     private fun downloadAction(block: suspend () -> Collection<ModelDescriptor>) {

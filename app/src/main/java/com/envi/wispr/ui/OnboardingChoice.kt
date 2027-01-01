@@ -28,6 +28,7 @@ private enum class ChoiceSheet(val title: String) {
 internal fun SetupOffer.subtitle(phone: SetupPhone): String = when {
     !canStart -> "Free up space to download ${models.speech.descriptor.displayName}."
     phone.cloud -> "Your AI polish settings will stay the same."
+    phone.polishOff -> "AI polish is off in your settings."
     LocalPolishModel.EG1_MICRO !in polishOptions ->
         if (phone.files.getValue(LocalPolishModel.EG1_MICRO.descriptorId).available)
             "There isn’t enough space for EG-1 Micro." else "EG-1 Micro isn’t available on this phone."

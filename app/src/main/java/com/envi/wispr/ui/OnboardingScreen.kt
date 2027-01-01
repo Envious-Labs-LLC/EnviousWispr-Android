@@ -175,10 +175,11 @@ internal fun OnboardingScreen(
                 val bodyScroll = rememberScrollState()
                 val wholePageScroll = shortWindow && stage != OnboardingStage.DEMO && (!wide || stage == OnboardingStage.PRACTICE)
                 val speechReady = selected.speech in readiness.speechEnginesReady ||
-                    downloads[selected.speech.descriptor.id]?.health == ModelHealth.READY
+                    downloads[selected.speech.descriptor.id]?.state?.health == ModelHealth.READY
                 val activeDownloadIndex = if (speechReady && selected.polish != null) 1 else 0
                 val activeDescriptor = selected.files[activeDownloadIndex]
-                val activeDownload = downloads[activeDescriptor.id]
+                val transfer = downloads[activeDescriptor.id]
+                val activeDownload = transfer?.state
                 val practiceLanded = model.practiceOutcome == PracticeOutcome.LANDED || model.practiceOutcome == PracticeOutcome.LANDED_BY_TAP
                 val story: @Composable () -> Unit = {
                     OnboardingWelcomeStory(surface, foreground, muted, accent, storyState)
@@ -292,7 +293,7 @@ internal fun OnboardingScreen(
                                             Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                                 Text(if (index == 0) "Speech recognition" else "AI polish", fontWeight = FontWeight.Bold)
                                                 Text("${descriptor.displayName} · ${formatModelBytes(descriptor.files.sumOf { it.expectedBytes })}", color = muted, fontSize = 12.sp)
-                                                if (state != null && state.total > 0 && state.action in listOf(ModelUiAction.PAUSE, ModelUiAction.RESUME)) {
+                                                if (state != null && state.total > 0 && (state.transferRunning || transfer.sharedPause || state.action in listOf(ModelUiAction.PAUSE, ModelUiAction.RESUME))) {
                                                     LinearProgressIndicator(progress = { (state.bytes.toFloat() / state.total).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth(), color = accent)
                                                     Text("${formatModelBytes(state.bytes)} of ${formatModelBytes(state.total)}", fontSize = 12.sp, color = muted)
                                                 } else if (state?.action == ModelUiAction.PAUSE) {
@@ -371,7 +372,11 @@ internal fun OnboardingScreen(
                                     OnboardingStage.DOWNLOADS -> {
                                         val action = activeDownload?.action
                                         if (action != ModelUiAction.NONE && action != ModelUiAction.REMOVE) SetupButton(when (action) { ModelUiAction.PAUSE -> "Pause download"; ModelUiAction.RESUME -> "Resume download"; ModelUiAction.DOWNLOAD, ModelUiAction.RETRY, ModelUiAction.REPAIR, ModelUiAction.REMOVE, ModelUiAction.UPDATE, ModelUiAction.CANCEL, ModelUiAction.NONE, null -> "Retry download" }, fill, activeDownload != null && !model.busy) {
-                                            if (action == ModelUiAction.PAUSE) model.pauseDownloads(selected) else model.resumeDownloads(selected)
+                                            if (action == ModelUiAction.PAUSE) model.pauseDownload(activeDescriptor, transfer?.requestId) else model.resumeDownload(activeDescriptor, transfer?.requestId)
+                                        }
+                                        if (transfer?.sharedPause == true) {
+                                            Text("This download was paused outside setup. Resume it from its notification or in Settings.", color = muted, fontSize = 13.sp)
+                                            TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("Set up later", color = accent) }
                                         }
                                         if (activeDownload?.offersMobileData == true) {
                                             TextButton(onClick = model::useMobileData, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("Use mobile data", color = accent, fontSize = 12.sp) }

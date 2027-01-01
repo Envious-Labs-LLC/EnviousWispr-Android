@@ -4,6 +4,7 @@ import android.content.Context
 import com.envi.wispr.models.ModelDescriptor
 import com.envi.wispr.models.ModelManifest
 import com.envi.wispr.models.ModelStorage
+import com.envi.wispr.models.ModelSwapGate
 import java.io.File
 
 /**
@@ -42,8 +43,13 @@ internal object DictionaryFiles {
 
     /** The installed base for both the missing-file notice and the checker. */
     fun installedBase(context: Context, route: String): ModelDescriptor? =
-        if (route == ROUTE_MICRO) ModelStorage.installed(context, ModelManifest.eg1Micro)
-        else ModelManifest.s1.takeIf { ModelStorage.isReady(context, it) }
+        when {
+            route != ROUTE_MICRO -> ModelManifest.s1.takeIf { ModelStorage.isReady(context, it) }
+            // Consent is invalidated just before the rename. A check for the new generation must
+            // wait for that writer's monitor, even when the old installation was already verified.
+            !ModelSwapGate.main.open -> ModelStorage.usable(context, ModelManifest.eg1Micro)
+            else -> ModelStorage.installed(context, ModelManifest.eg1Micro)
+        }
 
     fun useFilesReady(context: Context, route: String, base: ModelDescriptor? = installedBase(context, route)): Boolean =
         base != null && when (route) {

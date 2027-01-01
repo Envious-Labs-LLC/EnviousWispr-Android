@@ -31,6 +31,7 @@ import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -256,6 +257,7 @@ private fun LearnedSparkle(label: String) {
 private fun DictionaryTermRow(
     entry: DictionaryListEntry,
     selectionMode: Boolean,
+    paired: Boolean,
     selected: Boolean,
     onToggleSelected: () -> Unit,
     onLongPress: () -> Unit,
@@ -265,7 +267,7 @@ private fun DictionaryTermRow(
     var menuExpanded by remember { mutableStateOf(false) }
     // The gesture block outlives recompositions with the same key, so it reads the newest entry's callback.
     val latestLongPress by rememberUpdatedState(onLongPress)
-    // Outside selection mode a tap does nothing, so it must not claim clickable semantics: a
+    // Outside selection mode a compact row tap does nothing, so it must not claim clickable semantics: a
     // no-op click still draws a ripple and makes TalkBack announce "double tap to activate" for
     // an activation that has no result. Long-press alone, via pointerInput, carries neither.
     //
@@ -275,6 +277,8 @@ private fun DictionaryTermRow(
     // adjacent stops — the row and the checkbox — for one action.
     val rowGestures = if (selectionMode) {
         Modifier.toggleable(value = selected, role = Role.Checkbox, onValueChange = { onToggleSelected() })
+    } else if (paired) {
+        Modifier.combinedClickable(onClickLabel = "Edit word", onClick = onEdit, onLongClick = onLongPress)
     } else {
         Modifier.pointerInput(entry.key) {
             detectTapGestures(onLongPress = { latestLongPress() })
@@ -791,133 +795,139 @@ internal fun DictionaryScreen(
     val header = Modifier.widthIn(max = 900.dp).fillMaxWidth().padding(bottom = 12.dp)
     // A lazy list, not ScreenContainer's one item (audit P1-3): only the rows on screen are composed, so thousands of
     // words stay responsive to search and selection. Same padding and width as ScreenContainer.
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 28.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        if (!selectionMode && onOpenSnippets != null) {
-            item(key = "sections") {
-                Column(header, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    DictionarySections(snippets = false, onSwitch = onOpenSnippets)
-                    Text(
-                        "Teach EnviousWispr your names and preferred spellings.",
-                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+    LibraryPanes(
+        edit = showNewEditor || editTarget != null,
+        title = "Choose a word",
+        hint = "Select a spelling to edit its aliases, or add a new word.",
+        list = { paired ->
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                if (!selectionMode && onOpenSnippets != null) {
+                    item(key = "sections") {
+                        Column(header, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            DictionarySections(snippets = false, onSwitch = onOpenSnippets)
+                            Text(
+                                "Teach EnviousWispr your names and preferred spellings.",
+                                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+                item(key = "controls") {
+                    if (selectionMode) {
+                        Row(
+                            modifier = header,
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                "${selected.size} selected",
+                                style = MaterialTheme.typography.labelLarge,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = { selected = emptySet() }) { Text("Cancel") }
+                            OutlinedButton(onClick = { confirmBulkDelete = true }) { Text("Delete") }
+                        }
+                    } else {
+                        FlowRow(
+                            modifier = header,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Button(onClick = { showNewEditor = true }, colors = brandButtonColors(), contentPadding = pillPadding) {
+                                PlusGlyph(LocalContentColor.current)
+                                Spacer(Modifier.width(4.dp))
+                                Text("Add", style = MaterialTheme.typography.labelMedium)
+                            }
+                            OutlinedButton(onClick = { showImportPicker = true }, contentPadding = pillPadding) {
+                                Text("Import", style = MaterialTheme.typography.labelMedium)
+                            }
+                            OutlinedButton(
+                                contentPadding = pillPadding,
+                                enabled = allTerms.isNotEmpty(),
+                                // Export to a file so a backup cannot overwrite a dictation waiting on the clipboard.
+                                onClick = { exportFile.launch(VocabularyExport.FILENAME) },
+                            ) {
+                                Text("Export", style = MaterialTheme.typography.labelMedium)
+                            }
+                            if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) {
+                                val settingsLabel = stringResource(R.string.dictionary_settings)
+                                IconButton(
+                                    onClick = {
+                                        onClearLearningMemoryResult()
+                                        showSettings = true
+                                    },
+                                    modifier = Modifier.semantics { contentDescription = settingsLabel },
+                                ) { GearGlyph() }
+                            }
+                        }
+                    }
+                }
+                item(key = "search") {
+                    DictionarySearch(search, onSearchChange, "Search your words", header)
+                }
+                if (message.isNotBlank()) {
+                    item(key = "message") { Text(message, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary, modifier = header) }
+                }
+                error?.let {
+                    item(key = "error") { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error, modifier = header) }
+                }
+                if (entries.isEmpty()) {
+                    item(key = "empty") {
+                        Card(
+                            modifier = Modifier.widthIn(max = 900.dp).fillMaxWidth(),
+                            colors = CardDefaults.cardColors(containerColor = cardColor),
+                            border = cardBorder,
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(28.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    if (search.isBlank()) "No custom terms yet" else "No matching terms",
+                                    style = MaterialTheme.typography.titleLarge,
+                                )
+                                Text(
+                                    "Add a preferred spelling and optional aliases.",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    // Keyed, so a word added above an open menu never moves the menu to another word.
+                    itemsIndexed(entries, key = { _, entry -> entry.key }, contentType = { _, _ -> "word" }) { index, entry ->
+                        Column(
+                            Modifier
+                                .widthIn(max = 900.dp)
+                                .fillMaxWidth()
+                                .libraryCardSlice(first = index == 0, last = index == entries.lastIndex, cardShape, cardColor, cardBorder),
+                        ) {
+                            DictionaryTermRow(
+                                entry = entry,
+                                selectionMode = selectionMode,
+                                paired = paired,
+                                selected = entry.key in selected,
+                                onToggleSelected = {
+                                    selected = if (entry.key in selected) selected - entry.key else selected + entry.key
+                                },
+                                onLongPress = { selected = selected + entry.key },
+                                onEdit = { editTarget = entry },
+                                onDelete = { deleteTarget = entry },
+                            )
+                            if (index < entries.lastIndex) HorizontalDivider()
+                        }
+                    }
                 }
             }
-        }
-        item(key = "controls") {
-            if (selectionMode) {
-                Row(
-                    modifier = header,
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        "${selected.size} selected",
-                        style = MaterialTheme.typography.labelLarge,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(onClick = { selected = emptySet() }) { Text("Cancel") }
-                    OutlinedButton(onClick = { confirmBulkDelete = true }) { Text("Delete") }
-                }
-            } else {
-                FlowRow(
-                    modifier = header,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Button(onClick = { showNewEditor = true }, colors = brandButtonColors(), contentPadding = pillPadding) {
-                        PlusGlyph(LocalContentColor.current)
-                        Spacer(Modifier.width(4.dp))
-                        Text("Add", style = MaterialTheme.typography.labelMedium)
-                    }
-                    OutlinedButton(onClick = { showImportPicker = true }, contentPadding = pillPadding) {
-                        Text("Import", style = MaterialTheme.typography.labelMedium)
-                    }
-                    OutlinedButton(
-                        contentPadding = pillPadding,
-                        enabled = allTerms.isNotEmpty(),
-                        // Export to a file so a backup cannot overwrite a dictation waiting on the clipboard.
-                        onClick = { exportFile.launch(VocabularyExport.FILENAME) },
-                    ) {
-                        Text("Export", style = MaterialTheme.typography.labelMedium)
-                    }
-                    if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) {
-                        val settingsLabel = stringResource(R.string.dictionary_settings)
-                        IconButton(
-                            onClick = {
-                                onClearLearningMemoryResult()
-                                showSettings = true
-                            },
-                            modifier = Modifier.semantics { contentDescription = settingsLabel },
-                        ) { GearGlyph() }
-                    }
-                }
-            }
-        }
-        item(key = "search") {
-            DictionarySearch(search, onSearchChange, "Search your words", header)
-        }
-        if (message.isNotBlank()) {
-            item(key = "message") { Text(message, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary, modifier = header) }
-        }
-        error?.let {
-            item(key = "error") { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error, modifier = header) }
-        }
-        if (entries.isEmpty()) {
-            item(key = "empty") {
-                Card(
-                    modifier = Modifier.fillMaxWidth().widthIn(max = 900.dp),
-                    colors = CardDefaults.cardColors(containerColor = cardColor),
-                    border = cardBorder,
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(28.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text(
-                            if (search.isBlank()) "No custom terms yet" else "No matching terms",
-                            style = MaterialTheme.typography.titleLarge,
-                        )
-                        Text(
-                            "Add a preferred spelling and optional aliases.",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
-        } else {
-            // Keyed, so a word added above an open menu never moves the menu to another word.
-            itemsIndexed(entries, key = { _, entry -> entry.key }, contentType = { _, _ -> "word" }) { index, entry ->
-                Column(
-                    Modifier
-                        .widthIn(max = 900.dp)
-                        .fillMaxWidth()
-                        .libraryCardSlice(first = index == 0, last = index == entries.lastIndex, cardShape, cardColor, cardBorder),
-                ) {
-                    DictionaryTermRow(
-                        entry = entry,
-                        selectionMode = selectionMode,
-                        selected = entry.key in selected,
-                        onToggleSelected = {
-                            selected = if (entry.key in selected) selected - entry.key else selected + entry.key
-                        },
-                        onLongPress = { selected = selected + entry.key },
-                        onEdit = { editTarget = entry },
-                        onDelete = { deleteTarget = entry },
-                    )
-                    if (index < entries.lastIndex) HorizontalDivider()
-                }
-            }
-        }
-    }
-
-    if (showNewEditor || editTarget != null) {
+        },
+    ) { paired ->
         val target = editTarget
         // Snapshot the heard forms shown when the editor opened so a fix learned while away is merged
         // by CustomTermRepository.promoteLearned instead of being treated as user-removed.
@@ -925,6 +935,7 @@ internal fun DictionaryScreen(
             mutableStateOf(target?.heardForms.orEmpty())
         }
         CustomTermEditorDialog(
+            paired = paired,
             record = target?.record,
             // A learned word opens prefilled with its spelling and heard forms; saving makes it the user's own.
             learned = target?.takeIf { it.record == null }?.let { CustomTerm(it.spelling, shownLearnedHeard) },
@@ -1035,6 +1046,7 @@ internal fun DictionaryScreen(
 
 @Composable
 private fun CustomTermEditorDialog(
+    paired: Boolean,
     record: CustomTermRecord?,
     onDismiss: () -> Unit,
     onSave: (CustomTerm) -> Unit,
@@ -1055,7 +1067,8 @@ private fun CustomTermEditorDialog(
     val learnedLabel = stringResource(R.string.dictionary_learned_marker)
     // Forms learned for one of the user's own words are shown, marked and read-only; only authored aliases are saved.
     val attachedLearned = if (learned == null) learnedHeard.filter { heard -> aliases.none { it.equals(heard, ignoreCase = true) } } else emptyList()
-    AlertDialog(
+    LibraryEditor(
+        paired = paired,
         onDismissRequest = onDismiss,
         title = { Text(if (existing == null) "Add custom term" else "Edit custom term") },
         text = {

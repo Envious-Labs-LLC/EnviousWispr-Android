@@ -3,7 +3,7 @@ package com.envi.wispr.ui
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -16,12 +16,14 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.envi.wispr.snippets.*
+import com.envi.wispr.ui.theme.brandButtonColors
+import com.envi.wispr.ui.theme.brandCardBorder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun SnippetsPage() {
+internal fun SnippetsPage(onOpenWords: (() -> Unit)? = null) {
     val store = LocalContext.current.applicationContext.snippetStore
     val scope = rememberCoroutineScope()
     var library by remember { mutableStateOf<SnippetLibrary?>(null) }
@@ -55,50 +57,81 @@ internal fun SnippetsPage() {
         }
     }
 
-    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        item {
-            Text("Say your command, then a trigger, to insert its saved text.", style = MaterialTheme.typography.bodyMedium)
+    val cardShape = MaterialTheme.shapes.medium
+    val cardColor = MaterialTheme.colorScheme.surfaceContainerLow
+    val border = brandCardBorder()
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        if (onOpenWords != null) {
+            item {
+                Box(Modifier.widthIn(max = 900.dp).padding(bottom = 12.dp)) {
+                    DictionarySections(snippets = true, onSwitch = onOpenWords)
+                }
+            }
         }
         if (current != null) {
             item {
-                OutlinedButton(
-                    onClick = { keywordOpen = true },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) { Text("Command word: " + current.keyword) }
-            }
-            item {
-                BoxWithConstraints(Modifier.fillMaxWidth()) {
-                    val density = LocalDensity.current
-                    val estimatedAddWidth = 80.dp * density.fontScale
-                    val stackSearch = density.fontScale >= 1.35f || maxWidth - estimatedAddWidth - 8.dp < 160.dp
-                    if (stackSearch) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            SnippetSearchField(query, { query = it }, Modifier.fillMaxWidth())
-                            SnippetAddButton { editId = "" }
+                Column(Modifier.widthIn(max = 900.dp).fillMaxWidth().padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Card(colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )) {
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                            current.snippets.firstOrNull { it.trigger.isNotBlank() }?.let { example ->
+                                Text(
+                                    "Say “${current.keyword} ${example.trigger}”",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Text(
+                                "Say your command word, then a trigger to insert the saved text.",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            TextButton(
+                                onClick = { keywordOpen = true },
+                                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onPrimaryContainer),
+                                contentPadding = PaddingValues(0.dp),
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) { Text("Command word: " + current.keyword) }
                         }
-                    } else {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            SnippetSearchField(query, { query = it }, Modifier.weight(1f))
-                            SnippetAddButton { editId = "" }
+                    }
+                    BoxWithConstraints(Modifier.fillMaxWidth()) {
+                        val stack = LocalDensity.current.fontScale >= 1.35f || maxWidth < 280.dp
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (stack) DictionarySearch(query, { query = it }, "Search snippets", Modifier.fillMaxWidth())
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = { editId = "" }, colors = brandButtonColors(),
+                                    contentPadding = PaddingValues(horizontal = 12.dp),
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) {
+                                    PlusGlyph(LocalContentColor.current)
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Add")
+                                }
+                                SnippetTransferActions(current, showError = { error = it })
+                            }
+                            if (!stack) DictionarySearch(query, { query = it }, "Search snippets", Modifier.fillMaxWidth())
                         }
                     }
                 }
             }
-            item { SnippetTransferActions(current, showError = { error = it }) }
             val search = query.trim()
             val visible = current.snippets.filter {
                 it.trigger.contains(search, ignoreCase = true) || it.expansion.contains(search, ignoreCase = true)
             }
             if (visible.isEmpty()) item { Text(if (search.isEmpty()) "No snippets yet." else "No matching snippets.") }
-            items(visible, key = { it.id }) { row ->
-                OutlinedCard(modifier = Modifier.fillMaxWidth().clickable { editId = row.id }) {
+            itemsIndexed(visible, key = { _, row -> row.id }) { index, row ->
+                Column(
+                    Modifier.widthIn(max = 900.dp).fillMaxWidth()
+                        .libraryCardSlice(index == 0, index == visible.lastIndex, cardShape, cardColor, border)
+                        .clickable(onClickLabel = "Edit snippet") { editId = row.id },
+                ) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -106,14 +139,15 @@ internal fun SnippetsPage() {
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                row.trigger,
+                                row.trigger, color = MaterialTheme.colorScheme.primary,
                                 style = MaterialTheme.typography.titleMedium,
-                                modifier = Modifier.weight(1f, fill = false),
+                                modifier = Modifier.weight(1f),
                             )
                             if (row.isUneditedExample()) Text("Example", style = MaterialTheme.typography.labelSmall)
                         }
-                        Text(row.expansion, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                        Text(row.expansion, style = MaterialTheme.typography.bodyMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
                     }
+                    if (index < visible.lastIndex) HorizontalDivider()
                 }
             }
         }
@@ -199,27 +233,4 @@ internal fun SnippetsPage() {
             TextButton(onClick = { error = null; refresh++ }) { Text("OK") }
         })
     }
-}
-
-@Composable
-private fun SnippetSearchField(
-    query: String,
-    onQueryChange: (String) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    OutlinedTextField(
-        value = query,
-        onValueChange = onQueryChange,
-        label = { Text("Search snippets") },
-        singleLine = true,
-        modifier = modifier,
-    )
-}
-
-@Composable
-private fun SnippetAddButton(onClick: () -> Unit) {
-    Button(
-        onClick = onClick,
-        modifier = Modifier.heightIn(min = 48.dp),
-    ) { Text("Add") }
 }

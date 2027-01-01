@@ -33,6 +33,10 @@ import androidx.compose.ui.test.assertIsFocused
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import com.envi.wispr.feedback.FeedbackController
+import com.envi.wispr.snippets.newSnippet
+import com.envi.wispr.snippets.save
+import com.envi.wispr.snippets.snippetStore
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Rule
@@ -258,7 +262,7 @@ class AppShellNavigationTest {
 
         composeRule.onNodeWithContentDescription("Open settings menu").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Storage").performClick()
+        composeRule.onNodeWithText("Storage").performScrollTo().performClick()
         composeRule.waitForIdle()
 
         // On a settings page: a way out, and no tab bar behind it.
@@ -288,7 +292,7 @@ class AppShellNavigationTest {
     fun anOpenSettingsPageSurvivesActivityRecreation() {
         composeRule.onNodeWithContentDescription("Open settings menu").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Storage").performClick()
+        composeRule.onNodeWithText("Storage").performScrollTo().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Space used by files in the models folder.").assertIsDisplayed()
 
@@ -303,7 +307,7 @@ class AppShellNavigationTest {
     fun theBackArrowAlsoLeavesASettingsPage() {
         composeRule.onNodeWithContentDescription("Open settings menu").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Storage").performClick()
+        composeRule.onNodeWithText("Storage").performScrollTo().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithContentDescription("Back").performClick()
         composeRule.waitForIdle()
@@ -329,7 +333,7 @@ class AppShellNavigationTest {
 
         composeRule.onNodeWithContentDescription("Open settings menu").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Storage").performClick()
+        composeRule.onNodeWithText("Storage").performScrollTo().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithContentDescription("Back").performClick()
         composeRule.waitForIdle()
@@ -355,6 +359,68 @@ class AppShellNavigationTest {
         composeRule.onNodeWithText("Look for Theme").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Back").performClick()
         composeRule.waitForIdle()
+    }
+
+    @Test
+    fun snippetsKeepsItsSavedEntryAndSelectionAcrossRecreationThenReturnsToWords() {
+        val store = composeRule.activity.applicationContext.snippetStore
+        val fixture = newSnippet("review navigation sample", "Saved navigation example")
+        runBlocking { store.updateData { it.save(null, fixture) } }
+        try {
+            composeRule.onNode(tab("Dictionary")).performClick()
+            composeRule.onNode(tab("Words")).assertIsSelected()
+            composeRule.onNode(tab("Snippets")).performClick()
+            fun assertLibrary() {
+                composeRule.waitUntil("saved snippet should appear in the library", 5_000) {
+                    present(hasText("Saved navigation example"))
+                }
+                composeRule.onNode(tab("Snippets")).assertIsSelected()
+                composeRule.onNodeWithText("Saved navigation example").performScrollTo().assertIsDisplayed()
+            }
+            assertLibrary()
+            composeRule.activityRule.scenario.recreate()
+            assertLibrary()
+            composeRule.runOnUiThread { composeRule.activity.onBackPressedDispatcher.onBackPressed() }
+            composeRule.onNode(tab("Dictionary")).assertIsSelected()
+            composeRule.onNode(tab("Words")).assertIsSelected()
+        } finally {
+            runBlocking {
+                store.updateData { library ->
+                    library.copy(snippets = library.snippets.filterNot { it.id == fixture.id })
+                }
+            }
+        }
+    }
+
+    @Test
+    fun searchOpensSnippetsOverHistoryAndWordsCanBeSelectedExplicitly() {
+        fun openLibrary() {
+            composeRule.onNode(tab("History")).assertIsSelected()
+            composeRule.onNodeWithContentDescription("Open settings menu").performClick()
+            composeRule.onNodeWithText("Search settings").performClick()
+            composeRule.onNode(hasSetTextAction() and hasText("Search settings")).performTextReplacement("snippets")
+            composeRule.onNodeWithText("Snippets").performClick()
+            composeRule.onNode(tab("Snippets")).assertIsSelected()
+        }
+        openLibrary()
+        composeRule.onNodeWithContentDescription("Back").performClick()
+        openLibrary()
+        composeRule.onNode(tab("Words")).performClick()
+        composeRule.onNode(tab("Dictionary")).assertIsSelected()
+        composeRule.onNode(tab("Words")).assertIsSelected()
+    }
+
+    @Test
+    fun drawerOpensFloatingButtonVisibilityAndExistingPermissionHelp() {
+        composeRule.onNodeWithContentDescription("Open settings menu").performClick()
+        composeRule.onNodeWithText("Snippets").assertDoesNotExist()
+        composeRule.onNodeWithText("Floating button").performClick()
+        composeRule.onNodeWithText("Hide in an app").assertIsDisplayed()
+        composeRule.onNodeWithText("Show on password boxes").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Back").performClick()
+        composeRule.onNodeWithContentDescription("Open settings menu").performClick()
+        composeRule.onNodeWithText("Permissions").performScrollTo().performClick()
+        composeRule.onNodeWithText("Auto-paste access").performScrollTo().assertIsDisplayed()
     }
 
     /** A bottom-bar item by its label: the node with role Tab, which `NavigationBarItem` merges its label into. */

@@ -41,7 +41,7 @@ internal object DemoScript {
         3.999f,   // APPS: text box + bubble in place
         5.9f,     // BUBBLE beat 1: "It appears whenever a text box is active."
         7.5f,     // BUBBLE beat 2: "Drag it to the side you like."
-        10.999f,  // BUBBLE beat 3: "Pick yours in Settings, Appearance."
+        10.999f,  // BUBBLE beat 3: "Pick yours in Settings, Floating button."
         15.999f,  // TAP: formatted email landed
         20.999f,  // HOLD: formatted email landed
         24.0f,    // YOURS: standalone bubble ready
@@ -83,7 +83,7 @@ internal object DemoScript {
     fun bubbleCaption(t: Float): Pair<String, String> = when {
         t < 2.3f -> "This is your recording bubble." to "It appears whenever a text box is active."
         t < 4.6f -> "It lives on the left or the right side of your screen." to "Drag it to the side you like."
-        else -> "It comes in three looks." to "Pick yours in Settings, Appearance."
+        else -> "It comes in three looks." to "Pick yours in Settings, Floating button."
     }
 
     /** Which of the three looks the bubble scene shows at [t]: 0 Smoke, 1 Clear, 2 Bare. */

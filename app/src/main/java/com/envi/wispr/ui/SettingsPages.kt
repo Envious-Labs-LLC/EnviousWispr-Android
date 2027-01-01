@@ -155,21 +155,12 @@ internal fun WhatsNewPage(onSeen: () -> Unit = {}, onRatedOnPlay: (opened: Boole
 }
 
 @Composable
-internal fun AppearancePage(
+internal fun FloatingButtonPage(
     preferences: AppPreferencesState,
     bubbleVisibility: BubbleVisibilityUiState,
     actions: AppearanceActions,
 ) {
-    ScreenContainer(subtitle = SettingsPage.Appearance.subtitle) {
-        SettingsGroup("Floating button") {
-            BubbleLookPicker(selected = preferences.bubbleLook, onSelect = actions.onBubbleLookChanged)
-        }
-        Text(
-            "The floating button and the recorder that replaces it while you talk share one look. " +
-                "Pick the one that reads best over the apps you type in.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+    ScreenContainer {
         BubbleWhereItAppears(
             state = bubbleVisibility,
             onShowOnPasswordsChanged = actions.onBubbleShowOnPasswordsChanged,
@@ -177,6 +168,20 @@ internal fun AppearancePage(
             onShowIn = actions.onBubbleShowIn,
             onLoadPickable = actions.onLoadBubblePickableApps,
         )
+        SettingsGroup("Button and recorder look") {
+            BubbleLookPicker(selected = preferences.bubbleLook, onSelect = actions.onBubbleLookChanged)
+        }
+        Text(
+            "The floating button and recorder share this look.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+internal fun AppearancePage(preferences: AppPreferencesState, actions: AppearanceActions) {
+    ScreenContainer(subtitle = SettingsPage.Appearance.subtitle) {
         SettingsGroup("Theme") {
             ThemeModePicker(
                 selected = preferences.themeMode,
@@ -415,7 +420,7 @@ private fun BubbleLookPreview(look: BubbleLook) {
 }
 
 /** The brand lips on the 256-unit grid, the same drawing as `OnboardingLips`, static, with an optional dark edge behind each bar. */
-private fun DrawScope.drawLips(centreX: Float, centreY: Float, side: Float, edge: Float) {
+internal fun DrawScope.drawLips(centreX: Float, centreY: Float, side: Float, edge: Float) {
     val upperY = floatArrayOf(84.2f, 65.75f, 43.36f, 63.04f, 81.43f, 63.04f, 43.36f, 65.75f, 84.2f)
     val upperH = floatArrayOf(20f, 32f, 48f, 36f, 24f, 36f, 48f, 32f, 20f)
     val lowerY = floatArrayOf(125.8f, 119.35f, 112.96f, 120.64f, 127.03f, 120.64f, 112.96f, 119.35f, 125.8f)

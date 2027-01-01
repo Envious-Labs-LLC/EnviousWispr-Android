@@ -36,6 +36,7 @@ import com.envi.wispr.feedback.FeedbackController
 import com.envi.wispr.snippets.newSnippet
 import com.envi.wispr.snippets.save
 import com.envi.wispr.snippets.snippetStore
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Before
@@ -387,6 +388,46 @@ class AppShellNavigationTest {
             runBlocking {
                 store.updateData { library ->
                     library.copy(snippets = library.snippets.filterNot { it.id == fixture.id })
+                }
+            }
+        }
+    }
+
+    /** Product outcome. The visible Edit action must change only the command and update the example. */
+    @Test
+    fun editCommandWordShowsOneLiveExampleAndPreservesSnippets() {
+        val store = composeRule.activity.applicationContext.snippetStore
+        val original = runBlocking { store.data.first() }
+        val fixture = newSnippet("project signature test", "A sample sign-off")
+        val nextWord = if (original.keyword == "insert") "paste" else "insert"
+        val staged = runBlocking { store.updateData { it.save(null, fixture) } }
+        val action = hasText("Command word") and hasText("Edit") and hasClickAction()
+        val editor = hasText("One spoken word") and hasSetTextAction()
+        try {
+            composeRule.onNode(tab("Dictionary")).performClick()
+            composeRule.onNode(tab("Snippets")).performClick()
+            composeRule.waitUntil("editable command row", 5_000) { present(action) }
+            composeRule.onNode(action).assertIsDisplayed().performClick()
+            composeRule.onNode(editor).assertTextContains(original.keyword).performTextReplacement("two words")
+            composeRule.onNodeWithText("Save").assertIsNotEnabled()
+            composeRule.onNodeWithText("Cancel").performClick()
+            composeRule.onNode(action).performClick()
+            composeRule.onNode(editor).assertTextContains(original.keyword).performTextReplacement(nextWord)
+            composeRule.onNodeWithText("Save").performClick()
+            val example = hasText("Say “$nextWord project signature test”")
+            composeRule.waitUntil("updated spoken example", 5_000) { present(action and example) }
+            composeRule.onNodeWithText("Say your command word, then a trigger to insert the saved text.").assertDoesNotExist()
+            composeRule.onNodeWithText("Command word: $nextWord").assertDoesNotExist()
+            val saved = runBlocking { store.data.first() }
+            assertEquals(nextWord, saved.keyword)
+            assertEquals(staged.snippets, saved.snippets)
+        } finally {
+            runBlocking {
+                store.updateData { library ->
+                    library.copy(
+                        keyword = if (library.keyword == nextWord) original.keyword else library.keyword,
+                        snippets = library.snippets.filterNot { it.id == fixture.id },
+                    )
                 }
             }
         }

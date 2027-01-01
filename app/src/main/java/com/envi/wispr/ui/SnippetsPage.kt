@@ -1,5 +1,6 @@
 package com.envi.wispr.ui
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -11,9 +12,22 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.envi.wispr.snippets.*
 import com.envi.wispr.ui.theme.brandButtonColors
@@ -75,33 +89,7 @@ internal fun SnippetsPage(onOpenWords: (() -> Unit)? = null) {
         if (current != null) {
             item {
                 Column(Modifier.widthIn(max = 900.dp).fillMaxWidth().padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Card(colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.primaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    )) {
-                        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
-                            current.snippets.firstOrNull { it.trigger.isNotBlank() }?.let { example ->
-                                Text(
-                                    "Say “${current.keyword} ${example.trigger}”",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            Text(
-                                "Say your command word, then a trigger to insert the saved text.",
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
-                            TextButton(
-                                onClick = { keywordOpen = true },
-                                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onPrimaryContainer),
-                                // A pill clips the start of each line when large text wraps the command.
-                                shape = MaterialTheme.shapes.extraSmall,
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                                modifier = Modifier.heightIn(min = 48.dp),
-                            ) { Text("Command word: " + current.keyword) }
-                        }
-                    }
+                    CommandWordRow(current) { keywordOpen = true }
                     BoxWithConstraints(Modifier.fillMaxWidth()) {
                         val stack = LocalDensity.current.fontScale >= 1.35f || maxWidth < 280.dp
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -155,21 +143,11 @@ internal fun SnippetsPage(onOpenWords: (() -> Unit)? = null) {
         }
     }
     if (keywordOpen && current != null) {
-        var word by rememberSaveable { mutableStateOf(current.keyword) }
-        AlertDialog(onDismissRequest = { keywordOpen = false }, title = { Text("Command word") },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    OutlinedTextField(
-                        word,
-                        { word = it },
-                        label = { Text("One spoken word") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            },
-            confirmButton = { TextButton(onClick = { write({ it.withKeyword(word) }) { keywordOpen = false } }) { Text("Save") } },
-            dismissButton = { TextButton(onClick = { keywordOpen = false }) { Text("Cancel") } })
+        CommandWordEditor(
+            initial = current.keyword,
+            onDismiss = { keywordOpen = false },
+            onSave = { word -> write({ it.withKeyword(word) }) { keywordOpen = false } },
+        )
     }
     val selected = editId
     if (selected != null && current != null) key(selected) {
@@ -235,4 +213,115 @@ internal fun SnippetsPage(onOpenWords: (() -> Unit)? = null) {
             TextButton(onClick = { error = null; refresh++ }) { Text("OK") }
         })
     }
+}
+
+/** One button in the accessibility tree. The example and the visible Edit action share a hit target. */
+@Composable
+private fun CommandWordRow(library: SnippetLibrary, onEdit: () -> Unit) {
+    val example = library.snippets.firstOrNull { it.trigger.isNotBlank() }
+    val colors = MaterialTheme.colorScheme
+    val phrase = buildAnnotatedString {
+        if (example != null) append("Say “")
+        withStyle(SpanStyle(color = colors.primary, fontWeight = FontWeight.Bold)) {
+            append(library.keyword)
+        }
+        if (example != null) append(" ${example.trigger}”")
+    }
+    BoxWithConstraints(
+        Modifier.fillMaxWidth()
+            .clickable(role = Role.Button, onClickLabel = "Edit command word", onClick = onEdit)
+            .padding(vertical = 6.dp),
+    ) {
+        val stack = maxWidth.value < 264 * LocalDensity.current.fontScale
+        @Composable
+        fun Label(modifier: Modifier) {
+            Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Command word", style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant)
+                Text(phrase, style = MaterialTheme.typography.bodyLarge, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        if (stack) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Label(Modifier.fillMaxWidth())
+                EditCommandLabel()
+            }
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Label(Modifier.weight(1f))
+                EditCommandLabel()
+            }
+        }
+    }
+}
+
+@Composable
+private fun EditCommandLabel() {
+    val color = MaterialTheme.colorScheme.primary
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        contentColor = color,
+        shape = MaterialTheme.shapes.small,
+        border = brandCardBorder(),
+    ) {
+        Row(
+            modifier = Modifier.heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Canvas(Modifier.size(18.dp)) {
+                scale(size.width / 24f, pivot = Offset.Zero) {
+                    val pencil = Path().apply {
+                        moveTo(3f, 21f)
+                        lineTo(4f, 16f)
+                        lineTo(17f, 3f)
+                        lineTo(21f, 7f)
+                        lineTo(8f, 20f)
+                        close()
+                        moveTo(14f, 6f)
+                        lineTo(18f, 10f)
+                    }
+                    drawPath(pencil, color, style = Stroke(2f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                }
+            }
+            Text("Edit", style = MaterialTheme.typography.labelLarge)
+        }
+    }
+}
+
+@Composable
+private fun CommandWordEditor(initial: String, onDismiss: () -> Unit, onSave: (String) -> Unit) {
+    var word by rememberSaveable(stateSaver = TextFieldValue.Saver) {
+        mutableStateOf(TextFieldValue(initial, selection = TextRange(0, initial.length)))
+    }
+    val normalized = normalize(word.text)
+    val invalid = normalized.any { it.isWhitespace() }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Edit command word") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                OutlinedTextField(
+                    value = word,
+                    onValueChange = { word = it },
+                    label = { Text("One spoken word") },
+                    isError = invalid,
+                    supportingText = {
+                        Text(when {
+                            invalid -> "Use one word without spaces."
+                            normalized.isEmpty() -> "Save to reset to “backslash”."
+                            else -> "Use this word before any snippet name."
+                        })
+                    },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            Button(enabled = !invalid, onClick = { onSave(word.text) }, colors = brandButtonColors()) {
+                Text("Save")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }

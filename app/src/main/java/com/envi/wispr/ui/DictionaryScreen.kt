@@ -32,7 +32,6 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -59,10 +58,10 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -97,6 +96,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.runtime.LaunchedEffect
@@ -122,31 +122,12 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Tighter than the default button padding, so Add/Import/Export usually fit without the row's horizontal-scroll fallback. */
+/** Tighter than the default button padding, so Add/Import/Export usually fit before wrapping onto a second row. */
 private val pillPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-
-/** The magnifying glass on the vocabulary search field. */
-@Composable
-private fun SearchGlyph() {
-    val color = MaterialTheme.colorScheme.onSurfaceVariant
-    Canvas(Modifier.size(20.dp)) {
-        val stroke = 2.dp.toPx()
-        val radius = size.minDimension * 0.30f
-        val center = Offset(size.width * 0.42f, size.height * 0.42f)
-        drawCircle(color, radius, center, style = Stroke(width = stroke))
-        drawLine(
-            color,
-            Offset(center.x + radius * 0.72f, center.y + radius * 0.72f),
-            Offset(size.width * 0.86f, size.height * 0.86f),
-            stroke,
-            StrokeCap.Round,
-        )
-    }
-}
 
 /** The plus mark on the "Add" button. */
 @Composable
-private fun PlusGlyph(color: Color = MaterialTheme.colorScheme.primary) {
+internal fun PlusGlyph(color: Color) {
     Canvas(Modifier.size(18.dp)) {
         val stroke = 2.2.dp.toPx()
         drawLine(
@@ -187,19 +168,6 @@ private fun UploadGlyph() {
         drawLine(color, Offset(size.width * 0.5f, size.height * 0.78f), Offset(size.width * 0.5f, size.height * 0.22f), stroke, StrokeCap.Round)
         drawLine(color, Offset(size.width * 0.5f, size.height * 0.22f), Offset(size.width * 0.28f, size.height * 0.46f), stroke, StrokeCap.Round)
         drawLine(color, Offset(size.width * 0.5f, size.height * 0.22f), Offset(size.width * 0.72f, size.height * 0.46f), stroke, StrokeCap.Round)
-        drawLine(color, Offset(size.width * 0.2f, size.height * 0.92f), Offset(size.width * 0.8f, size.height * 0.92f), stroke, StrokeCap.Round)
-    }
-}
-
-/** An arrow dropping into a tray, for "Export". */
-@Composable
-private fun DownloadGlyph() {
-    val color = MaterialTheme.colorScheme.primary
-    Canvas(Modifier.size(18.dp)) {
-        val stroke = 1.8.dp.toPx()
-        drawLine(color, Offset(size.width * 0.5f, size.height * 0.18f), Offset(size.width * 0.5f, size.height * 0.72f), stroke, StrokeCap.Round)
-        drawLine(color, Offset(size.width * 0.5f, size.height * 0.72f), Offset(size.width * 0.28f, size.height * 0.48f), stroke, StrokeCap.Round)
-        drawLine(color, Offset(size.width * 0.5f, size.height * 0.72f), Offset(size.width * 0.72f, size.height * 0.48f), stroke, StrokeCap.Round)
         drawLine(color, Offset(size.width * 0.2f, size.height * 0.92f), Offset(size.width * 0.8f, size.height * 0.92f), stroke, StrokeCap.Round)
     }
 }
@@ -326,15 +294,16 @@ private fun DictionaryTermRow(
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 // fill = false keeps room for the sparkle when a long spelling or a large font fills the row.
-                Text(entry.spelling, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f, fill = false))
+                Text(entry.spelling, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f, fill = false))
                 if (entry.isLearned) LearnedSparkle(stringResource(R.string.dictionary_learned_marker))
             }
-            val aliasCount = entry.aliasCount
-            if (aliasCount > 0) {
+            val alias = entry.record?.term?.aliases?.firstOrNull() ?: entry.heardForms.firstOrNull()
+            if (alias != null) {
+                val more = entry.aliasCount - 1
                 Text(
-                    if (aliasCount == 1) "1 alias" else "$aliasCount aliases",
+                    if (more > 0) "$alias · +$more" else alias,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -355,11 +324,11 @@ private fun DictionaryTermRow(
 }
 
 /**
- * One word row's slice of the word-list card (audit P1-3). A lazy list cannot nest its rows in one `Card`, so each
+ * One word or snippet row's slice of the library card (audit P1-3). A lazy list cannot nest its rows in one `Card`, so each
  * row fills its own slice and strokes the card's outline clipped to its bounds: rounded corners only on the first
  * and last rows, straight sides between, one continuous border like the `Card` it replaces.
  */
-private fun Modifier.wordCardSlice(
+internal fun Modifier.libraryCardSlice(
     first: Boolean,
     last: Boolean,
     card: CornerBasedShape,
@@ -654,6 +623,7 @@ internal fun DictionaryScreen(
     onEdit: (CustomTermRecord, CustomTerm) -> Unit,
     onDelete: (Set<String>) -> Unit,
     onImport: (String) -> Unit,
+    onOpenSnippets: (() -> Unit)? = null,
     blocked: List<BlockedLearnedFix> = emptyList(),
     learningMemoryResult: LearningMemoryResult? = null,
     onClearLearningMemoryResult: () -> Unit = {},
@@ -818,7 +788,7 @@ internal fun DictionaryScreen(
     val cardBorder = brandCardBorder()
     // Each header item's width and the 16 dp gap ScreenContainer's spacing gave it; the word rows touch, so the list
     // itself carries no spacing.
-    val header = Modifier.fillMaxWidth().widthIn(max = 900.dp).padding(bottom = 16.dp)
+    val header = Modifier.widthIn(max = 900.dp).fillMaxWidth().padding(bottom = 12.dp)
     // A lazy list, not ScreenContainer's one item (audit P1-3): only the rows on screen are composed, so thousands of
     // words stay responsive to search and selection. Same padding and width as ScreenContainer.
     LazyColumn(
@@ -826,6 +796,17 @@ internal fun DictionaryScreen(
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 28.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        if (!selectionMode && onOpenSnippets != null) {
+            item(key = "sections") {
+                Column(header, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    DictionarySections(snippets = false, onSwitch = onOpenSnippets)
+                    Text(
+                        "Teach EnviousWispr your names and preferred spellings.",
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
         item(key = "controls") {
             if (selectionMode) {
                 Row(
@@ -842,57 +823,34 @@ internal fun DictionaryScreen(
                     OutlinedButton(onClick = { confirmBulkDelete = true }) { Text("Delete") }
                 }
             } else {
-                // The gear sits outside the scrolling row, so large text or a narrow screen cannot push the only way into
-                // Dictionary settings off screen (review r6 #3).
-                Row(
+                FlowRow(
                     modifier = header,
-                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    Button(onClick = { showNewEditor = true }, colors = brandButtonColors(), contentPadding = pillPadding) {
+                        PlusGlyph(LocalContentColor.current)
+                        Spacer(Modifier.width(4.dp))
+                        Text("Add", style = MaterialTheme.typography.labelMedium)
+                    }
+                    OutlinedButton(onClick = { showImportPicker = true }, contentPadding = pillPadding) {
+                        Text("Import", style = MaterialTheme.typography.labelMedium)
+                    }
+                    OutlinedButton(
+                        contentPadding = pillPadding,
+                        enabled = allTerms.isNotEmpty(),
+                        // Export to a file so a backup cannot overwrite a dictation waiting on the clipboard.
+                        onClick = { exportFile.launch(VocabularyExport.FILENAME) },
                     ) {
-                        OutlinedButton(onClick = { showNewEditor = true }, contentPadding = pillPadding) {
-                            PlusGlyph()
-                            Spacer(Modifier.width(4.dp))
-                            Text("Add", style = MaterialTheme.typography.labelMedium)
-                        }
-                        OutlinedButton(onClick = { showImportPicker = true }, contentPadding = pillPadding) {
-                            UploadGlyph()
-                            Spacer(Modifier.width(4.dp))
-                            Text("Import", style = MaterialTheme.typography.labelMedium)
-                        }
-                        OutlinedButton(
-                            contentPadding = pillPadding,
-                            enabled = allTerms.isNotEmpty(),
-                            // Writes a FILE, and no longer the clipboard. A clipboard CAN be pasted into a
-                            // message and carried that way, so it was not useless; it is just not a backup.
-                            // It survives nothing, it is gone the next time anything is copied, and an hour of
-                            // word-building deserves better than that.
-                            //
-                            // It also closes a window rather than handling it. Overwriting the clipboard made
-                            // the insertion fallback's own instruction, "Copied. Press and hold, then tap
-                            // Paste.", false without retracting it. The previous version knew: it carried a
-                            // comment saying exactly that, above an empty `if (copied) { }` that did nothing
-                            // about it. Not touching the clipboard means there is nothing left to retract.
-                            onClick = { exportFile.launch(VocabularyExport.FILENAME) },
-                        ) {
-                            DownloadGlyph()
-                            Spacer(Modifier.width(4.dp))
-                            Text("Export", style = MaterialTheme.typography.labelMedium)
-                        }
+                        Text("Export", style = MaterialTheme.typography.labelMedium)
                     }
                     if (BuildConfig.DICTIONARY_LEARNING_AVAILABLE) {
                         val settingsLabel = stringResource(R.string.dictionary_settings)
-                        OutlinedButton(
+                        IconButton(
                             onClick = {
                                 onClearLearningMemoryResult()
                                 showSettings = true
                             },
-                            contentPadding = pillPadding,
                             modifier = Modifier.semantics { contentDescription = settingsLabel },
                         ) { GearGlyph() }
                     }
@@ -900,21 +858,7 @@ internal fun DictionaryScreen(
             }
         }
         item(key = "search") {
-            OutlinedTextField(
-                value = search,
-                onValueChange = onSearchChange,
-                modifier = header,
-                placeholder = { Text("Search your words") },
-                leadingIcon = { SearchGlyph() },
-                singleLine = true,
-                shape = MaterialTheme.shapes.medium,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.35f),
-                    unfocusedContainerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.25f),
-                    focusedBorderColor = MaterialTheme.colorScheme.primary,
-                    unfocusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
-                ),
-            )
+            DictionarySearch(search, onSearchChange, "Search your words", header)
         }
         if (message.isNotBlank()) {
             item(key = "message") { Text(message, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary, modifier = header) }
@@ -952,9 +896,9 @@ internal fun DictionaryScreen(
             itemsIndexed(entries, key = { _, entry -> entry.key }, contentType = { _, _ -> "word" }) { index, entry ->
                 Column(
                     Modifier
-                        .fillMaxWidth()
                         .widthIn(max = 900.dp)
-                        .wordCardSlice(first = index == 0, last = index == entries.lastIndex, cardShape, cardColor, cardBorder),
+                        .fillMaxWidth()
+                        .libraryCardSlice(first = index == 0, last = index == entries.lastIndex, cardShape, cardColor, cardBorder),
                 ) {
                     DictionaryTermRow(
                         entry = entry,

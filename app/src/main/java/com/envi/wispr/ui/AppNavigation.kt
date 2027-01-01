@@ -1,6 +1,5 @@
 package com.envi.wispr.ui
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -33,8 +32,6 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarDefaults
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
-import androidx.compose.material3.NavigationDrawerItem
-import androidx.compose.material3.NavigationDrawerItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -61,13 +58,15 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.envi.wispr.BuildConfig
+import com.envi.wispr.paste.AutoPasteAvailability
+import com.envi.wispr.settings.AppPreferencesState
 
 /**
  * The four tabs in the bottom bar, and nothing else.
  *
  * Names and order follow the macOS reference implementation's `SettingsSection`, where `speechEngine`
  * is labelled "Transcription" and `wordCorrection` is labelled "Dictionary". Anything that is not one
- * of these four is a [SettingsPage] behind the drawer.
+ * of these four is a [SettingsPage] opened from a tab or the drawer.
  */
 internal enum class AppDestination(val label: String) {
     History("History"),
@@ -76,12 +75,12 @@ internal enum class AppDestination(val label: String) {
     Polish("AI Polish"),
 }
 
-/** A heading in the drawer. Ported from the macOS `SettingsGroup`. */
+/** Groups appear in this order in the drawer. */
 internal enum class SettingsPageGroup(val heading: String) {
-    APP("APP"),
-    RECORD("RECORD"),
-    OUTPUT("OUTPUT"),
-    SYSTEM("SYSTEM"),
+    RECORD("Recording"),
+    OUTPUT("Text"),
+    SYSTEM("Setup and data"),
+    APP("App"),
 }
 
 /**
@@ -98,45 +97,49 @@ internal enum class SettingsPage(
     val hiddenUntilUnlocked: Boolean = false,
     /** False for a page its own tab opens, so the drawer does not repeat it (#644). */
     val inDrawer: Boolean = true,
+    val drawerDetail: String? = null,
 ) {
-    WhatsNew(SettingsPageGroup.APP, "What's New", "The latest improvements and fixes in this release."),
-    Appearance(SettingsPageGroup.APP, "Appearance", "How EnviousWispr looks on this phone."),
+    FloatingButton(SettingsPageGroup.RECORD, "Floating button", "Choose where the button appears and how it looks."),
     Microphone(SettingsPageGroup.RECORD, "Microphone", "The microphone EnviousWispr listens with."),
-    Sounds(SettingsPageGroup.RECORD, "Sounds", "What you feel and hear when recording starts and stops."),
+    Sounds(SettingsPageGroup.RECORD, "Sounds", "What you feel and hear when recording starts and stops.", drawerDetail = "and vibration"),
     MemoryAndProcessing(
         SettingsPageGroup.RECORD,
         "Memory and processing",
         "How long the speech model stays loaded, and where it runs.",
         inDrawer = false,
     ),
-    Snippets(SettingsPageGroup.OUTPUT, "Snippets", "Insert saved text with a spoken shortcut."),
+    Snippets(SettingsPageGroup.OUTPUT, "Snippets", "Insert saved text with a spoken shortcut.", inDrawer = false),
     Clipboard(
         SettingsPageGroup.OUTPUT,
         "Clipboard",
         "How your words reach the clipboard and the app you are typing in.",
+        drawerDetail = "and insertion",
     ),
     Permissions(
         SettingsPageGroup.SYSTEM,
         "Permissions",
         "The microphone and accessibility access EnviousWispr needs.",
     ),
+    Storage(
+        SettingsPageGroup.SYSTEM,
+        "Storage",
+        "Space used by files in the models folder.",
+        drawerDetail = "and downloads",
+    ),
     Privacy(
         SettingsPageGroup.SYSTEM,
         "Privacy",
         "What stays on this phone, and the little that leaves it.",
     ),
-    Storage(
-        SettingsPageGroup.SYSTEM,
-        "Storage",
-        "Space used by files in the models folder.",
-    ),
+    Appearance(SettingsPageGroup.APP, "Appearance", "How EnviousWispr looks on this phone."),
+    WhatsNew(SettingsPageGroup.APP, "What's New", "The latest improvements and fixes in this release."),
     Licenses(
-        SettingsPageGroup.SYSTEM,
+        SettingsPageGroup.APP,
         "Open Source Licenses",
         "EnviousWispr is built on open source. The third-party notices.",
     ),
     Developer(
-        SettingsPageGroup.SYSTEM,
+        SettingsPageGroup.APP,
         "Developer",
         "Detailed log and saved recordings, for finding problems.",
         hiddenUntilUnlocked = true,
@@ -376,39 +379,25 @@ internal fun SettingsDrawerSheet(
     onVersionTap: () -> Unit,
     onPick: (SettingsPage) -> Unit,
     onOpenSearch: (() -> Unit)? = null,
+    preferences: AppPreferencesState = AppPreferencesState(),
+    autoPaste: AutoPasteAvailability = AutoPasteAvailability.NOT_PERMITTED,
+    onClose: (() -> Unit)? = null,
 ) {
-    ModalDrawerSheet {
+    ModalDrawerSheet(drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
         Column(
             modifier = Modifier
                 .fillMaxHeight()
                 .verticalScroll(rememberScrollState())
-                .padding(bottom = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
+                .padding(horizontal = 16.dp, vertical = 8.dp),
         ) {
-            Column(
-                modifier = Modifier.padding(start = 28.dp, end = 28.dp, top = 20.dp, bottom = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                Text(
-                    "EnviousWispr",
-                    style = MaterialTheme.typography.titleLarge,
-                    modifier = Modifier.semantics { heading() },
-                )
-                Text(
-                    "Settings",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+            SettingsDrawerHeader(onClose)
             if (onOpenSearch != null) {
                 Surface(
                     onClick = onOpenSearch,
                     shape = RoundedCornerShape(24.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp)
                         .heightIn(min = 48.dp)
                         .semantics {
                             role = Role.Button
@@ -425,8 +414,6 @@ internal fun SettingsDrawerSheet(
                             "Search settings",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
@@ -436,37 +423,35 @@ internal fun SettingsDrawerSheet(
                 if (pages.isEmpty()) return@forEach
                 Text(
                     group.heading,
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier
-                        .padding(start = 28.dp, top = 14.dp, bottom = 6.dp)
+                        .padding(start = 4.dp, top = 12.dp, bottom = 5.dp)
                         .semantics { heading() },
                 )
-                pages.forEach { page ->
-                    val unread = page == SettingsPage.WhatsNew && hasUnreadWhatsNew
-                    NavigationDrawerItem(
-                        label = { Text(page.title) },
-                        selected = page == current,
-                        onClick = { onPick(page) },
-                        badge = if (unread) {
-                            { Badge(containerColor = MaterialTheme.colorScheme.primary) }
-                        } else null,
-                        modifier = Modifier
-                            .padding(NavigationDrawerItemDefaults.ItemPadding)
-                            .semantics {
-                                if (unread) stateDescription = "New release notes"
-                            },
-                    )
+                Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surface) {
+                    Column {
+                        pages.forEachIndexed { index, page ->
+                            if (index > 0) HorizontalDivider(color = MaterialTheme.colorScheme.surfaceContainer)
+                            SettingsDrawerRow(
+                                page = page,
+                                selected = page == current,
+                                preferences = preferences,
+                                autoPaste = autoPaste,
+                                unread = page == SettingsPage.WhatsNew && hasUnreadWhatsNew,
+                                onClick = { onPick(page) },
+                            )
+                        }
+                    }
                 }
             }
-            HorizontalDivider(Modifier.padding(horizontal = 28.dp, vertical = 14.dp))
             // Seven taps within three seconds unlock the Developer page (#378 D1); the count lives in the shell.
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp)
                     .clickable(onClick = onVersionTap)
-                    .padding(horizontal = 28.dp, vertical = 12.dp),
+                    .padding(horizontal = 4.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(

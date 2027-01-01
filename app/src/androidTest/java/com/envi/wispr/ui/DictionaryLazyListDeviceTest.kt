@@ -19,6 +19,7 @@ import androidx.compose.ui.test.performScrollToKey
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.envi.wispr.dictionary.DictionaryConsent
 import com.envi.wispr.vocabulary.CustomTerm
+import com.envi.wispr.ui.theme.EnviousWisprTheme
 import com.envi.wispr.vocabulary.CustomTermRecord
 import com.envi.wispr.vocabulary.DictionaryListEntry
 import org.junit.Assert.assertEquals
@@ -49,7 +50,7 @@ class DictionaryLazyListDeviceTest {
 
     private fun showDictionary(entries: () -> List<DictionaryListEntry>, onDelete: (Set<String>) -> Unit = {}) {
         compose.setContent {
-            MaterialTheme {
+            EnviousWisprTheme {
                 DictionaryScreen(
                     entries = entries(),
                     allTerms = entries().mapNotNull(DictionaryListEntry::record),

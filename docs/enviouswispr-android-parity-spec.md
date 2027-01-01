@@ -167,7 +167,7 @@ Current baseline on `origin/main` (`1d96cc53`): two offline speech engines (Para
 |---|---|---|
 | PAR-097 | Feel native to the user's Galaxy theme | Envious purple theme by default, opt-in "Use Galaxy colours" dynamic wallpaper color, and System/Light/Dark theme mode (#555) under Appearance; no dedicated high-contrast scheme |
 | PAR-098 | Use the whole display safely | Edge-to-edge layouts with status, navigation, IME, and cutout insets |
-| PAR-099 | Navigate the full product without a desktop-style settings dump | Four-tab bottom navigation bar (History, Dictionary, Transcription, AI Polish), grouped settings drawer (APP, RECORD, OUTPUT, SYSTEM) of focused pages, and local keyword/typo-tolerant Settings Search (#558); no adaptive navigation suite or rail |
+| PAR-099 | Navigate the full product without a desktop-style settings dump | Four-tab bottom navigation bar (History, Dictionary, Transcription, AI Polish), Words and Snippets inside Dictionary, grouped settings drawer (Recording, Text, Setup and data, App) with a Floating button page, and local keyword/typo-tolerant Settings Search (#558) |
 | PAR-100 | Understand tap, press, loading, success, and failure instantly | Expressive motion, shapes, state layers, progress, haptics, and semantic color |
 | PAR-101 | Retain state through rotation and process recreation | Saved state plus repository-backed settings and workflows |
 | PAR-102 | Work with TalkBack, large text, switch access, and reduced motion | Semantics, focus order, scalable layouts, and motion alternatives |

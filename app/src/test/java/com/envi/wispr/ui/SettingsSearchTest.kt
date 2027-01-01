@@ -65,6 +65,20 @@ class SettingsSearchTest {
     }
 
     @Test
+    fun spokenShortcutsAndFloatingButtonResultsShowTheirNewHomes() {
+        fun first(query: String) = index.search(query, developerUnlocked = false).first().entry
+        val snippets = first("snippets")
+        assertEquals("Dictionary", snippets.breadcrumb)
+        assertEquals(SettingsSearchTarget.Page(SettingsPage.Snippets), snippets.target)
+        assertEquals(snippets.id, first("spoken shortcut").id)
+        for (query in listOf("floating button", "hide bubble", "show again", "password boxes")) {
+            val entry = first(query)
+            assertEquals(query, "Floating button", (entry.target as SettingsSearchTarget.Page).page.title)
+        }
+        assertEquals("page-appearance", first("Appearance").id)
+    }
+
+    @Test
     fun darkModeSurfacesThemeWithExactSynonymHint() {
         val results = index.search(query = "dark mode", developerUnlocked = false)
         val theme = results.firstOrNull { it.entry.id == "appearance-theme-mode" }

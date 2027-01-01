@@ -332,9 +332,6 @@ internal class PracticeTakeFollower(
     }
 }
 
-/** The models guided setup downloads before anything else: Parakeet itself, not just any engine that can dictate (#644). */
-private fun AppReadiness.setupModelsReady(): Boolean = SpeechEngine.PARAKEET in speechEnginesReady && onboardingPolishModelReady
-
 /** What the permissions screen requires before the demo; notifications are optional. */
 internal fun AppReadiness.setupPermissionsReady(autoPaste: AutoPasteAvailability): Boolean =
     microphoneGranted && autoPaste == AutoPasteAvailability.LIVE
@@ -497,10 +494,15 @@ internal fun shouldWarmOnboardingEngines(
 }
 
 /** Restored navigation never bypasses the facts required by the next screen. */
-internal fun onboardingStage(step: Int, readiness: AppReadiness, autoPaste: AutoPasteAvailability): OnboardingStage {
+internal fun onboardingStage(
+    step: Int,
+    readiness: AppReadiness,
+    autoPaste: AutoPasteAvailability,
+    models: SetupModels = SetupModels(),
+): OnboardingStage {
     val requested = OnboardingStage.entries.getOrElse(step) { OnboardingStage.WELCOME }
     if (requested == OnboardingStage.WELCOME) return requested
-    if (!readiness.setupModelsReady()) return OnboardingStage.DOWNLOADS
+    if (!models.ready(readiness)) return OnboardingStage.DOWNLOADS
     if (requested == OnboardingStage.DOWNLOADS) return OnboardingStage.PERMISSIONS
     if ((requested == OnboardingStage.DEMO || requested == OnboardingStage.PRACTICE) &&
         !readiness.setupPermissionsReady(autoPaste)
@@ -588,7 +590,8 @@ internal fun isSettlementTargetAtDelivery(
  */
 internal class OnboardingSettlement(
     private val preferences: AppPreferences,
-    private val setupModelsReady: () -> Boolean,
+    private val setupModelsReady: (SetupModels) -> Boolean,
+    private val selectedModels: (SpeechEngine) -> SetupModels = { SetupModels(it) },
     private val scope: CoroutineScope,
     /** Invoked on non-cancellation settlement failures; defaults to no-op in production so dictation stays limb-safe. */
     private val onError: (Throwable) -> Unit = {},
@@ -655,8 +658,10 @@ internal class OnboardingSettlement(
     private fun settleAsync(): Job {
         val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
-                if (preferences.authoritativeState.first().onboardingComplete) return@launch
-                if (setupModelsReady()) preferences.completeOnboarding()
+                val state = preferences.authoritativeState.first()
+                if (state.onboardingComplete || state.setupPending) return@launch
+                val selected = selectedModels(state.speechEngine)
+                if (setupModelsReady(selected)) preferences.completeOnboarding { selectedModels(it) == selected }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {

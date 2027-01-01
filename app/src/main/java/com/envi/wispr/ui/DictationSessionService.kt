@@ -313,7 +313,10 @@ class DictationSessionService : Service() {
             historyRecovery = ModelBootstrapApplication.historyRecovery(applicationContext),
             recordingProtection = ModelBootstrapApplication.recordingProtection(applicationContext),
             languageDetector = languageDetector,
-            loadPolicy = { providerConfiguration.loadPolicy() },
+            loadPolicy = {
+                AppPreferences(applicationContext).recoverBeforeTake(providerConfiguration)
+                providerConfiguration.loadPolicy()
+            },
             lastReadPolicy = { ProviderConfigurationRepository.lastProcessRead() },
             recordProcessing = { observation ->
                 ModelBootstrapApplication.historyWrites(applicationContext).enqueue("processing_result") {

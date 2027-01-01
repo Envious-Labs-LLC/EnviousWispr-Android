@@ -16,6 +16,23 @@ import org.junit.Test
 
 /** Product Outcome: setup cannot skip missing requirements, and practice is judged by what really landed. */
 class OnboardingPolicyTest {
+    @Test fun onlyTheSelectedSpeechAndLocalPolishAreRequired() {
+        val speech = com.envi.wispr.asr.SpeechEngine.COHERE_SMALL
+        val local = com.envi.wispr.polish.LocalPolishModel.EG1_MICRO
+        val selected = SetupModels(speech, local)
+        val facts = AppReadiness(speechEnginesReady = setOf(speech), eg1PolishModelReady = true)
+        fun stage(ready: AppReadiness, selection: SetupModels = selected) =
+            onboardingStage(OnboardingStage.DOWNLOADS.ordinal, ready, AutoPasteAvailability.NOT_PERMITTED, selection)
+        assertEquals(OnboardingStage.PERMISSIONS, stage(facts))
+        assertEquals(OnboardingStage.DOWNLOADS, stage(facts.copy(speechEnginesReady = emptySet())))
+        assertEquals(OnboardingStage.DOWNLOADS, stage(facts.copy(eg1PolishModelReady = false, onboardingPolishModelReady = true)))
+        for (mode in listOf(com.envi.wispr.providers.PolishMode.OFF, com.envi.wispr.providers.PolishMode.PROVIDER)) {
+            val speechOnly = SetupModels.active(speech, mode, local)
+            assertEquals(listOf(speech.descriptor), speechOnly.files)
+            assertEquals(OnboardingStage.PERMISSIONS, stage(facts.copy(eg1PolishModelReady = false), speechOnly))
+        }
+    }
+
     private val ready = AppReadiness(
         microphoneGranted = true,
         speechModelReady = true,

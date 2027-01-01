@@ -58,6 +58,19 @@ internal enum class PolishMode {
     PROVIDER,
 }
 
+/** Only the fields a setup confirmation can change. Never includes provider configuration. */
+internal data class SetupPolish(
+    val mode: PolishMode,
+    val model: LocalPolishModel,
+    val pending: String,
+) {
+    fun choosing(selected: LocalPolishModel?): SetupPolish = when {
+        mode == PolishMode.PROVIDER -> this
+        selected == null -> copy(mode = PolishMode.OFF, pending = "")
+        else -> SetupPolish(PolishMode.OFFLINE_S1, selected, "")
+    }
+}
+
 /**
  * Persists provider selection metadata separately from credentials. API keys are always delegated
  * to [SecretStore]; this class never writes a key to SharedPreferences. The endpoint is accepted
@@ -179,6 +192,20 @@ internal class ProviderConfigurationRepository internal constructor(
         decodeLocalPolishModel(preferences.all)
     }
 
+    fun setupPolish(): SetupPolish = synchronized(PROCESSING_LOCK) {
+        val values = preferences.all
+        SetupPolish(decodeMode(values), decodeLocalPolishModel(values), (values[KEY_LOCAL_POLISH_DOWNLOAD] as? String).orEmpty())
+    }
+
+    /** Compare and commit under the worker activation lock. A later Settings edit wins over recovery. */
+    fun changeSetupPolish(expected: SetupPolish, next: SetupPolish): Boolean = synchronized(PROCESSING_LOCK) {
+        if (setupPolish() != expected) return@synchronized false
+        if (expected == next) return@synchronized true
+        check(expected.mode != PolishMode.PROVIDER && next.mode != PolishMode.PROVIDER)
+        writeProcessing(mapOf(KEY_MODE to next.mode.name, KEY_LOCAL_POLISH_MODEL to next.model.wire,
+            KEY_LOCAL_POLISH_DOWNLOAD to next.pending))
+    }
+
     fun setLocalPolishModel(model: LocalPolishModel) = synchronized(PROCESSING_LOCK) {
         writeProcessing(mapOf(KEY_LOCAL_POLISH_MODEL to model.wire, KEY_LOCAL_POLISH_DOWNLOAD to ""))
     }
@@ -227,6 +254,7 @@ internal class ProviderConfigurationRepository internal constructor(
             resolvedModel.mapCatching { ProcessingQualification.decode(storedProcessingString(values, qualificationKeyFor(it))) },
             runCatching { ProcessingObservation.decode(storedProcessingString(values, KEY_PROCESSING_RESULT)) },
             resolvedModel.getOrDefault(com.envi.wispr.polish.LocalPolishModel.S1_MINI),
+            decodeMode(values),
         )
     }
 
@@ -234,7 +262,7 @@ internal class ProviderConfigurationRepository internal constructor(
 
     fun processingChanges() = callbackFlow {
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            if (key == KEY_S1_QUALIFICATION || key == KEY_EG1_QUALIFICATION || key == KEY_LOCAL_POLISH_MODEL || key == KEY_PROCESSING_RESULT) trySend(Unit)
+            if (key == KEY_MODE || key == KEY_S1_QUALIFICATION || key == KEY_EG1_QUALIFICATION || key == KEY_LOCAL_POLISH_MODEL || key == KEY_PROCESSING_RESULT) trySend(Unit)
         }
         preferences.registerOnSharedPreferenceChangeListener(listener)
         trySend(Unit)
@@ -657,4 +685,5 @@ internal data class ProcessingDetails(
     val qualification: Result<ProcessingQualification>,
     val observation: Result<ProcessingObservation?>,
     val localPolishModel: com.envi.wispr.polish.LocalPolishModel = com.envi.wispr.polish.LocalPolishModel.S1_MINI,
+    val mode: PolishMode,
 )

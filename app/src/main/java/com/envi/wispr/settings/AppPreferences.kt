@@ -23,6 +23,13 @@ import com.envi.wispr.debug.DebugLogger
 import com.envi.wispr.insertion.ClipboardInsertionPolicy
 import com.envi.wispr.paste.BubbleLook
 import com.envi.wispr.ui.OnboardingStage
+import com.envi.wispr.ui.SetupModels
+import com.envi.wispr.polish.LocalPolishModel
+import com.envi.wispr.providers.PolishMode
+import com.envi.wispr.providers.ProviderConfigurationRepository
+import com.envi.wispr.providers.SetupPolish
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import com.envi.wispr.audio.InputDevicePick
 import com.envi.wispr.vad.SilenceStopDetector
 import kotlinx.coroutines.flow.Flow
@@ -43,6 +50,8 @@ internal data class AppPreferencesState(
     val recordingSoundVolume: RecordingSoundVolume = RecordingSoundVolume.DEFAULT,
     val recordingVibrationEnabled: Boolean = true,
     val onboardingStep: Int = 0,
+    val setupLanguage: String? = null,
+    val setupPending: Boolean = false,
     /**
      * "Download models": false is Wi-Fi only (the default), true is Wi-Fi or mobile data (#108). It governs every
      * model download through `ModelDownloadPolicy`; setup's "Use mobile data" sets it, under the key that held that
@@ -156,6 +165,8 @@ internal class AppPreferences internal constructor(
         recordingSoundVolume = RecordingSoundVolume.fromStorage(preferences[Keys.RECORDING_SOUND_VOLUME]),
         recordingVibrationEnabled = preferences[Keys.RECORDING_VIBRATION] ?: true,
         onboardingStep = storedOnboardingStep(preferences),
+        setupLanguage = preferences[Keys.SETUP_LANGUAGE],
+        setupPending = preferences[Keys.SETUP_ATTEMPT] != null || preferences[Keys.SETUP_RETRY] != null,
         modelDownloadsOnMobileData = preferences[Keys.MODEL_DOWNLOADS_ON_MOBILE_DATA] ?: false,
         mobileDataApprovedRevisions = preferences[Keys.MOBILE_DATA_APPROVED_REVISIONS] ?: emptySet(),
         answeredUpdatePrompts = preferences[Keys.ANSWERED_UPDATE_PROMPTS] ?: emptySet(),
@@ -239,6 +250,78 @@ internal class AppPreferences internal constructor(
     private fun storedOnboardingStep(preferences: Preferences): Int =
         if (preferences[Keys.ONBOARDING_VERSION] == 2) preferences[Keys.ONBOARDING_STEP] ?: 0 else 0
 
+    /** One journal for the narrow gap between the provider commit and the step/speech commit.
+     * Keep the attempted selection for explicit retry after recovery. It never drives dictation. */
+    data class SetupAttempt(val language: String, val models: SetupModels, val before: SetupPolish) {
+        val after = before.choosing(models.polish)
+        fun encode() = listOf(language, models.speech.id, models.polish?.wire.orEmpty(),
+            before.mode.name, before.model.wire, before.pending).joinToString("|")
+
+        companion object {
+            fun decode(value: String): SetupAttempt {
+                val fields = value.split('|', limit = 6)
+                return SetupAttempt(fields[0], SetupModels(SpeechEngine.of(fields[1]), LocalPolishModel.fromWireOrNull(fields[2])),
+                    SetupPolish(PolishMode.valueOf(fields[3]), LocalPolishModel.fromWire(fields[4]), fields[5]))
+            }
+        }
+    }
+
+    private suspend fun recoverLocked(provider: ProviderConfigurationRepository): SetupAttempt? {
+        val raw = dataStore.data.first()[Keys.SETUP_ATTEMPT] ?: return null
+        val attempt = SetupAttempt.decode(raw)
+        provider.changeSetupPolish(attempt.after, attempt.before)
+        dataStore.edit {
+            it[Keys.SETUP_RETRY] = raw
+            it.remove(Keys.SETUP_ATTEMPT)
+        }
+        return attempt
+    }
+
+    suspend fun recoverSetup(provider: ProviderConfigurationRepository): SetupAttempt? =
+        setupLock.withLock {
+            recoverLocked(provider) ?: dataStore.data.first()[Keys.SETUP_RETRY]?.let(SetupAttempt::decode)
+        }
+
+    // Normal takes skip DataStore after the first check. A pending write re-arms recovery.
+    suspend fun recoverBeforeTake(provider: ProviderConfigurationRepository) {
+        if (setupChecked) return
+        setupLock.withLock {
+            if (!setupChecked) {
+                recoverLocked(provider)
+                setupChecked = true
+            }
+        }
+    }
+
+    suspend fun confirmSetup(attempt: SetupAttempt, provider: ProviderConfigurationRepository) = setupLock.withLock {
+        recoverLocked(provider)
+        val encoded = attempt.encode()
+        dataStore.edit { values ->
+            check(storedOnboardingStep(values) == OnboardingStage.WELCOME.ordinal)
+            check(values[Keys.ONBOARDING_COMPLETE] != true && values[Keys.ONBOARDING_DISMISSED] != true)
+            values[Keys.SETUP_ATTEMPT] = encoded
+        }
+        setupChecked = false
+        try {
+            check(provider.changeSetupPolish(attempt.before, attempt.after))
+            dataStore.edit { values ->
+                check(values[Keys.SETUP_ATTEMPT] == encoded)
+                check(values[Keys.ONBOARDING_COMPLETE] != true && values[Keys.ONBOARDING_DISMISSED] != true)
+                values[Keys.SPEECH_ENGINE] = attempt.models.speech.id
+                values[Keys.SETUP_LANGUAGE] = attempt.language
+                values[Keys.ONBOARDING_STEP] = OnboardingStage.DOWNLOADS.ordinal
+                values[Keys.ONBOARDING_VERSION] = 2
+                values.remove(Keys.SETUP_ATTEMPT)
+                values.remove(Keys.SETUP_RETRY)
+            }
+            setupChecked = true
+        } catch (failure: Exception) {
+            // If cancellation raced a successful final write, the absent journal prevents a rollback.
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { recoverLocked(provider) }
+            throw failure
+        }
+    }
+
     suspend fun setModelDownloadsOnMobileData(allowed: Boolean) {
         dataStore.edit { it[Keys.MODEL_DOWNLOADS_ON_MOBILE_DATA] = allowed }
     }
@@ -276,9 +359,10 @@ internal class AppPreferences internal constructor(
     }
 
     /** @return whether this call completed setup, read and written in ONE edit, so a completion counts once (#563). */
-    suspend fun completeOnboarding(): Boolean {
+    suspend fun completeOnboarding(stillCurrent: (SpeechEngine) -> Boolean = { true }): Boolean {
         var completedNow = false
         dataStore.edit { preferences ->
+            if (preferences[Keys.SETUP_ATTEMPT] != null || preferences[Keys.SETUP_RETRY] != null || !stillCurrent(SpeechEngine.of(preferences[Keys.SPEECH_ENGINE]))) return@edit
             completedNow = preferences[Keys.ONBOARDING_COMPLETE] != true
             val priorSetup =
                 preferences[Keys.ONBOARDING_COMPLETE] == true || preferences[Keys.ONBOARDING_DISMISSED] == true
@@ -528,6 +612,9 @@ internal class AppPreferences internal constructor(
     }
 
     private object Keys {
+        val SETUP_RETRY = stringPreferencesKey("setup_retry")
+        val SETUP_ATTEMPT = stringPreferencesKey("setup_attempt")
+        val SETUP_LANGUAGE = stringPreferencesKey("setup_language")
         val DICTIONARY_REQUESTED = booleanPreferencesKey("dictionary_requested")
         val DICTIONARY_NOTICE_VERSION = intPreferencesKey("dictionary_notice_version")
         val BUBBLE_HIDDEN_APPS = stringSetPreferencesKey("bubble_hidden_apps")
@@ -572,6 +659,8 @@ internal class AppPreferences internal constructor(
     }
 
     internal companion object {
+        private val setupLock = Mutex()
+        @Volatile private var setupChecked = false
         private const val TAG = "AppPreferences"
         private const val LEGACY_UNSEEN_VERSION = ""
 

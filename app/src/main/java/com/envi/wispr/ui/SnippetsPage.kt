@@ -95,7 +95,9 @@ internal fun SnippetsPage(onOpenWords: (() -> Unit)? = null) {
                             TextButton(
                                 onClick = { keywordOpen = true },
                                 colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onPrimaryContainer),
-                                contentPadding = PaddingValues(0.dp),
+                                // A pill clips the start of each line when large text wraps the command.
+                                shape = MaterialTheme.shapes.extraSmall,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                                 modifier = Modifier.heightIn(min = 48.dp),
                             ) { Text("Command word: " + current.keyword) }
                         }

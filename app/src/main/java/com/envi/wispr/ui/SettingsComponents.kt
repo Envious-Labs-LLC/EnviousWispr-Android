@@ -62,6 +62,8 @@ internal fun ScreenContainer(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    // Keep compact landscape unchanged. Larger windows should not stretch controls across the pane.
+    val readingWidth = if (currentWindowLayout() == WindowLayout.Compact) 900.dp else FormContentWidth
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 28.dp),
@@ -75,7 +77,7 @@ internal fun ScreenContainer(
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier
-                        .widthIn(max = 900.dp)
+                        .widthIn(max = readingWidth)
                         .fillMaxWidth(),
                 )
             }
@@ -83,7 +85,7 @@ internal fun ScreenContainer(
         item {
             Column(
                 modifier = Modifier
-                    .widthIn(max = 900.dp)
+                    .widthIn(max = readingWidth)
                     .fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
                 content = content,

@@ -29,7 +29,7 @@ private const val SHELL_BOUND_MS = 120_000L
 
 /**
  * Product Outcome (#95, the screen half of #94/#96). When this fails, removing a provider on the AI Polish tab throws
- * the user out of cloud setup onto "This phone", or drops the cloud tile they were filling in.
+ * the user out of cloud setup onto "This device", or drops the cloud tile they were filling in.
  *
  * The #96 fix lives in `PolishScreen`'s `start`, which applies `PolishLadder.navigationAfterRemove` when a remove
  * starts; `PolishLadderTest` covers the rule as a pure function and cannot see whether the screen applies it. This
@@ -93,7 +93,7 @@ class PolishRemoveDeviceTest {
         // The write really happened: nothing is selected any more, and the mode left the cloud.
         check(repository.load() == null) { "Remove did not clear the self-hosted selection" }
         composeRule.onNode(rung("Cloud")).assertIsSelected()
-        composeRule.onNode(rung("This phone")).assertIsNotSelected()
+        composeRule.onNode(rung("This device")).assertIsNotSelected()
         composeRule.onNode(hasContentDescription("Gemini") and isRadio).assertIsSelected()
     }
 

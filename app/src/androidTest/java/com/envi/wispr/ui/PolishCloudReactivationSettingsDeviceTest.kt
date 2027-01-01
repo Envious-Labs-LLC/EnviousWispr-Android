@@ -87,7 +87,7 @@ class PolishCloudReactivationSettingsDeviceTest {
         composeRule.waitForIdle()
 
         // Precondition: saved self-hosted provider exists, but persisted mode is This phone.
-        composeRule.onNode(rung("This phone")).assertIsSelected()
+        composeRule.onNode(rung("This device")).assertIsSelected()
         composeRule.onNode(rung("Cloud")).assertIsNotSelected()
         assertEquals(PolishMode.OFFLINE_S1, repository.loadMode())
 
@@ -103,7 +103,7 @@ class PolishCloudReactivationSettingsDeviceTest {
         composeRule.onNodeWithText(PolishLadder.CLOUD_REACTIVATION_DISMISS).performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText(PolishLadder.CLOUD_REACTIVATION_TITLE).assertDoesNotExist()
-        composeRule.onNode(rung("This phone")).assertIsSelected()
+        composeRule.onNode(rung("This device")).assertIsSelected()
         composeRule.onNode(rung("Cloud")).assertIsNotSelected()
         assertEquals("repository must stay OFFLINE_S1 after Cancel", PolishMode.OFFLINE_S1, repository.loadMode())
 

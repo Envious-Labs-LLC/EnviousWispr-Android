@@ -1,6 +1,8 @@
 package com.envi.wispr.ui
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -138,6 +140,31 @@ class OnboardingLayoutDeviceTest {
             footer.assertIsDisplayed()
         }
     }
+    /** Test the initial fold, before scrolling or moving focus can bring the button into view. */
+    @Test fun landscapeTabletShowsTheWholeWelcomeActionBeforeScrolling() {
+        val viewport = AtomicReference<androidx.compose.ui.unit.IntSize>()
+        compose.setContent {
+            val window = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize
+            val density = minOf(window.width / 1024f, window.height / 640f)
+            CompositionLocalProvider(LocalDensity provides Density(density)) {
+                MaterialTheme {
+                    Box(Modifier.size(1024.dp, 640.dp).onSizeChanged { viewport.set(it) }) {
+                        OnboardingScreen(step = OnboardingStage.WELCOME.ordinal,
+                            readiness = AppReadiness(), autoPaste = AutoPasteAvailability.NOT_PERMITTED,
+                            onStepChange = {}, onAdvance = { _, _ -> }, onDismiss = {}, onRequestMicrophone = {},
+                            onRequestNotifications = {}, onOpenAccessibility = {}, onComplete = {})
+                    }
+                }
+            }
+        }
+        val action = compose.onNodeWithText("Get Started!").assertIsEnabled().fetchSemanticsNode()
+        val size = viewport.get()
+        val box = action.boundsInRoot
+        assertTrue("Button clipped: $box in $size", box.width == action.size.width.toFloat() &&
+            box.height == action.size.height.toFloat() && box.height > 0 && box.left >= 0 && box.top >= 0 &&
+            box.right <= size.width && box.bottom <= size.height)
+    }
+
     @Test fun welcomeAndDownloadsKeepTheirFootersReachableAndResetStageScrolling() {
         val step = mutableStateOf(OnboardingStage.WELCOME.ordinal)
         compose.setContent {

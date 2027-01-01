@@ -101,7 +101,7 @@ internal fun TranscriptionScreen(
     val usable = readiness.speechEnginesReady
     val chosen = preferences.speechEngine
     val inUse = SpeechEngine.resolve(chosen) { engine -> engine.descriptor.takeIf { engine in usable } }?.engine
-    ScreenContainer {
+    AdaptiveSettings(first = {
         SpeechEngineCard(
             states = engineStates,
             usable = usable,
@@ -149,6 +149,7 @@ internal fun TranscriptionScreen(
                 )
             }
         }
+    }) {
         SettingsGroup("Text cleanup") {
             SettingsToggleRow(
                 title = "Remove filler words",

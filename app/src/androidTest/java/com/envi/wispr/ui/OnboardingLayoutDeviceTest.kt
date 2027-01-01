@@ -70,10 +70,13 @@ class OnboardingLayoutDeviceTest {
         val before = snapshot()
         restoration.setContent {
             val replay = androidx.lifecycle.viewmodel.compose.viewModel<OnboardingReplaySession>()
-            MaterialTheme {
+            com.envi.wispr.ui.theme.EnviousWisprTheme {
                 if (replay.step != null) {
-                    OnboardingReplay(replay, SetupModels(), ready, access, com.envi.wispr.paste.BubbleLook.DEFAULT,
-                        PermissionActions({}, {}, {}, {}))
+                    // Pause the demo so the test clock cannot advance to Practice before the Skip tap.
+                    CompositionLocalProvider(LocalReducedMotionOverride provides true) {
+                        OnboardingReplay(replay, SetupModels(), ready, access, com.envi.wispr.paste.BubbleLook.DEFAULT,
+                            PermissionActions({}, {}, {}, {}))
+                    }
                 } else {
                     PermissionsPage(readiness = ready, autoPaste = access, onboardingComplete = true,
                         onContinueSetup = { error("Replay must never resume initial setup") },
@@ -95,7 +98,7 @@ class OnboardingLayoutDeviceTest {
         compose.onNodeWithText("Continue with current models").performClick()
         compose.onNodeWithText("See how it works").performClick()
         compose.onNodeWithText("Skip to practice").performClick()
-        compose.onNodeWithText("Skip practice").performScrollTo().performClick()
+        compose.onNodeWithText("Skip practice").assertIsDisplayed().performClick()
         assertEquals(before, snapshot())
         start.performScrollTo().assertIsDisplayed().performClick()
         compose.onNodeWithText("Get Started!").assertIsDisplayed()

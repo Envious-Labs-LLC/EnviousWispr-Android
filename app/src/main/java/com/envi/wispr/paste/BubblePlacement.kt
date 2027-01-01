@@ -37,6 +37,11 @@ internal data class Box(val left: Int, val top: Int, val right: Int, val bottom:
     val height: Int get() = bottom - top
     val centerX: Int get() = left + width / 2
     val centerY: Int get() = top + height / 2
+
+    fun intersect(other: Box): Box? = Box(
+        maxOf(left, other.left), maxOf(top, other.top), minOf(right, other.right), minOf(bottom, other.bottom),
+    ).takeIf { it.width > 0 && it.height > 0 }
+
 }
 
 /**
@@ -47,7 +52,33 @@ internal data class Box(val left: Int, val top: Int, val right: Int, val bottom:
  * the bottom edge. A floating or split keyboard is reported as null by the caller: its rectangle does
  * not touch the bottom edge, so clamping above it would push the bubble into the middle of the screen.
  */
-internal data class BubbleBounds(val usable: Box, val keyboardTop: Int?)
+internal data class BubbleBounds(
+    val usable: Box,
+    val keyboardTop: Int?,
+    val obstacles: List<Box> = emptyList(),
+    val editor: Box? = null,
+    val windowed: Boolean = false,
+)
+
+/** One event-driven accessibility snapshot. Rectangles are in physical screen coordinates. */
+internal data class BubbleWindows(
+    val apps: Map<Int, Box> = emptyMap(),
+    val keyboard: Box? = null,
+    val dividers: List<Box> = emptyList(),
+) {
+    fun bounds(screen: Box, bottom: Int, id: Int?, editor: Box?): BubbleBounds? {
+        val area = if (id == null) screen else apps[id]?.intersect(screen) ?: return null
+        val ime = keyboard?.intersect(area)
+        val docked = ime != null && keyboard != null && keyboard.bottom >= bottom - 1 &&
+            ime.left == area.left && ime.right == area.right
+        val split = area != screen
+        val avoid = dividers.mapNotNull { it.intersect(area) } + listOfNotNull(ime?.takeUnless { docked })
+        // In split screen the field often ends just before the Send button. Reserve the
+        // entire composer row when possible, even if the bubble misses the text by a pixel.
+        val row = editor?.takeIf { split }?.intersect(area)?.copy(left = area.left, right = area.right)
+        return BubbleBounds(area, if (docked) ime?.top else null, avoid, row, split)
+    }
+}
 
 /**
  * The placement rules, pure and testable.
@@ -94,7 +125,7 @@ internal object BubblePlacement {
         val usable = bounds.usable
         val minTop = usable.top + marginPx
         val fullRangeBottom = usable.bottom - marginPx - sizePx
-        if (fullRangeBottom < minTop) return null
+        if (fullRangeBottom < minTop || usable.width < sizePx + 2 * marginPx) return null
         val preferredTop = minTop + ((fullRangeBottom - minTop) * position.fraction.coerceIn(0f, 1f)).roundToInt()
         val keyboardLimit = bounds.keyboardTop?.let { it - marginPx - sizePx } ?: fullRangeBottom
         if (keyboardLimit < minTop) return null
@@ -103,7 +134,28 @@ internal object BubblePlacement {
             BubbleSide.LEFT -> usable.left + marginPx
             BubbleSide.RIGHT -> usable.right - marginPx - sizePx
         }
-        return Box(left, top, left + sizePx, top + sizePx)
+        return avoidObstacles(Box(left, top, left + sizePx, top + sizePx), bounds, marginPx)
+    }
+
+    /** Try the preferred edge first. The field is a soft exclusion (it can fill the whole app). */
+    fun avoidObstacles(box: Box, bounds: BubbleBounds, margin: Int): Box? {
+        val area = bounds.usable
+        val low = area.top + margin
+        val high = (bounds.keyboardTop ?: area.bottom) - margin - box.height
+        if (high < low || box.width > area.width - 2 * margin) return null
+        val mirrored = area.left + area.right - box.right
+        fun fit(exclusions: List<Box>): Box? {
+            for (x in listOf(box.left, mirrored)) {
+                val candidates = listOf(box.top, low, high) +
+                    exclusions.flatMap { listOf(it.top - box.height - margin, it.bottom + margin) }
+                val best = candidates.filter { it in low..high }.map { Box(x, it, x + box.width, it + box.height) }
+                    .filter { candidate -> exclusions.none { it.intersect(candidate) != null } }
+                    .minByOrNull { kotlin.math.abs(it.top - box.top) }
+                if (best != null) return best
+            }
+            return null
+        }
+        return bounds.editor?.let { fit(bounds.obstacles + it) } ?: fit(bounds.obstacles)
     }
 
     /**

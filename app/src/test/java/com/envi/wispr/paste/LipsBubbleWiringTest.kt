@@ -208,10 +208,10 @@ class LipsBubbleWiringTest {
         // An answer that began before a superseding event is neither adopted nor drawn; its ask runs again.
         assertTrue(finish.indexOf("if (answer.startedRevision != checkRevision) {") in 0 until finish.indexOf("probed.adoption.adopt()"))
         assertTrue(finish.contains("fieldChecks.submitOlder(answer.check.askAgain(answer.startedIn, discoveryGeneration))"))
-        assertTrue(finish.indexOf("FieldProbeOutcome.Stale ->") in 0 until finish.indexOf("renderField(overlay, key, answer.imeBounds)"))
+        assertTrue(finish.indexOf("FieldProbeOutcome.Stale ->") in 0 until finish.indexOf("renderField(overlay, key, answer.layout)"))
         // Since #523 an active field goes through the one visibility decision (`activateField`).
         val render = PasteSources.slice(bubbleHost, "private fun renderField(", "\n    /**")
-        assertTrue(render.indexOf("activateField(overlay, key) else overlay.fieldLost()") in 0 until render.indexOf("overlay.keyboardBounds(dockedKeyboardTop(imeBounds))"))
+        assertTrue(render.indexOf("overlay.updateWindows(layout)") in 0 until render.indexOf("activateField(overlay, key) else overlay.fieldLost()"))
         val body = PasteSources.slice(tracker, "fun fieldProbe(): FieldProbe {", "\n    /**")
         assertTrue(body.contains("if (!stillFocused && discover)"))
         // Split screen: an editor in the other pane keeps its focus flag. Both the remembered editor

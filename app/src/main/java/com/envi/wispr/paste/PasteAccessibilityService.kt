@@ -291,7 +291,9 @@ class PasteAccessibilityService : AccessibilityService() {
             }
             return service.callOnMain(DictationTargetPin.SERVICE_DID_NOT_ANSWER) {
                 if (service.recoveryLaunch.hasInFlight) return@callOnMain DictationTargetPin.INSERTION_BUSY
-                service.tracker.pinTarget(insertionPending = service.runner.isPending)
+                service.tracker.pinTarget(insertionPending = service.runner.isPending).also {
+                    if (it == DictationTargetPin.PINNED) service.positionRecorder()
+                }
             }.also { pin -> if (pin != DictationTargetPin.PINNED) DebugLogger.log(TAG, "No editor pinned at start: result=${pin.name}") }
         }
 
@@ -342,6 +344,7 @@ class PasteAccessibilityService : AccessibilityService() {
     private val tracker = EditorTargetTracker(this, onLatePin = { pin ->
         if (instance === this) {
             latePin = pin
+            positionRecorder()
             // Named for the take the recorder shows: every new pin ends the wait, so the wait is that take's (#589,
             // Codex review m9: the practice lesson reads this name).
             com.envi.wispr.shortcuts.RecordingOverlayState.nameTarget(pin.fieldId)
@@ -349,6 +352,10 @@ class PasteAccessibilityService : AccessibilityService() {
     }) { traits ->
         if (instance === this) observedFieldState.value = traits
     }
+    private fun positionRecorder() {
+        tracker.pinnedWindowId?.let { bubble.onDictationPin(it) }
+    }
+
     private var dictionaryTakeId: String? = null
     // Bumped when learning stops: a judge started before can no longer save.
     private var learningEpoch = 0

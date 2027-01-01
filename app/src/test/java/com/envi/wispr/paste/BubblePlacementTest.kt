@@ -175,4 +175,45 @@ class BubblePlacementTest {
         assertEquals(margin, leftPill.left)
         assertEquals(320 - margin, leftPill.right)
     }
+
+    @Test fun splitWindowTracksTheDividerWithoutChangingTheSavedDock() {
+        val left = BubbleWindows(mapOf(9 to Box(0, 0, 490, 2000), 10 to Box(510, 0, 1000, 2000)), Box(0, 1200, 1000, 2000))
+        fun dock(layout: BubbleWindows, id: Int) = BubblePlacement.bubbleBox(
+            BubblePosition.DEFAULT, layout.bounds(usable, 2000, id, null)!!, size, margin,
+        )
+        assertEquals(Box(422, 1132, 478, 1188), dock(left, 9))
+        assertEquals(Box(932, 1132, 988, 1188), dock(left, 10))
+        assertEquals(Box(622, 1132, 678, 1188), dock(left.copy(apps = mapOf(9 to Box(0, 0, 690, 2000))), 9))
+        assertNull(left.bounds(usable, 2000, 99, null))
+        val bounds = left.bounds(usable, 2000, 9, null)!!
+        assertEquals(Box(246, 1128, 478, 1188), BubblePlacement.pillBox(BubblePosition.DEFAULT, dock(left, 9)!!, bounds, 232, 60, margin))
+    }
+
+    @Test fun keyboardInAnotherPaneDoesNotDisplaceTheBubbleAndFloatingKeysAreAvoided() {
+        val pane = Box(520, 100, 1000, 1900)
+        val layout = BubbleWindows(mapOf(2 to pane), Box(0, 1200, 500, 2000))
+        val bounds = layout.bounds(usable, 2000, 2, null)!!
+        assertNull(bounds.keyboardTop)
+        assertEquals(Box(932, 1832, 988, 1888), BubblePlacement.bubbleBox(BubblePosition.DEFAULT, bounds, size, margin))
+        val floating = layout.copy(keyboard = Box(750, 1600, 1000, 1890)).bounds(usable, 2000, 2, null)!!
+        assertEquals(Box(932, 1532, 988, 1588), BubblePlacement.bubbleBox(BubblePosition.DEFAULT, floating, size, margin))
+        val topPane = layout.copy(apps = mapOf(2 to Box(0, 0, 1000, 950)), keyboard = Box(0, 1100, 1000, 2000))
+        assertEquals(Box(932, 882, 988, 938), BubblePlacement.bubbleBox(BubblePosition.DEFAULT, topPane.bounds(usable, 2000, 2, null)!!, size, margin))
+    }
+
+    @Test fun splitEditorAndDividerDoNotCoverTheControl() {
+        val bounds = BubbleWindows(mapOf(7 to Box(0, 0, 490, 2000)), dividers = listOf(Box(450, 1500, 540, 1900)))
+            .bounds(usable, 2000, 7, Box(10, 1350, 480, 1900))!!
+        assertEquals(Box(422, 1282, 478, 1338), BubblePlacement.bubbleBox(BubblePosition.DEFAULT, bounds, size, margin))
+        assertNull(BubblePlacement.bubbleBox(BubblePosition.DEFAULT, BubbleBounds(Box(0, 0, 40, 160), null), size, margin))
+    }
+
+    @Test fun theSplitBubbleClearsSendBesideTheEditorWithoutMovingThePhoneDock() {
+        val field = Box(30, 1780, 402, 1890)
+        val split = BubbleWindows(mapOf(1 to Box(0, 0, 490, 2000)))
+        val bounds = split.bounds(usable, 2000, 1, field)!!
+        assertEquals(Box(422, 1712, 478, 1768), BubblePlacement.bubbleBox(BubblePosition.DEFAULT, bounds, size, margin))
+        val phone = split.bounds(bounds.usable, 2000, 1, field)!!
+        assertEquals(Box(422, 1832, 478, 1888), BubblePlacement.bubbleBox(BubblePosition.DEFAULT, phone, size, margin))
+    }
 }

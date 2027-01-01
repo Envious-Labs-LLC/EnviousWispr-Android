@@ -14,7 +14,7 @@ import org.junit.Test
  * margin on a 1000 by 2000 screen. Each row names its mutation.
  */
 class BubbleGestureControllerTest {
-    private val screen = BubbleBounds(Box(0, 0, 1000, 2000), keyboardTop = null)
+    private var screen = BubbleBounds(Box(0, 0, 1000, 2000), keyboardTop = null)
     private var idle = true
     private var overHide = false
     private var seq = 0L
@@ -172,5 +172,13 @@ class BubbleGestureControllerTest {
             controller.accessibilityHideForField(),
         )
         assertEquals(listOf(BubbleCommand.Stop(request)), controller.up(900L))
+    }
+
+    @Test fun aPhoneDragThroughTheKeyboardKeepsTheRequestedBottomDock() {
+        screen = screen.copy(keyboardTop = 1000)
+        controller.down(950f, 420f, 0L)
+        controller.move(950f, 1999f, 50L)
+        val snap = controller.up(90L).filterIsInstance<BubbleCommand.Snap>().single()
+        assertEquals(BubblePosition.DEFAULT, snap.position)
     }
 }

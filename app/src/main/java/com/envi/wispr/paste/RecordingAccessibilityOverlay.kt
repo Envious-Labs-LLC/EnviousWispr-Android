@@ -74,7 +74,7 @@ internal class RecordingAccessibilityOverlay(
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
         PixelFormat.TRANSLUCENT,
     ).apply {
-        gravity = Gravity.TOP or Gravity.START
+        gravity = Gravity.TOP or Gravity.LEFT
         title = WINDOW_TITLE
     }
     private val hideTargetParams = WindowManager.LayoutParams(
@@ -87,7 +87,7 @@ internal class RecordingAccessibilityOverlay(
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
         PixelFormat.TRANSLUCENT,
     ).apply {
-        gravity = Gravity.TOP or Gravity.START
+        gravity = Gravity.TOP or Gravity.LEFT
         title = "EnviousWispr hide target"
     }
 
@@ -123,8 +123,15 @@ internal class RecordingAccessibilityOverlay(
     private var fieldKey: Any? = null
     /** Set when the user drops the bubble on the hide target; cleared by a DIFFERENT field key. */
     private var hiddenForKey: Any? = null
-    private var keyboardTop: Int? = null
-    private var position = BubblePosition.DEFAULT
+    private var windows = BubbleWindows()
+    private var updatingWindows = false
+    private var offeredId: Int? = null
+    private var editorBounds: Box? = null
+    private var pin: Pair<String, Int>? = null
+    private var savedPosition = BubblePosition.DEFAULT
+    private var windowPosition: BubblePosition? = null
+    private var splitOwner: Int? = null
+    private val position: BubblePosition get() = windowPosition ?: savedPosition
     /** The bubble's box while a drag is in progress, in screen pixels; null otherwise. */
     private val dragBox: Box? get() = gestures.dragBox
     private var lastBounds: BubbleBounds? = null
@@ -145,9 +152,12 @@ internal class RecordingAccessibilityOverlay(
     // ---- what the bubble host tells the overlay ----
 
     /** Another app's editable field is focused. [key] identifies the editor node, never the window alone. */
-    fun fieldActivated(key: Any) {
+    fun fieldActivated(key: Any, id: Int?, editor: Box?) {
+        val moved = offeredId != id || editorBounds != editor
+        offeredId = id
+        editorBounds = editor
         if (hiddenForKey != null && hiddenForKey != key) hiddenForKey = null
-        val changed = !fieldActive || fieldKey != key
+        val changed = moved || !fieldActive || fieldKey != key
         fieldActive = true
         fieldKey = key
         if (changed) render()
@@ -174,20 +184,52 @@ internal class RecordingAccessibilityOverlay(
         if (!fieldActive) return
         fieldActive = false
         fieldKey = null
+        offeredId = null
+        editorBounds = null
         render()
     }
 
-    /** The top of a docked keyboard in screen pixels, or null when none is showing. */
-    fun keyboardBounds(top: Int?) {
-        if (keyboardTop == top) return
-        keyboardTop = top
-        render()
+    /** Commit placement and the visibility decision together, including divider-only changes. */
+    fun updateWindows(next: BubbleWindows, decide: () -> Unit) {
+        if (splitOwner != null && splitOwner !in next.apps.keys) clearSplitPosition()
+        val previous = windows
+        val oldField = fieldKey
+        val oldEditor = editorBounds
+        updatingWindows = true
+        try {
+            windows = next
+            decide()
+        } finally {
+            updatingWindows = false
+        }
+        if (previous != next || oldField != fieldKey || oldEditor != editorBounds) {
+            if (dragBox != null) cancelGesture()
+            render()
+        }
+    }
+
+    fun clearWindows() {
+        pin = null
+        clearSplitPosition()
+        updateWindows(BubbleWindows()) { fieldLost() }
+    }
+
+    private fun clearSplitPosition() {
+        windowPosition = null
+        splitOwner = null
+    }
+
+    fun pinWindow(id: Int) {
+        val take = RecordingOverlayState.snapshots.value.takeId ?: return
+        if (pin?.first == take) return
+        pin = take to id
+        if (snapshot.visible && snapshot.takeId == take) render()
     }
 
     /** The persisted position, loaded by the bubble host off the main thread. */
     fun setPosition(loaded: BubblePosition) {
-        if (position == loaded) return
-        position = loaded
+        if (savedPosition == loaded) return
+        savedPosition = loaded
         render()
     }
 
@@ -212,6 +254,7 @@ internal class RecordingAccessibilityOverlay(
         if (!active) return
         val previous = this.snapshot
         this.snapshot = snapshot
+        if (snapshot.phase == RecordingOverlayState.Phase.IDLE) pin = null
         if (!snapshot.visible) {
             lastElapsedSeconds = -1
             lastNotice = null
@@ -269,7 +312,7 @@ internal class RecordingAccessibilityOverlay(
      * where the finger is.
      */
     private fun render() {
-        if (!active) return
+        if (!active || updatingWindows) return
         val fontScale = service.resources.configuration.fontScale
         views.syncFontScale(fontScale)
         val bounds = runCatching { readBounds() }
@@ -280,30 +323,21 @@ internal class RecordingAccessibilityOverlay(
                 DebugLogger.error(TAG, "Unable to read window bounds", error)
                 return
             }
+        if (bounds == null) {
+            lastBounds = null
+            remove()
+            return
+        }
+        if (!bounds.windowed && !snapshot.visible) clearSplitPosition()
         lastBounds = bounds
         when {
             snapshot.visible -> {
-                val bubbleBox = BubblePlacement.bubbleBox(position, bounds, dp(BUBBLE_DP), dp(MARGIN_DP))
-                    ?: Box(bounds.usable.right - dp(MARGIN_DP) - dp(BUBBLE_DP), bounds.usable.top + dp(MARGIN_DP), bounds.usable.right - dp(MARGIN_DP), bounds.usable.top + dp(MARGIN_DP) + dp(BUBBLE_DP))
-                // Measure the whole column, notice line included, so a warning that grows it is
-                // placed above the keyboard rather than hanging over the keys (Play-branch review).
                 val compact = gestures.isHeldTake(snapshot.requestToken)
                 views.layOutPill(compact, mirrored = position.side == BubbleSide.LEFT)
-                val baseWidth = if (compact) dp(COMPACT_PILL_DP) else dp(FULL_PILL_DP)
-                val width = BubblePlacement.pillWidth(
-                    baseWidthPx = baseWidth,
-                    bounds = bounds,
-                    marginPx = dp(MARGIN_DP),
-                    fontScale = fontScale,
-                    scaleWithFont = !compact || notice.visibility == View.VISIBLE,
-                )
-                pillColumn.measure(
-                    View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
-                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
-                )
-                val height = pillColumn.measuredHeight.coerceAtLeast(dp(PILL_HEIGHT_DP))
-                val pill = BubblePlacement.pillBox(position, bubbleBox, bounds, width, height, dp(MARGIN_DP))
-                showShape(pill = true, box = pill, width = pill.width, height = pill.height)
+                if (!drawPill(bounds, compact, fontScale) && bounds.windowed) {
+                    // Measure again. Both the text wrapping and the space left by the keyboard can differ.
+                    readBounds(displayOnly = true)?.let { drawPill(it, compact, fontScale) }
+                }
             }
             dragBox != null -> {
                 val box = dragBox ?: return
@@ -326,6 +360,25 @@ internal class RecordingAccessibilityOverlay(
             }
             else -> remove()
         }
+    }
+
+    private fun drawPill(bounds: BubbleBounds, compact: Boolean, fontScale: Float): Boolean {
+        val margin = dp(MARGIN_DP)
+        val base = dp(if (compact) COMPACT_PILL_DP else FULL_PILL_DP)
+        if (bounds.windowed && bounds.usable.width < base + 2 * margin) return false
+        val width = BubblePlacement.pillWidth(base, bounds, margin, fontScale, !compact || notice.visibility == View.VISIBLE)
+        pillColumn.measure(
+            View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+        )
+        val height = pillColumn.measuredHeight.coerceAtLeast(dp(PILL_HEIGHT_DP))
+        val anchor = BubblePlacement.bubbleBox(position, bounds, dp(BUBBLE_DP), margin)
+            ?: bounds.usable
+        val preferred = BubblePlacement.pillBox(position, anchor, bounds, width, height, margin)
+        val pill = BubblePlacement.avoidObstacles(preferred, bounds, margin)
+            ?: if (bounds.windowed) return false else preferred
+        showShape(pill = true, box = pill, width = pill.width, height = pill.height)
+        return true
     }
 
     private fun showShape(pill: Boolean, box: Box, width: Int, height: Int) {
@@ -364,7 +417,7 @@ internal class RecordingAccessibilityOverlay(
      * inset here; the bubble host supplies its top through [keyboardBounds], using the accessibility
      * windows list to find a docked keyboard.
      */
-    private fun readBounds(): BubbleBounds {
+    private fun readBounds(displayOnly: Boolean = false): BubbleBounds? {
         val metrics = windowManager.currentWindowMetrics
         val insets = metrics.windowInsets.getInsetsIgnoringVisibility(
             WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars() or WindowInsets.Type.displayCutout(),
@@ -376,8 +429,14 @@ internal class RecordingAccessibilityOverlay(
             right = screen.right - insets.right,
             bottom = screen.bottom - insets.bottom,
         )
-        val keyboard = keyboardTop?.takeIf { it in usable.top until usable.bottom }
-        return BubbleBounds(usable, keyboard)
+        val owner = splitOwner
+        if (owner != null && windows.apps[owner]?.intersect(usable) == usable) clearSplitPosition()
+        val id = if (snapshot.visible) pin?.takeIf { it.first == snapshot.takeId }?.second else offeredId
+        if (!displayOnly && id != null) {
+            windows.bounds(usable, screen.bottom, id, editorBounds.takeIf { id == offeredId })?.let { return it }
+        }
+        // Never hide Stop and Cancel if the original app closed or no editor was pinned.
+        return if (snapshot.visible) windows.bounds(usable, screen.bottom, null, null) else null
     }
 
     // ---- gestures on the bubble ----
@@ -422,8 +481,14 @@ internal class RecordingAccessibilityOverlay(
                     Toast.makeText(service, "Hidden until your next text box", Toast.LENGTH_SHORT).show()
                 }
                 is BubbleCommand.Snap -> {
-                    position = command.position
-                    onPositionChanged?.invoke(command.position)
+                    if (lastBounds?.windowed == true) {
+                        splitOwner = offeredId
+                        windowPosition = command.position
+                    } else {
+                        savedPosition = command.position
+                        clearSplitPosition()
+                        onPositionChanged?.invoke(savedPosition)
+                    }
                 }
                 BubbleCommand.Render -> render()
             }
@@ -472,7 +537,8 @@ internal class RecordingAccessibilityOverlay(
         if (hideTargetAttached) return
         views.syncFontScale(service.resources.configuration.fontScale)
         hideTarget.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
-        val box = BubblePlacement.hideTargetBox(bounds, hideTarget.measuredWidth, hideTarget.measuredHeight, dp(HIDE_STRIP_DP))
+        val target = BubblePlacement.hideTargetBox(bounds, hideTarget.measuredWidth, hideTarget.measuredHeight, dp(HIDE_STRIP_DP))
+        val box = BubblePlacement.avoidObstacles(target, bounds.copy(editor = null), 0) ?: return
         hideTargetBox = box
         hideTargetParams.width = box.width
         hideTargetParams.height = box.height

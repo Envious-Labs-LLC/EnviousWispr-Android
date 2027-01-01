@@ -225,7 +225,7 @@ internal class OnboardingViewModel(application: Application, private val saved: 
         val polish = provider.setupPolish()
         SetupPhone(system?.let(SetupLanguages::supported), DeviceTier.current,
             Build.SOC_MODEL.takeUnless { it.isBlank() || it.equals(Build.UNKNOWN, true) },
-            memory != null && settings.memorySaverOn(memory),
+            memory != null && memory < MemorySaver.FAST_FROM_TOTAL_BYTES && settings.memorySaverOn(memory),
             runCatching { StatFs(context.filesDir.path).availableBytes }.getOrNull()?.takeIf { it >= 0 },
             sizes, polish.mode == PolishMode.PROVIDER, polish.explicitlyOff)
     }

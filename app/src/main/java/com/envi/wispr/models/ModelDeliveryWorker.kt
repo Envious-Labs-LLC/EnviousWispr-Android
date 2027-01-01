@@ -887,7 +887,7 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
                 return
             }
             if (workId == null) return enqueue(context, model, activateForPolish)
-            // A notification or a shared transfer explicitly resumed in setup keeps its original kind.
+            // Only guided work needs its origin on a new request. Repeating repair would discard staged files.
             val anyNetwork = ModelDownloadPolicy.anyNetwork(context, model)
             withContext(Dispatchers.IO) {
                 synchronized(dictionarySubmissions) {
@@ -896,8 +896,7 @@ class ModelDeliveryWorker(context: Context, params: WorkerParameters) : Coroutin
                     val infos = manager.getWorkInfosForUniqueWork(name).get()
                     if (infos.any { !it.state.isFinished } || !isPausedTransfer(context, model, workId)) return@synchronized
                     if (guidedOnly && !guided(infos.last())) return@synchronized
-                    val kind = infos.last().tags.firstOrNull { it.startsWith(KIND_TAG_PREFIX) }
-                        ?.removePrefix(KIND_TAG_PREFIX)?.takeIf { it in KINDS } ?: KIND_DOWNLOAD
+                    val kind = if (guided(infos.last())) KIND_GUIDED else KIND_DOWNLOAD
                     ModelDeliveryControlStore(ModelStorage.root(context)).clear(model)
                     ModelDeliveryNotification.clearStatus(context, model)
                     manager.enqueueUniqueWork(name, ExistingWorkPolicy.KEEP, request(model, kind, anyNetwork)).result.get()

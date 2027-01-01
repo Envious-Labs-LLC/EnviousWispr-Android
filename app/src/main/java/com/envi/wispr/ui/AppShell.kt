@@ -28,7 +28,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import com.envi.wispr.paste.AutoPasteAvailability
+import com.envi.wispr.paste.BubbleLook
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -95,6 +98,21 @@ internal fun EnviousWisprApp(
     val destination = AppRoutes.destination(destinationName)
     var settingsPageName by rememberSaveable { mutableStateOf<String?>(null) }
     var microphoneRefusalCauseName by rememberSaveable { mutableStateOf<String?>(null) }
+    // This QA-only branch is for internal build 424. Do not expose the replay on later builds.
+    val replayAvailable = preferences.onboardingComplete &&
+        (com.envi.wispr.BuildConfig.DEBUG || com.envi.wispr.BuildConfig.VERSION_CODE == 424)
+    var replaying by rememberSaveable { mutableStateOf(false) }
+    if (replayAvailable && replaying) {
+        OnboardingReplay(
+            selected = SetupModels.active(preferences.speechEngine, providerSettings.mode, providerSettings.localPolishModel),
+            readiness = readiness,
+            autoPaste = autoPaste,
+            look = preferences.bubbleLook,
+            permissions = actions.permissions,
+            close = { replaying = false },
+        )
+        return
+    }
     val pendingRoute by actions.shell.pendingRoute.collectAsStateWithLifecycle()
     // The AI Polish snackbar shows each completed write once. The memory lives HERE, above the animated
     // screen body, because the tab is removed while a settings page shows and a value inside it would be
@@ -394,6 +412,7 @@ internal fun EnviousWisprApp(
                             modelWorkRefreshTick = state.storageRefreshTick,
                             onboardingComplete = preferences.onboardingComplete,
                             onContinueSetup = actions.onboarding.onResume,
+                            onReplay = if (replayAvailable) ({ replaying = true }) else null,
                             onOpenTab = selectDestination,
                             onOpenStorage = { openSettingsPage(SettingsPage.Storage, null) },
                             onRequestMicrophone = actions.permissions.onRequestMicrophone,
@@ -450,4 +469,33 @@ internal fun EnviousWisprApp(
             },
         )
     }
+}
+
+/** A replay never writes first-run progress or confirms a model change. */
+@Composable
+internal fun OnboardingReplay(
+    selected: SetupModels,
+    readiness: AppReadiness,
+    autoPaste: AutoPasteAvailability,
+    look: BubbleLook,
+    permissions: PermissionActions,
+    close: () -> Unit,
+) {
+    var step by rememberSaveable { mutableIntStateOf(OnboardingStage.WELCOME.ordinal) }
+    BackHandler(onBack = close)
+    OnboardingScreen(
+        step = step,
+        readiness = readiness,
+        autoPaste = autoPaste,
+        onStepChange = { step = it },
+        onAdvance = { _, _ -> },
+        onDismiss = close,
+        onRequestMicrophone = permissions.onRequestMicrophone,
+        onRequestNotifications = permissions.onRequestNotifications,
+        onOpenAccessibility = permissions.onOpenOnboardingAccessibility,
+        onComplete = close,
+        selected = selected,
+        look = look,
+        replay = true,
+    )
 }

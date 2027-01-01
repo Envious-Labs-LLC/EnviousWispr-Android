@@ -234,6 +234,7 @@ internal data class PracticeScreenJudgement(
  */
 internal class PracticeTakeFollower(
     private val tracker: PracticeTakeTracker,
+    private val report: Boolean = true,
 ) {
     private class Followed(val take: PracticeTake, val lesson: PracticeLesson)
 
@@ -254,7 +255,7 @@ internal class PracticeTakeFollower(
                 visible = next
                 if (takeId != null) {
                     rememberSessionTake(takeId)
-                    tracker.track(takeId, lesson, held)
+                    if (report) tracker.track(takeId, lesson, held)
                 }
             } else {
                 val merged = current.take.copy(
@@ -265,7 +266,7 @@ internal class PracticeTakeFollower(
                 visible = Followed(merged, current.lesson)
                 merged.takeId?.let { id ->
                     rememberSessionTake(id)
-                    tracker.track(id, current.lesson, merged.held)
+                    if (report) tracker.track(id, current.lesson, merged.held)
                 }
             }
         } else {
@@ -313,7 +314,7 @@ internal class PracticeTakeFollower(
             current.take.takeId?.let { trackerState.verdicts[it]?.outcome }
                 ?: judgePracticeTake(current.take, current.lesson, rows, trackerState.terminalResults)
         }
-        if (current.take.takeId == null) {
+        if (!report || current.take.takeId == null) {
             when (shown) {
                 PracticeOutcome.LANDED -> if (current.lesson == PracticeLesson.HOLD) landedHold = true else landedTap = true
                 PracticeOutcome.LANDED_BY_TAP -> landedTap = true

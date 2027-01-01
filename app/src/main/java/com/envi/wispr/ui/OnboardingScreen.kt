@@ -26,6 +26,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -41,6 +43,17 @@ import com.envi.wispr.ui.theme.LocalDarkTheme
 /** The Accessibility card says what the service does, in the words of the Android service description. */
 internal const val ACCESSIBILITY_CARD_COPY =
     "To find your text box, show the floating bubble beside it, and paste your words after you start a dictation."
+
+@Composable
+private fun replayModel(): OnboardingViewModel {
+    // Scope draft and practice state to this visit even when first run happened in this activity.
+    val owner = remember { object : ViewModelStoreOwner { override val viewModelStore = ViewModelStore() } }
+    DisposableEffect(owner) { onDispose { owner.viewModelStore.clear() } }
+    val app = androidx.compose.ui.platform.LocalContext.current.applicationContext as android.app.Application
+    return viewModel(viewModelStoreOwner = owner) {
+        OnboardingViewModel.forReplay(app)
+    }
+}
 
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
@@ -59,9 +72,12 @@ internal fun OnboardingScreen(
     look: BubbleLook = BubbleLook.DEFAULT,
     selected: SetupModels = SetupModels(),
     pending: Boolean = false,
+    replay: Boolean = false,
 ) {
-    val model: OnboardingViewModel = viewModel()
-    val stage = onboardingStage(step, readiness, autoPaste, selected)
+    val model: OnboardingViewModel = if (replay) replayModel() else viewModel()
+    val requested = onboardingStage(step, readiness, autoPaste, selected)
+    // If installed models change mid-replay, return to the preview instead of entering live delivery.
+    val stage = if (replay && requested == OnboardingStage.DOWNLOADS) OnboardingStage.WELCOME else requested
     var choosing by rememberSaveable { mutableStateOf(pending) }
     var languageOpen by remember { mutableStateOf(false) }
     val showChoice = stage == OnboardingStage.WELCOME && choosing
@@ -367,7 +383,15 @@ internal fun OnboardingScreen(
                                 when (stage) {
                                     OnboardingStage.DEMO -> Unit
                                     OnboardingStage.WELCOME -> if (showChoice) {
-                                        SetupChoiceButton(model, offer, fill) { languageOpen = true }
+                                        if (replay && offer != null) {
+                                            val ready = selected.ready(readiness)
+                                            val total = offer.models.files.sumOf { file -> file.files.sumOf { it.expectedBytes } }
+                                            Text("Preview only · ${formatModelBytes(total)} on a new install. Your models won’t change.", Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                                                color = muted, fontSize = 12.sp, textAlign = TextAlign.Center)
+                                            SetupButton(if (ready) "Continue with current models" else "Finish replay", fill) {
+                                                if (ready) onStepChange(OnboardingStage.PERMISSIONS.ordinal) else onComplete()
+                                            }
+                                        } else SetupChoiceButton(model, offer, fill) { languageOpen = true }
                                     } else SetupButton("Get Started!", fill) { choosing = true }
                                     OnboardingStage.DOWNLOADS -> {
                                         val action = activeDownload?.action

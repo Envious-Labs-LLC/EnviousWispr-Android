@@ -59,6 +59,39 @@ class OnboardingLayoutDeviceTest {
         modelsChecked = true,
     )
 
+    @Test fun replayStartsFreshAndReturnsToPermissionsWithoutSavingTheRecommendation() {
+        val replay = mutableStateOf(false)
+        val ready = modelsReady.copy(microphoneGranted = true, notificationsGranted = true)
+        val access = AutoPasteAvailability.LIVE
+        compose.setContent {
+            MaterialTheme {
+                if (replay.value) {
+                    OnboardingReplay(SetupModels(), ready, access, com.envi.wispr.paste.BubbleLook.DEFAULT,
+                        PermissionActions({}, {}, {}, {})) { replay.value = false }
+                } else {
+                    PermissionsPage(readiness = ready, autoPaste = access, onboardingComplete = true,
+                        onContinueSetup = { error("Replay must never resume initial setup") },
+                        onReplay = { replay.value = true }, onOpenTab = {},
+                        onRequestMicrophone = {}, onRequestNotifications = {}, onOpenAccessibility = {}, onOpenAppInfo = {})
+                }
+            }
+        }
+        val start = compose.onNodeWithText("Replay onboarding")
+        start.performScrollTo().performClick()
+        compose.onNodeWithText("Get Started!").performClick()
+        val selector = hasText("Main language") or hasText("Choose language")
+        compose.waitUntil(15_000) { compose.onAllNodes(selector).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNode(selector).performScrollTo().performClick()
+        compose.onNodeWithText("Japanese").performScrollTo().performClick()
+        compose.onNodeWithText("Cohere Small ·", substring = true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Continue with current models").performClick()
+        compose.onNodeWithText("See how it works").performClick()
+        compose.onNodeWithText("Skip to practice").performClick()
+        compose.onNodeWithText("Skip practice").performScrollTo().performClick()
+        start.performScrollTo().assertIsDisplayed().performClick()
+        compose.onNodeWithText("Get Started!").assertIsDisplayed()
+    }
+
     @Test fun getStartedLetsMeChangeLanguageBeforeDownloading() {
         compose.setContent {
             MaterialTheme {

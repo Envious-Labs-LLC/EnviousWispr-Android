@@ -86,7 +86,9 @@ internal fun SetupPhone.recommend(draft: SetupDraft): SetupOffer? {
     fun headroom(polish: LocalPolishModel?): Long {
         val space = freeBytes ?: return Long.MAX_VALUE
         val extra = polish?.let { file(it.descriptor()) }
-        return space - recognition.transfer - recognition.cache - (extra?.transfer ?: 0L) - (extra?.cache ?: 0L) - reserve
+        val needed = recognition.transfer + recognition.cache + (extra?.transfer ?: 0L) + (extra?.cache ?: 0L)
+        if (needed == 0L && recognition.installed && (extra == null || extra.installed)) return Long.MAX_VALUE
+        return space - needed - reserve
     }
     val micro = LocalPolishModel.EG1_MICRO
     val mini = LocalPolishModel.S1_MINI

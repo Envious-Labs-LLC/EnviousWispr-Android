@@ -73,5 +73,8 @@ class OnboardingRecommendationTest {
         val ready = phone.copy(files = files.mapValues { it.value.copy(transfer = 0, cache = 0, installed = true) })
         assertEquals(0L, ready.recommend(english)!!.transfer)
         assertTrue(ready.recommend(english)!!.installed)
+        val noSpace = ready.copy(freeBytes = 0).recommend(english)!!
+        assertTrue(noSpace.canStart)
+        assertEquals(micro, noSpace.models.polish)
     }
 }

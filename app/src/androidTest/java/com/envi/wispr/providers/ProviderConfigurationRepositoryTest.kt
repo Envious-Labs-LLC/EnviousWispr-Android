@@ -52,7 +52,7 @@ class ProviderConfigurationRepositoryTest {
             val attempt = AppPreferences.SetupAttempt("Japanese", newPair, repository.setupPolish())
             // Persist exactly the state left by process death after the provider commit.
             store.edit { it[stringPreferencesKey("setup_attempt")] = attempt.encode() }
-            assertTrue(repository.changeSetupPolish(attempt.before, attempt.after))
+            assertTrue(repository.changeSetupPolish(attempt.before, attempt.after, attemptId = attempt.id))
             assertEquals(attempt, prefs.recoverSetup(repository))
             assertEquals(attempt.before, repository.setupPolish())
             assertEquals(OnboardingStage.WELCOME.ordinal, prefs.state.first().onboardingStep)
@@ -77,7 +77,8 @@ class ProviderConfigurationRepositoryTest {
         repository.requestLocalPolishDownload(mini)
         val previous = repository.setupPolish()
         val chosen = previous.choosing(micro)
-        assertTrue(repository.changeSetupPolish(previous, chosen))
+        assertTrue(repository.changeSetupPolish(previous, chosen, attemptId = "setup"))
+        assertFalse(repository.changeSetupPolish(chosen, previous, restoreId = "another-save"))
         assertFalse(repository.completeLocalPolishDownload(mini))
         assertEquals(micro, repository.loadLocalPolishModel())
         assertTrue(repository.changeSetupPolish(chosen, previous))

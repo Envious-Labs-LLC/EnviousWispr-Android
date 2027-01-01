@@ -198,12 +198,18 @@ internal class ProviderConfigurationRepository internal constructor(
     }
 
     /** Compare and commit under the worker activation lock. A later Settings edit wins over recovery. */
-    fun changeSetupPolish(expected: SetupPolish, next: SetupPolish): Boolean = synchronized(PROCESSING_LOCK) {
+    fun changeSetupPolish(
+        expected: SetupPolish,
+        next: SetupPolish,
+        attemptId: String = "",
+        restoreId: String? = null,
+    ): Boolean = synchronized(PROCESSING_LOCK) {
+        if (restoreId != null && preferences.all[KEY_SETUP_OWNER] != restoreId) return@synchronized false
         if (setupPolish() != expected) return@synchronized false
         if (expected == next) return@synchronized true
         check(expected.mode != PolishMode.PROVIDER && next.mode != PolishMode.PROVIDER)
         writeProcessing(mapOf(KEY_MODE to next.mode.name, KEY_LOCAL_POLISH_MODEL to next.model.wire,
-            KEY_LOCAL_POLISH_DOWNLOAD to next.pending))
+            KEY_LOCAL_POLISH_DOWNLOAD to next.pending, KEY_SETUP_OWNER to attemptId))
     }
 
     fun setLocalPolishModel(model: LocalPolishModel) = synchronized(PROCESSING_LOCK) {
@@ -343,13 +349,16 @@ internal class ProviderConfigurationRepository internal constructor(
         if (KEY_LOCAL_POLISH_MODEL in values) beforeSavedModelChange()
         val previous = preferences.all
         val editor = preferences.edit()
-        values.forEach { (key, value) -> editor.putString(key, value) }
+        val changes = if (KEY_SETUP_OWNER !in values && KEY_SETUP_OWNER in previous &&
+            (KEY_LOCAL_POLISH_MODEL in values || KEY_LOCAL_POLISH_DOWNLOAD in values)
+        ) values + (KEY_SETUP_OWNER to "") else values
+        changes.forEach { (key, value) -> editor.putString(key, value) }
         val commit = runCatching { editor.commit() }
         val committed = commit.getOrDefault(false)
         val accepted = committed && stillCurrent()
         if (!accepted) {
             val restore = preferences.edit()
-            values.keys.forEach { key ->
+            changes.keys.forEach { key ->
                 val old = previous[key]
                 when (old) {
                     null -> restore.remove(key)
@@ -464,7 +473,7 @@ internal class ProviderConfigurationRepository internal constructor(
     ) = saveProvider(provider, model, endpoint, apiKey, selfHostedProtocol)
 
     fun setMode(mode: PolishMode) = synchronized(PROCESSING_LOCK) {
-        val editor = preferences.edit().putString(KEY_MODE, mode.name)
+        val editor = preferences.edit().remove(KEY_SETUP_OWNER).putString(KEY_MODE, mode.name)
         if (mode != PolishMode.OFFLINE_S1) editor.remove(KEY_LOCAL_POLISH_DOWNLOAD)
         check(editor.commit()) {
             "could not persist polish mode"
@@ -610,6 +619,7 @@ internal class ProviderConfigurationRepository internal constructor(
         }
 
         private const val PREFERENCES = "envious_wispr_provider_configuration"
+        private const val KEY_SETUP_OWNER = "setup_polish_owner"
         private const val KEY_MODE = "mode"
         private const val KEY_PROVIDER = "provider"
         private const val KEY_MODEL = "model"

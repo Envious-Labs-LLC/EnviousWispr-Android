@@ -252,16 +252,20 @@ internal class AppPreferences internal constructor(
 
     /** One journal for the narrow gap between the provider commit and the step/speech commit.
      * Keep the attempted selection for explicit retry after recovery. It never drives dictation. */
-    data class SetupAttempt(val language: String, val models: SetupModels, val before: SetupPolish) {
+    data class SetupAttempt(val language: String, val models: SetupModels, val before: SetupPolish,
+        val id: String = java.util.UUID.randomUUID().toString(),
+    ) {
         val after = before.choosing(models.polish)
-        fun encode() = listOf(language, models.speech.id, models.polish?.wire.orEmpty(),
-            before.mode.name, before.model.wire, before.pending).joinToString("|")
+        val draft get() = listOf(language, models.speech.id, models.polish?.wire.orEmpty()).joinToString("|")
+        fun encode() = listOf(draft, id, before.mode.name, before.model.wire, before.pending).joinToString("|")
 
         companion object {
-            fun decode(value: String): SetupAttempt {
-                val fields = value.split('|', limit = 6)
-                return SetupAttempt(fields[0], SetupModels(SpeechEngine.of(fields[1]), LocalPolishModel.fromWireOrNull(fields[2])),
-                    SetupPolish(PolishMode.valueOf(fields[3]), LocalPolishModel.fromWire(fields[4]), fields[5]))
+            fun decode(value: String, current: SetupPolish? = null): SetupAttempt {
+                val fields = value.split('|', limit = 7)
+                val models = SetupModels(SpeechEngine.of(fields[1]), LocalPolishModel.fromWireOrNull(fields[2]))
+                if (current != null) return SetupAttempt(fields[0], models, current)
+                return SetupAttempt(fields[0], models, SetupPolish(PolishMode.valueOf(fields[4]),
+                    LocalPolishModel.fromWire(fields[5]), fields[6]), fields[3])
             }
         }
     }
@@ -269,9 +273,9 @@ internal class AppPreferences internal constructor(
     private suspend fun recoverLocked(provider: ProviderConfigurationRepository): SetupAttempt? {
         val raw = dataStore.data.first()[Keys.SETUP_ATTEMPT] ?: return null
         val attempt = SetupAttempt.decode(raw)
-        provider.changeSetupPolish(attempt.after, attempt.before)
+        provider.changeSetupPolish(attempt.after, attempt.before, restoreId = attempt.id)
         dataStore.edit {
-            it[Keys.SETUP_RETRY] = raw
+            it[Keys.SETUP_RETRY] = attempt.draft
             it.remove(Keys.SETUP_ATTEMPT)
         }
         return attempt
@@ -279,18 +283,16 @@ internal class AppPreferences internal constructor(
 
     suspend fun recoverSetup(provider: ProviderConfigurationRepository): SetupAttempt? =
         setupLock.withLock {
-            recoverLocked(provider) ?: dataStore.data.first()[Keys.SETUP_RETRY]?.let(SetupAttempt::decode)
+            recoverLocked(provider) ?: dataStore.data.first()[Keys.SETUP_RETRY]?.let { SetupAttempt.decode(it, provider.setupPolish()) }
         }
 
     // Normal takes skip DataStore after the first check. A pending write re-arms recovery.
-    suspend fun recoverBeforeTake(provider: ProviderConfigurationRepository) {
-        if (setupChecked) return
-        setupLock.withLock {
-            if (!setupChecked) {
-                recoverLocked(provider)
-                setupChecked = true
-            }
+    suspend fun policyForTake(provider: ProviderConfigurationRepository) = setupLock.withLock {
+        if (!setupChecked) {
+            recoverLocked(provider)
+            setupChecked = true
         }
+        provider.loadPolicy()
     }
 
     suspend fun confirmSetup(attempt: SetupAttempt, provider: ProviderConfigurationRepository) = setupLock.withLock {
@@ -303,7 +305,7 @@ internal class AppPreferences internal constructor(
         }
         setupChecked = false
         try {
-            check(provider.changeSetupPolish(attempt.before, attempt.after))
+            check(provider.changeSetupPolish(attempt.before, attempt.after, attemptId = attempt.id))
             dataStore.edit { values ->
                 check(values[Keys.SETUP_ATTEMPT] == encoded)
                 check(values[Keys.ONBOARDING_COMPLETE] != true && values[Keys.ONBOARDING_DISMISSED] != true)

@@ -57,6 +57,32 @@ class OnboardingLayoutDeviceTest {
         modelsChecked = true,
     )
 
+    @Test fun pausedWelcomeKeepsItsSlideWhenTheTwoColumnsCollapse() {
+        val wide = mutableStateOf(true)
+        val restoration = androidx.compose.ui.test.junit4.StateRestorationTester(compose)
+        restoration.setContent {
+            val window = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize
+            val density = if (wide.value) minOf(window.width / 1024f, window.height / 640f) else window.width / 480f
+            CompositionLocalProvider(LocalDensity provides Density(density),
+                LocalReducedMotionOverride provides false, LocalTouchExplorationOverride provides false) {
+                MaterialTheme {
+                    OnboardingScreen(step = OnboardingStage.WELCOME.ordinal, readiness = AppReadiness(),
+                        autoPaste = AutoPasteAvailability.NOT_PERMITTED, onStepChange = {}, onAdvance = { _, _ -> },
+                        onDismiss = {}, onRequestMicrophone = {}, onRequestNotifications = {},
+                        onOpenAccessibility = {}, onComplete = {})
+                }
+            }
+        }
+        compose.onNodeWithText("Pause").performClick()
+        compose.onNodeWithContentDescription("Slide 3 of 4: Say it. Send it.").performClick()
+        compose.runOnIdle { wide.value = false }
+        compose.onNodeWithText("Play").assertExists()
+        compose.onNodeWithText("Say it. Send it.").assertExists()
+        restoration.emulateSavedInstanceStateRestore()
+        compose.onNodeWithText("Play").assertExists()
+        compose.onNodeWithText("Say it. Send it.").assertExists()
+    }
+
     @Test fun allThreeGrantActionsAndDismissWorkInAShortViewport() {
         val called = mutableListOf<String>()
         compose.setContent {

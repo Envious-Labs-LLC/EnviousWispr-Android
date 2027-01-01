@@ -10,7 +10,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -138,7 +137,9 @@ internal fun OnboardingScreen(
         onStopOrDispose { model.clearDemoIcons() }
     }
     val paired = currentWindowLayout().paired
-    val storyState = rememberSaveableStateHolder()
+    // The two layouts mount the video at different composition sites. Own only its
+    // user-visible position and pause here, leaving media resources with the visible host.
+    val storyState = rememberWelcomeStoryState()
     val practiceBox = remember { FocusRequester() }
     // Test tags are exported as accessibility view ids so the service can name the practice box.
     Surface(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }, color = background, contentColor = foreground) {
@@ -156,7 +157,7 @@ internal fun OnboardingScreen(
                 val activeDownload = downloads.getOrNull(activeDownloadIndex)
                 val practiceLanded = model.practiceOutcome == PracticeOutcome.LANDED || model.practiceOutcome == PracticeOutcome.LANDED_BY_TAP
                 val story: @Composable () -> Unit = {
-                    storyState.SaveableStateProvider("welcome") { OnboardingWelcomeStory(surface, foreground, muted, accent) }
+                    OnboardingWelcomeStory(surface, foreground, muted, accent, storyState)
                 }
                 val notice: @Composable () -> Unit = {
                     if (com.envi.wispr.device.DeviceTier.current == com.envi.wispr.device.DeviceTier.MID) {

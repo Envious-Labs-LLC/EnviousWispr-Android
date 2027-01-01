@@ -1979,6 +1979,8 @@ class DictationSessionCoordinatorTest {
 
             assertEquals(TerminalReason.CAPTURE_CLOSE_UNSAFE_ON_CANCEL, rig.endings.awaitOne())
             rig.host.awaitStopped()
+            // The stop latch can fire before the failure toast posted to the main queue runs.
+            rig.onMain {}
             assertTrue(
                 "must report capture-close failure toast: ${rig.host.events}",
                 rig.host.events.contains("toast:Audio capture did not finish safely. Try again."),

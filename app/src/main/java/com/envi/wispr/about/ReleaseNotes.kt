@@ -47,6 +47,18 @@ internal object ReleaseNotes {
 
     val entries: List<ReleaseNote> = listOf(
         ReleaseNote(
+            version = "0.6.1",
+            date = "January 2027",
+            lines = listOf(
+                "Setup recommends offline speech and polish models for your language and phone. You can change them before downloading.",
+                "EG-1 Micro 1.1 is here. Keep dictating while the update downloads.",
+                "Casual mode restores the period between consecutive sentences more reliably.",
+                "Find Snippets in Dictionary and edit the command word there.",
+                "Tablet layouts make better use of wider screens.",
+                "Email greetings and sign-offs get more natural punctuation.",
+            ),
+        ),
+        ReleaseNote(
             version = "0.6.0",
             date = "December 2026",
             lines = listOf(

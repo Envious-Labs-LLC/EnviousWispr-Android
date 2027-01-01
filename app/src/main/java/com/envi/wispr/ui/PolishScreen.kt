@@ -167,16 +167,16 @@ internal fun PolishScreen(
 
     val rungOne = PolishLadder.rungOne(settings.mode, cloudSetup)
 
-    ScreenContainer(subtitle = "Clean up and rewrite your dictation with AI.") {
+    AdaptiveSettings(subtitle = "Clean up and rewrite your dictation with AI.", first = {
         RungHeader("1 · WHERE POLISH RUNS")
-        ChoiceTileGroup(labels = listOf("Off", "This phone", "Cloud")) {
+        ChoiceTileGroup(labels = listOf("Off", "This device", "Cloud")) {
             RungOneButton(
                 label = "Off", selected = rungOne == RungOne.OFF, enabled = !saving,
                 onClick = { pendingCloudActivationName = null; cloudSetup = false; start(WriteKind.MODE) { onSetMode(PolishMode.OFF) } },
                 modifier = Modifier.weight(1f),
             ) { OffGlyph(it) }
             RungOneButton(
-                label = "This phone", selected = rungOne == RungOne.THIS_PHONE, enabled = !saving,
+                label = "This device", selected = rungOne == RungOne.THIS_PHONE, enabled = !saving,
                 onClick = { pendingCloudActivationName = null; cloudSetup = false; start(WriteKind.MODE) { onSetMode(PolishMode.OFFLINE_S1) } },
                 modifier = Modifier.weight(1f),
             ) { PhoneGlyph(it) }
@@ -194,6 +194,25 @@ internal fun PolishScreen(
         }
         if (writeError != null && errorKind == WriteKind.MODE) ErrorLine(writeError!!)
 
+        if (rungOne == RungOne.THIS_PHONE) {
+            LocalPolishModelSelector(
+                viewed = viewed,
+                active = activeLocal,
+                s1State = s1State,
+                eg1State = eg1State,
+                enabled = !saving,
+                onSelect = { picked ->
+                    if (modelState(picked).health == ModelHealth.READY) {
+                        viewedLocal = null
+                        start(WriteKind.LOCAL_MODEL) { onSetLocalModel(picked) }
+                    } else {
+                        viewedLocal = picked
+                    }
+                },
+            )
+            writeError?.takeIf { errorKind == WriteKind.LOCAL_MODEL }?.let { ErrorLine(it) }
+        }
+    }) {
         val reducedMotion = onboardingReducedMotion()
         Column(
             Modifier.fillMaxWidth().let { if (reducedMotion) it else it.animateContentSize() },
@@ -202,22 +221,6 @@ internal fun PolishScreen(
             when (rungOne) {
                 RungOne.OFF -> QuietCard("No language model runs. Deterministic cleanup still removes obvious filler and spacing issues.")
                 RungOne.THIS_PHONE -> {
-                    LocalPolishModelSelector(
-                        viewed = viewed,
-                        active = activeLocal,
-                        s1State = s1State,
-                        eg1State = eg1State,
-                        enabled = !saving,
-                        onSelect = { picked ->
-                            if (modelState(picked).health == ModelHealth.READY) {
-                                viewedLocal = null
-                                start(WriteKind.LOCAL_MODEL) { onSetLocalModel(picked) }
-                            } else {
-                                viewedLocal = picked
-                            }
-                        },
-                    )
-                    writeError?.takeIf { errorKind == WriteKind.LOCAL_MODEL }?.let { ErrorLine(it) }
                     if (viewedState.health == ModelHealth.READY) when (viewed) {
                         LocalPolishModel.S1_MINI -> {
                             S1ControlCard(

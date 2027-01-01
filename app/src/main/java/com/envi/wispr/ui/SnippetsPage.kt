@@ -74,71 +74,147 @@ internal fun SnippetsPage(onOpenWords: (() -> Unit)? = null) {
     val cardShape = MaterialTheme.shapes.medium
     val cardColor = MaterialTheme.colorScheme.surfaceContainerLow
     val border = brandCardBorder()
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        if (onOpenWords != null) {
-            item {
-                Box(Modifier.widthIn(max = 900.dp).padding(bottom = 12.dp)) {
-                    DictionarySections(snippets = true, onSwitch = onOpenWords)
-                }
-            }
+    val selected = editId
+    // Do not turn a removed entry into an "Add" when the library reloads after rotation.
+    val missing = selected != null && selected.isNotEmpty() && current != null &&
+        current.snippets.none { it.id == selected }
+    LaunchedEffect(missing) {
+        if (missing) {
+            editId = null
+            error = "This snippet is no longer available."
         }
-        if (current != null) {
-            item {
-                Column(Modifier.widthIn(max = 900.dp).fillMaxWidth().padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    CommandWordRow(current) { keywordOpen = true }
-                    BoxWithConstraints(Modifier.fillMaxWidth()) {
-                        val stack = LocalDensity.current.fontScale >= 1.35f || maxWidth < 280.dp
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (stack) DictionarySearch(query, { query = it }, "Search snippets", Modifier.fillMaxWidth())
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(
-                                    onClick = { editId = "" }, colors = brandButtonColors(),
-                                    contentPadding = PaddingValues(horizontal = 12.dp),
-                                    modifier = Modifier.heightIn(min = 48.dp),
-                                ) {
-                                    PlusGlyph(LocalContentColor.current)
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Add")
+    }
+    LibraryPanes(
+        edit = selected != null && current != null && !missing,
+        title = "Choose a snippet",
+        hint = "Select a shortcut to change the text it inserts.",
+        list = { _ ->
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                if (onOpenWords != null) {
+                    item {
+                        Box(Modifier.widthIn(max = 900.dp).padding(bottom = 12.dp)) {
+                            DictionarySections(snippets = true, onSwitch = onOpenWords)
+                        }
+                    }
+                }
+                if (current != null) {
+                    item {
+                        Column(Modifier.widthIn(max = 900.dp).fillMaxWidth().padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            CommandWordRow(current) { keywordOpen = true }
+                            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                                val stack = LocalDensity.current.fontScale >= 1.35f || maxWidth < 280.dp
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (stack) DictionarySearch(query, { query = it }, "Search snippets", Modifier.fillMaxWidth())
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Button(
+                                            onClick = { editId = "" }, colors = brandButtonColors(),
+                                            contentPadding = PaddingValues(horizontal = 12.dp),
+                                            modifier = Modifier.heightIn(min = 48.dp),
+                                        ) {
+                                            PlusGlyph(LocalContentColor.current)
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Add")
+                                        }
+                                        SnippetTransferActions(current, showError = { error = it })
+                                    }
+                                    if (!stack) DictionarySearch(query, { query = it }, "Search snippets", Modifier.fillMaxWidth())
                                 }
-                                SnippetTransferActions(current, showError = { error = it })
                             }
-                            if (!stack) DictionarySearch(query, { query = it }, "Search snippets", Modifier.fillMaxWidth())
                         }
                     }
-                }
-            }
-            val search = query.trim()
-            val visible = current.snippets.filter {
-                it.trigger.contains(search, ignoreCase = true) || it.expansion.contains(search, ignoreCase = true)
-            }
-            if (visible.isEmpty()) item { Text(if (search.isEmpty()) "No snippets yet." else "No matching snippets.") }
-            itemsIndexed(visible, key = { _, row -> row.id }) { index, row ->
-                Column(
-                    Modifier.widthIn(max = 900.dp).fillMaxWidth()
-                        .libraryCardSlice(index == 0, index == visible.lastIndex, cardShape, cardColor, border)
-                        .clickable(onClickLabel = "Edit snippet") { editId = row.id },
-                ) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                    val search = query.trim()
+                    val visible = current.snippets.filter {
+                        it.trigger.contains(search, ignoreCase = true) || it.expansion.contains(search, ignoreCase = true)
+                    }
+                    if (visible.isEmpty()) item { Text(if (search.isEmpty()) "No snippets yet." else "No matching snippets.") }
+                    itemsIndexed(visible, key = { _, row -> row.id }) { index, row ->
+                        Column(
+                            Modifier.widthIn(max = 900.dp).fillMaxWidth()
+                                .libraryCardSlice(index == 0, index == visible.lastIndex, cardShape, cardColor, border)
+                                .clickable(onClickLabel = "Edit snippet") { editId = row.id },
                         ) {
-                            Text(
-                                row.trigger, color = MaterialTheme.colorScheme.primary,
-                                style = MaterialTheme.typography.titleMedium,
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (row.isUneditedExample()) Text("Example", style = MaterialTheme.typography.labelSmall)
+                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        row.trigger, color = MaterialTheme.colorScheme.primary,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (row.isUneditedExample()) Text("Example", style = MaterialTheme.typography.labelSmall)
+                                }
+                                Text(row.expansion, style = MaterialTheme.typography.bodyMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                            }
+                            if (index < visible.lastIndex) HorizontalDivider()
                         }
-                        Text(row.expansion, style = MaterialTheme.typography.bodyMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
                     }
-                    if (index < visible.lastIndex) HorizontalDivider()
                 }
+            }
+        },
+    ) { paired ->
+        if (selected != null && current != null) key(selected) {
+            val initial = remember { current.snippets.find { it.id == selected } }
+            var trigger by rememberSaveable { mutableStateOf(initial?.trigger.orEmpty()) }
+            var expansion by rememberSaveable { mutableStateOf(initial?.expansion.orEmpty()) }
+            var deleting by rememberSaveable { mutableStateOf(false) }
+            if (deleting && initial != null) {
+                AlertDialog(onDismissRequest = { deleting = false }, title = { Text("Delete snippet?") },
+                    text = { Text(initial.trigger) },
+                    dismissButton = { TextButton(onClick = { deleting = false }) { Text("Cancel") } },
+                    confirmButton = { TextButton(onClick = {
+                        write({ latest -> latest.copy(snippets = latest.snippets.filterNot { it == initial }) }) { editId = null }
+                    }) { Text("Delete") } })
+            } else {
+                LibraryEditor(paired = paired, onDismissRequest = { editId = null }, title = { Text(if (initial == null) "Add snippet" else "Edit snippet") },
+                    text = {
+                        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                trigger,
+                                { trigger = it },
+                                modifier = Modifier.fillMaxWidth(),
+                                singleLine = true,
+                                label = { Text("Spoken trigger") },
+                            )
+                            OutlinedTextField(
+                                expansion,
+                                { expansion = it },
+                                modifier = Modifier.fillMaxWidth(),
+                                label = { Text("Text to insert") },
+                                minLines = 3,
+                                maxLines = 7,
+                            )
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                TextButton(
+                                    onClick = { expansion += "{{date}}" },
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) { Text("Today's date") }
+                                TextButton(
+                                    onClick = { expansion += "{{time}}" },
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) { Text("Time now") }
+                            }
+                            if (SnippetFillIns.needsClipboard(expansion)) {
+                                Text("This snippet needs the previous clipboard. Android can't read it while you're dictating in another app.")
+                            }
+                            if (initial != null) TextButton(onClick = { deleting = true }) { Text("Delete snippet") }
+                        }
+                    },
+                    dismissButton = { TextButton(onClick = { editId = null }) { Text("Cancel") } },
+                    confirmButton = { TextButton(enabled = trigger.isNotBlank() && expansion.isNotBlank(), onClick = {
+                        val next = initial?.copy(trigger = trigger.trim(), expansion = expansion) ?: newSnippet(trigger, expansion)
+                        write({ it.save(initial, next) }) { editId = null }
+                    }) { Text("Save") } })
             }
         }
     }
@@ -148,65 +224,6 @@ internal fun SnippetsPage(onOpenWords: (() -> Unit)? = null) {
             onDismiss = { keywordOpen = false },
             onSave = { word -> write({ it.withKeyword(word) }) { keywordOpen = false } },
         )
-    }
-    val selected = editId
-    if (selected != null && current != null) key(selected) {
-        val initial = remember { current.snippets.find { it.id == selected } }
-        var trigger by rememberSaveable { mutableStateOf(initial?.trigger.orEmpty()) }
-        var expansion by rememberSaveable { mutableStateOf(initial?.expansion.orEmpty()) }
-        var deleting by rememberSaveable { mutableStateOf(false) }
-        if (deleting && initial != null) {
-            AlertDialog(onDismissRequest = { deleting = false }, title = { Text("Delete snippet?") },
-                text = { Text(initial.trigger) },
-                dismissButton = { TextButton(onClick = { deleting = false }) { Text("Cancel") } },
-                confirmButton = { TextButton(onClick = {
-                    write({ latest -> latest.copy(snippets = latest.snippets.filterNot { it == initial }) }) { editId = null }
-                }) { Text("Delete") } })
-        } else {
-            AlertDialog(onDismissRequest = { editId = null }, title = { Text(if (initial == null) "Add snippet" else "Edit snippet") },
-                text = {
-                    Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            trigger,
-                            { trigger = it },
-                            modifier = Modifier.fillMaxWidth(),
-                            singleLine = true,
-                            label = { Text("Spoken trigger") },
-                        )
-                        OutlinedTextField(
-                            expansion,
-                            { expansion = it },
-                            modifier = Modifier.fillMaxWidth(),
-                            label = { Text("Text to insert") },
-                            minLines = 3,
-                            maxLines = 7,
-                        )
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            TextButton(
-                                onClick = { expansion += "{{date}}" },
-                                modifier = Modifier.heightIn(min = 48.dp),
-                            ) { Text("Today's date") }
-                            TextButton(
-                                onClick = { expansion += "{{time}}" },
-                                modifier = Modifier.heightIn(min = 48.dp),
-                            ) { Text("Time now") }
-                        }
-                        if (SnippetFillIns.needsClipboard(expansion)) {
-                            Text("This snippet needs the previous clipboard. Android can't read it while you're dictating in another app.")
-                        }
-                        if (initial != null) TextButton(onClick = { deleting = true }) { Text("Delete snippet") }
-                    }
-                },
-                dismissButton = { TextButton(onClick = { editId = null }) { Text("Cancel") } },
-                confirmButton = { TextButton(enabled = trigger.isNotBlank() && expansion.isNotBlank(), onClick = {
-                    val next = initial?.copy(trigger = trigger.trim(), expansion = expansion) ?: newSnippet(trigger, expansion)
-                    write({ it.save(initial, next) }) { editId = null }
-                }) { Text("Save") } })
-        }
     }
     error?.let { message ->
         AlertDialog(onDismissRequest = { error = null }, text = { Text(message) }, confirmButton = {

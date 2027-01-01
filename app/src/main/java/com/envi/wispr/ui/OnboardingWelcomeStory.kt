@@ -122,9 +122,22 @@ internal class ClearablePosterHolder {
     }
 }
 
-@Composable internal fun OnboardingWelcomeStory(surface: Color, foreground: Color, muted: Color, accent: Color) {
+internal class WelcomeStoryState(val slide: MutableIntState, val pause: MutableState<Boolean?>)
+
+@Composable
+internal fun rememberWelcomeStoryState(): WelcomeStoryState {
+    val slide = rememberSaveable { mutableIntStateOf(0) }
+    val pause = rememberSaveable { mutableStateOf<Boolean?>(null) }
+    return remember(slide, pause) { WelcomeStoryState(slide, pause) }
+}
+
+@Composable
+internal fun OnboardingWelcomeStory(
+    surface: Color, foreground: Color, muted: Color, accent: Color,
+    state: WelcomeStoryState = rememberWelcomeStoryState(),
+) {
     val posterHolder = remember { ClearablePosterHolder() }
-    OnboardingWelcomeStoryContent(surface, foreground, muted, accent, posterHolder, onHost = {})
+    OnboardingWelcomeStoryContent(surface, foreground, muted, accent, posterHolder, state = state, onHost = {})
 }
 
 @Composable
@@ -142,6 +155,7 @@ internal fun OnboardingWelcomeStoryContent(
         player.setDataSource(appContext, Uri.parse("android.resource://${appContext.packageName}/$videoRes"))
         player.prepareAsync()
     },
+    state: WelcomeStoryState = rememberWelcomeStoryState(),
     onHost: (WelcomeVideoHost) -> Unit,
 ) {
     val context = LocalContext.current
@@ -154,9 +168,10 @@ internal fun OnboardingWelcomeStoryContent(
     val overrideTouchExplorationRef = remember { AtomicReference(overrideTouchExploration) }
     overrideTouchExplorationRef.set(overrideTouchExploration)
     val touchExploration = onboardingTouchExplorationEnabled()
-    var index by rememberSaveable { mutableIntStateOf(0) }
-    var manualPause by remember { mutableStateOf<Boolean?>(null) }
-    val manualPauseRef = remember { AtomicReference<Boolean?>(null) }
+    var index by state.slide
+    // A pause survives rotation. Re-evaluate an explicit Play if accessibility changed meanwhile.
+    var manualPause by state.pause
+    val manualPauseRef = remember { AtomicReference(manualPause?.takeIf { it || !(reduced || touchExploration) }) }
     val lastReducedRef = remember { AtomicBoolean(reduced) }
     val lastTouchExplorationRef = remember { AtomicBoolean(touchExploration) }
     val pendingManualClearRef = remember { AtomicBoolean(false) }
@@ -185,7 +200,7 @@ internal fun OnboardingWelcomeStoryContent(
         }
         return liveReduced to (manualPauseRef.get() ?: (liveReduced || liveTouchExploration))
     }
-    val paused = manualPause ?: (reduced || touchExploration)
+    val paused = manualPause?.let { manualPauseRef.get() } ?: (reduced || touchExploration)
     var foregrounded by remember { mutableStateOf(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
     val foregroundedRef = remember { AtomicBoolean(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
     var foregroundGeneration by remember { mutableIntStateOf(0) }

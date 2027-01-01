@@ -11,7 +11,7 @@ import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Handler
 import android.os.SystemClock
-import android.view.WindowManager
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityWindowInfo
 import com.envi.wispr.audio.InputDeviceCandidate
@@ -123,7 +123,7 @@ internal class AccessibilityBubbleHost(
         /** Null when every event in the check was an accessibility overlay's own (our bubble moving). */
         val probed: Probed?,
         val focusedWindowId: Int,
-        val imeBounds: Rect?,
+        val layout: BubbleWindows,
         /** The sequence generation when the check began; a cancel since then decides the sequence instead. */
         val startedIn: Int,
         /** [checkRevision] when the check began; a newer one means the screen changed while it ran. */
@@ -269,6 +269,7 @@ internal class AccessibilityBubbleHost(
                     checkRevision++
                     cancelDiscoveryRetries()
                     tracker.rememberedFieldKey()?.let { activateField(overlay, it) }
+                    requestCheck(BubbleFieldCheck(revalidate = true), supersedes = false)
                 } else if (event.eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED ||
                     tracker.hasLiveSessionFor(event.packageName?.toString())
                 ) {
@@ -320,6 +321,7 @@ internal class AccessibilityBubbleHost(
      * ([discoverOnConnect]), so a preference emission after unbind cannot start one on a dead connection.
      */
     fun onServiceUnbound() {
+        recordingOverlay?.clearWindows()
         unbound = true
         onServiceInterrupted()
     }
@@ -404,9 +406,16 @@ internal class AccessibilityBubbleHost(
      * box already had focus (a Play update, an accessibility toggle) kept the bubble hidden until the user
      * tapped the box again (Codex review of the Play branch, 2026-09-12).
      */
-    private fun renderField(overlay: RecordingAccessibilityOverlay, key: Any?, imeBounds: Rect?) {
-        if (key != null) activateField(overlay, key) else overlay.fieldLost()
-        overlay.keyboardBounds(dockedKeyboardTop(imeBounds))
+    private fun renderField(overlay: RecordingAccessibilityOverlay, key: Any?, layout: BubbleWindows) {
+        overlay.updateWindows(layout) {
+            if (key != null) activateField(overlay, key) else overlay.fieldLost()
+        }
+    }
+
+    /** Both the initial pin and the original editor's late refocus arrive here, never a History retry. */
+    fun onDictationPin(windowId: Int) {
+        recordingOverlay?.pinWindow(windowId)
+        refresh()
     }
 
     /**
@@ -429,7 +438,7 @@ internal class AccessibilityBubbleHost(
             lastDecision = decision
         }
         when (decision) {
-            BubbleVisibility.Decision.Show -> overlay.fieldActivated(key)
+            BubbleVisibility.Decision.Show -> overlay.fieldActivated(key, tracker.offeredWindowId, tracker.offeredBounds())
             BubbleVisibility.Decision.HiddenLocked,
             BubbleVisibility.Decision.HiddenApp,
             BubbleVisibility.Decision.HiddenPassword -> overlay.fieldSuppressed(key)
@@ -498,7 +507,7 @@ internal class AccessibilityBubbleHost(
         val check = submitted.withoutRetryOtherThan(discoveryGeneration)
         val startedIn = discoveryGeneration
         val startedRevision = checkRevision
-        if (check.isEmpty) return { FieldCheckAnswer(check, null, -1, null, startedIn, startedRevision) }
+        if (check.isEmpty) return { FieldCheckAnswer(check, null, -1, BubbleWindows(), startedIn, startedRevision) }
         val probe = tracker.fieldProbe()
         val chasingWindowId = discoveryWindowId
         return {
@@ -508,7 +517,7 @@ internal class AccessibilityBubbleHost(
             val probed = check.resolve(overlayWindowIds)?.let { resolved ->
                 Probed(resolved, probe.probe(discover = resolved.discovers(focusedWindowId, chasingWindowId), windows = windows))
             }
-            FieldCheckAnswer(check, probed, focusedWindowId, imeBounds(windows), startedIn, startedRevision)
+            FieldCheckAnswer(check, probed, focusedWindowId, windowLayout(windows), startedIn, startedRevision)
         }
     }
 
@@ -535,7 +544,7 @@ internal class AccessibilityBubbleHost(
             }
             is FieldProbeOutcome.Current -> outcome.key
         }
-        renderField(overlay, key, answer.imeBounds)
+        renderField(overlay, key, answer.layout)
         val step = discoveryStep(
             fieldPresent = key != null,
             resolved = probed.resolved,
@@ -571,19 +580,23 @@ internal class AccessibilityBubbleHost(
         if (step == DiscoveryStep.Continue && discoveryRetryRunnable == null) scheduleDiscoveryRetry(discoveryGeneration)
     }
 
-    /** Off main, from the check's one window-list read: the input method window's bounds, or null. */
-    private fun imeBounds(windows: List<AccessibilityWindowInfo>): Rect? = runCatching {
-        windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }?.let { ime -> Rect().also { ime.getBoundsInScreen(it) } }
-    }.getOrNull()
-
-    /**
-     * Main thread. The top of a keyboard docked at the bottom edge, in screen pixels, or null. A floating or
-     * split keyboard does not touch the bottom edge and is reported as null on purpose: clamping above it
-     * would push the bubble into the middle of the screen. [imeBounds] were read off main by the check.
-     */
-    private fun dockedKeyboardTop(imeBounds: Rect?): Int? = runCatching {
-        val bounds = imeBounds ?: return null
-        val screenBottom = service.getSystemService(WindowManager::class.java).currentWindowMetrics.bounds.bottom
-        if (bounds.bottom >= screenBottom - 1 && bounds.height() > 0) bounds.top else null
-    }.getOrNull()
+    /** Default-display service windows only. Never query the tree while drawing a frame. */
+    private fun windowLayout(windows: List<AccessibilityWindowInfo>): BubbleWindows {
+        val apps = mutableMapOf<Int, Box>()
+        val dividers = mutableListOf<Box>()
+        var keyboard: Box? = null
+        for (window in windows) {
+            if (window.displayId != Display.DEFAULT_DISPLAY) continue
+            val rect = Rect()
+            window.getBoundsInScreen(rect)
+            if (rect.isEmpty) continue
+            val box = Box(rect.left, rect.top, rect.right, rect.bottom)
+            when (window.type) {
+                AccessibilityWindowInfo.TYPE_APPLICATION -> apps[window.id] = box
+                AccessibilityWindowInfo.TYPE_INPUT_METHOD -> keyboard = box
+                AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER -> dividers.add(box)
+            }
+        }
+        return BubbleWindows(apps, keyboard, dividers)
+    }
 }

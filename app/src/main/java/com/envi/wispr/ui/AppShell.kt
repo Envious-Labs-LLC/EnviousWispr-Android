@@ -126,6 +126,11 @@ internal fun EnviousWisprApp(
     // Only armed while a settings page is open, so the system back gesture on a tab still leaves the
     // app rather than being swallowed by a handler with nothing to close.
     val closePages = { openSettingsPage(null, null) }
+    val selectDestination: (AppDestination) -> Unit = { tab ->
+        closePages()
+        destinationName = tab.name
+        if (tab == AppDestination.History) actions.history.onOpen()
+    }
     BackHandler(enabled = settingsPage != null, onBack = closePages)
 
     LaunchedEffect(pendingRoute) {
@@ -158,45 +163,62 @@ internal fun EnviousWisprApp(
     val polishEg1State = state.models.eg1Micro
     val activePolishState = if (providerSettings.localPolishModel == LocalPolishModel.EG1_MICRO) polishEg1State else polishS1State
 
+    val layout = currentWindowLayout()
+    val inlineSettings = layout.paired && settingsPage?.inDrawer == true
+    val settingsIndex: @Composable (Boolean) -> Unit = { inline ->
+        SettingsDrawerSheet(
+            inline = inline,
+            current = settingsPage,
+            preferences = preferences,
+            autoPaste = autoPaste,
+            onClose = if (inline) null else ({ scope.launch { drawerState.close() } }),
+            developerUnlocked = developerState.unlocked,
+            hasUnreadWhatsNew = preferences.hasUnreadWhatsNew,
+            onVersionTap = {
+                if (!developerState.unlocked && versionTaps.tap()) {
+                    developerSwitches.unlock()
+                    Toast.makeText(context, "Developer options unlocked", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onPick = { page ->
+                openSettingsPage(page, if (page == SettingsPage.Microphone) microphoneRefusalCauseName else null)
+                if (!inline) scope.launch { drawerState.close() }
+            },
+            onOpenSearch = {
+                searchOpen = true
+                if (!inline) scope.launch { drawerState.close() }
+            },
+        )
+    }
+    LaunchedEffect(layout.paired) {
+        if (layout.paired && drawerState.isOpen) {
+            if (settingsPage == null) openSettingsPage(SettingsPage.FloatingButton, null)
+            drawerState.close()
+        }
+    }
     ModalNavigationDrawer(
         drawerState = drawerState,
-        gesturesEnabled = settingsPage == null && !searchOpen,
-        drawerContent = {
-            SettingsDrawerSheet(
-                current = settingsPage,
-                preferences = preferences,
-                autoPaste = autoPaste,
-                onClose = { scope.launch { drawerState.close() } },
-                developerUnlocked = developerState.unlocked,
-                hasUnreadWhatsNew = preferences.hasUnreadWhatsNew,
-                onVersionTap = {
-                    if (!developerState.unlocked && versionTaps.tap()) {
-                        developerSwitches.unlock()
-                        Toast.makeText(context, "Developer options unlocked", Toast.LENGTH_SHORT).show()
-                    }
-                },
-                onPick = { page ->
-                    openSettingsPage(page, if (page == SettingsPage.Microphone) microphoneRefusalCauseName else null)
-                    scope.launch { drawerState.close() }
-                },
-                onOpenSearch = {
-                    searchOpen = true
-                    scope.launch { drawerState.close() }
-                },
-            )
-        },
+        gesturesEnabled = settingsPage == null && !searchOpen && !layout.paired,
+        drawerContent = { settingsIndex(false) },
     ) {
         val reducedMotion = onboardingReducedMotion()
         AppScaffold(
             destination = destination,
             page = settingsPage?.let { PageChrome(it.title) },
             snackbarHostState = snackbarHostState,
-            onOpenDrawer = { scope.launch { drawerState.open() } },
-            onBack = closePages,
-            onSelectDestination = {
-                destinationName = it.name
-                if (it == AppDestination.History) actions.history.onOpen()
+            onOpenDrawer = {
+                if (layout.paired) openSettingsPage(SettingsPage.FloatingButton, null)
+                else scope.launch { drawerState.open() }
             },
+            inlineIndex = if (inlineSettings) ({ settingsIndex(true) }) else null,
+            railSelection = when {
+                settingsPage == SettingsPage.Snippets -> AppDestination.Dictionary
+                settingsPage == SettingsPage.MemoryAndProcessing -> AppDestination.Transcription
+                settingsPage == null -> destination
+                else -> null
+            },
+            onBack = closePages,
+            onSelectDestination = selectDestination,
             onFeedback = { feedbackOpen = true },
             onStartDictation = {
                 view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
@@ -349,8 +371,7 @@ internal fun EnviousWisprApp(
                             onSpeechModelUnloadChanged = actions.transcription.onSpeechModelUnloadChanged,
                         )
                         SettingsPage.Snippets -> SnippetsPage(onOpenWords = {
-                            destinationName = AppDestination.Dictionary.name
-                            closePages()
+                            selectDestination(AppDestination.Dictionary)
                         })
                         SettingsPage.Clipboard -> ClipboardPage(
                             preferences = preferences,
@@ -366,11 +387,7 @@ internal fun EnviousWisprApp(
                             modelWorkRefreshTick = state.storageRefreshTick,
                             onboardingComplete = preferences.onboardingComplete,
                             onContinueSetup = actions.onboarding.onResume,
-                            onOpenTab = { tab ->
-                                destinationName = tab.name
-                                closePages()
-                                if (tab == AppDestination.History) actions.history.onOpen()
-                            },
+                            onOpenTab = selectDestination,
                             onOpenStorage = { openSettingsPage(SettingsPage.Storage, null) },
                             onRequestMicrophone = actions.permissions.onRequestMicrophone,
                             onRequestNotifications = actions.permissions.onRequestNotifications,
@@ -408,11 +425,7 @@ internal fun EnviousWisprApp(
                 searchQuery = ""
                 val target = picked.entry.target
                 when (target) {
-                    is SettingsSearchTarget.Tab -> {
-                        openSettingsPage(null, null)
-                        destinationName = target.destination.name
-                        if (target.destination == AppDestination.History) actions.history.onOpen()
-                    }
+                    is SettingsSearchTarget.Tab -> selectDestination(target.destination)
                     is SettingsSearchTarget.Page -> {
                         openSettingsPage(target.page, if (target.page == SettingsPage.Microphone) microphoneRefusalCauseName else null)
                     }

@@ -23,7 +23,7 @@ internal object UnsupportedPhoneCopy {
     const val TITLE = "This phone isn't supported"
     const val BODY = "This phone's processor is outside the range EnviousWispr currently supports. Dictation and model downloads are turned off on this phone."
     const val START_REFUSED = "EnviousWispr isn't supported on this phone"
-    const val MID_TIER_NOTICE = "Dictation and on-device AI polish may be slow on this phone."
+    const val MID_TIER_NOTICE = "Dictation and on-device AI polish may be slow on this device."
 }
 
 @Composable

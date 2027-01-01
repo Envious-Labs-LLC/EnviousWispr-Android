@@ -120,9 +120,9 @@ Current baseline on `origin/main` (`1d96cc53`): two offline speech engines (Para
 | PAR-069 | Choose a preview engine where more than one is available | Capability-backed engine selector |
 | PAR-070 | Manage optional preview language packs | Searchable installed/available catalog with download state |
 | PAR-071 | Choose compact, level-rail, or words-visible active designs | Three visual looks (Bare, Clear, Smoke) style the bubble and recorder pills together, with a compact pill while holding and a full pill (timer, level rail, cancel, accept) while tapped; no compact, level-rail, or words-visible design selector |
-| PAR-072 | Place the floating overlay at the top or bottom | Drag-docked on the left or right screen edge at a persisted vertical fraction, clamped clear of system bars, cutouts, multi-window insets, and a docked keyboard; no top/bottom placement option |
+| PAR-072 | Place the floating overlay at the top or bottom | Drag-docked on the left or right edge of the active editor window at a persisted vertical fraction, clamped clear of system bars, cutouts, multi-window insets, and a docked keyboard; no top/bottom placement option |
 | PAR-073 | Show an honest live level history | Live pitch-band spectrum meter driven by the real microphone signal with eased bars, not a rolling loudness history and not decorative random animation |
-| PAR-074 | Stay usable in portrait, landscape, split screen, and with the existing keyboard visible | Window-inset, fold, cutout, and configuration-change handling |
+| PAR-074 | Stay usable in portrait, landscape, split screen, and with the existing keyboard visible | Window-relative recording controls and adaptive panes that account for system bars, keyboards and resizing |
 
 ## 9. Clipboard and insertion
 
@@ -167,7 +167,7 @@ Current baseline on `origin/main` (`1d96cc53`): two offline speech engines (Para
 |---|---|---|
 | PAR-097 | Feel native to the user's Galaxy theme | Envious purple theme by default, opt-in "Use Galaxy colours" dynamic wallpaper color, and System/Light/Dark theme mode (#555) under Appearance; no dedicated high-contrast scheme |
 | PAR-098 | Use the whole display safely | Edge-to-edge layouts with status, navigation, IME, and cutout insets |
-| PAR-099 | Navigate the full product without a desktop-style settings dump | Four-tab bottom navigation bar (History, Dictionary, Transcription, AI Polish), Words and Snippets inside Dictionary, grouped settings drawer (Recording, Text, Setup and data, App) with a Floating button page, and local keyword/typo-tolerant Settings Search (#558) |
+| PAR-099 | Navigate the full product without a desktop-style settings dump | Four destinations in a bottom bar for compact windows and a side rail when space permits (History, Dictionary, Transcription, AI Polish), Words and Snippets inside Dictionary, grouped settings drawer (Recording, Text, Setup and data, App) with a Floating button page, and local keyword/typo-tolerant Settings Search (#558) |
 | PAR-100 | Understand tap, press, loading, success, and failure instantly | Expressive motion, shapes, state layers, progress, haptics, and semantic color |
 | PAR-101 | Retain state through rotation and process recreation | Saved state plus repository-backed settings and workflows |
 | PAR-102 | Work with TalkBack, large text, switch access, and reduced motion | Semantics, focus order, scalable layouts, and motion alternatives |

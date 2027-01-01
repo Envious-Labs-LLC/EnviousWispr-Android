@@ -1,6 +1,13 @@
 package com.envi.wispr.ui
 
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -65,6 +72,31 @@ class DictionaryLazyListDeviceTest {
                 )
             }
         }
+    }
+
+    /** Resize the real editor in place. No store writes, no fake draft state. */
+    @Test fun draftStaysInTheEditorAcrossWideAndCompactWindows() {
+        var wide by mutableStateOf(true)
+        val entries = listOf(entry(9, "GraphQL"))
+        compose.setContent {
+            val size = LocalWindowInfo.current.containerSize
+            val density = if (wide) minOf(size.width / 1024f, size.height / 700f) else size.width / 480f
+            CompositionLocalProvider(LocalDensity provides Density(density)) {
+                EnviousWisprTheme {
+                    DictionaryScreen(entries, entries.mapNotNull { it.record }, "", "", "", {}, {}, { _, _ -> }, {}, {})
+                }
+            }
+        }
+        compose.onNodeWithText("Choose a word").assertIsDisplayed()
+        compose.onNodeWithText("GraphQL").performClick()
+        val editor = hasSetTextAction() and hasText("Preferred spelling")
+        compose.onNode(editor).performTextReplacement("GraphQL draft")
+        compose.runOnIdle { wide = false }
+        compose.onNode(editor).assertTextContains("GraphQL draft")
+        compose.runOnIdle { wide = true }
+        compose.onNode(editor).assertTextContains("GraphQL draft")
+        compose.onNodeWithText("Cancel").performClick()
+        compose.onNodeWithText("Choose a word").assertIsDisplayed()
     }
 
     @Test fun twoThousandWordsComposeOnlyTheVisibleRows() {

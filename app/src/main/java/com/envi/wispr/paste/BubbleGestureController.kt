@@ -152,7 +152,8 @@ internal class BubbleGestureController(
         }
         val size = geometry.bubblePx
         val left = (origin.left + gesture.dx.toInt()).coerceIn(bounds.usable.left, bounds.usable.right - size)
-        val top = (origin.top + gesture.dy.toInt()).coerceIn(bounds.usable.top, bounds.usable.bottom - size)
+        val floor = (if (bounds.windowed) bounds.keyboardTop else null) ?: bounds.usable.bottom
+        val top = (origin.top + gesture.dy.toInt()).coerceIn(bounds.usable.top, floor - size)
         dragBox = Box(left, top, left + size, top + size)
         commands += BubbleCommand.HideTargetEmphasis(left, top)
         commands += BubbleCommand.Render

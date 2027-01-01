@@ -1672,6 +1672,16 @@ def _run_all_tests():
     else:
         check("a take on the EMULATOR reaches the start intent", len(starts) == 1, starts)
     check("and the take debt is settled once the block ends", eyes._owed("emulator-5554") == [])
+    original_tap, taps = eyes.tap, []
+    try:
+        eyes.tap = lambda label: taps.append((label, bool(eyes._owed())))
+        eyes._STATE["restored_for"] = "emulator-5554"
+        with eyes.open_recorder(verify=False, bubble=True):
+            pass
+        check("the emulator taps the bubble under take ownership without Assist",
+              taps == [("EnviousWispr dictation", True)] and len(starts) == 1 and not eyes._owed(), taps)
+    finally:
+        eyes.tap = original_tap
     eyes.bound = original_bound
     eyes._run, eyes._grpc, eyes._adb, eyes._JOURNAL = original_run, original_grpc, original_adb, original_journal
     eyes.devices, eyes._screen_size = original_devices, original_screen

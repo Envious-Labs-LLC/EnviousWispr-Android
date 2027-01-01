@@ -115,7 +115,7 @@ class CloudReactivationDialogDeviceTest {
                 )
             }
             compose.waitForIdle()
-            compose.onNode(rung("This phone")).assertIsSelected()
+            compose.onNode(rung("This device")).assertIsSelected()
             compose.onNode(rung("Cloud")).assertIsNotSelected()
 
             // First tap opens disclosure dialog without activating cloud polish.
@@ -136,14 +136,14 @@ class CloudReactivationDialogDeviceTest {
                 compose.onNode(hasAnyAncestor(isDialog()) and hasText("Server:", substring = true)).assertDoesNotExist()
             }
             assertTrue("${provider.name}: tapping Cloud must not activate before confirmation", modeWrites.isEmpty())
-            compose.onNode(rung("This phone")).assertIsSelected()
+            compose.onNode(rung("This device")).assertIsSelected()
 
             // Tapping Cancel dismisses without activating.
             compose.onNodeWithText(PolishLadder.CLOUD_REACTIVATION_DISMISS).performClick()
             compose.waitForIdle()
             compose.onNodeWithText(PolishLadder.CLOUD_REACTIVATION_TITLE).assertDoesNotExist()
             assertTrue("${provider.name}: Cancel must not write mode", modeWrites.isEmpty())
-            compose.onNode(rung("This phone")).assertIsSelected()
+            compose.onNode(rung("This device")).assertIsSelected()
             compose.onNode(rung("Cloud")).assertIsNotSelected()
 
             // Reopen and tap Turn on: activates PolishMode.PROVIDER.

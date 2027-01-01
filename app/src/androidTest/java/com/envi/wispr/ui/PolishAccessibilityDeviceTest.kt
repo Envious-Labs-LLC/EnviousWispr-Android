@@ -170,7 +170,7 @@ class PolishAccessibilityDeviceTest {
         }
 
         // Standard 100% scale on 360 dp keeps both Rung 1 and provider tiles in equal-sized 3-across rows.
-        val rungOneNormal = listOf("Off", "This phone", "Cloud").map { label ->
+        val rungOneNormal = listOf("Off", "This device", "Cloud").map { label ->
             compose.onNode(hasText(label) and isRadio)
                 .performScrollTo()
                 .assertIsDisplayed()
@@ -212,7 +212,7 @@ class PolishAccessibilityDeviceTest {
             }
             compose.waitForIdle()
 
-            val rungOneLabels = listOf("Off", "This phone", "Cloud")
+            val rungOneLabels = listOf("Off", "This device", "Cloud")
             val rungOneStackedSpans = rungOneLabels.map { label ->
                 val node = compose.onNode(hasText(label) and isRadio).fetchSemanticsNode()
                 node.positionInRoot.y to (node.positionInRoot.y + node.size.height)

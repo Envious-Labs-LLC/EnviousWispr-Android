@@ -2582,7 +2582,7 @@ def _cancel_safely():
 
 
 @contextmanager
-def open_recorder(verify=True):
+def open_recorder(verify=True, *, bubble=False):
     """Start the floating recorder and OWN THE TAKE UNTIL THE BLOCK ENDS.
 
     ```python
@@ -2672,10 +2672,14 @@ def open_recorder(verify=True):
         # for: the take runs and the book forgets it. An uncertain start keeps its debt.
         if _recording_is_off():
             raise Blocked(RECORDING_IS_OFF)
-        remote, out = _adb(f"am start -a android.intent.action.ASSIST -n {shlex.quote(RECORDER_ACTIVITY)}", check=False)
-        if remote != 0 or "Error" in out:
-            detail = out.strip().splitlines()[-1] if out.strip() else "no message"
-            raise Blocked(f"the recorder would not start: {detail}")
+        if bubble:
+            _require_emulator("bubble recording")
+            tap("EnviousWispr dictation")
+        else:
+            remote, out = _adb(f"am start -a android.intent.action.ASSIST -n {shlex.quote(RECORDER_ACTIVITY)}", check=False)
+            if remote != 0 or "Error" in out:
+                detail = out.strip().splitlines()[-1] if out.strip() else "no message"
+                raise Blocked(f"the recorder would not start: {detail}")
         time.sleep(1.5)
         _STATE["tree"] = None
         try:

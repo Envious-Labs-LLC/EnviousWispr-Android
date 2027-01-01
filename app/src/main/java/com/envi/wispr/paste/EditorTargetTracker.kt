@@ -627,6 +627,15 @@ internal class EditorTargetTracker(
      * The remembered editor's key for the bubble's hide-until-the-next-field, or null when nothing is
      * remembered.
      */
+    val offeredWindowId: Int? get() = offeredTarget?.windowId
+
+    /** Copies the node's cached geometry only. Never refresh the editor on the UI thread. */
+    fun offeredBounds(): Box? = offeredTarget?.node?.let { node ->
+        val r = android.graphics.Rect()
+        node.getBoundsInScreen(r)
+        if (r.isEmpty) null else Box(r.left, r.top, r.right, r.bottom)
+    }
+
     fun rememberedFieldKey(): Any? = offeredTarget?.let(::fieldKey)
 
     /**

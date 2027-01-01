@@ -203,7 +203,11 @@ internal fun AppScaffold(
             DestinationRail(layout, railSelection, hasUnreadWhatsNew, onSelectDestination, onOpenDrawer)
         }
         if (inlineIndex != null) {
-            Box(Modifier.width(if (layout == WindowLayout.Expanded) 388.dp else 332.dp).safeDrawingPadding()) {
+            Box(
+                Modifier.width(if (layout == WindowLayout.Expanded) 388.dp else 332.dp)
+                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                    .safeDrawingPadding(),
+            ) {
                 inlineIndex()
             }
         }

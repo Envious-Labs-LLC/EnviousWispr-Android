@@ -1811,6 +1811,66 @@ class InsertionAttemptTest {
         assertEquals("Bring the charger ", lowerAttempt.verification?.insertedText)
     }
 
+    @Test fun verifiedFirstTakeInAnEmptyEditorKeepsItsPeriodWhenTheNodeLags() {
+        val base = FakeEditor(field = "", commitEligible = true, nodeAfterWrite = "").apply {
+            advanceSelectionOnMutate = true
+        }
+        val editor = object : EditorWrites by base {
+            override fun readSurrounding(beforeChars: Int, afterChars: Int) =
+                base.readSurrounding(beforeChars, afterChars)?.copy(offset = -1)
+        }
+        val first = InsertionAttempt(editor, "This is sentence one", smartInsertion = true, deadlineMs = 2_500L)
+        assertEquals(InsertionAttempt.Tick.Verified(InsertionRoute.COMMIT), first.tick())
+        assertEquals("This is sentence one ", base.field)
+        val stop = checkNotNull(PendingFullStop.after('.', first.landedWindow, "practice"))
+        base.nodeAfterWrite = null
+        val second = InsertionAttempt(editor, "This is sentence two", smartInsertion = true,
+            deadlineMs = 2_500L, pendingFullStop = stop, continuesSentences = true)
+        assertEquals(InsertionAttempt.Tick.Verified(InsertionRoute.COMMIT), second.tick())
+        assertEquals("This is sentence one. This is sentence two ", base.field)
+        assertEquals(2, base.commits)
+        assertNull(second.observation)
+    }
+
+    @Test fun staleNodeEndingWithTheSameWordsCannotSupplyTheOldCaret() {
+        val old = "Earlier. See you "
+        // Gmail can report a fixed 0/0 even when the input connection shows the entire draft to the caret.
+        val base = FakeEditor(field = old, selection = EditorSelection(0, 0),
+            commitEligible = true, nodeAfterWrite = old)
+        val editor = object : EditorWrites by base {
+            override fun readSurrounding(beforeChars: Int, afterChars: Int) =
+                base.readSurrounding(beforeChars, afterChars)?.copy(offset = -1)
+        }
+        val first = InsertionAttempt(editor, "See you", smartInsertion = true, deadlineMs = 2_500L)
+        assertEquals(InsertionAttempt.Tick.Verified(InsertionRoute.COMMIT), first.tick())
+        assertEquals("Earlier. See you See you ", first.landedWindow?.before)
+        assertEquals(1, base.commits)
+    }
+
+    @Test fun aVerifiedSuffixIsNotEnoughToRecoverAnUnknownLanding() {
+        fun verify(before: String?, caret: Int, trimPrefix: Int = 0, differentPrefix: Boolean = false) {
+            val base = FakeEditor(field = before, selection = EditorSelection(caret, caret),
+                commitEligible = true, readThrowsAfterWrite = true)
+            val editor = object : EditorWrites by base {
+                override fun readSurrounding(beforeChars: Int, afterChars: Int): AccessibilityInsertionRules.SurroundingWindow {
+                    val window = checkNotNull(base.readSurrounding(beforeChars, afterChars))
+                    if (!base.written) return window
+                    val read = if (differentPrefix) "Z" + window.before.drop(1) else window.before.drop(trimPrefix)
+                    return window.copy(before = read, offset = -1)
+                }
+            }
+            val first = InsertionAttempt(editor, "See you", smartInsertion = true, deadlineMs = 2_500L)
+            assertEquals(InsertionAttempt.Tick.Verified(InsertionRoute.COMMIT), first.tick())
+            assertNull(first.landedWindow)
+            assertEquals(1, base.commits)
+        }
+        val long = "a".repeat(80) + " "
+        verify(long, long.length, trimPrefix = 1)
+        verify(long, long.length, differentPrefix = true)
+        verify("Earlier ", 3)
+        verify(null, 0)
+    }
+
     @Test fun gmailUnknownOffsetWithReadableNodeAnchorsAndJoinsAcrossTakes() {
         val base = FakeEditor(field = "", selection = EditorSelection(0, 0), commitEligible = true)
         val gmail = object : EditorWrites by base {

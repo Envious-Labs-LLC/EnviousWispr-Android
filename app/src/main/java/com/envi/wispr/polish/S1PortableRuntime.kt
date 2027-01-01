@@ -29,7 +29,7 @@ internal class S1PortableRuntime(
 
     private var initialized = false
 
-    override fun load(modelPath: String, computeUnits: List<String>): String {
+    override fun load(selection: S1ModelSelection, computeUnits: List<String>): String {
         failedComputeUnits = ""; initializationFailed = false
         close()
         if (!initialized) {
@@ -46,7 +46,7 @@ internal class S1PortableRuntime(
         val loaded = try {
             loadFirstS1Backend(computeUnits) { unit ->
                 check(unit == CPU) { "The portable runtime runs on the processor only" }
-                val status = S1Native.loadModel(modelPath, S1Config.CONTEXT_SIZE, S1Config.THREAD_COUNT)
+                val status = S1Native.loadModel(selection.file.path, S1Config.CONTEXT_SIZE, S1Config.THREAD_COUNT)
                 check(!status.startsWith("ERROR:")) { status }
             }
         } catch (error: S1BackendLoadException) { failedComputeUnits = error.failedCodes; throw error }

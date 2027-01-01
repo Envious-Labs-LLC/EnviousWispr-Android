@@ -4,7 +4,9 @@ import android.content.Context
 import android.os.StatFs
 import com.envi.wispr.mnn.MnnNative
 import com.envi.wispr.models.EngineCache
+import com.envi.wispr.models.ModelDeliveryStore
 import com.envi.wispr.models.ModelManifest
+import com.envi.wispr.models.ModelStorage
 import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.ScheduledExecutorService
@@ -42,12 +44,12 @@ internal class EgOneMnnRuntime(
 
     private val unit: String = if (kind == S1RuntimeKind.MNN_OPENCL) GPU else CPU
 
-    override fun load(modelPath: String, computeUnits: List<String>): String {
+    override fun load(selection: S1ModelSelection, computeUnits: List<String>): String {
         failedComputeUnits = ""; initializationFailed = false
         close()
-        val model = File(modelPath)
-        val cache = EngineCache.folder(context, ModelManifest.eg1Micro, MNN_VERSION)
-        EngineCache.sweepExcept(context, ModelManifest.eg1Micro, keep = cache)
+        val model = selection.file
+        val cache = EngineCache.folder(context, selection.descriptor, MNN_VERSION)
+        EngineCache.sweepExcept(context, selection.descriptor, keep = cache)
         val prefix = File(cache, EngineCache.PREFIX_FOLDER)
         // KV scratch files a killed process left behind; MNN names new ones per run and never reuses these.
         EngineCache.sweepScratch(cache)
@@ -134,6 +136,12 @@ internal class EgOneMnnRuntime(
         const val GPU = "gpu"
         const val UNLOADED = "unloaded"
         const val CONFIG_FILE = "config.json"
+        /** For cold-load observation and Settings. The actual load uses the fully verified selection. */
+        fun installedCache(context: Context): File {
+            val installed = ModelDeliveryStore(ModelStorage.root(context)).cacheIdentity(ModelManifest.eg1Micro)?.model
+            return EngineCache.folder(context, installed ?: ModelManifest.eg1Micro, MNN_VERSION)
+        }
+
         /** MNN's OpenCL mode word passed as `thread_num` (buffer memory, tuned kernels), as the 2026-11-15 study ran it. */
         private const val OPENCL_MODE = 68
         private const val MARGIN_BYTES = 128L * 1024L * 1024L

@@ -547,7 +547,7 @@ internal fun PermissionsPage(
                         val polishModel = providerSettings.localPolishModel.descriptor()
                         val neededCache = if (providerSettings.localPolishModel == LocalPolishModel.EG1_MICRO) {
                             EgOneMnnRuntime.requiredEngineCacheBytes(
-                                EngineCache.folder(context, polishModel, MNN_VERSION),
+                                EgOneMnnRuntime.installedCache(context),
                             )
                         } else {
                             EngineCache.remainingBytes(context, polishModel, MNN_VERSION)

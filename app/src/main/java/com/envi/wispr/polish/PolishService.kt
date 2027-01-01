@@ -14,8 +14,6 @@ import android.content.ComponentCallbacks2
 import android.content.Intent
 import android.os.IBinder
 import android.os.SystemClock
-import com.envi.wispr.models.EngineCache
-import com.envi.wispr.models.ModelManifest
 import com.envi.wispr.cleanup.CleanupLanguage
 import com.envi.wispr.cleanup.CleanupLanguagePolicy
 import com.envi.wispr.cleanup.CleanupOptions
@@ -856,7 +854,7 @@ class PolishService : Service() {
     }
 
     private fun eg1CacheBuilt(): Boolean =
-        EgOneMnnRuntime.cacheBuilt(EngineCache.folder(this, ModelManifest.eg1Micro, MNN_VERSION))
+        EgOneMnnRuntime.cacheBuilt(EgOneMnnRuntime.installedCache(this))
 
     @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
@@ -930,7 +928,7 @@ class PolishService : Service() {
                 val resolved = S1ModelSelector.resolvedConfiguration(requested, selection, runtimeKind)
                 val loaded = resident.ensure(resolved, failures = { activeRuntime?.failedComputeUnits.orEmpty().split(',').filter(String::isNotEmpty).map(ProcessingBackend::fromWire).toSet() }, failureStamp = { lastLoadStamp }, release = { activeRuntime?.close() }, loadTiming = { loadTiming }) { candidates ->
                     val runtime = runtimeFor(runtimeKind, policy.model)
-                    try { runtime.load(selection.file.path, candidates.map { it.wire }) } finally { lastLoadStamp = ProcessingEvidenceStamp.now(this) }
+                    try { runtime.load(selection, candidates.map { it.wire }) } finally { lastLoadStamp = ProcessingEvidenceStamp.now(this) }
                     val remainingWarmMs = (MODEL_LOAD_DEADLINE_MS - (SystemClock.elapsedRealtime() - started)).coerceAtLeast(1L)
                     if (runtime.warmPrefix(warmSystemPrompt(policy.model), remainingWarmMs)) {
                         DebugLogger.log(TAG, "${modelDescriptor.displayName} prefix warm ready")
@@ -1002,7 +1000,7 @@ class PolishService : Service() {
                     val selection = S1ModelSelector.resolve(this, descriptor)
                     if (selection == null) ProcessingCheckStatus.MODEL_MISSING else {
                         contextId = S1ModelSelector.qualificationContextId(selection, descriptor, runtimeKind)
-                        runtimeFor(runtimeKind, model).load(selection.file.path, listOf(backend.wire))
+                        runtimeFor(runtimeKind, model).load(selection, listOf(backend.wire))
                         ProcessingCheckStatus.AVAILABLE
                     }
                 }

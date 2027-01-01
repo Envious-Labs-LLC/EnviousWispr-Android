@@ -85,7 +85,7 @@ class GenieXNonBmpSentinelTest {
             initializeSdkAction = {},
             createSession = { _, _ -> session },
         ).apply {
-            load("s1-test.gguf", listOf("gpu"))
+            load(S1ModelSelection(java.io.File("s1-test.gguf"), "test", com.envi.wispr.models.ModelManifest.s1), listOf("gpu"))
         }
 
     /** Case 1: Pure ASCII / BMP fast path has zero allocations and returns original string references. */

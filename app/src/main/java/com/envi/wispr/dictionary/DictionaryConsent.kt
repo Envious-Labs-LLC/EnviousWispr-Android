@@ -244,10 +244,14 @@ internal object DictionaryConsent {
                 savedRoute = route
                 val learning = withContext(Dispatchers.IO) { DictionaryFiles.learningReady(context) }
                 if (request != ownRequest) return
-                val useFiles = withContext(Dispatchers.IO) { DictionaryFiles.useFilesReady(context, route) }
-                val base = if (route == ROUTE_MICRO) ModelManifest.eg1Micro else ModelManifest.s1
-                missingBaseState.value = base.takeUnless { withContext(Dispatchers.IO) { ModelStorage.isReady(context, it) } }
+                val base = withContext(Dispatchers.IO) { DictionaryFiles.installedBase(context, route) }
+                val useFiles = withContext(Dispatchers.IO) { DictionaryFiles.useFilesReady(context, route, base) }
                 if (request != ownRequest) return
+                missingBaseState.value = when {
+                    base != null -> null
+                    route == ROUTE_MICRO -> ModelManifest.eg1Micro
+                    else -> ModelManifest.s1
+                }
                 // Queue whatever the switch owes and is missing, ordered against Off by [submissions] so no id escapes Off. A
                 // checker for a route the user has not confirmed is offered instead (saved model changed after the switch).
                 DictionaryFiles.downloadsFor(route).forEach { model ->
@@ -263,7 +267,8 @@ internal object DictionaryConsent {
                     }
                 }
                 // A committed EG-1 Micro cache is checked directly (it lives in this app's own storage).
-                val useReadyNow = useFiles && (route != ROUTE_MICRO || withContext(Dispatchers.IO) { DictionaryMicroJudge.cachePublished(context) })
+                val useReadyNow = base != null && useFiles && (route != ROUTE_MICRO ||
+                    withContext(Dispatchers.IO) { DictionaryMicroJudge.cachePublished(context, base) })
                 if (request != ownRequest) return
                 if (revision == sharedModelRevision.get()) {
                     // Edit learning turns on as soon as its own files verify, never waiting on Micro preparation (review r2 #7).

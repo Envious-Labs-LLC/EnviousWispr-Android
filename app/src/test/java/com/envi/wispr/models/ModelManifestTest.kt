@@ -1,11 +1,84 @@
 package com.envi.wispr.models
 
-import org.junit.Assert.assertFalse
+import com.envi.wispr.dictionary.DictionaryFiles
+import com.envi.wispr.polish.S1ModelSelector
+import java.io.File
+import java.io.ByteArrayInputStream
+import java.security.MessageDigest
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
+/** Drift guards for shipped downloads and product checks for the sources the app will accept. */
 class ModelManifestTest {
+    @get:Rule val temp = TemporaryFolder()
+
+    // Keep both actual pins, file order and paths, with tiny same-size substitutes for the five files.
+    private fun fixture(pin: ModelDescriptor, version: String): ModelDescriptor = pin.copy(
+        files = pin.files.map { entry ->
+            val bytes = (version + entry.name).toByteArray()
+            val digest = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+            entry.copy(expectedBytes = bytes.size.toLong(), sha256 = digest)
+        },
+        previous = emptyList(),
+    )
+
+    @Test fun freshStartDuringTransferUsesOldWeightsUntilVerifiedIdleSwap() {
+        val root = temp.newFolder("models")
+        val store = ModelDeliveryStore(root)
+        val old = fixture(ModelManifest.eg1Micro.previous.single(), "1.0")
+        val next = fixture(ModelManifest.eg1Micro, "1.1").copy(previous = listOf(old))
+        val legacy = temp.newFolder("legacy")
+        old.files.forEach { File(legacy, it.name).writeText("1.0" + it.name) }
+        // Adoption verifies the source but leaves the new copy cold, as after process restart.
+        assertEquals(DownloadState.READY, store.adoptExisting(old, legacy).state)
+        assertTrue(ModelUpdates.owed(root, next))
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val workers = Executors.newFixedThreadPool(2)
+        try {
+            val transfer = workers.submit<DownloadStatus> {
+                store.download(next, ModelTransport { url, _ ->
+                    entered.countDown()
+                    check(release.await(30, TimeUnit.SECONDS)) { "test transfer was not released" }
+                    TransportResponse(ByteArrayInputStream(("1.1" + url.substringAfterLast('/')).toByteArray()), false)
+                }, admission = { null })
+            }
+            assertTrue("download never opened", entered.await(10, TimeUnit.SECONDS))
+            val installed = workers.submit<ModelDescriptor?> { store.installedDescriptor(next) }.get(10, TimeUnit.SECONDS)
+            assertEquals(old, installed)
+            assertEquals(0.884, DictionaryFiles.microCutoff(checkNotNull(installed)))
+            assertEquals(old, store.cacheIdentity(next)?.model)
+            release.countDown()
+            assertEquals(DownloadState.STAGED, transfer.get(10, TimeUnit.SECONDS).state)
+            val selected = checkNotNull(S1ModelSelector.resolve(root, next))
+            assertEquals("1.0config.json", selected.file.readText())
+            val cache = temp.newFolder("cache")
+            val oldCache = EngineCache.folder(cache, selected.descriptor, "engine")
+            assertTrue(oldCache.mkdirs())
+            File(oldCache, "weights.static").writeText("old")
+            assertEquals(next.engineCacheBytes, EngineCache.remainingBytes(cache, next, "engine"))
+            assertEquals(DownloadState.READY, store.admitVerifiedStaging(next).state)
+            val replacement = checkNotNull(S1ModelSelector.resolve(root, next))
+            assertEquals("1.1config.json", replacement.file.readText())
+            assertEquals(next, replacement.descriptor)
+            assertEquals(next, store.cacheIdentity(next)?.model)
+            assertFalse(EngineCache.folder(cache, replacement.descriptor, "engine").exists())
+            assertNull(S1ModelSelector.resolve(root, old))
+            assertFalse(ModelUpdates.owed(root, next))
+        } finally {
+            release.countDown()
+            workers.shutdownNow()
+        }
+    }
+
     /**
      * Drift guard (#108): every previous revision a model keeps loadable is the same model at a different pin, with
      * the same file names the engine opens, itself pinned and verifiable, and no deeper chain.
@@ -30,11 +103,23 @@ class ModelManifestTest {
         assertTrue(ModelManifest.eg1Micro.isAvailable)
         assertEquals("3b80a92332b5d34c364a35a880ef049c7fede9f2", ModelManifest.parakeet.pinnedRevision)
         assertEquals("34add00a48a2e5d24e5a4ee5405a99620a3a240c", ModelManifest.s1.pinnedRevision)
-        assertEquals("eg1-micro-1.0-g3d-mnn-b32", ModelManifest.eg1Micro.pinnedRevision)
+        assertEquals("eg1-micro-1.1-j3q-mnn-b32", ModelManifest.eg1Micro.pinnedRevision)
         assertEquals("mnn", ModelManifest.eg1Micro.engineId)
         assertEquals(listOf("config.json", "llm_config.json", "llm.mnn", "llm.mnn.weight", "tokenizer.mtok"), ModelManifest.eg1Micro.files.map { it.name })
         assertEquals(254L + 4_138L + 2_603_920L + 597_498_250L + 7_337_120L, ModelManifest.eg1Micro.files.sumOf { it.expectedBytes })
-        assertTrue(ModelManifest.eg1Micro.previous.isEmpty())
+        val old = ModelManifest.eg1Micro.previous.single()
+        assertEquals("eg1-micro-1.0-g3d-mnn-b32", old.pinnedRevision)
+        // Fingerprints of the ordered receipts generated from the two real downloads.
+        fun receiptHash(model: ModelDescriptor): String {
+            val lines = listOf(model.pinnedRevision) + model.files.map { "${it.name}=${it.expectedBytes}:${it.sha256}" }
+            return java.security.MessageDigest.getInstance("SHA-256").digest(lines.joinToString("\n").toByteArray())
+                .joinToString("") { "%02x".format(it) }
+        }
+        assertEquals("e12ea468c57aa0d68566efd447851e0611c4a6949c6d65e355875cab01ebe2fa", receiptHash(old))
+        assertEquals("cd1697eb43604c71a78cd7224a0c43194bb9736313cc2e8f0bfb962ec1ce5200", receiptHash(ModelManifest.eg1Micro))
+        for (pin in listOf(old, ModelManifest.eg1Micro)) {
+            assertTrue(pin.files.all { it.sources == listOf("https://models.enviouslabs.co/eg1/${pin.pinnedRevision}/${it.name}") })
+        }
         assertEquals(listOf(ModelManifest.parakeet, ModelManifest.s1), ModelManifest.ONBOARDING)
         assertEquals(listOf(ModelManifest.s1, ModelManifest.eg1Micro), ModelManifest.LOCAL_POLISH)
         assertEquals(ModelManifest.s1, ModelManifest.localPolish(null))

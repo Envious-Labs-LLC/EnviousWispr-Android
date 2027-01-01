@@ -50,7 +50,6 @@ internal object ModelManifest {
     private const val parakeetRevision = "3b80a92332b5d34c364a35a880ef049c7fede9f2"
     private const val s1Repo = "superwhisper/s1-mini-GGUF"
     private const val s1Revision = "34add00a48a2e5d24e5a4ee5405a99620a3a240c"
-    private const val eg1Revision = "eg1-micro-1.0-g3d-mnn-b32"
     private const val COHERE_SMALL_REVISION = "518f586046076b8a28a246325b7f27f8c1add377"
     private const val DICTIONARY_LEARNING_REVISION = "fe87cdf8defeb5d242d7318ab5a6f4088dfd0ef5"
     private const val DICTIONARY_CHECK_S1_REVISION = "0bb4dd4aa43c7ca37c8dd4e48be97842b143bcf6"
@@ -105,16 +104,27 @@ internal object ModelManifest {
     val s1 = ModelDescriptor("s1-mini", "llama.cpp", "S1-mini", "Superwhisper", "Apache License 2.0", "THIRD_PARTY_NOTICES.txt", s1Revision, listOf(
         ModelFile("s1-mini-q4_k_m.gguf", 484219808, "3b41ebe2502cbd03e811d5d16b022f5ab551eda58d62597d152f89535003c634", hosted("s1", s1Revision, "s1-mini-q4_k_m.gguf"), resolve(s1Repo, s1Revision, "s1-mini-q4_k_m.gguf")),
     ))
-    /**
-     * EG-1 Micro (#528), Envious Labs' Qwen 3.5 0.8B polish fine-tune, run by MNN (#531): 4-bit in blocks of 32 with an
-     * 8-bit output layer (`llmexport.py --quant_bit 4 --quant_block 32 --lm_quant_bit 8`), `llm_config.json` with
-     * `is_visual` false. On the full 4,352-case exam (2026-11-15) it passed 76.3% against the Q4_K_M file's 75.5% with no
-     * language significantly worse; the HQQ block-64 export (74.0%) failed that bar. `config.json` comes first because
-     * the runtime loads the folder through it. No `previous`: the GGUF revision ran on another engine (`previous` means
-     * "this engine still loads it", #108), and neither retired revision reached production; `Eg1ModelUpgrade` moves a
-     * phone holding either one to this revision.
-     */
-    val eg1Micro = ModelDescriptor(
+    // Both MNN exports share the tokenizer, configuration and file sizes. The order is part of the receipt.
+    // A verified 1.0 remains loadable while ModelUpdates fetches 1.1. Eg1ModelUpgrade handles incompatible exports.
+    val eg1Micro = micro(
+        eg1Revision = "eg1-micro-1.1-j3q-mnn-b32",
+        graph = "69ee0af7f37543358a366e024ff1c15107c3792719c802cc384f93abec390873",
+        weights = "491bde3a77f933e0f4d2cbf9e8861bda12775b11b6658ea99c5d3c2e86f3f4ad",
+        previous = listOf(
+            micro(
+                eg1Revision = "eg1-micro-1.0-g3d-mnn-b32",
+                graph = "1f11f3f9e8ff0cfd6f70b01a4eaa26cff3d243a24937a26652834a8fa5e588ab",
+                weights = "ac5614feae191a289706930c62775087954dff30f91b0e87b6f812b74251e6af",
+            ),
+        ),
+    )
+
+    private fun micro(
+        eg1Revision: String,
+        graph: String,
+        weights: String,
+        previous: List<ModelDescriptor> = emptyList(),
+    ) = ModelDescriptor(
         id = "eg1-micro",
         engineId = "mnn",
         displayName = "EG-1 Micro",
@@ -125,11 +135,11 @@ internal object ModelManifest {
         files = listOf(
             ModelFile("config.json", 254L, "062163f9685988f05c5c56c7a5e5883b15027fff74cd3020614d06addca54e74", hosted("eg1", eg1Revision, "config.json")),
             ModelFile("llm_config.json", 4_138L, "849428542b980b4b031fd8861ecdb1c5af749e6fc74173a3bdc19f584a700340", hosted("eg1", eg1Revision, "llm_config.json")),
-            ModelFile("llm.mnn", 2_603_920L, "1f11f3f9e8ff0cfd6f70b01a4eaa26cff3d243a24937a26652834a8fa5e588ab", hosted("eg1", eg1Revision, "llm.mnn")),
-            ModelFile("llm.mnn.weight", 597_498_250L, "ac5614feae191a289706930c62775087954dff30f91b0e87b6f812b74251e6af", hosted("eg1", eg1Revision, "llm.mnn.weight")),
+            ModelFile("llm.mnn", 2_603_920L, graph, hosted("eg1", eg1Revision, "llm.mnn")),
+            ModelFile("llm.mnn.weight", 597_498_250L, weights, hosted("eg1", eg1Revision, "llm.mnn.weight")),
             ModelFile("tokenizer.mtok", 7_337_120L, "bdf181ec543983404765394d682a25ecb95360172fa7e91b1a2573e0b632c34b", hosted("eg1", eg1Revision, "tokenizer.mtok")),
         ),
-        previous = emptyList(),
+        previous = previous,
         // Measured on the S26 with one engine thread, 2026-11-15 (#531): the built weight cache allocates 699,969,536 bytes;
         // each saved system-prompt entry takes 24,750,854 (files plus sidecar); at most four are kept, plus one being
         // rebuilt and 16 MiB of KV scratch (peak seen 15,138,816).

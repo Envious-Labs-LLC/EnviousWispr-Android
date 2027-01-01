@@ -152,7 +152,18 @@ internal class ModelDeliveryStore(
     fun installedDescriptor(model: ModelDescriptor): ModelDescriptor? {
         val final = finalDirectory(model)
         if (!Files.exists(final.toPath(), LinkOption.NOFOLLOW_LINKS)) return null
-        return remembered(model) ?: synchronized(lock(model)) {
+        remembered(model)?.let { return it }
+        // On a cold start a transfer may already own the monitor. Verify the previous installation
+        // independently of staging. If a rename intervenes, take the normal locked path below.
+        for (previous in model.previous) {
+            val before = stampOf(previous) ?: continue
+            val valid = runCatching { verifies(final, previous) }.getOrDefault(false)
+            if (stampOf(previous) == before) {
+                if (valid) remember(previous, before)
+                return previous.takeIf { valid }
+            }
+        }
+        return synchronized(lock(model)) {
             // Asked again: another screen's check may have finished while this one waited.
             remembered(model) ?: (listOf(model) + model.previous).firstOrNull { candidate ->
                 val before = stampOf(candidate)
@@ -164,7 +175,7 @@ internal class ModelDeliveryStore(
     private fun remembered(model: ModelDescriptor): ModelDescriptor? = FULLY_CHECKED[finalDirectory(model).canonicalPath]
         ?.takeIf { (it.model == model || it.model in model.previous) && stampOf(it.model) == it.stamp }?.model
 
-    /** Keeps a full check only when the files did not change under it. Call holding the model's lock. */
+    /** Keeps a full check only when the files did not change under it. Readers recheck the stamp on every hit. */
     private fun remember(model: ModelDescriptor, before: String?) {
         if (before != null && stampOf(model) == before) FULLY_CHECKED[finalDirectory(model).canonicalPath] = Checked(model, before)
     }
@@ -276,6 +287,14 @@ internal class ModelDeliveryStore(
 
     /** Cheap installation identity for reusing an already verified native instance. Not first-load verification. */
     fun installationStamp(model: ModelDescriptor): String? = synchronized(lock(model)) { stampOf(model) }
+
+    /** Identify derived files without waiting behind a transfer. Never authorizes a native load. */
+    fun cacheIdentity(model: ModelDescriptor): CacheIdentity? =
+        (listOf(model) + model.previous).firstNotNullOfOrNull { pin ->
+            stampOf(pin)?.let { CacheIdentity(pin, it) }
+        }
+
+    data class CacheIdentity(val model: ModelDescriptor, val stamp: String)
 
     private fun stampOf(model: ModelDescriptor): String? = directoryStamp(finalDirectory(model), model)
 

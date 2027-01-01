@@ -19,7 +19,7 @@ internal interface S1Runtime {
     val lastGeneration: GenerationEnd?
 
     /** Loads the model on the first unit in [computeUnits] that constructs; returns a content-free description. */
-    fun load(modelPath: String, computeUnits: List<String>): String
+    fun load(selection: S1ModelSelection, computeUnits: List<String>): String
 
     /** Optionally pre-computes and snapshots the static system-prompt KV/recurrent state before the first request. */
     fun warmPrefix(systemPrompt: String, timeoutMs: Long): Boolean = false

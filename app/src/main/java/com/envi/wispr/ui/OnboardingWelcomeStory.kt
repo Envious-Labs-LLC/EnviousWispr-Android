@@ -155,8 +155,9 @@ internal fun OnboardingWelcomeStoryContent(
     overrideTouchExplorationRef.set(overrideTouchExploration)
     val touchExploration = onboardingTouchExplorationEnabled()
     var index by rememberSaveable { mutableIntStateOf(0) }
-    var manualPause by remember { mutableStateOf<Boolean?>(null) }
-    val manualPauseRef = remember { AtomicReference<Boolean?>(null) }
+    // A pause survives rotation. Re-evaluate an explicit Play if accessibility changed meanwhile.
+    var manualPause by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    val manualPauseRef = remember { AtomicReference(manualPause?.takeIf { it || !(reduced || touchExploration) }) }
     val lastReducedRef = remember { AtomicBoolean(reduced) }
     val lastTouchExplorationRef = remember { AtomicBoolean(touchExploration) }
     val pendingManualClearRef = remember { AtomicBoolean(false) }
@@ -185,7 +186,7 @@ internal fun OnboardingWelcomeStoryContent(
         }
         return liveReduced to (manualPauseRef.get() ?: (liveReduced || liveTouchExploration))
     }
-    val paused = manualPause ?: (reduced || touchExploration)
+    val paused = manualPause?.let { manualPauseRef.get() } ?: (reduced || touchExploration)
     var foregrounded by remember { mutableStateOf(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
     val foregroundedRef = remember { AtomicBoolean(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
     var foregroundGeneration by remember { mutableIntStateOf(0) }

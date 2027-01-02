@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import kotlin.math.hypot
 
 /**
  * Product Outcome for the elapsed labels, Drift Guard for the rest, and the sections say which.
@@ -194,6 +195,21 @@ class RecorderBrandTest {
             assertEquals("bar $i width", 18f, right - left, 0.01f)
             assertEquals("bar $i top", tops[i], top, 0.01f)
             assertEquals("bar $i height", heights[i], bottom - top, 0.01f)
+        }
+        // A round launcher shape keeps only the middle circle, 66 of the 108 dp. Every bar, with its rounded
+        // corners and after the group's scale and move, has to sit inside that circle.
+        fun group(name: String) = Regex("android:$name=\"([-\\d.]+)\"").find(icon)!!.groupValues[1].toFloat()
+        val scale = group("scaleX")
+        assertEquals(scale, group("scaleY"))
+        fun placed(value: Float, pivot: Float, move: Float) = pivot + (value - pivot) * scale + move - 128f
+        bars.forEachIndexed { i, (left, top, right, bottom) ->
+            for (x in listOf(left + 6f, right - 6f)) for (y in listOf(top + 6f, bottom - 6f)) {
+                val reach = hypot(
+                    placed(x, group("pivotX"), group("translateX")),
+                    placed(y, group("pivotY"), group("translateY")),
+                ) + 6f * scale
+                assertTrue("bar $i reaches ${reach * 108f / 256f} dp from the middle", reach * 108f / 256f <= 33f)
+            }
         }
     }
 

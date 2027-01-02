@@ -24,17 +24,16 @@ export SENTRY_PROGUARD_UUID
   -PsentryProguardUuid="$SENTRY_PROGUARD_UUID"
 python3 scripts/release/test_receipt.py
 python3 -m unittest scripts/release/test_receipt.py
+python3 scripts/release/test_publish_retry.py
+python3 scripts/release/test_publish_review.py
 mkdir -p dist
 cp app/build/outputs/bundle/release/app-release.aab dist/unsigned.aab
 cp app/build/release-notes/release-notes.json dist/release-notes.json
 test -f app/build/outputs/mapping/release/mapping.txt || { echo 'Missing R8 mapping.txt'; exit 1; }
 cp app/build/outputs/mapping/release/mapping.txt dist/proguard-mapping.txt
 python3 - <<'PY'
-import hashlib, json, os, sys, types
+import hashlib, json, os, sys
 from pathlib import Path
-for name in ('google', 'google.auth', 'google.auth.transport', 'google.auth.transport.requests'):
-    sys.modules.setdefault(name, types.ModuleType(name))
-sys.modules['google.auth.transport.requests'].AuthorizedSession = object
 sys.path.insert(0, 'scripts/release')
 import publish
 import retry_sentry
@@ -62,7 +61,7 @@ receipt = {
 }
 publish.require_dictionary_library(p)
 # The same manifest and library checks the publishing job runs, before the artifact is uploaded (Play route E6).
-import struct, xml.etree.ElementTree as ET
+import xml.etree.ElementTree as ET
 tool = os.path.join(os.environ['RUNNER_TEMP'], 'bundletool.jar')
 root = ET.fromstring(publish.command(['java', '-jar', tool, 'dump', 'manifest', '--bundle=' + str(p), '--module=base']))
 publish.require_dictionary_service(root, receipt['dictionary_learning'])

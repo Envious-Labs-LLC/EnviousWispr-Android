@@ -14,13 +14,17 @@ set -euo pipefail
 : "${ANDROID_HOME:?Android SDK required}"
 
 # Fresh results, so a cached green from a previous task run cannot pass a broken
-# change; --rerun-tasks forces the test and assemble tasks to execute.
+# change; task-scoped --rerun forces :app:testDebugUnitTest to execute fresh
+# without invalidating upstream CMake/KSP/Kotlin build outputs or running
+# :app:buildDictionaryTokenizer twice across separate Gradle invocations.
 rm -rf app/build/test-results/testDebugUnitTest
-./gradlew :app:testDebugUnitTest :app:assembleDebug --rerun-tasks --console=plain --max-workers=2
-./gradlew :app:lintDebug -PlintNewApiOnly=true --console=plain --max-workers=2
+./gradlew :app:testDebugUnitTest --rerun :app:assembleDebug :app:lintDebug -PlintNewApiOnly=true --console=plain --max-workers=3
 python3 scripts/uat/test_wispr_eyes.py
 python3 scripts/uat/silent-audio/test_run.py
 python3 -m unittest scripts/release/test_receipt.py
+python3 scripts/release/test_publish_retry.py
+python3 scripts/release/test_publish_review.py
+python3 -I scripts/test_testlab_run.py
 
 python3 - <<'PY'
 import glob, sys, xml.etree.ElementTree as ET

@@ -13,14 +13,18 @@ set -euo pipefail
 
 : "${ANDROID_HOME:?Android SDK required}"
 
-# Accept the SDK licences only for the explicitly requested toolchain packages.
-"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
-  'platforms;android-36' 'build-tools;36.0.0' 'ndk;29.0.13113456' 'cmake;3.31.6' <<'SDK_LICENSES'
-y
-y
-y
-y
-SDK_LICENSES
+# Install only missing pinned toolchain packages so pre-populated SDKs skip redundant downloads.
+missing_pkgs=()
+[ -f "$ANDROID_HOME/platforms/android-36/android.jar" ] || missing_pkgs+=('platforms;android-36')
+[ -x "$ANDROID_HOME/build-tools/36.0.0/aapt2" ] || missing_pkgs+=('build-tools;36.0.0')
+[ -f "$ANDROID_HOME/ndk/29.0.13113456/source.properties" ] || missing_pkgs+=('ndk;29.0.13113456')
+[ -x "$ANDROID_HOME/cmake/3.31.6/bin/cmake" ] || missing_pkgs+=('cmake;3.31.6')
+
+if (( ${#missing_pkgs[@]} > 0 )); then
+  # Accept SDK licences for the explicitly requested packages without a fixed-length 'y' count;
+  # disable pipefail only in the subshell so SIGPIPE on `yes` does not mask sdkmanager's exit code.
+  (set +o pipefail; yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "${missing_pkgs[@]}")
+fi
 
 printf 'sdk.dir=%s\ncmake.dir=%s/cmake/3.31.6\n' "$ANDROID_HOME" "$ANDROID_HOME" > local.properties
 

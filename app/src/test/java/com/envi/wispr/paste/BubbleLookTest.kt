@@ -39,6 +39,6 @@ class BubbleLookTest {
     fun bareHasNoGroundAndNoShadowSoTheLipsFloat() {
         assertEquals(0, BubbleLook.BARE.surfaceFill ushr 24)
         assertEquals(0, BubbleLook.BARE.surfaceElevationDp)
-        assertTrue("the lips need their ink edge with nothing under them", BubbleLook.BARE.inkEdgeDp > 0f)
+        assertTrue("the lips need their ink edge with nothing under them", BubbleLook.BARE.lipsEdgeDp > 0f)
     }
 }

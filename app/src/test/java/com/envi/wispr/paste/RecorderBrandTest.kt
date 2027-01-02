@@ -87,7 +87,7 @@ class RecorderBrandTest {
     fun theEarbudRainbowIsNineStopsEndingInTheBrandViolet() {
         // Product outcome: one bar short and the ninth bar throws; a different last stop and the lips
         // stop reading as the mark. Real values, not source text.
-        assertEquals(BrandMarkView.BAR_COUNT, BrandPalette.RAINBOW_EARBUDS.size)
+        assertEquals(BrandLips.BAR_COUNT, BrandPalette.RAINBOW_EARBUDS.size)
         assertEquals(BrandPalette.VIOLET, BrandPalette.RAINBOW_EARBUDS.last())
         assertEquals("every stop distinct", 9, BrandPalette.RAINBOW_EARBUDS.toSet().size)
         assertFalse("a different array from the brand one", BrandPalette.RAINBOW.contentEquals(BrandPalette.RAINBOW_EARBUDS))
@@ -147,30 +147,54 @@ class RecorderBrandTest {
 
     @Test
     fun theMarkIsTheBrandLipsOnTheSharedGeometry() {
-        // The launcher icon, the onboarding lips, the approved bubble mock and the macOS icon all draw
-        // the same 256-unit lips: nine bars per lip, 14 wide on a 24 step from 24, radius 5. The
-        // founder's first look at the Play build caught a different mark here (2026-09-12).
-        assertEquals(9, BrandMarkView.BAR_COUNT)
-        assertEquals(14f, BrandMarkView.BAR_WIDTH)
-        assertEquals(24f, BrandMarkView.BAR_LEFT)
-        assertEquals(24f, BrandMarkView.BAR_STEP)
-        assertEquals(5f, BrandMarkView.BAR_RADIUS)
-        // The same numbers as res/drawable/ic_launcher_monochrome.xml, whose path is stroked 14 wide
-        // with round caps, so each bar there runs from (y - 7) to (y + 7) around its segment.
-        val icon = File("src/main/res/drawable/ic_launcher_monochrome.xml").readText()
-        val segments = Regex("M(\\d+),([\\d.]+)V([\\d.]+)").findAll(icon).map { m ->
-            Triple(m.groupValues[1].toFloat(), m.groupValues[2].toFloat(), m.groupValues[3].toFloat())
-        }.toList()
-        assertEquals(18, segments.size)
-        segments.forEachIndexed { i, (x, y0, y1) ->
-            val row = if (i < 9) BrandMarkView.UPPER_TOP to BrandMarkView.UPPER_HEIGHT else BrandMarkView.LOWER_TOP to BrandMarkView.LOWER_HEIGHT
-            val index = i % 9
-            assertEquals("bar $i left", BrandMarkView.BAR_LEFT + index * BrandMarkView.BAR_STEP, x - 7f, 0.01f)
-            assertEquals("bar $i top", row.first[index], y0 - 7f, 0.01f)
-            assertEquals("bar $i height", row.second[index], (y1 + 7f) - (y0 - 7f), 0.01f)
-        }
+        // The thick lips: assets/brand/lips/lips.json in the macOS repository times four, moved by
+        // (6, 13). Typed out here, not read from the code under test. The founder's first look at the
+        // Play build caught a different mark here (2026-09-12).
+        assertEquals(9, BrandLips.BAR_COUNT)
+        assertEquals(18f, BrandLips.BAR_WIDTH)
+        assertEquals(22f, BrandLips.BAR_LEFT)
+        assertEquals(24f, BrandLips.BAR_STEP)
+        assertEquals(6f, BrandLips.BAR_RADIUS)
+        val upperTop = listOf(102f, 83.55f, 61.16f, 80.84f, 99.23f, 80.84f, 61.16f, 83.55f, 102f)
+        val upperHeight = listOf(20f, 32f, 48f, 36f, 24f, 36f, 48f, 32f, 20f)
+        val lowerTop = listOf(134f, 127.55f, 121.16f, 128.84f, 135.23f, 128.84f, 121.16f, 127.55f, 134f)
+        val lowerHeight = listOf(20f, 36f, 48f, 60f, 68f, 60f, 48f, 36f, 20f)
+        assertEquals(upperTop, BrandLips.UPPER_TOP.toList())
+        assertEquals(upperHeight, BrandLips.UPPER_HEIGHT.toList())
+        assertEquals(lowerTop, BrandLips.LOWER_TOP.toList())
+        assertEquals(lowerHeight, BrandLips.LOWER_HEIGHT.toList())
         // The lower lip runs the rainbow backwards and both lips end in violet.
-        assertEquals(listOf(7, 6, 5, 4, 3, 2, 1, 0, 8), BrandMarkView.LOWER_COLOUR.toList())
+        assertEquals(listOf(7, 6, 5, 4, 3, 2, 1, 0, 8), BrandLips.LOWER_COLOUR.toList())
+    }
+
+    @Test
+    fun theOneColourIconIsTheSameEighteenFilledBars() {
+        // res/drawable/ic_launcher_monochrome.xml: each bar is a filled rounded rectangle written as
+        // M left+6,top H right-6 A 6,6 ... V bottom-6 ... H left+6 ... V top+6 ... Z.
+        val icon = File("src/main/res/drawable/ic_launcher_monochrome.xml").readText()
+        assertFalse("the bars are filled, not stroked", icon.contains("android:stroke"))
+        val number = "([\\d.]+)"
+        val shape = Regex(
+            "M$number,${number}H${number}A6,6 0 0 1 $number,${number}V${number}A6,6 0 0 1 $number,$number" +
+                "H${number}A6,6 0 0 1 $number,${number}V${number}A6,6 0 0 1 $number,${number}Z",
+        )
+        val bars = shape.findAll(icon).map { m ->
+            val v = m.groupValues.drop(1).map { it.toFloat() }
+            // left, top, right, bottom
+            listOf(v[9], v[1], v[3], v[7])
+        }.toList()
+        assertEquals(18, bars.size)
+        assertEquals("nothing else is drawn", 18, Regex("M\\d").findAll(icon).count())
+        val tops = listOf(102f, 83.55f, 61.16f, 80.84f, 99.23f, 80.84f, 61.16f, 83.55f, 102f) +
+            listOf(134f, 127.55f, 121.16f, 128.84f, 135.23f, 128.84f, 121.16f, 127.55f, 134f)
+        val heights = listOf(20f, 32f, 48f, 36f, 24f, 36f, 48f, 32f, 20f) +
+            listOf(20f, 36f, 48f, 60f, 68f, 60f, 48f, 36f, 20f)
+        bars.forEachIndexed { i, (left, top, right, bottom) ->
+            assertEquals("bar $i left", 22f + (i % 9) * 24f, left, 0.01f)
+            assertEquals("bar $i width", 18f, right - left, 0.01f)
+            assertEquals("bar $i top", tops[i], top, 0.01f)
+            assertEquals("bar $i height", heights[i], bottom - top, 0.01f)
+        }
     }
 
     @Test

@@ -22,8 +22,14 @@ internal enum class BubbleLook(
     val surfaceElevationDp: Int,
     /** The lips' side inside the 56 dp bubble, in dp. */
     val lipsDp: Int,
-    /** A dark edge around each lip bar and each rail bar, in dp; 0 draws none. */
+    /** A dark edge around each rail bar, in dp; 0 draws none, on the clock too. */
     val inkEdgeDp: Float,
+    /**
+     * The same dark edge around each lip bar, in dp. Thinner than the rail's: neighbouring lip bars are
+     * 6 of 256 units apart (0.89 to 0.98 dp on the bubble, 0.70 to 0.77 dp in the Settings preview) and
+     * both their edges grow into that space, so a wider edge joins the bars into one dark block.
+     */
+    val lipsEdgeDp: Float,
     /** The cancel control's ground, ARGB. See-through in every look (founder 2026-09-14). */
     val cancelFill: Int = 0x992A2733.toInt(),
     /** The accept control's ground, ARGB: the accent, see-through, the one coloured control. */
@@ -37,6 +43,7 @@ internal enum class BubbleLook(
         surfaceElevationDp = 0,
         lipsDp = 42,
         inkEdgeDp = 0.65f,
+        lipsEdgeDp = 0.25f,
     ),
     CLEAR(
         storageKey = "clear",
@@ -46,6 +53,7 @@ internal enum class BubbleLook(
         surfaceElevationDp = 3,
         lipsDp = 38,
         inkEdgeDp = 0.65f,
+        lipsEdgeDp = 0.25f,
     ),
     SMOKE(
         storageKey = "smoke",
@@ -55,6 +63,7 @@ internal enum class BubbleLook(
         surfaceElevationDp = 3,
         lipsDp = 38,
         inkEdgeDp = 0.65f,
+        lipsEdgeDp = 0.25f,
     );
 
     companion object {

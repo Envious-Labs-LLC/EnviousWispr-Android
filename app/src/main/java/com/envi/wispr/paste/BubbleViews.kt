@@ -90,7 +90,7 @@ internal class BubbleViews(
     /**
      * Paint the three surfaces for [look]. One ground colour and one shadow depth shared by the bubble
      * and both pills, no outline on any of them; the lips, the rail and the clock carry the look's ink
-     * edge, so all three read on a white page and a dark one alike. The values are
+     * edge (the lips a thinner one), so all three read on a white page and a dark one alike. The values are
      * Codex's from `docs/mockups/android-bubble-v2/README.md`, ported one to one.
      */
     private fun applyLook() {
@@ -107,7 +107,7 @@ internal class BubbleViews(
         bubble.outlineAmbientShadowColor = BrandPalette.PILL_BACKGROUND
         val lipsInset = dp((RecordingAccessibilityOverlay.BUBBLE_DP - look.lipsDp) / 2)
         bubbleMark.setPadding(lipsInset, lipsInset, lipsInset, lipsInset)
-        bubbleMark.inkEdgePx = look.inkEdgeDp * density
+        bubbleMark.inkEdgePx = look.lipsEdgeDp * density
         pill.background = if (ground ushr 24 == 0) null else roundedBackground(ground, dp(RecordingAccessibilityOverlay.PILL_RADIUS_DP).toFloat())
         pill.elevation = shadow
         pill.outlineSpotShadowColor = BrandPalette.PILL_BACKGROUND

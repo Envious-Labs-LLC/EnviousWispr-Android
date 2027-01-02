@@ -32,6 +32,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import com.envi.wispr.paste.BrandLips
+import com.envi.wispr.paste.BrandPalette
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.sin
@@ -85,23 +87,20 @@ internal fun OnboardingLips(modifier: Modifier = Modifier, energetic: Boolean = 
             }
         }
     }
-    val upperY = floatArrayOf(84.2f,65.75f,43.36f,63.04f,81.43f,63.04f,43.36f,65.75f,84.2f)
-    val upperH = floatArrayOf(20f,32f,48f,36f,24f,36f,48f,32f,20f)
-    val lowerY = floatArrayOf(125.8f,119.35f,112.96f,120.64f,127.03f,120.64f,112.96f,119.35f,125.8f)
-    val lowerH = floatArrayOf(20f,36f,48f,60f,68f,60f,48f,36f,20f)
-    val colors = listOf(0xFFFF2A40,0xFFFF8C00,0xFFFFD700,0xFFADFF2F,0xFF00FA9A,0xFF00FFFF,0xFF1E90FF,0xFF4169E1,0xFF8A2BE2).map { Color(it) }
-    val lowerColors = listOf(7,6,5,4,3,2,1,0,8)
+    val colors = BrandPalette.RAINBOW.map { Color(it) }
     Canvas(modifier.semantics { contentDescription = "EnviousWispr lips" }.clickable {
         if (!reduced) scope.launch { bounce.animateTo(1.15f, tween(140)); bounce.animateTo(1f, tween(240)) }
     }) {
-        val unit = minOf(size.width, size.height) / 256f
-        for (row in 0..1) for (i in 0..8) {
-            val y = if (row == 0) upperY[i] else lowerY[i]
-            val height = if (row == 0) upperH[i] else lowerH[i]
+        val unit = minOf(size.width, size.height) / BrandLips.DRAWING_SIZE
+        for (row in 0..1) for (i in 0 until BrandLips.BAR_COUNT) {
+            val y = if (row == 0) BrandLips.UPPER_TOP[i] else BrandLips.LOWER_TOP[i]
+            val height = if (row == 0) BrandLips.UPPER_HEIGHT[i] else BrandLips.LOWER_HEIGHT[i]
             val scale = if (reduced) 1f else (if (energetic) .35f + .8f * abs(sin(phase.value + i * .6f + row)) else 1f - .13f * abs(sin(phase.value + i * .2f))) * bounce.value
             val h = height * scale
-            val top = y + 13f + if (row == 0) height - h else 0f
-            drawRoundRect(colors[if (row == 0) i else lowerColors[i]], Offset((24 + i * 24) * unit, top * unit), Size(14 * unit, h * unit), CornerRadius(5 * unit))
+            // Upper bars keep their bottom edge, lower bars their top, so no scale closes the gap.
+            val top = y + if (row == 0) height - h else 0f
+            val left = BrandLips.BAR_LEFT + i * BrandLips.BAR_STEP
+            drawRoundRect(colors[if (row == 0) i else BrandLips.LOWER_COLOUR[i]], Offset(left * unit, top * unit), Size(BrandLips.BAR_WIDTH * unit, h * unit), CornerRadius(BrandLips.BAR_RADIUS * unit))
         }
     }
 }

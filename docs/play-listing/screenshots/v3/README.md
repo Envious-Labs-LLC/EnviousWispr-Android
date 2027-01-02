@@ -16,8 +16,8 @@ and the video's end card reuse the first one.
 
 ## The logo never changes shape
 
-The lips mark is `lips()` in `phone.js`, bar for bar the official `design/atlas/logos/logo-mark.svg` in the EnviousWispr
-repo. Never stretch or animate single bars: a paused frame then shows a crooked logo.
+The lips mark is `lips()` in `phone.js`, bar for bar the official thick lips, `assets/brand/lips/lips.svg` in the
+EnviousWispr repo. Never stretch or animate single bars: a paused frame then shows a crooked logo.
 
 ## What is real and what is drawn
 

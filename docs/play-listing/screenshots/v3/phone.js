@@ -4,9 +4,9 @@
 // colours, sizes and spacing: 48 dp bubble 12 dp from the edge, 36 dp above the keyboard; 232 x 60 dp recorder).
 const BAR = ['#ff2a40', '#ff8c00', '#ffd700', '#adff2f', '#00fa9a', '#00ffff', '#1e90ff', '#4169e1', '#8a2be2'];
 const LIPS = [
-  [24, 97.2, 20, 0], [48, 78.75, 32, 1], [72, 56.36, 48, 2], [96, 76.04, 36, 3], [120, 94.43, 24, 4], [144, 76.04, 36, 5], [168, 56.36, 48, 6], [192, 78.75, 32, 7], [216, 97.2, 20, 8],
-  [24, 138.8, 20, 7], [48, 132.35, 36, 6], [72, 125.96, 48, 5], [96, 133.64, 60, 4], [120, 140.03, 68, 3], [144, 133.64, 60, 2], [168, 125.96, 48, 1], [192, 132.35, 36, 0], [216, 138.8, 20, 8]];
-export const lips = (size) => `<svg width="${size}" height="${size}" viewBox="0 0 256 256" style="display:block">${LIPS.map(([x, y, h, c]) => `<rect x="${x}" y="${y}" width="14" height="${h}" rx="5" fill="${BAR[c]}"/>`).join('')}</svg>`;
+  [22, 102, 20, 0], [46, 83.55, 32, 1], [70, 61.16, 48, 2], [94, 80.84, 36, 3], [118, 99.23, 24, 4], [142, 80.84, 36, 5], [166, 61.16, 48, 6], [190, 83.55, 32, 7], [214, 102, 20, 8],
+  [22, 134, 20, 7], [46, 127.55, 36, 6], [70, 121.16, 48, 5], [94, 128.84, 60, 4], [118, 135.23, 68, 3], [142, 128.84, 60, 2], [166, 121.16, 48, 1], [190, 127.55, 36, 0], [214, 134, 20, 8]];
+export const lips = (size) => `<svg width="${size}" height="${size}" viewBox="0 0 256 256" style="display:block">${LIPS.map(([x, y, h, c]) => `<rect x="${x}" y="${y}" width="18" height="${h}" rx="6" fill="${BAR[c]}"/>`).join('')}</svg>`;
 export const bubble = () => `<div class="bubble">${lips(38)}</div>`;
 const RAIL = [.22, .48, .85, .6, .34, .2, .42, .75, 1, .64, .31];
 export const recorder = (clock = '0:04', levels = RAIL) => `<div class="rec"><span class="clk">${clock}</span>

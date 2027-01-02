@@ -60,6 +60,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.envi.wispr.models.EngineCache
 import com.envi.wispr.paste.AutoPasteAvailability
+import com.envi.wispr.paste.BrandLips
+import com.envi.wispr.paste.BrandMarkView
+import com.envi.wispr.paste.BrandPalette
 import com.envi.wispr.paste.BubbleLook
 import com.envi.wispr.polish.EgOneMnnRuntime
 import com.envi.wispr.polish.LocalPolishModel
@@ -414,32 +417,29 @@ private fun BubbleLookPreview(look: BubbleLook) {
             val left = centreX - visible / 2f
             val top = (size.height - visible) / 2f
             if (ground.alpha > 0f) drawRoundRect(ground, Offset(left, top), Size(visible, visible), radius)
-            drawLips(centreX, size.height / 2f, bubble * lipsFraction, edge = if (look.inkEdgeDp > 0f) look.inkEdgeDp.dp.toPx() else 0f)
+            drawLips(centreX, size.height / 2f, bubble * lipsFraction, edge = look.lipsEdgeDp.dp.toPx())
         }
     }
 }
 
 /** The brand lips on the 256-unit grid, the same drawing as `OnboardingLips`, static, with an optional dark edge behind each bar. */
 internal fun DrawScope.drawLips(centreX: Float, centreY: Float, side: Float, edge: Float) {
-    val upperY = floatArrayOf(84.2f, 65.75f, 43.36f, 63.04f, 81.43f, 63.04f, 43.36f, 65.75f, 84.2f)
-    val upperH = floatArrayOf(20f, 32f, 48f, 36f, 24f, 36f, 48f, 32f, 20f)
-    val lowerY = floatArrayOf(125.8f, 119.35f, 112.96f, 120.64f, 127.03f, 120.64f, 112.96f, 119.35f, 125.8f)
-    val lowerH = floatArrayOf(20f, 36f, 48f, 60f, 68f, 60f, 48f, 36f, 20f)
-    val colors = listOf(0xFFFF2A40, 0xFFFF8C00, 0xFFFFD700, 0xFFADFF2F, 0xFF00FA9A, 0xFF00FFFF, 0xFF1E90FF, 0xFF4169E1, 0xFF8A2BE2).map { Color(it) }
-    val lowerColors = listOf(7, 6, 5, 4, 3, 2, 1, 0, 8)
-    val unit = side / 256f
+    val colors = BrandPalette.RAINBOW.map { Color(it) }
+    val unit = side / BrandLips.DRAWING_SIZE
     val originX = centreX - side / 2f
     val originY = centreY - side / 2f
-    val ink = Color(0xD9131019)
-    for (row in 0..1) for (i in 0..8) {
-        val y = (if (row == 0) upperY[i] else lowerY[i]) + 13f
-        val h = if (row == 0) upperH[i] else lowerH[i]
-        val left = originX + (24 + i * 24) * unit
+    val ink = Color(BrandMarkView.INK)
+    val width = BrandLips.BAR_WIDTH * unit
+    val radius = BrandLips.BAR_RADIUS * unit
+    for (row in 0..1) for (i in 0 until BrandLips.BAR_COUNT) {
+        val y = if (row == 0) BrandLips.UPPER_TOP[i] else BrandLips.LOWER_TOP[i]
+        val h = if (row == 0) BrandLips.UPPER_HEIGHT[i] else BrandLips.LOWER_HEIGHT[i]
+        val left = originX + (BrandLips.BAR_LEFT + i * BrandLips.BAR_STEP) * unit
         val top = originY + y * unit
         if (edge > 0f) {
-            drawRoundRect(ink, Offset(left - edge, top - edge), Size(14 * unit + 2 * edge, h * unit + 2 * edge), CornerRadius(5 * unit + edge))
+            drawRoundRect(ink, Offset(left - edge, top - edge), Size(width + 2 * edge, h * unit + 2 * edge), CornerRadius(radius + edge))
         }
-        drawRoundRect(colors[if (row == 0) i else lowerColors[i]], Offset(left, top), Size(14 * unit, h * unit), CornerRadius(5 * unit))
+        drawRoundRect(colors[if (row == 0) i else BrandLips.LOWER_COLOUR[i]], Offset(left, top), Size(width, h * unit), CornerRadius(radius))
     }
 }
 

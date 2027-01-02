@@ -3,7 +3,7 @@
 ## Reference
 
 - macOS source: EnviousWispr `main` at `544dae8be7ff07e7c1d7a5c2656d353711aaeed2`
-- Android source: this repository, verified against `origin/main` (`1d96cc53`); V1 is live worldwide on Google Play (0.5.5, build 405, published 2026-12-24)
+- Android source: this repository, verified against `origin/main` (`1d96cc53`); V1 is live worldwide on Google Play (current release: [maintenance guide](maintenance.md))
 - Product rule: parity means the same user outcome. A macOS-only mechanism must become the closest native Android mechanism, not a literal imitation.
 - Runtime rule: recording, transcription, text finalization, and insertion are the heart. Optional features must fail open to the last successful text.
 - Privacy rule: audio stays on the phone. Text reaches a cloud provider only when the user selects that provider and supplies their own key. Envious Labs receives metadata only.

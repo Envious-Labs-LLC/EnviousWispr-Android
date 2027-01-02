@@ -16,7 +16,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
@@ -83,11 +83,11 @@ class AppPreferencesCorruptionTest {
         prefsFile.writeBytes(byteArrayOf(0xFF.toByte(), 0x00, 0x01, 0x7F, 0x13))
 
         val corruptEvents = mutableListOf<CorruptionException>()
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val job = SupervisorJob()
         try {
             val store = PreferenceDataStoreFactory.create(
                 corruptionHandler = AppPreferences.corruptionHandler { corruptEvents += it },
-                scope = scope,
+                scope = CoroutineScope(job + Dispatchers.IO),
                 produceFile = { prefsFile },
             )
             val preferences = AppPreferences(store)
@@ -107,7 +107,8 @@ class AppPreferencesCorruptionTest {
             assertEquals(ThemeMode.DARK, updated.themeMode)
             assertTrue(updated.autoStopOnSilenceEnabled)
         } finally {
-            scope.cancel()
+            // DataStore frees the file only when its scope has finished, and the reopen below uses the same file.
+            job.cancelAndJoin()
         }
 
         // Unrelated Room, Keystore, and model files remain untouched on disk.
@@ -117,11 +118,11 @@ class AppPreferencesCorruptionTest {
 
         // Reopening the repaired file keeps written settings without re-triggering corruption recovery.
         val reopenEvents = mutableListOf<CorruptionException>()
-        val reopenScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val reopenJob = SupervisorJob()
         try {
             val reopened = PreferenceDataStoreFactory.create(
                 corruptionHandler = AppPreferences.corruptionHandler { reopenEvents += it },
-                scope = reopenScope,
+                scope = CoroutineScope(reopenJob + Dispatchers.IO),
                 produceFile = { prefsFile },
             )
             val state = AppPreferences(reopened).authoritativeState.first()
@@ -129,7 +130,7 @@ class AppPreferencesCorruptionTest {
             assertTrue(state.autoStopOnSilenceEnabled)
             assertTrue(reopenEvents.isEmpty())
         } finally {
-            reopenScope.cancel()
+            reopenJob.cancelAndJoin()
         }
     }
 

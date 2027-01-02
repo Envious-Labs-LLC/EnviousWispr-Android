@@ -4,7 +4,7 @@
 
 [EnviousWispr is available on Google Play](https://play.google.com/store/apps/details?id=com.envi.wispr).
 The first worldwide release was October 18, 2026. Google confirmed publication of version
-0.5.5 (build 405) on December 24, 2026. See the [release history](../app/src/main/java/com/envi/wispr/about/ReleaseNotes.kt)
+0.6.1 (build 427) on January 1, 2027. See the [release history](../app/src/main/java/com/envi/wispr/about/ReleaseNotes.kt)
 for what changed.
 
 For each update, match the production submission to the Play Console publication record or

@@ -5,7 +5,7 @@ import androidx.datastore.core.DataStoreFactory
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
@@ -66,18 +66,19 @@ class SnippetStoreCorruptionTest {
         events: MutableList<CorruptionException>,
         block: suspend (androidx.datastore.core.DataStore<SnippetLibrary>) -> Unit,
     ) {
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val job = SupervisorJob()
         try {
             block(
                 DataStoreFactory.create(
                     serializer = SnippetSerializer,
                     corruptionHandler = snippetCorruptionHandler { events += it },
-                    scope = scope,
+                    scope = CoroutineScope(job + Dispatchers.IO),
                     produceFile = { file },
                 ),
             )
         } finally {
-            scope.cancel()
+            // DataStore frees the file only when its scope has finished, and the next store opens the same file.
+            job.cancelAndJoin()
         }
     }
 }
